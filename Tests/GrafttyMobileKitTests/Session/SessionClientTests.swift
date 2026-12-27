@@ -256,6 +256,186 @@ struct SessionClientTests {
         #expect(first.receiveCalls == 1)
     }
 
+    @Test("@spec IOS-5.14: If a mobile terminal stalls while draining or flushing output, preparing a legacy grid, or importing history, then the application shall replace that terminal and retry its channel unless suspended or ended, ignoring late renderer completions.")
+    func stalledControlFlushRecoversBeforeNextReceive() async throws {
+        let first = DelayedReceiveWS()
+        let second = DelayedReceiveWS()
+        let sockets = WebSocketSequence([first, second])
+        let renderer = PagingRenderer()
+        renderer.holdFlush = true
+        let client = SessionClient(sessionName: "s", webSocketFactory: { try sockets.next() },
+                                   backoffSchedule: [0.01], pagedRenderer: renderer, rendererTimeout: .milliseconds(100))
+        let original = client.session
+        let idle = DelayedReceiveWS()
+        let sibling = SessionClient(sessionName: "idle", webSocketFactory: { idle }, rendererTimeout: .milliseconds(100))
+        let idleSession = sibling.session
+        sibling.start()
+        client.start()
+        defer {
+            renderer.flushContinuation?.resume()
+            sibling.stop(); idle.fail(CancellationError())
+            client.stop(); first.fail(CancellationError()); second.fail(CancellationError())
+        }
+        try await waitUntil("initial receives") { first.receiveCalls == 1 && idle.receiveCalls == 1 }
+        let old = try ownershipSnapshot(ownerClientID: DisplayClientID("old"), ownerKind: .mac,
+            cols: 120, rows: 50, epoch: 9)
+        first.deliver(.text(WebControlEnvelope.ownership(old).encoded()))
+        try await waitUntil("held ownership flush") { renderer.flushContinuation != nil }
+        first.fail(TerminalSessionClient.ClientError.channelClosed)
+        renderer.holdFlush = false
+        try await waitUntil("replacement receive", timeout: .seconds(2)) { second.receiveCalls == 1 }
+        #expect(first.closed)
+        #expect(first.receiveCalls == 1)
+        #expect(client.session !== original)
+        #expect(second.sent.contains { frame in
+            guard case .text(let text) = frame,
+                  case .hello = try? WebControlEnvelope.parse(Data(text.utf8)) else { return false }
+            return true
+        })
+        second.deliver(.text(WebControlEnvelope.grid(cols: 90, rows: 30).encoded()))
+        try await waitUntil("replacement grid") { second.receiveCalls == 2 }
+        renderer.flushContinuation?.resume()
+        renderer.flushContinuation = nil
+        try await waitUntil("stale flush returned") { renderer.completedFlushes == 2 }
+        try await expectNever("idle channel closed", for: .milliseconds(200)) { second.closed || idle.closed }
+        #expect(sibling.session === idleSession)
+        #expect(sibling.connectionState == .live)
+        #expect(client.authoritativeGrid == .init(cols: 90, rows: 30))
+        #expect(client.connectionState == .live)
+    }
+
+    @Test(arguments: ["suspend", "exit", "exit-suspend", "exit-reconnect"])
+    func stalledFlushDoesNotReconnectAfterShutdown(reason: String) async throws {
+        let first = DelayedReceiveWS()
+        let second = DelayedReceiveWS()
+        let sockets = WebSocketSequence([first, second])
+        let renderer = PagingRenderer()
+        renderer.holdFlush = true
+        let client = SessionClient(sessionName: "s", webSocketFactory: { try sockets.next() },
+                                   backoffSchedule: [0.01], pagedRenderer: renderer, rendererTimeout: .milliseconds(100))
+        client.start()
+        defer {
+            renderer.flushContinuation?.resume()
+            client.stop(); first.fail(CancellationError()); second.fail(CancellationError())
+        }
+        try await waitUntil("initial receive") { first.receiveCalls == 1 }
+        first.deliver(.text(WebControlEnvelope.grid(cols: 80, rows: 24).encoded()))
+        try await waitUntil("held grid flush") { renderer.flushContinuation != nil }
+        if reason == "suspend" {
+            client.suspend()
+        } else {
+            first.fail(TerminalSessionClient.ClientError.sessionEnded(exitStatus: 7))
+            if reason == "exit-suspend" {
+                client.suspend()
+                client.resume()
+            } else if reason == "exit-reconnect" {
+                client.forceReconnectNow()
+            }
+            try await waitUntil("process exit") { client.connectionState == .ended }
+            #expect(client.terminalExitStatus == 7)
+        }
+        try await expectNever("retry after shutdown", for: .milliseconds(200)) { second.receiveCalls > 0 }
+        #expect(first.closed)
+    }
+
+    @Test(arguments: ["resize", "legacy", "paged", "drain", "recovery", "history", "history-suspend"])
+    func stalledRendererWorkReplacesOnlyFailedSession(operation: String) async throws {
+        let paged = operation != "legacy" && operation != "resize"
+        let first = DelayedReceiveWS(paged: paged, holdVisibility: operation == "paged")
+        let second = DelayedReceiveWS(paged: paged)
+        let sockets = WebSocketSequence([first, second])
+        let renderer = PagingRenderer()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { try sockets.next() },
+                                   backoffSchedule: [0.01], pagedRenderer: renderer, rendererTimeout: .milliseconds(150))
+        let original = client.session
+        client.start()
+        defer {
+            renderer.flushContinuation?.resume()
+            renderer.resizeContinuation?.resume()
+            renderer.importContinuation?.resume()
+            first.releaseVisibility()
+            client.stop(); first.fail(CancellationError()); second.fail(CancellationError())
+        }
+        try await waitUntil("initial receive") { first.receiveCalls == 1 }
+        if paged {
+            first.deliver(.paged(.checkpoint(.init(incarnation: 1, id: 1, cols: 80, rows: 24,
+                ready: Data([1]), hasPrimaryHistory: true, hasAlternateHistory: false))))
+        } else {
+            first.deliver(.text(WebControlEnvelope.grid(cols: 80, rows: 24).encoded()))
+        }
+        try await waitUntil("initial grid") { first.receiveCalls == 2 }
+        if operation == "history" || operation == "history-suspend" {
+            renderer.nearTop = true
+            renderer.holdImport = true
+            await client.historyViewportDidChange()
+            let request = try #require(first.sent.compactMap { frame -> PagedTerminalHistoryRequest? in
+                guard case .text(let text) = frame,
+                      case .history(let request) = try? PagedTerminalEnvelope.parse(text).request else { return nil }
+                return request
+            }.first)
+            first.deliver(.paged(.page(.init(incarnation: request.incarnation, checkpointID: request.checkpointID,
+                requestID: request.requestID, ordinal: request.ordinal, screen: request.screen, data: Data([1]), complete: true))))
+            try await waitUntil("held import") { renderer.importContinuation != nil }
+            if operation == "history-suspend" {
+                client.suspend()
+                client.resume()
+            }
+        } else if operation == "drain" {
+            // Hold the parser before its flush starts so the drain itself must time out.
+            client.outputBacklog.setBacklogged(true)
+            first.deliver(.binary(Data([1])))
+            try await waitUntil("decoupled receive") { first.receiveCalls == 3 }
+            first.deliver(.paged(.grid(cols: 100, rows: 40)))
+        } else {
+            if operation == "paged" {
+                client.setVisibility(.hidden)
+                try await waitUntil("pending visibility") { first.visibilityPending }
+            }
+            if operation == "recovery" { client.paging?.invalidateHistory() }
+            renderer.holdResize = operation == "resize"
+            renderer.holdFlush = !renderer.holdResize
+            first.deliver(.binary(Data([1, 2, 3])))
+            try await waitUntil("held output") { renderer.resizeContinuation != nil || renderer.flushContinuation != nil }
+        }
+        try await waitUntil("replacement receive", timeout: .seconds(2)) { second.receiveCalls == 1 }
+        #expect(first.closed)
+        if operation == "history-suspend" {
+            #expect(client.session === original)
+        } else {
+            #expect(client.session !== original)
+        }
+        #expect(client.lastResumeCursorForTesting == nil)
+        renderer.holdFlush = false
+        renderer.holdResize = false
+        renderer.flushContinuation?.resume()
+        renderer.flushContinuation = nil
+        renderer.resizeContinuation?.resume()
+        renderer.resizeContinuation = nil
+        renderer.importContinuation?.resume()
+        renderer.importContinuation = nil
+        first.fail(TerminalSessionClient.ClientError.sessionEnded(exitStatus: 7))
+        second.deliver(.text(WebControlEnvelope.grid(cols: 90, rows: 30).encoded()))
+        try await waitUntil("new grid after late completion") { second.receiveCalls == 2 }
+        #expect(client.authoritativeGrid == .init(cols: 90, rows: 30))
+        #expect(client.connectionState == .live)
+        if operation == "paged" {
+            client.setVisibility(.visible)
+            try await waitUntil("visible on replacement") {
+                second.sent.contains(.text(WebControlEnvelope.visibility(.visible).encoded()))
+            }
+            first.releaseVisibility()
+        }
+        if paged {
+            second.deliver(.paged(.checkpoint(.init(incarnation: 2, id: 2, cols: 90, rows: 30,
+                ready: Data([2]), hasPrimaryHistory: false, hasAlternateHistory: false))))
+            try await waitUntil("fresh checkpoint") { second.receiveCalls == 3 }
+        }
+        second.deliver(.binary(Data([4, 5])))
+        try await waitUntil("replacement output credit") { second.consumedBytes > 0 }
+        #expect(second.consumedBytes == 2)
+        if paged { #expect(client.lastResumeCursorForTesting?.lastSeq == 2) }
+    }
+
     @Test("@spec IOS-5.12: While a mobile follower has spare height above its live screen, the application shall display resident scrollback in that space while preserving the source grid.", .enabled(if: MobilePagedTerminalRenderer.isSupported))
     func previewShowsResidentHistoryWithoutChangingSourceGrid() async throws {
         let snapshot = try ownershipSnapshot(ownerClientID: DisplayClientID("desktop"), ownerKind: .mac,
@@ -745,10 +925,42 @@ struct SessionClientTests {
 
     final class DelayedReceiveWS: WebSocketClient, @unchecked Sendable {
         let supportsPagedHistory: Bool
-        init(paged: Bool = false) { supportsPagedHistory = paged }
+        private let holdVisibility: Bool
+        init(paged: Bool = false, holdVisibility: Bool = false) {
+            supportsPagedHistory = paged
+            self.holdVisibility = holdVisibility
+        }
+        private var visibilityWaiter: CheckedContinuation<Void, Never>?
+        var visibilityPending: Bool { lock.withLock { visibilityWaiter != nil } }
+        func sendVisibility(_ visibility: TerminalVisibility) async {
+            if holdVisibility {
+                await withCheckedContinuation { continuation in
+                    lock.withLock { visibilityWaiter = continuation }
+                }
+            }
+            try? await send(.text(WebControlEnvelope.visibility(visibility).encoded()))
+        }
+        func releaseVisibility() {
+            lock.withLock {
+                visibilityWaiter?.resume()
+                visibilityWaiter = nil
+            }
+        }
         private let lock = NSLock()
         private var _sent: [WebSocketFrame] = []
         private var receiveContinuation: CheckedContinuation<WebSocketFrame, any Error>?
+        private var queuedFailure: (any Error)?
+        private var creditedBytes = 0
+        var consumedBytes: Int { lock.withLock { creditedBytes } }
+        func acknowledgeOutputConsumed(bytes: Int, processingNanoseconds: UInt64?) {
+            lock.withLock { creditedBytes += bytes }
+        }
+        var reportedExitStatus: Int? {
+            lock.withLock {
+                guard case TerminalSessionClient.ClientError.sessionEnded(let status)? = queuedFailure else { return nil }
+                return status
+            }
+        }
         private var receiveCallCount = 0
         var sent: [WebSocketFrame] { lock.withLock { _sent } }
         var receiveCalls: Int { lock.withLock { receiveCallCount } }
@@ -762,7 +974,11 @@ struct SessionClientTests {
         func receive() async throws -> WebSocketFrame {
             try await withCheckedThrowingContinuation { continuation in
                 lock.withLock {
-                    receiveContinuation = continuation
+                    if let queuedFailure {
+                        continuation.resume(throwing: queuedFailure)
+                    } else {
+                        receiveContinuation = continuation
+                    }
                     // Tests deliver frames as soon as this call is visible.
                     receiveCallCount += 1
                 }
@@ -806,6 +1022,7 @@ struct SessionClientTests {
 
         func fail(_ error: any Error) {
             let continuation = lock.withLock {
+                queuedFailure = error
                 defer { receiveContinuation = nil }
                 return receiveContinuation
             }
@@ -1284,6 +1501,8 @@ struct SessionClientTests {
         var activeScreen: UInt16 = 0
         var pages = 0
         var holdResize = false
+        var holdImport = false
+        var importContinuation: CheckedContinuation<Void, Never>?
         var holdFlush = false
         var flushContinuation: CheckedContinuation<Void, Never>?
         var completedFlushes = 0
@@ -1306,6 +1525,7 @@ struct SessionClientTests {
             generations.append(generation)
         }
         func appendHistory(_ data: Data, screen: UInt16, generation: UInt64) async -> PagedTerminalPageResult {
+            if holdImport { await withCheckedContinuation { importContinuation = $0 } }
             pages += 1
             return .applied
         }

@@ -198,6 +198,7 @@ public final class SessionClient {
     @ObservationIgnored private var initialViewportWaiter: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var pendingPauseFlush: (id: UUID, wait: @Sendable (Duration) async -> Void)?
     public nonisolated static let defaultPauseFlushTimeout: Duration = TerminalSessionClient.defaultPauseFlushTimeout
+    private let rendererTimeout: Duration
     private var receiveTask: Task<Void, Never>?
     /// Decoupled PTY binary consumer so control/page frames (`.ownership`,
     /// `.grid`, `.page`, `.unavailable`, `.streamSync`, `.resumeAck`) dispatch
@@ -419,6 +420,7 @@ public final class SessionClient {
         backoffSchedule: [TimeInterval] = SessionClient.productionBackoffSchedule(),
         role: Role = .fullscreen,
         pagedRenderer: (any PagedTerminalRenderer)? = nil,
+        rendererTimeout: Duration = .seconds(15),
         webSocketFactoryWithInitialGrid: (@Sendable (DisplayGrid?) async throws -> WebSocketClient)? = nil,
         webSocketFactoryWithAttachOptions: (@Sendable (AttachOptions) async throws -> WebSocketClient)? = nil
     ) {
@@ -441,6 +443,7 @@ public final class SessionClient {
         self.currentVisibility = role == .preview ? .preview : .visible
         self.lastActivityAt = clock.now
         self.rendererOverride = pagedRenderer
+        self.rendererTimeout = rendererTimeout
         let box = NativeCallbacks()
         self.nativeCallbacks = box
         self.session = Self.makeSession(callbacks: box)
@@ -450,17 +453,28 @@ public final class SessionClient {
             },
             applyOutput: { [weak self] data, countsTowardStreamSeq in
                 guard let self else { return nil }
-                return await self.measureOutputFlush {
-                    self.session.receive(data)
-                    if countsTowardStreamSeq {
-                        self.streamCursor.advance(bytes: data.count)
+                do {
+                    return try await self.measureOutputFlush {
+                        self.session.receive(data)
+                        if countsTowardStreamSeq {
+                            self.streamCursor.advance(bytes: data.count)
+                        }
                     }
+                } catch {
+                    // The receive loop may be parked on a cancellation-insensitive
+                    // socket, a capacity waiter or a control barrier. Invalidate
+                    // it before waking any of those waiters through reset.
+                    guard !Task.isCancelled, !self.stopped else { return nil }
+                    self.receiveTask?.cancel()
+                    self.transportGeneration &+= 1
+                    if self.handleTransportFailure(error) {
+                        self.startReceiveLoop(generation: self.transportGeneration, openTask: nil)
+                    }
+                    return nil
                 }
             },
             afterApply: { [weak self] in
                 guard self?.paging?.status == .requiresRecovery else { return }
-                // `applyOutput` already flushed `session`; only flush an injected test renderer.
-                try? await self?.rendererOverride?.flushOutput()
                 let paging = self?.paging
                 await paging?.viewportDidChange(requestHistory: false)
             }
@@ -531,6 +545,7 @@ public final class SessionClient {
                 try await ws.send(.text(PagedTerminalEnvelope(request: request).encoded()))
             }
         )
+        paging?.historyImportTimeout = rendererTimeout
     }
 
     private func observeParserBacklog() {
@@ -660,6 +675,7 @@ public final class SessionClient {
         }
         resetImagePaste()
         resetTerminalWrites()
+        resetVisibilitySend()
         binaryOutputPump.reset()
         transportGeneration &+= 1
         let generation = transportGeneration
@@ -674,13 +690,18 @@ public final class SessionClient {
         // preserves the in-process test contract on the URL fallback
         // path (factory there resolves without suspending so writes
         // emitted right after `start()` still land).
-        let openTask = spawnOpenTask(generation: generation)
+        startReceiveLoop(generation: generation, openTask: spawnOpenTask(generation: generation))
+    }
+
+    /// A pump failure starts a new generation directly in backoff. Normal
+    /// startup already has a socket opening so early writes can await hello.
+    private func startReceiveLoop(generation: UInt64, openTask: Task<WebSocketClient?, Never>?) {
         receiveTask = Task { @MainActor [weak self] in
             @MainActor func handlePaging(_ event: PagedTerminalEvent) async throws {
                 if case .checkpoint = event {
                     self?.binaryOutputPump.reset()
                 } else if case .grid = event {
-                    await self?.binaryOutputPump.drain()
+                    try await self?.drainOutput()
                     guard self?.isCurrentTransport(generation) == true else { return }
                 }
                 // Page processing can wait for the next history request to
@@ -693,8 +714,28 @@ public final class SessionClient {
             var attempt = 0
             // Wait for the eagerly-spawned open Task to finish so the
             // receive loop sees a coherent `ws` snapshot.
-            _ = await openTask.value
+            _ = await openTask?.value
+            var needsRetry = openTask == nil
             while self?.isCurrentTransport(generation) == true {
+                if needsRetry {
+                    guard let schedule = self?.backoffSchedule, let clock = self?.clock else { return }
+                    let delay = schedule[min(attempt, schedule.count - 1)]
+                    attempt += 1
+                    self?.connectionState = .reconnecting(attempt: attempt)
+                    do {
+                        try await clock.sleep(for: delay)
+                    } catch {
+                        return
+                    }
+                    guard self?.isCurrentTransport(generation) == true else { return }
+                    // Refresh `wsReadyTask` so outbound writes that fired
+                    // during the backoff sleep are released as soon as the
+                    // reconnect's WS is in place.
+                    let reopenTask = self?.spawnOpenTask(generation: generation)
+                    _ = await reopenTask?.value
+                    guard self?.isCurrentTransport(generation) == true else { return }
+                }
+                needsRetry = true
                 if self?.connectionState != .live {
                     self?.connectionState = .live
                 }
@@ -741,19 +782,16 @@ public final class SessionClient {
                                 }
                                 #endif
                                 if self.paging?.status == .requiresRecovery {
-                                    await self.binaryOutputPump.drain()
+                                    try await self.drainOutput()
                                     guard self.isCurrentTransport(generation) else { return }
                                     await self.waitForParserBacklog()
                                     guard self.isCurrentTransport(generation) else { return }
-                                    let elapsed = await self.measureOutputFlush {
+                                    let elapsed = try await self.measureOutputFlush {
                                         self.session.receive(data)
                                         self.streamCursor.advance(bytes: data.count)
                                     }
                                     ws.acknowledgeOutputConsumed(bytes: data.count, processingNanoseconds: elapsed)
                                     // Screen switches can preserve scrollbar values.
-                                    // `measureOutputFlush` already flushed `session`; flush any test override too.
-                                    try await self.rendererOverride?.flushOutput()
-                                    try Task.checkCancellation()
                                     guard self.isCurrentTransport(generation) else { return }
                                     await self.paging?.viewportDidChange(requestHistory: false)
                                 } else {
@@ -796,55 +834,53 @@ public final class SessionClient {
                     // after a newer transport is already live. In particular,
                     // stale process EOF must not end the resumed client.
                     guard let self, self.isCurrentTransport(generation) else { return }
-                    self.resetImagePaste()
-                    self.resetTerminalWrites()
-                    self.binaryOutputPump.reset()
-                    NSLog("Graftty terminal channel failed: %@", String(describing: error))
-                    if self.pendingResumeCursor == nil {
-                        self.stopHistoryPaging()
-                    } else {
-                        self.paging?.suspendForFastResume()
-                    }
-                    // Replay failures can leave the SSH channel itself open.
-                    // Release it before backoff, including any cached ready task,
-                    // so retries cannot strand owners or write to the old channel.
-                    self.ws?.close()
-                    self.ws = nil
-                    self.wsReadyTask = nil
-                    self.ownershipTransportMode = .pending
-                    self.ownershipSnapshot = nil
-                    self.clearPendingInput()
-                    if error as? PagedTerminalCoordinator.RestoreError == .timedOut {
-                        self.replaceTimedOutTerminal()
-                    }
-                    if case TerminalSessionClient.ClientError.sessionEnded(let status) = error {
-                        self.terminalExitStatus = status
-                        // Process EOF is final for this pane. Retrying an SSH
-                        // `zmx attach` here can recreate the exited session
-                        // before the host's pane snapshot removes it.
-                        self.connectionState = .ended
-                        return
-                    }
-                    // Network error — fall through to backoff.
+                    guard self.handleTransportFailure(error) else { return }
                 }
-                guard self?.isCurrentTransport(generation) == true,
-                      let schedule = self?.backoffSchedule, let clock = self?.clock else { return }
-                let delay = schedule[min(attempt, schedule.count - 1)]
-                attempt += 1
-                self?.connectionState = .reconnecting(attempt: attempt)
-                do {
-                    try await clock.sleep(for: delay)
-                } catch {
-                    return
-                }
-                guard self?.isCurrentTransport(generation) == true else { return }
-                // Refresh `wsReadyTask` so outbound writes that fired
-                // during the backoff sleep are released as soon as the
-                // reconnect's WS is in place.
-                let reopenTask = self?.spawnOpenTask(generation: generation)
-                _ = await reopenTask?.value
             }
         }
+    }
+
+    /// Returns true when this pane should retry through the usual backoff.
+    private func handleTransportFailure(_ error: any Error) -> Bool {
+        resetImagePaste()
+        resetTerminalWrites()
+        resetVisibilitySend()
+        binaryOutputPump.reset()
+        NSLog("Graftty terminal channel failed: %@", String(describing: error))
+        let timedOut = error as? PagedTerminalCoordinator.RestoreError == .timedOut
+        if timedOut {
+            pendingResumeCursor = nil
+            streamCursor.reset()
+        }
+        if pendingResumeCursor == nil {
+            stopHistoryPaging()
+        } else {
+            paging?.suspendForFastResume()
+        }
+        // Replay failures can leave the SSH channel itself open.
+        // Release it before backoff, including any cached ready task,
+        // so retries cannot strand owners or write to the old channel.
+        ws?.close()
+        let reportedExit = ws?.reportedExitStatus
+        ws = nil
+        wsReadyTask = nil
+        ownershipTransportMode = .pending
+        ownershipSnapshot = nil
+        clearPendingInput()
+        if case TerminalSessionClient.ClientError.sessionEnded(let status) = error {
+            terminalExitStatus = status
+        } else {
+            terminalExitStatus = reportedExit
+        }
+        if terminalExitStatus != nil {
+            // Process EOF is final for this pane. Retrying an SSH
+            // `zmx attach` here can recreate the exited session
+            // before the host's pane snapshot removes it.
+            connectionState = .ended
+            return false
+        }
+        if timedOut { replaceTimedOutTerminal() }
+        return true
     }
 
     private func isCurrentTransport(_ generation: UInt64) -> Bool {
@@ -877,7 +913,9 @@ public final class SessionClient {
         // the grid they confirmed rather than one a later resize replaced.
         await waitForParserBacklog()
         guard isCurrentTransport(generation) else { return false }
-        try await terminalRenderer?.releaseSourceGrid()
+        try await TerminalRendererWait().run(timeout: rendererTimeout) { [terminalRenderer] in
+            try await terminalRenderer?.releaseSourceGrid()
+        }
         guard isCurrentTransport(generation) else { return false }
         snapshotGrid = nil
         if let grid = snapshotCanvasGrid {
@@ -889,24 +927,41 @@ public final class SessionClient {
             }
             // Resize callbacks can precede the parser's resize. Let the renderer
             // confirm native readiness even when the callback grid already matches.
-            try await terminalRenderer?.resize(cols: grid.cols, rows: grid.rows)
+            try await TerminalRendererWait().run(timeout: rendererTimeout) { [terminalRenderer] in
+                try await terminalRenderer?.resize(cols: grid.cols, rows: grid.rows)
+            }
             guard isCurrentTransport(generation) else { return false }
             installingCheckpointGrid = nil
         }
-        let elapsed = await measureOutputFlush {
+        let elapsed = try await measureOutputFlush {
             session.receive(terminalReplay.prepare(data))
         }
         ws.acknowledgeOutputConsumed(bytes: data.count, processingNanoseconds: elapsed)
         return isCurrentTransport(generation)
     }
 
-    private func measureOutputFlush(after receiving: () -> Void) async -> UInt64? {
+    private func measureOutputFlush(after receiving: () -> Void) async throws -> UInt64? {
         let start = DispatchTime.now().uptimeNanoseconds
+        // Submit bytes and account for their cursor in one main-actor turn,
+        // before a stream sync can overtake them. Only the fence can park.
         receiving()
-        let parsed = await session.flushOutput()
+        let parsed = try await TerminalRendererWait().run(timeout: rendererTimeout) { [session, rendererOverride] in
+            let parsed = await session.flushOutput()
+            try Task.checkCancellation()
+            try await rendererOverride?.flushOutput()
+            return parsed
+        }
         guard parsed else { return nil }
         let now = DispatchTime.now().uptimeNanoseconds
         return now > start ? now - start : 1
+    }
+
+    private func drainOutput(flush: Bool = false) async throws {
+        try await TerminalRendererWait().run(timeout: rendererTimeout) { [binaryOutputPump, terminalRenderer] in
+            await binaryOutputPump?.drain()
+            try Task.checkCancellation()
+            if flush { try await terminalRenderer?.flushOutput() }
+        }
     }
 
     private func receiveTextFrame(_ text: String, generation: UInt64) async throws -> Bool {
@@ -915,8 +970,7 @@ public final class SessionClient {
         case .grid, .ownership:
             // Publishing an observable grid schedules layout independently of
             // the receive loop. Drain queued bytes and finish earlier VT parsing before that resize.
-            await binaryOutputPump.drain()
-            try await terminalRenderer?.flushOutput()
+            try await drainOutput(flush: true)
             try Task.checkCancellation()
             guard isCurrentTransport(generation) else { return false }
         default:
@@ -1496,8 +1550,14 @@ public final class SessionClient {
         return (next, ws)
     }
 
+    private func resetVisibilitySend() {
+        visibilitySendTask?.cancel()
+        visibilitySendTask = nil
+        pendingVisibilityToSend = nil
+    }
+
     private func finishVisibilitySend(generation: UInt64) {
-        guard isCurrentTransport(generation) else { return }
+        guard !Task.isCancelled, isCurrentTransport(generation) else { return }
         visibilitySendTask = nil
     }
 
@@ -1535,6 +1595,9 @@ public final class SessionClient {
         guard !stopped else { return }
         stopped = true
         pendingPauseFlush = nil
+        // A cancelled import can still commit natively. Replaying the same
+        // page ordinal on fast resume would duplicate scrollback.
+        if paging?.hasPendingRendererOperation == true { streamCursor.reset() }
         if preserveForFastResume, let cursor = streamCursor.current, !binaryOutputPump.hasUnappliedPreSyncOutput {
             pendingResumeCursor = cursor
             paging?.suspendForFastResume()
@@ -1544,10 +1607,8 @@ public final class SessionClient {
         }
         resetImagePaste()
         resetTerminalWrites()
+        resetVisibilitySend()
         binaryOutputPump.reset()
-        visibilitySendTask?.cancel()
-        visibilitySendTask = nil
-        pendingVisibilityToSend = nil
         transportGeneration &+= 1
         receiveTask?.cancel()
         receiveTask = nil
@@ -1568,6 +1629,10 @@ public final class SessionClient {
                 }
             } else {
                 activeWS.close()
+            }
+            if let status = activeWS.reportedExitStatus {
+                terminalExitStatus = status
+                connectionState = .ended
             }
         }
         ownershipTransportMode = .pending
@@ -1620,7 +1685,15 @@ public final class SessionClient {
         wsReadyTask = nil
         resumeInitialViewportWaiter()
         ws?.close()
+        // Closing first seals the channel against a racing SSH exit report.
+        let reportedExit = ws?.reportedExitStatus
         ws = nil
+        if let reportedExit {
+            terminalExitStatus = reportedExit
+            connectionState = .ended
+            stop()
+            return
+        }
         ownershipTransportMode = .pending
         ownershipSnapshot = nil
         clearPendingInput()
