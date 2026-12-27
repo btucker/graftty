@@ -158,13 +158,25 @@ struct MobileAttentionPaneTests {
             displayBranch: "demo", state: .running, isMainCheckout: false,
             prBadge: merged ? waitingRow(failed: false, merged: true).prBadge : nil, stats: nil,
             attentionText: nil, layout: nil, sidebar: metadata)
-        func render() -> CGImage? {
+        func render() -> CGContext? {
             let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
                 theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
                 context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
                 .frame(width: width).background(.black).environment(\.colorScheme, .dark).dynamicTypeSize(.large))
-            renderer.scale = 1
-            return renderer.cgImage
+            // Draw into the same kind of bitmap we inspect. Discarding a lazy
+            // CGImage can defer the first pixel read until the measured pass.
+            var bitmap: CGContext?
+            renderer.render(rasterizationScale: 1) { size, draw in
+                let width = Int(size.width.rounded(.up))
+                let height = Int(size.height.rounded(.up))
+                guard let context = CGContext(data: nil, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                draw(context)
+                context.flush()
+                bitmap = context
+            }
+            return bitmap
         }
         // The first card a process draws also builds the graphics pipeline. On a
         // slow machine its picture then times out and is left blank, so draw
@@ -173,16 +185,12 @@ struct MobileAttentionPaneTests {
             _ = render()
             Self.hasDrawnACard = true
         }
-        let image = try #require(render())
-        if merged { #expect(image.height <= 100) }
-        let pixels = try #require(CGContext(data: nil, width: image.width, height: image.height,
-            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try #require(render())
+        if merged { #expect(pixels.height <= 100) }
         let bytes = try #require(pixels.data).assumingMemoryBound(to: UInt8.self)
         var bounds = CGRect.null
-        for y in 0..<image.height {
-            for x in 0..<image.width {
+        for y in 0..<pixels.height {
+            for x in 0..<pixels.width {
                 let i = y * pixels.bytesPerRow + x * 4
                 if bytes[i] > 240 && bytes[i + 1] < 15 && bytes[i + 2] > 240 {
                     bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
