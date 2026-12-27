@@ -120,10 +120,10 @@ struct RemoteOpenButton: View {
         }
         .onDisappear { exportControls?(nil) }
         .confirmationDialog("Browser resources", isPresented: $choosingResource) {
-            // A dialog can't group its buttons, so each host action names its page.
+            // A dialog can't group its buttons, so each action names its page.
             Button(place.hostTabs) { openChromeTabs(actionID: actionID) }.disabled(!isPaneOwner())
             ForEach(offers) { offer in
-                Button(offer.filename) { open(offer, actionID: actionID) }
+                Button(offer.url == nil ? offer.filename : "\(place.openOn(place.device)): \(offer.filename)") { open(offer, actionID: actionID) }
                 if offer.url != nil {
                     Button("\(place.openOn(place.host)): \(offer.filename)") { open(offer, onHost: true, actionID: actionID) }
                         .disabled(!isPaneOwner())
@@ -351,7 +351,11 @@ struct RemoteOpenButton: View {
             DeviceBrowserView(target: preview.originSession ?? sessionName, hostID: originHost.id,
                               place: .thisDevice(host: originHost.label), canUseHost: isPaneOwner(),
                               connectionProvider: { await coordinator.connection(for: originHost) },
-                              originalURL: preview.url, authenticate: { url in
+                              originalURL: preview.url, checkAgain: { url in
+                                  await WorktreePortClient.checkAgain(url, in: originWorktree) { request in
+                                      try await sendWorktreeManagement(request, to: originHost)
+                                  }
+                              }, authenticate: { url in
                                   try await WorktreePortClient.authenticate(url, in: originWorktree) { request in
                                       try await sendWorktreeManagement(request, to: originHost)
                                   }

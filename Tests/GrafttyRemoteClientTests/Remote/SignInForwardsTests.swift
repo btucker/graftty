@@ -123,7 +123,7 @@ struct SignInForwardsTests {
         do {
             _ = try await forwards.open(link, callbackHost: callbackHost, hostID: hostID, connect: Self.answer)
             return nil
-        } catch { return Self.place.signInPortFailure(error, for: link) }
+        } catch { return Self.place.forwardFailure(error) }
     }
 
     @Test("@spec PORTS-5.92: If this device can't use a sign-in page's return port, then the application shall say whether something on this device is using it, another sign-in or page is using it for a different address, the system reserves it, or the sign-in was cancelled, and shall not forward another port.",
@@ -151,11 +151,39 @@ struct SignInForwardsTests {
         #expect(await failure(forwards, link) == Self.place.portHeld(Int(port)))
         forwards.close(id)
 
-        #expect(Self.place.signInPortFailure(NWError.posix(.EACCES), for: link) == Self.place.portReserved(Int(port)))
-        #expect(Self.place.signInPortFailure(CancellationError(), for: link) == Self.place.signInCancelled)
-        #expect(Self.place.signInPortFailure(URLError(.unknown), for: link)
-                == Self.place.portFailed(Int(port), reason: URLError(.unknown).localizedDescription))
+        func reason(_ cause: any Error) -> String { Self.place.forwardFailure(LoopbackForwards.Failure.port(port, cause)) }
+        #expect(reason(NWError.posix(.EACCES)) == Self.place.portReserved(Int(port)))
+        #expect(reason(URLError(.unknown)) == Self.place.portFailed(Int(port), reason: URLError(.unknown).localizedDescription))
+        #expect(Self.place.forwardFailure(CancellationError()) == Self.place.signInCancelled)
         sleeper.wakeAll()
+    }
+
+    @Test("@spec PORTS-5.113: When a localhost page returns to its own port under another localhost address, the application shall forward that port once instead of reporting that the port is in use.",
+          arguments: [("localhost", "127.0.0.1"), ("127.0.0.1", "localhost"), ("localhost", "[::1]"), ("localhost", "localhost")])
+    func aPageCanReturnToItsOwnPort(page: String, callback: String) async throws {
+        let port = try Self.freePort(), forwards = LoopbackForwards()
+        defer { forwards.stop() }
+        let url = try #require(URL(string: "http://\(page):\(port)/login?redirect_uri=http%3A%2F%2F\(callback)%3A\(port)%2Fcallback"))
+        try await forwards.start(url: url, hostID: UUID(), connect: Self.answer)
+        #expect(await Self.get("127.0.0.1", port) == "\(page):\(port)")
+        #expect(await Self.get("::1", port) == "localhost:\(port)")
+    }
+
+    @Test("@spec PORTS-5.114: If this device can't forward every port that a page needs, then the application shall give the reason for the port that failed and name only that port.")
+    func onlyTheFailedPortIsNamed() async throws {
+        let forwards = LoopbackForwards(), holder = try Holder(), page = try Self.freePort()
+        defer { holder.release(); forwards.stop() }
+        func reason(page: String, callback: String) async throws -> String? {
+            let url = try #require(URL(string: "http://\(page)/login?redirect_uri=http%3A%2F%2F\(callback)%2Fcallback"))
+            do { try await forwards.start(url: url, hostID: UUID(), connect: Self.answer); return nil }
+            catch { return Self.place.forwardFailure(error) }
+        }
+        let busy = Self.place.portInUse(Int(holder.port))
+        #expect(try await reason(page: "localhost:\(page)", callback: "localhost:\(holder.port)") == busy)
+        #expect(try await reason(page: "localhost:\(holder.port)", callback: "localhost:\(page)") == busy)
+        // Apple devices have only the standard localhost addresses, so freeing a port wouldn't help.
+        #expect(try await reason(page: "localhost:\(page)", callback: "127.0.0.10:4000") == "This Mac can’t open pages at 127.0.0.10.")
+        #expect(try await reason(page: "localhost:\(page)", callback: "localhost:\(page)") == nil)
     }
 
     @Test func namesUnderLocalhostForwardLikeLocalhost() async throws {

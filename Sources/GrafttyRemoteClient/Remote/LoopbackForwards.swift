@@ -3,6 +3,24 @@ import Foundation
 import GrafttyProtocol
 import Network
 
+extension BrowserPlace {
+    /// Why `LoopbackForwards` couldn't forward a page's ports.
+    public func forwardFailure(_ error: any Error) -> String {
+        switch error {
+        case is CancellationError: return signInCancelled
+        case LoopbackForwards.Failure.missingAddress(let host): return addressMissing(host)
+        case LoopbackForwards.Failure.port(let port, let cause):
+            switch cause {
+            case is LoopbackListeners.EndpointInUse: return portHeld(Int(port))
+            case NWError.posix(.EADDRINUSE), POSIXError.EADDRINUSE: return portInUse(Int(port))
+            case NWError.posix(.EACCES), NWError.posix(.EPERM), POSIXError.EACCES: return portReserved(Int(port))
+            default: return portFailed(Int(port), reason: cause.localizedDescription)
+            }
+        default: return error.localizedDescription
+        }
+    }
+}
+
 /// One loopback address and port on this device, and the host address it forwards to.
 public struct LoopbackEndpoint: Hashable, Sendable {
     public let host: String
@@ -25,6 +43,9 @@ public struct LoopbackEndpoint: Hashable, Sendable {
         self.destinationHost = destinationHost
     }
 
+    /// Two endpoints at one address need the same listener, wherever each leads.
+    func sharesAddress(with other: Self) -> Bool { host == other.host && port == other.port }
+
     var localBindings: [Self] {
         guard host == "localhost" else { return [self] }
         // Browsers may resolve localhost to either address family. A
@@ -42,6 +63,19 @@ public final class LoopbackForwards {
 
     private var operation: UUID?
     private var leases: [LoopbackListeners.Lease] = []
+
+    /// What stopped a page's ports from being forwarded.
+    public enum Failure: LocalizedError {
+        /// The page uses a loopback address that this device doesn't have.
+        case missingAddress(String)
+        case port(UInt16, any Error)
+        public var errorDescription: String? {
+            switch self {
+            case .missingAddress: "This device doesn’t have the page’s address."
+            case .port(_, let cause): cause.localizedDescription
+            }
+        }
+    }
 
     public init() {}
 
@@ -63,15 +97,21 @@ public final class LoopbackForwards {
             if checkedHost != nil && endpoints.isEmpty { throw AgentLink.Failure.unavailable }
             if checkedHost == nil, let authentication = WorktreeAuthenticationURL(url: url),
                let endpoint = LoopbackEndpoint(url: authentication.callbackURL, destinationHost: callbackHost) {
-                endpoints += endpoint.localBindings.filter { !endpoints.contains($0) }
+                // A page can return to its own port, which already leads to the host.
+                endpoints += endpoint.localBindings.filter { binding in !endpoints.contains { $0.sharesAddress(with: binding) } }
             }
             if callbackHost != nil, WorktreeAuthenticationURL(url: url) == nil || endpoints.isEmpty {
                 throw InvalidAuthentication()
             }
             // A listener on an address the device doesn't have waits for it forever.
-            guard endpoints.allSatisfy({ BrowserPlace.deviceHas($0.host) }) else { throw MissingAddress() }
+            if let missing = endpoints.first(where: { !BrowserPlace.deviceHas($0.host) }) { throw Failure.missingAddress(missing.host) }
             for endpoint in endpoints {
-                let lease = try await LoopbackListeners.shared.acquire(.loopback(endpoint), hostID: hostID, connect: connect)
+                let lease: LoopbackListeners.Lease
+                do {
+                    lease = try await LoopbackListeners.shared.acquire(.loopback(endpoint), hostID: hostID, connect: connect)
+                } catch let error where !(error is CancellationError) {
+                    throw Failure.port(endpoint.port, error)
+                }
                 ownedLeases.append(lease)
                 try checkCurrent(operation)
                 leases = ownedLeases
@@ -96,10 +136,6 @@ public final class LoopbackForwards {
         guard self.operation == operation else { throw CancellationError() }
     }
 
-    private struct MissingAddress: LocalizedError {
-        var errorDescription: String? { "This device doesn’t have the page’s address." }
-    }
-
     private struct InvalidAuthentication: LocalizedError {
         var errorDescription: String? { "This sign-in callback is invalid." }
     }
@@ -120,7 +156,7 @@ public final class LoopbackListeners {
         public static func == (lhs: Self, rhs: Self) -> Bool {
             switch (lhs, rhs) {
             case (.loopback(let lhs), .loopback(let rhs)):
-                lhs.host == rhs.host && lhs.port == rhs.port
+                lhs.sharesAddress(with: rhs)
             case (.socks(let lhs), .socks(let rhs)):
                 lhs == rhs
             default:

@@ -304,6 +304,10 @@ extension BrowserPlace {
         }
     }
     public var signInCancelled: String { "The sign-in was cancelled before \(device) could open it. Try again." }
+    public func addressMissing(_ host: String) -> String { "\(device) can’t open pages at \(host)." }
+    public func portInUse(_ port: Int) -> String {
+        "\(device) couldn’t use port \(port). Close anything using that port and try again."
+    }
     public func portReserved(_ port: Int) -> String { "\(device) doesn’t let apps use port \(port)." }
     public func portHeld(_ port: Int) -> String {
         "Port \(port) is already in use by a page or sign-in from another host, or to another address. Close it and try again."

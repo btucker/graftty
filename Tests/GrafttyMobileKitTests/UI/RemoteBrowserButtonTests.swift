@@ -570,7 +570,7 @@ struct RemoteBrowserButtonTests {
         try await waitUntil { accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Open address" } }
     }
 
-    @Test("@spec CHROME-4.16: While the pane's Browser menu lists web pages, the application shall offer each page on the device and on the host, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.", arguments: [true, false])
+    @Test("@spec CHROME-4.16: While the pane's Browser menu or list shows web pages, the application shall offer each page on the device and on the host, naming each, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.", arguments: [true, false])
     func browserMenuOffersBothPlaces(canUseHost: Bool) async throws {
         let page = RemoteOpenOffer(id: UUID(), filename: "Docs", byteCount: 0, url: URL(string: "https://example.com/docs"))
         let file = RemoteOpenOffer(id: UUID(), filename: "notes.pdf", byteCount: 1)
@@ -597,6 +597,29 @@ struct RemoteBrowserButtonTests {
         guard canUseHost else { return }
         for label in ["Open on mini", "Chrome on mini"] { try #require(try #require(item(label)).accessibilityActivate()) }
         #expect(opened.last?.0 == page && opened.last?.1 == true && hostTabs == 1)
+    }
+
+    @Test("The iPhone list of several pages names the place for every choice", .timeLimit(.minutes(1)))
+    func resourceListNamesBothPlaces() async throws {
+        let fixture = try makeButtonFixture(owner: true)
+        defer { close(fixture) }
+        let device = RemoteDeviceID(value: "fixture-phone")
+        let pages = ["https://example.com/a", "https://example.com/b"].map {
+            RemoteOpenOffer(id: UUID(), filename: $0, byteCount: 0, url: URL(string: $0), paneSessionName: "pane", browserOwnerDeviceID: device)
+        }
+        let file = RemoteOpenOffer(id: UUID(), filename: "notes.pdf", byteCount: 1, paneSessionName: "pane", browserOwnerDeviceID: device)
+        for offer in pages { fixture.coordinator.dismissAuthenticationOffer(offer.id) }
+        try await waitForBadge(fixture)
+        try await pollAgain(fixture, offers: pages + [file])
+        try activateBrowser(in: fixture.host.view)
+        try await waitUntil("resource list") { fixture.host.presentedViewController is UIAlertController }
+        let list = try #require(fixture.host.presentedViewController as? UIAlertController)
+        let name = BrowserPlace.thisDevice(host: nil).device
+        var expected = ["Chrome on Fixture Mac"]
+        for page in pages { expected += ["Open on \(name): \(page.filename)", "Open on Fixture Mac: \(page.filename)"] }
+        expected.append("notes.pdf")
+        #expect(list.actions.compactMap(\.title).filter { $0 != "Cancel" } == expected)
+        try await finishPresentation(in: fixture)
     }
 
     @Test("A terminal link the user sends to the host opens there without opening on the device", .timeLimit(.minutes(1)), arguments: [true, false])
@@ -1275,7 +1298,7 @@ struct RemoteBrowserButtonTests {
         }
     }
 
-    enum LocalhostLinkSource { case tap, openLink, openOnHost, chat }
+    enum LocalhostLinkSource { case reported, openLink, openOnHost, chat }
 
     /// Receives the action a link inside the pane's Chat uses.
     private struct OpenURLProbe: View {
@@ -1354,7 +1377,7 @@ struct RemoteBrowserButtonTests {
     }
 
     private func open(_ url: URL, from source: LocalhostLinkSource, in container: TerminalInputContainerView) throws {
-        if source == .tap { return container.openURL(url) }
+        if source == .reported { return container.openURL(url) }
         container.longPressURL = url
         let title = source == .openLink ? "Open Link" : "Open on mini"
         let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
@@ -1364,13 +1387,13 @@ struct RemoteBrowserButtonTests {
         button.sendActions(for: .touchUpInside)
     }
 
-    @Test("@spec PORTS-5.70: When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
-        (false, LocalhostLinkSource.tap, "localhost"), (false, .openLink, "localhost"), (false, .openOnHost, "localhost"),
-        (true, .tap, "localhost"), (true, .openLink, "localhost"), (true, .openOnHost, "localhost"), (true, .chat, "localhost"),
-        (false, .tap, "[::1]"), (false, .openLink, "[::1]"), (false, .openOnHost, "[::1]"), (true, .chat, "[::1]"),
-        (false, .tap, "127.0.0.10"), (false, .openLink, "127.0.0.10"), (false, .openOnHost, "127.0.0.10"),
-        (false, .tap, "127.1"), (false, .openLink, "[::ffff:7f00:1]"), (true, .chat, "2130706433"),
-        (false, .tap, "0.0.0.0"), (false, .openLink, "0"), (true, .chat, "0"),
+    @Test("@spec PORTS-5.70: When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from the terminal’s Open Link action, its action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.", .timeLimit(.minutes(1)), arguments: [
+        (false, LocalhostLinkSource.reported, "localhost"), (false, .openLink, "localhost"), (false, .openOnHost, "localhost"),
+        (true, .reported, "localhost"), (true, .openLink, "localhost"), (true, .openOnHost, "localhost"), (true, .chat, "localhost"),
+        (false, .reported, "[::1]"), (false, .openLink, "[::1]"), (false, .openOnHost, "[::1]"), (true, .chat, "[::1]"),
+        (false, .reported, "127.0.0.10"), (false, .openLink, "127.0.0.10"), (false, .openOnHost, "127.0.0.10"),
+        (false, .reported, "127.1"), (false, .openLink, "[::ffff:7f00:1]"), (true, .chat, "2130706433"),
+        (false, .reported, "0.0.0.0"), (false, .openLink, "0"), (true, .chat, "0"),
     ])
     func localhostLinksOpenFromEveryPane(iPad: Bool, source: LocalhostLinkSource, address: String) async throws {
         let panes = try LinkPanes()
@@ -1433,7 +1456,7 @@ struct RemoteBrowserButtonTests {
     }
 
     @Test("@spec PORTS-5.72: When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.", .timeLimit(.minutes(1)), arguments: [
-        (LocalhostLinkSource.tap, true), (.openLink, true), (.openOnHost, true), (.tap, false), (.openLink, false),
+        (LocalhostLinkSource.reported, true), (.openLink, true), (.openOnHost, true), (.reported, false), (.openLink, false),
     ])
     func unfocusedPaneOpensALinkOnTheFirstTry(source: LocalhostLinkSource, controlled: Bool) async throws {
         let panes = try LinkPanes()
@@ -1491,7 +1514,7 @@ struct RemoteBrowserButtonTests {
         }
     }
 
-    @Test("@spec PORTS-5.73: If the pane a localhost link came from is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.", .timeLimit(.minutes(1)))
+    @Test("@spec PORTS-5.73: If a user opens a localhost link from a terminal whose pane is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.", .timeLimit(.minutes(1)))
     func aPaneMissingFromTheHostsReportIsExplained() async throws {
         let panes = try LinkPanes()
         defer { panes.close() }

@@ -16,7 +16,9 @@ struct DeviceBrowserView: View {
     let connectionProvider: RemoteConnectionProvider
     let originalURL: URL?
     /// The localhost server the host checked, when an agent's link opened this browser.
-    let agentLink: AgentLink?
+    let checkedListener: BrowserDestination?
+    /// Asks the host to check a localhost page's server. The result replaces `checkedListener`.
+    let checkAgain: ((URL) async throws -> BrowserDestination?)?
     let authenticate: (URL) async throws -> WorktreePortClient.AuthenticationPreview
     let isPaneOwner: () -> Bool
     let paneReady: Bool
@@ -29,20 +31,28 @@ struct DeviceBrowserView: View {
     @State private var local: LocalBrowserController
     /// Kept here so returning to the host finds the tab the user left.
     @State private var hostTabs = ChromeTabViewerModel()
+    /// When the host approved the original page. `nil` once the page has used that approval.
+    @State private var approvedAt: ContinuousClock.Instant?
+    /// The host's worktree list is late. The connection itself may still work.
+    @State private var stoppedWaiting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
 
     init(target: String, hostID: UUID, place: BrowserPlace, canUseHost: Bool,
          connectionProvider: @escaping RemoteConnectionProvider, originalURL: URL?,
-         agentLink: AgentLink? = nil, authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
+         checkedListener: BrowserDestination? = nil, approvedAt: ContinuousClock.Instant = .now,
+         checkAgain: ((URL) async throws -> BrowserDestination?)? = nil,
+         authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
          isPaneOwner: @escaping () -> Bool, initialLaunch: ChromeTabInitialLaunch? = nil,
          startsOnHost: Bool = false, paneReady: Bool = true, onLaunch: @escaping () -> Void = {},
          local: LocalBrowserController? = nil, makeTunnel: (() async -> LocalBrowserTunnel?)? = nil,
          driverProvider: (() async throws -> any ChromeTabChannelDriver)? = nil,
          makeSafari: @escaping @MainActor (URL) -> SFSafariViewController = { SFSafariViewController(url: $0) }) {
         self.target = target; self.hostID = hostID; self.place = place; self.canUseHost = canUseHost
-        self.connectionProvider = connectionProvider; self.originalURL = originalURL; self.agentLink = agentLink
+        self.connectionProvider = connectionProvider; self.originalURL = originalURL
+        self.checkedListener = checkedListener; self.checkAgain = checkAgain
+        self._approvedAt = State(initialValue: approvedAt)
         self.authenticate = authenticate; self.isPaneOwner = isPaneOwner
         self.paneReady = paneReady; self.onLaunch = onLaunch; self.driverProvider = driverProvider; self.makeSafari = makeSafari
         self.makeTunnel = makeTunnel ?? {
@@ -56,8 +66,12 @@ struct DeviceBrowserView: View {
         self._local = State(initialValue: local ?? LocalBrowserController(place: place))
     }
 
-    private var ready: Bool {
-        paneReady && !LiveSessionReadiness.shouldSuspendTransport(scene: scenePhase) && gate.isUnlocked
+    private var isActive: Bool { !LiveSessionReadiness.shouldSuspendTransport(scene: scenePhase) && gate.isUnlocked }
+    private var connectionReady: Bool { paneReady || stoppedWaiting }
+    private var ready: Bool { connectionReady && isActive }
+    /// An agent's link needs only its host. An open page keeps waiting, so a short gap doesn't close it.
+    private var isWaitingForHost: Bool {
+        checkedListener != nil && !connectionReady && isActive && local.session.url == nil
     }
 
     private var hostActivity: (title: String, open: () -> Void)? {
@@ -67,12 +81,20 @@ struct DeviceBrowserView: View {
     var body: some View {
         content
             .background {
-                SafariModalPresenter(url: local.session.url, onPresent: onLaunch,
-                                     onFinish: { model.finish(); local.stop() },
-                                     onFailure: { local.stop(reason: "Safari couldn’t open. Close any other dialog and try again.") },
-                                     onRemove: { local.stop() },
+                SafariModalPresenter(page: local.attempt.map { .init(id: $0, url: local.session.url) }, onPresent: onLaunch,
+                                     onFinish: { if local.stop($0) { model.finish() } },
+                                     onFailure: { local.stop($0, reason: "Safari couldn’t open. Close any other dialog and try again.") },
+                                     onRemove: { local.stop($0) },
                                      hostActivity: hostActivity, makeSafari: makeSafari)
                     .frame(width: 0, height: 0)
+            }
+            .task(id: isWaitingForHost) {
+                guard isWaitingForHost else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                stoppedWaiting = true
+            }
+            .onChange(of: paneReady) { _, value in
+                if value { stoppedWaiting = false }
             }
             .onChange(of: ready, initial: true) { _, value in
                 local.allowed = value
@@ -106,7 +128,7 @@ struct DeviceBrowserView: View {
             Color(uiColor: .systemBackground)
         } else if case .host(let launch) = model.phase {
             ChromeTabViewer(target: target, connectionProvider: connectionProvider, initialLaunch: launch,
-                            paneReady: paneReady && canUseHost, onLaunch: onLaunch, place: place,
+                            paneReady: connectionReady && canUseHost, onLaunch: onLaunch, place: place,
                             onChooseDevice: moveToDevice, deviceError: local.session.error,
                             model: hostTabs, driverProvider: driverProvider)
         } else {
@@ -157,7 +179,7 @@ struct DeviceBrowserView: View {
     private func moveToDevice(_ page: URL?) {
         do {
             let url = try LocalBrowserSelection.url(originalOffer: originalURL, selectedPage: page,
-                                                    checkedServer: agentLink.flatMap { BrowserDestination(url: $0.url) })
+                                                    checkedServer: checkedListener == nil ? nil : originalURL.flatMap(BrowserDestination.init(url:)))
             local.stop()
             model.openOnDevice(url)
         } catch {
@@ -167,8 +189,22 @@ struct DeviceBrowserView: View {
 
     private func openOnDevice() {
         guard ready, !model.isFinished, case .device(let url) = model.phase else { return }
-        let listener = WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "") ? agentLink?.listener : nil
-        local.open(url: url, hostID: hostID, listener: listener, makeTunnel: makeTunnel, authenticate: authenticate, isPaneOwner: isPaneOwner)
+        let isLocalhost = WorktreeAuthenticationURL.isLoopbackHost(url.host ?? "")
+        local.open(url: url, hostID: hostID, checkServer: isLocalhost ? { try await listener(for: url) } : nil,
+                   makeTunnel: makeTunnel, authenticate: authenticate, isPaneOwner: isPaneOwner)
+    }
+
+    /// The host's approval lasts 15 minutes. Only the first open can rely on the one it came with,
+    /// and only soon after, so that the page can use most of that time.
+    private func listener(for url: URL) async throws -> BrowserDestination? {
+        let approval = approvedAt
+        approvedAt = nil
+        if url == originalURL, let approval, approval.duration(to: .now) < .seconds(60) { return checkedListener }
+        guard let checkAgain else { return checkedListener }
+        guard let tunnel = await makeTunnel(), await tunnel.isConnected() else {
+            throw LocalBrowserSession.Failure(message: place.hostDisconnected)
+        }
+        return try await checkAgain(url)
     }
 }
 

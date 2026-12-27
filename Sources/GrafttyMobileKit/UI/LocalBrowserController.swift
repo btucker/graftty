@@ -16,7 +16,8 @@ final class LocalBrowserController {
     let session: LocalBrowserSession
     var allowed = false
     private var owner: () -> Bool = { false }
-    private var attempt: UUID?
+    /// Identifies the current open, so a view that showed an earlier one can't end it.
+    private(set) var attempt: UUID?
     private var task: Task<Void, Never>?
     private var connectionWatch: Task<Void, Never>?
     private let place: BrowserPlace
@@ -28,9 +29,9 @@ final class LocalBrowserController {
         session = LocalBrowserSession(release: { network.stop() })
     }
 
-    /// Pass `listener` for a localhost page whose server the host already checked.
+    /// `checkServer` returns the listener the host checked for a localhost page.
     /// Only that page's port is then forwarded, and only to that listener.
-    func open(url: URL, hostID: UUID, listener: BrowserDestination? = nil,
+    func open(url: URL, hostID: UUID, checkServer: (() async throws -> BrowserDestination?)? = nil,
               makeTunnel: @escaping () async -> LocalBrowserTunnel?,
               authenticate: @escaping (URL) async throws -> WorktreePortClient.AuthenticationPreview,
               isPaneOwner: @escaping () -> Bool) {
@@ -41,9 +42,11 @@ final class LocalBrowserController {
         self.attempt = attempt
         task = Task { [weak self] in
             guard let self else { return }
+            var listener: BrowserDestination?
             var callbackHost: String?
             var tunnel: LocalBrowserTunnel?
             await session.open(originalURL: url, isAllowed: { self.allowed && self.owner() }, authorize: {
+                listener = try await checkServer?()
                 // A redirect_uri in a checked page is just data.
                 if listener != nil { return url }
                 switch DeviceBrowserLink(url: url) {
@@ -71,6 +74,7 @@ final class LocalBrowserController {
                         throw LocalBrowserSession.Failure(message: self.place.hostDisconnected)
                     }
                     try self.checkCurrent(attempt)
+                    let listener = listener
                     do {
                         try await self.network.startLocalPage(url: approved, hostID: hostID, callbackHost: callbackHost,
                                                               checkedHost: listener?.host) { [weak self] socket, host, port, reply in
@@ -96,8 +100,8 @@ final class LocalBrowserController {
                                 throw error
                             }
                         }
-                    } catch {
-                        throw LocalBrowserSession.Failure(message: self.place.portsInUse(for: approved, forwardsCallback: listener == nil))
+                    } catch let error where !(error is CancellationError) {
+                        throw LocalBrowserSession.Failure(message: self.place.forwardFailure(error))
                     }
                 }
             })
@@ -110,7 +114,7 @@ final class LocalBrowserController {
                             let connected = await currentTunnel?.isConnected() == true
                             guard !Task.isCancelled, self.attempt == attempt else { return }
                             if self.allowed, !connected {
-                                self.stop(reason: self.place.closedByDisconnect)
+                                self.stop(attempt, reason: self.place.closedByDisconnect)
                                 return
                             }
                         }
@@ -131,8 +135,15 @@ final class LocalBrowserController {
         self.attempt == attempt && allowed && owner()
     }
     private func hostConnectionLost(_ attempt: UUID) {
-        guard self.attempt == attempt, allowed else { return }
-        stop(reason: place.closedByLostTunnel)
+        guard allowed else { return }
+        stop(attempt, reason: place.closedByLostTunnel)
+    }
+    /// Ends one open, unless another has replaced it.
+    @discardableResult
+    func stop(_ attempt: UUID, reason: String? = nil) -> Bool {
+        guard self.attempt == attempt else { return false }
+        stop(reason: reason)
+        return true
     }
     func stop(reason: String? = nil) {
         attempt = nil

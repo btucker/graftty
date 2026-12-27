@@ -3,23 +3,6 @@ import Foundation
 import GrafttyProtocol
 import Network
 
-extension BrowserPlace {
-    /// Why `SignInForwards` couldn't use the page's return port.
-    public func signInPortFailure(_ error: any Error, for url: URL) -> String {
-        guard let authentication = WorktreeAuthenticationURL(url: url), Self.deviceHas(authentication.callbackHost) else {
-            return portsInUse(for: url, forwardsCallback: true)
-        }
-        let port = Int(authentication.callbackPort)
-        switch error {
-        case is CancellationError: return signInCancelled
-        case is LoopbackListeners.EndpointInUse: return portHeld(port)
-        case NWError.posix(.EADDRINUSE), POSIXError.EADDRINUSE: return portsInUse(for: url, forwardsCallback: true)
-        case NWError.posix(.EACCES), NWError.posix(.EPERM), POSIXError.EACCES: return portReserved(port)
-        default: return portFailed(port, reason: error.localizedDescription)
-        }
-    }
-}
-
 /// Keeps a sign-in page's return address open on this device until the page has used it.
 @MainActor
 public final class SignInForwards {

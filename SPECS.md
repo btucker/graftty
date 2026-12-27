@@ -6084,15 +6084,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-4.15** If Graftty locks while a page is open on the device, then the application shall close the page and shall not load it again until the user asks after unlocking.
 
-**CHROME-4.16** While the pane's Browser menu lists web pages, the application shall offer each page on the device and on the host, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.
+**CHROME-4.16** While the pane's Browser menu or list shows web pages, the application shall offer each page on the device and on the host, naming each, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.
 
 **CHROME-4.17** If the host refuses to prepare a sign-in on the device, then the application shall show the host's reason.
 
-**CHROME-4.18** When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name both ports if either is busy.
+**CHROME-4.18** When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name only the port that it cannot use.
 
 **CHROME-4.19** If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.
 
 **CHROME-4.20** When a link opens in the browser of the user's device, the application shall load a localhost page through the host, ask the host to approve a public sign-in page that returns to localhost, open other public pages directly, and refuse a localhost return address it cannot identify, an address or return address that means something else on each machine, such as 0.0.0.0, and any link that is not HTTP or HTTPS.
+
+**CHROME-4.21** When the user moves a page between the device and host Chrome, the application shall keep the page open in the place the user chose last, however quickly the choices follow each other.
+
+**CHROME-4.22** If something else covers the browser when a page is ready on the device, then the application shall open the page when the cover closes, or after five seconds say why it could not open and offer to try again.
 
 ### CHROME-5.x
 
@@ -8380,13 +8384,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.69** While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.
 
-**PORTS-5.70** When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from a terminal tap, Open Link, the action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
+**PORTS-5.70** When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from the terminal’s Open Link action, its action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
 
-**PORTS-5.71** If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address.
+**PORTS-5.71** If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address; if the agent is reached through another Mac, then the application shall say only that the link could not open.
 
 **PORTS-5.72** When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.
 
-**PORTS-5.73** If the pane a localhost link came from is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.
+**PORTS-5.73** If a user opens a localhost link from a terminal whose pane is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.
 
 **PORTS-5.74** When graftty open runs in a pane, the host shall either open the resource itself or store it for the device that controls the pane, never both, and shall mark a stored offer with that device's current turn at the pane.
 
@@ -8461,6 +8465,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.109** When the user asks for help with graftty open, the CLI shall say which device opens links and files, that localhost means the host, that success means sent rather than opened, and that a file opened on another Mac is a temporary copy.
 
 **PORTS-5.110** If an offer can't open while no window can show why, such as while Graftty is hidden, then this Mac shall ask for the user's attention and show the reason once a window can, and its terminals and connections shall keep working until then.
+
+**PORTS-5.111** While the host's worktree list is unavailable, the application shall wait five seconds for it before it connects for a localhost link, then open the link, or say that the host is disconnected and offer to try again.
+
+**PORTS-5.112** When a localhost page opens on the device again, the application shall first ask the host to check its server again; if the host refuses a link from an agent, then the application shall show the reason and shall not offer the host.
+
+**PORTS-5.113** When a localhost page returns to its own port under another localhost address, the application shall forward that port once instead of reporting that the port is in use.
+
+**PORTS-5.114** If this device can't forward every port that a page needs, then the application shall give the reason for the port that failed and name only that port.
 
 ## PROJECT — PROJECT
 

@@ -38,6 +38,19 @@ public enum WorktreePortClient {
         }
     }
 
+    /// Asks the host to check a localhost page's server again, which renews this device's use of its port.
+    /// `nil` if the host doesn't find that server in the worktree. A page with its own return address
+    /// needs more than the one listener that the host checks.
+    public static func checkAgain(_ page: URL, in worktreeID: String,
+                                  send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async -> BrowserDestination? {
+        guard WorktreeAuthenticationURL(url: page) == nil, let server = try? AgentLink.server(of: page),
+              case .openResource(.agentPort(let endpoint))? = try? await send(.openResource(
+                  worktreeID: worktreeID, request: .port(server.port, host: server.canonicalHost))),
+              let listener = BrowserDestination(url: endpoint), listener.port == server.port,
+              AgentLink.accepts(listener, for: server.host) else { return nil }
+        return listener
+    }
+
     public static func open(_ port: WorktreePort, in worktree: WorktreePanes,
                             send: (WorktreeManagementRequest) async throws -> WorktreeManagementResponse) async throws -> URL {
         guard worktree.route == nil, (worktree.origin?.relayDepth ?? 0) == 0 else {

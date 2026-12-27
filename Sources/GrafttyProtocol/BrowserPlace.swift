@@ -42,20 +42,6 @@ extension BrowserPlace {
 
     /// Apple devices have only the standard localhost addresses. A host can have others in 127.0.0.0/8.
     public static func deviceHas(_ loopbackHost: String) -> Bool { ["localhost", "127.0.0.1", "::1"].contains(loopbackHost) }
-
-    /// Why the device can't forward a page. It must use the same localhost ports as the page and, for sign-in, its return address.
-    public func portsInUse(for url: URL, forwardsCallback: Bool) -> String {
-        let callback = forwardsCallback ? WorktreeAuthenticationURL(url: url)?.callbackURL : nil
-        var ports: [Int] = []
-        for local in [url, callback].compactMap({ $0 }) {
-            guard let host = WorktreeAuthenticationURL.canonicalLoopbackHost(local.host ?? "") else { continue }
-            guard Self.deviceHas(host) else { return "\(device) can’t open pages at \(host)." }
-            let port = local.port ?? (local.scheme?.lowercased() == "https" ? 443 : 80)
-            if !ports.contains(port) { ports.append(port) }
-        }
-        let names = ports.map(String.init).joined(separator: " or ")
-        return "\(device) couldn’t use port \(names). Close anything using \(ports.count > 1 ? "those ports" : "that port") and try again."
-    }
 }
 
 /// What a link needs from its host before it opens in this device's browser.

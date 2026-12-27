@@ -186,6 +186,8 @@ struct MobileAgentBrowser: View {
     @Environment(\.dismiss) private var dismiss
     @State private var page: MobileAgentLink.Page?
     @State private var failure: String?
+    /// The host refused to check the link again, so its Chrome couldn't open the page either.
+    @State private var hostRefused = false
 
     private var opensInDeviceBrowser: Bool { page.map { AgentPageBrowser(link: $0.link) == .device } ?? false }
 
@@ -212,12 +214,7 @@ struct MobileAgentBrowser: View {
         }
         .task(id: request.id) {
             guard page == nil else { return }
-            do {
-                if let load = transport.load { page = try await load(request) }
-                else { page = try await request.prepare(feed: feed, coordinator: coordinator) }
-            } catch {
-                failure = (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
-            }
+            do { page = try await load() } catch { failure = Self.reason(error) }
         }
         .onChange(of: controlsPane) { _, controls in
             if belongsToPane, !controls, !opensInDeviceBrowser { dismiss() }
@@ -227,11 +224,38 @@ struct MobileAgentBrowser: View {
         }
     }
 
+    private func load() async throws -> MobileAgentLink.Page {
+        if let load = transport.load { return try await load(request) }
+        return try await request.prepare(feed: feed, coordinator: coordinator)
+    }
+
+    private static func reason(_ error: any Error) -> String {
+        (error as? AgentLink.Failure)?.message ?? AgentLink.Failure.unavailable.message
+    }
+
+    private func checkAgain(_ original: MobileAgentLink.Page) async throws -> BrowserDestination {
+        do {
+            let page = try await load()
+            guard !page.link.isRelayed, page.host.id == original.host.id else {
+                await page.relayedConnection?.close()
+                throw AgentLink.Failure.unavailable
+            }
+            try Task.checkCancellation()
+            hostRefused = false
+            return page.link.listener
+        } catch {
+            try Task.checkCancellation()
+            hostRefused = true
+            throw LocalBrowserSession.Failure(message: Self.reason(error))
+        }
+    }
+
     private func deviceBrowser(_ page: MobileAgentLink.Page) -> some View {
         DeviceBrowserView(target: request.session ?? "", hostID: page.host.id, place: .thisDevice(host: page.host.label),
-                          canUseHost: controlsPane && page.hostLaunch != nil,
+                          canUseHost: controlsPane && page.hostLaunch != nil && !hostRefused,
                           connectionProvider: { await coordinator?.connection(for: page.host) },
-                          originalURL: page.link.url, agentLink: page.link,
+                          originalURL: page.link.url, checkedListener: page.link.listener,
+                          checkAgain: { _ in try await checkAgain(page) },
                           // Sign-in needs its original link, which this browser never has.
                           authenticate: { _ in throw WorktreePortClient.Failure(message: "Open the original sign-in link instead.") },
                           // The host checked this link, so it opens without controlling a pane.

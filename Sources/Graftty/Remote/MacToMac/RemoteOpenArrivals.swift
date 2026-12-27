@@ -149,7 +149,7 @@ final class RemoteOpenArrivals: OfferArrivalDevice {
             id = try await signIns.open(url, callbackHost: callbackHost, hostID: hostID) { socket, host, port, reply in
                 try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
             }
-        } catch { throw OfferFailure(place.signInPortFailure(error, for: url), isLink: true) }
+        } catch { throw OfferFailure(place.forwardFailure(error), isLink: true) }
         await connection.onClose { [weak self] in await self?.signIns.close(id) }
         // It may have closed before it could report that.
         guard await connection.state == .connected else {

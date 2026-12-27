@@ -47,21 +47,24 @@ struct DeviceBrowserLinkTests {
         #expect(DeviceBrowserLink(url: try url("graftty://open")) == nil)
     }
 
-    @Test func aBusyPortFailureNamesEveryPortThePageNeeds() throws {
-        let place = BrowserPlace(device: "This Mac", host: "mini")
-        let page = try url("http://localhost:3000/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcb")
-        #expect(place.portsInUse(for: page, forwardsCallback: true)
-                == "This Mac couldn’t use port 3000 or 4000. Close anything using those ports and try again.")
-        #expect(place.portsInUse(for: page, forwardsCallback: false)
-                == "This Mac couldn’t use port 3000. Close anything using that port and try again.")
-        let signIn = try url("https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%2Fcb")
-        #expect(place.portsInUse(for: signIn, forwardsCallback: true)
-                == "This Mac couldn’t use port 80. Close anything using that port and try again.")
-        // A device has only the standard localhost addresses, so freeing the port wouldn't help.
-        #expect(place.portsInUse(for: try url("http://127.0.0.10:3000/"), forwardsCallback: false)
-                == "This Mac can’t open pages at 127.0.0.10.")
-        #expect(place.portsInUse(for: try url("http://[::1]:3000/"), forwardsCallback: false)
-                == "This Mac couldn’t use port 3000. Close anything using that port and try again.")
+    @Test func checkingAPageAgainAcceptsOnlyItsOwnServer() async throws {
+        func check(_ page: String, answer: WorktreeManagementResponse) async throws -> (BrowserDestination?, [WorktreeManagementRequest]) {
+            var sent: [WorktreeManagementRequest] = []
+            let listener = await WorktreePortClient.checkAgain(try url(page), in: "/tree") { sent.append($0); return answer }
+            return (listener, sent)
+        }
+        let server = try url("http://127.0.0.1:3000/")
+        let (listener, sent) = try await check("http://localhost:3000/a?b=1", answer: .openResource(.agentPort(server)))
+        #expect(listener == BrowserDestination(url: server))
+        #expect(sent == [.openResource(worktreeID: "/tree", request: .port(3000, host: "localhost"))])
+        let gone = WorktreeManagementResponse.error(code: "port-unavailable", message: "Gone", forceAllowed: false, shortStatus: nil)
+        for (page, answer) in [("http://localhost:3000/", gone), ("http://localhost:4000/", .openResource(.agentPort(server))),
+                               ("http://[::1]:3000/", .openResource(.agentPort(server)))] {
+            #expect(try await check(page, answer: answer).0 == nil, "\(page)")
+        }
+        // Its return address needs a second port.
+        let signIn = try await check("http://localhost:3000/?redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcb", answer: .openResource(.agentPort(server)))
+        #expect(signIn.0 == nil && signIn.1.isEmpty)
     }
 
     @Test func aPaneMissingFromTheHostsListIsExplained() {
