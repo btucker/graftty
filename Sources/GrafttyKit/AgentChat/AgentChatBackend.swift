@@ -5,6 +5,8 @@ import GrafttyProtocol
 /// keeps one per tab and shares it with every viewer of that tab.
 protocol AgentChatBackend: Actor {
     var snapshot: AgentChatSnapshot { get }
+    /// A disconnected backend needs replacement even if its conversation is still live.
+    var canReuse: Bool { get }
     /// Joins the conversation and loads its history. Throws when the
     /// provider cannot be reached, so the viewer falls back to Terminal.
     func start() async throws
@@ -23,6 +25,8 @@ protocol AgentChatBackend: Actor {
 }
 
 extension AgentChatBackend {
+    var canReuse: Bool { snapshot.endedReason == nil }
+
     func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
         let (snapshot, updates) = subscribe(features: features)
         return .attached(snapshot, updates)

@@ -22,6 +22,7 @@ struct AgentChatBroadcaster {
     private var transcript: AgentChatTranscript
     private var history: [AgentChatUpdate] = []
     private var subscribers: [UUID: Subscriber] = [:]
+    private var disconnected = false
     private(set) var queuedMessages: [AgentChatQueuedMessage] = []
     private var queuedInFlight: String?
     private var blockedHead: String?
@@ -34,7 +35,7 @@ struct AgentChatBroadcaster {
     }
 
     var snapshot: AgentChatSnapshot { transcript.snapshot }
-    var isEnded: Bool { transcript.snapshot.endedReason != nil }
+    var isEnded: Bool { disconnected || transcript.snapshot.endedReason != nil }
 
     /// Folds `event` into the transcript and sends it to every viewer that
     /// can decode it.
@@ -180,8 +181,42 @@ struct AgentChatBroadcaster {
     /// conversation had already ended.
     mutating func finish(reason: String) {
         if !isEnded { emit(.ended(reason: reason)) }
+        disconnect()
+    }
+
+    /// Close the streams without inventing an end event. A viewer that
+    /// races the disconnect also gets a finished stream and can retry.
+    mutating func disconnect() {
+        disconnected = true
         subscribers.values.forEach { $0.continuation.finish() }
         subscribers = [:]
+    }
+
+    /// The provider's thread history cannot restore host-only submissions.
+    struct Delivery: Sendable {
+        let queue: [AgentChatQueuedMessage]
+        let uncertainQueuedID: String?
+        let blockedHead: String?
+        let results: [String: AgentChatSubmissionResult]
+    }
+
+    func interruptedDelivery(submittingID: String?) -> Delivery? {
+        guard disconnected, snapshot.endedReason == nil else { return nil }
+        var results = submissions
+        if let id = queuedInFlight ?? submittingID { results[id] = .uncertain }
+        return Delivery(queue: queuedMessages.filter { $0.id != queuedInFlight }, uncertainQueuedID: queuedInFlight,
+                        blockedHead: blockedHead, results: results)
+    }
+
+    mutating func restore(_ delivery: Delivery) {
+        submissions = delivery.results
+        queuedMessages = delivery.queue
+        blockedHead = delivery.blockedHead
+        if !queuedMessages.isEmpty { emit(.queuedMessages(queuedMessages)) }
+        if let id = delivery.uncertainQueuedID,
+           !snapshot.items.contains(where: { $0.kind == .user && $0.submissionID == id }) {
+            reportUncertainDelivery(id)
+        }
     }
 
     /// Only the revoked group sees the terminal event. A new group gets its
@@ -221,7 +256,7 @@ struct AgentChatBroadcaster {
     }
 
     mutating func cancelQueued(submissionID: String) -> Bool {
-        guard queuedInFlight != submissionID,
+        guard !isEnded, queuedInFlight != submissionID,
               let index = queuedMessages.firstIndex(where: { $0.id == submissionID }) else { return false }
         queuedMessages.remove(at: index)
         if blockedHead == submissionID { blockedHead = nil }
@@ -230,7 +265,7 @@ struct AgentChatBroadcaster {
     }
 
     mutating func editQueued(submissionID: String, text: String) -> Bool {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !isEnded, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               queuedInFlight != submissionID,
               let index = queuedMessages.firstIndex(where: { $0.id == submissionID }) else { return false }
         queuedMessages[index].text = text
@@ -260,20 +295,24 @@ struct AgentChatBroadcaster {
     }
 
     mutating func releaseQueued(_ id: String, result: AgentChatSubmissionResult) {
-        guard queuedInFlight == id else { return }
+        // Keep the claim on a disconnected feed. A late RPC completion must
+        // not turn an uncertain send back into a waiting message.
+        guard !isEnded, queuedInFlight == id else { return }
         queuedInFlight = nil
         switch result {
         case .accepted, .uncertain:
             _ = cancelQueued(submissionID: id)
-            if result == .uncertain {
-                emit(.item(.init(id: "queued-delivery-" + id, turnID: nil, kind: .notice,
-                    text: "The agent may have received a queued message.", isComplete: true)))
-            }
+            if result == .uncertain { reportUncertainDelivery(id) }
         case .rejected(let reason):
             // A busy provider can retry once it settles. A draft conflict or
             // other refusal stays at the head until a viewer edits or removes it.
             if reason != .busy, queuedMessages.first?.id == id { blockedHead = id }
         }
+    }
+
+    private mutating func reportUncertainDelivery(_ id: String) {
+        emit(.item(.init(id: "queued-delivery-" + id, turnID: nil, kind: .notice,
+            text: "The agent may have received a queued message.", isComplete: true)))
     }
 
     private static func delivers(_ event: AgentChatEvent, to features: AgentChatFeatures) -> Bool {

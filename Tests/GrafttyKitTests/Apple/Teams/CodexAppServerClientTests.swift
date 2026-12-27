@@ -49,6 +49,19 @@ struct CodexAppServerClientTests {
         ])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func chatRecognizesTheLivePeerAfterItClosesOneSocket() async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/repo", mode: .closeAfterFirstThreadRead,
+                                      sleepResponses: ["thread/read": ["result": [:] as [String: Any]]])
+        let transport = try CodexAppServerSocketTransport(socketPath: fake.socket.path)
+        try await transport.send(#"{"id":1,"method":"thread/read"}"#)
+        var replies = transport.messages().makeAsyncIterator()
+        #expect(try await replies.next() != nil)
+        await #expect(throws: (any Error).self) { _ = try await replies.next() }
+        #expect(fake.process.isRunning)
+        #expect(transport.serverIsRunning)
+    }
+
     @Test("@spec AGENT-6.245: When the application connects to a registered Codex app server, it shall require a user-owned Unix socket in a directory with mode 0700 and verify that the peer has the application's effective user ID.")
     func refusesAnInsecureCodexSocketDirectory() async throws {
         let fake = try makeFakeServer(threads: [], cwd: "/repo")
