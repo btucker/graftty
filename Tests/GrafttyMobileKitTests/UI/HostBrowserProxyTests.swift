@@ -163,21 +163,64 @@ struct HostBrowserProxyTests {
         defer { viewer.stop() }
         _ = try await relay.start()
         defer { relay.stop() }
+        // The simulator shares the Mac's loopback namespace. Put the third
+        // listener on the link-local address scoped to the loopback interface.
+        let address = NWEndpoint.hostPort(host: "fe80::1%lo0", port: try #require(NWEndpoint.Port(rawValue: pagePort)))
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = address
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let respond: @Sendable (Data) async -> Data = { bytes in
+            let request = String(decoding: bytes, as: UTF8.self)
+            #expect(request.contains("Host: 127.0.0.1:\(pagePort)"))
+            let body: String
+            if request.hasPrefix("GET /fixture/page?q=a%2Fb HTTP/") {
+                await requests.record("origin page")
+                body = "<body>origin<script src='relative.js'></script></body>"
+            } else if request.hasPrefix("GET /fixture/relative.js HTTP/") {
+                await requests.record("origin relative")
+                body = "document.body.textContent += location.hash"
+            } else {
+                await requests.record("unexpected")
+                return Self.pageResponse("unexpected")
+            }
+            let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
+            return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+        }
+        listener.newConnectionHandler = { socket in
+            socket.start(queue: .global())
+            Task {
+                do { try await Self.startHTTPFixture(socket: socket, reply: Data(), response: respond) }
+                catch { Issue.record("Origin fixture failed: \(error)"); socket.cancel() }
+            }
+        }
+        let states = AsyncStream<NWListener.State> { stream in
+            listener.stateUpdateHandler = { stream.yield($0) }
+        }
+        listener.start(queue: .global())
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+            if case .waiting(let error) = state { throw error }
+        }
         let origin: HostBrowserNetwork.Connector = { socket, host, port, reply in
             #expect(host == "127.0.0.1" && port == Int(pagePort))
-            try await Self.startHTTPFixture(socket: socket, reply: reply) { bytes in
-                let request = String(decoding: bytes, as: UTF8.self)
-                #expect(request.contains("Host: 127.0.0.1:\(pagePort)"))
-                let body: String
-                if request.hasPrefix("GET /fixture/page?q=a%2Fb HTTP/") {
-                    await requests.record("origin page")
-                    body = "<body>origin<script src='relative.js'></script></body>"
-                } else if request.hasPrefix("GET /fixture/relative.js HTTP/") {
-                    await requests.record("origin relative")
-                    body = "document.body.textContent += location.hash"
-                } else { return Self.pageResponse("unexpected") }
-                let mime = body.hasPrefix("<") ? "text/html" : "application/javascript"
-                return Data("HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+            try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                let remote = NWConnection(to: address, using: .tcp)
+                remote.start(queue: .global())
+                defer { remote.cancel() }
+                do {
+                    try await BrowserProxy.send(request, to: remote)
+                    var response = Data()
+                    while true {
+                        let (chunk, complete) = try await Self.receiveChunk(from: remote, maximumLength: 16384)
+                        response.append(chunk)
+                        if complete { return response }
+                    }
+                } catch {
+                    Issue.record("Origin fixture failed: \(error)")
+                    return Data()
+                }
             }
         }
         let network = HostBrowserNetwork()

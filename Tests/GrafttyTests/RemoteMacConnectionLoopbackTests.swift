@@ -225,15 +225,10 @@ struct RemoteMacConnectionLoopbackTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let counts = AgentPageCounts()
-        func fixture(_ host: String, _ port: Int, marker: String) async throws -> Channel {
-            try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .childChannelInitializer { $0.pipeline.addHandler(AgentPageHandler(marker: marker, counts: counts)) }
-                .bind(host: host, port: port).get()
-        }
-        let viewer = try await fixture("127.0.0.1", 0, marker: "viewer")
+        let viewer = try await fixture("127.0.0.1", 0, marker: "viewer", counts: counts)
         defer { viewer.close(promise: nil) }
         let port = try #require(viewer.localAddress?.port)
-        let origin = try await fixture("::1", port, marker: "origin")
+        let origin = try await fixture("::1", port, marker: "origin", counts: counts)
         defer { origin.close(promise: nil) }
         let clientKey = Curve25519.Signing.PrivateKey()
         let hostKey = Curve25519.Signing.PrivateKey()
@@ -308,18 +303,13 @@ struct RemoteMacConnectionLoopbackTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let counts = AgentPageCounts()
-        func fixture(_ host: String, _ port: Int, marker: String) async throws -> Channel {
-            try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .childChannelInitializer { $0.pipeline.addHandler(AgentPageHandler(marker: marker, counts: counts)) }
-                .bind(host: host, port: port).get()
-        }
-        let viewer = try await fixture("127.0.0.1", 0, marker: "viewer")
+        let viewer = try await fixture("127.0.0.1", 0, marker: "viewer", counts: counts)
         defer { viewer.close(promise: nil) }
         let port = try #require(viewer.localAddress?.port)
-        let origin = try await fixture("::1", port, marker: "origin")
+        let origin = try await fixture("::1", port, marker: "origin", counts: counts)
         defer { origin.close(promise: nil) }
         // The third address is scoped to the Mac's loopback interface.
-        let decoy = try await fixture("fe80::1%lo0", port, marker: "relay")
+        let decoy = try await fixture("fe80::1%lo0", port, marker: "relay", counts: counts)
         defer { decoy.close(promise: nil) }
 
         func peer(_ key: Curve25519.Signing.PrivateKey) throws -> TrustedPeer {
@@ -351,6 +341,7 @@ struct RemoteMacConnectionLoopbackTests {
                 agents: [.init(id: "agent", name: "Fixture", provider: "codex", status: "running",
                                sessionName: session, assignmentID: assignment)])
         }
+        let ownership = AgentPageCounts()
         let row = snapshot(false)
         let route = try #require(AgentLinkRoute(source: snapshot(true), session: "relay-pane-fixture"))
         let server = DirectSSHHostServer(hostKey: hostKey, trustedPeerStore: originStore,
@@ -358,7 +349,8 @@ struct RemoteMacConnectionLoopbackTests {
             panesStateSubscribe: { _ in PanesStateChannelHandler.Cancellable(cancel: {}) },
             paneControlMutator: { _ in .ok },
             worktreeManagementMutator: { request in
-                guard PairedHostRequest.identity?.deviceID == client.id,
+                guard !ownership.contains("reassigned"), PairedHostRequest.identity?.deviceID == client.id,
+                      BrowserTunnelApprovalStore.portRequest?.deviceID == client.id,
                       request == .openResource(worktreeID: "/fixture", request: .port(UInt16(port), host: "localhost", session: "fixture")) else {
                     return .error(code: "denied", message: "Denied", forceAllowed: false, shortStatus: nil)
                 }
@@ -384,7 +376,20 @@ struct RemoteMacConnectionLoopbackTests {
             await #expect(throws: (any Error).self) {
                 try await outer.openRelayedAgentLink(url, route: route, pin: host.fingerprint)
             }
-            try originStore.add(client)
+            var disabled = client
+            disabled.capabilities.portTunnel = .disabled
+            try originStore.add(disabled)
+            await #expect(throws: (any Error).self) {
+                try await outer.openRelayedAgentLink(url, route: route, pin: host.fingerprint)
+            }
+            try originStore.update(client)
+            let sessions = await AgentLinkSessions()
+            let pins = PinnedHostStore(directory: root.appendingPathComponent("pins"))
+            await #expect(throws: (any Error).self) {
+                try await sessions.open(url, route: route, origin: host.fingerprint, relay: outer, pins: pins)
+            }
+            try pins.add(PinnedHost(id: host.id, kind: .mac, publicKey: host.publicKey,
+                                    displayName: "Fixture", pinnedAt: .now, pairingURL: URL(string: "tailcat:")!))
             let stale = try #require(AgentLinkRoute(source: snapshot(true, assignment: "b"), session: route.pane))
             await #expect(throws: (any Error).self) {
                 try await outer.openRelayedAgentLink(url, route: stale, pin: host.fingerprint)
@@ -404,7 +409,14 @@ struct RemoteMacConnectionLoopbackTests {
             ChromeDebugPortRegistry.shared.unregister(owner: owner)
             #expect(counts.values.isEmpty)
             #expect(!approvals.isApproved(deviceID: client.id, host: "::1", port: port))
-            let (link, inner) = try await outer.openRelayedAgentLink(url, route: route, pin: host.fingerprint)
+            let (link, inner) = try await sessions.open(url, route: route, origin: host.fingerprint, relay: outer, pins: pins)
+            // A separate approval for this viewer must not expand the stream.
+            #expect(approvals.approve(deviceID: client.id, host: "127.0.0.1", port: UInt16(port), until: .distantFuture))
+            await #expect(throws: (any Error).self) {
+                try await inner.openTCPChannel(host: "127.0.0.1", port: port) { $0.eventLoop.makeSucceededVoidFuture() }
+            }
+            let other = try await inner.sendWorktreeManagement(.openResource(worktreeID: row.path, request: .list))
+            guard case .error = other else { throw AgentLink.Failure.unavailable }
             #expect(link.url.absoluteString == url.absoluteString)
             #expect(!link.supportsPinnedChrome)
             #expect(!approvals.isApproved(deviceID: relay.id, host: "::1", port: port))
@@ -418,13 +430,22 @@ struct RemoteMacConnectionLoopbackTests {
             #expect(counts.values.filter { $0 == "origin /fixture/open?q=a%2Fb" }.count == 1)
             #expect(counts.values.filter { $0 == "origin /fixture/relative?marker=origin-details" }.count == 1)
             await browser.shutdown()
+            ownership.add("reassigned")
+            await #expect(throws: (any Error).self) {
+                try await inner.openTCPChannel(host: "::1", port: port) { $0.eventLoop.makeSucceededVoidFuture() }
+            }
+            ownership.clear()
             approvals.revoke(deviceID: client.id)
             await #expect(throws: (any Error).self) {
                 try await inner.openTCPChannel(host: "::1", port: port) { $0.eventLoop.makeSucceededVoidFuture() }
             }
-            await downstream.close()
             for _ in 0..<100 where await inner.state == .connected { try await Task.sleep(for: .milliseconds(20)) }
             #expect(await inner.state != .connected)
+            let (_, replacement) = try await sessions.open(url, route: route, origin: host.fingerprint, relay: outer, pins: pins)
+            await downstream.close()
+            for _ in 0..<100 where await replacement.state == .connected { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(await replacement.state != .connected)
+            for _ in 0..<100 where !server.activeRemotePeers.entries(peerID: client.id).isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             #expect(server.activeRemotePeers.entries(peerID: client.id).isEmpty)
             #expect(!counts.values.contains { $0.hasPrefix("viewer ") || $0.hasPrefix("relay ") })
         } catch {
@@ -438,6 +459,12 @@ struct RemoteMacConnectionLoopbackTests {
         await outer.close()
         await intermediary.close()
         await server.close()
+    }
+
+    private func fixture(_ host: String, _ port: Int, marker: String, counts: AgentPageCounts) async throws -> Channel {
+        try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(AgentPageHandler(marker: marker, counts: counts)) }
+            .bind(host: host, port: port).get()
     }
 
     private static func receiveWithTimeout(
@@ -456,6 +483,7 @@ struct RemoteMacConnectionLoopbackTests {
 private final class AgentPageCounts: @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [String] = []
+    func clear() { lock.withLock { requests.removeAll() } }
     func add(_ request: String) { lock.withLock { requests.append(request) } }
     var values: [String] { lock.withLock { requests } }
     func contains(_ value: String) -> Bool { values.contains(value) }
