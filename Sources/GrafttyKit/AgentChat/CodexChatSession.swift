@@ -4,7 +4,8 @@ import GrafttyProtocol
 /// A text-framed JSON-RPC connection to a Codex app-server.
 protocol CodexChatTransport: Sendable {
     func send(_ text: String) async throws
-    /// Every message the server sends. The stream ends when the server goes away.
+    /// The socket can close independently of the server process.
+    var serverIsRunning: Bool { get }
     func messages() -> AsyncThrowingStream<String, Error>
     func close() async
 }
@@ -51,6 +52,24 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     var snapshot: AgentChatSnapshot { feed.snapshot }
+    var canReuse: Bool { !feed.isEnded }
+    private var stoppedResult: AgentChatSubmissionResult {
+        .rejected(feed.snapshot.endedReason == nil ? .unavailable : .ended)
+    }
+
+    private var interruptedDelivery: (AgentChatBroadcaster.Delivery, [CodexChatDecoder.Skill])? {
+        feed.interruptedDelivery(submittingID: submittingID).map { ($0, skills) }
+    }
+
+    // Only the candidate the host actually publishes may drain this queue.
+    private var waitingForFirstViewer = false
+
+    func prepareReconnect(from previous: CodexChatSession) async {
+        guard let (delivery, knownSkills) = await previous.interruptedDelivery else { return }
+        if !receivedSkillList { skills = knownSkills }
+        waitingForFirstViewer = true
+        feed.restore(delivery)
+    }
 
     /// Joins the running thread and loads its history.
     func start() async throws {
@@ -59,7 +78,7 @@ actor CodexChatSession: AgentChatBackend {
             do {
                 for try await text in stream { await self?.receive(text) }
             } catch {}
-            await self?.end(reason: Self.agentExited)
+            await self?.transportClosed()
         }
         _ = try await call("initialize", [
             "clientInfo": ["name": "graftty-chat", "title": "Graftty", "version": "1"],
@@ -105,7 +124,11 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     func subscribe(features: AgentChatFeatures, resume: AgentChatResumeCursor?) -> AgentChatFeed {
-        feed.subscribe(features: features, resume: resume) { [weak self] id in
+        if waitingForFirstViewer {
+            waitingForFirstViewer = false
+            scheduleDrain()
+        }
+        return feed.subscribe(features: features, resume: resume) { [weak self] id in
             Task { await self?.removeSubscriber(id) }
         }
     }
@@ -124,7 +147,7 @@ actor CodexChatSession: AgentChatBackend {
             guard receivedSkillList else { return .rejected(.unavailable) }
         }
         guard submittingID != id else { return .rejected(.busy) }
-        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !feed.isEnded else { return stoppedResult }
         let state = feed.snapshot.turnState
         if (submission.mode == .queue && (state != .idle || !feed.queuedMessages.isEmpty))
             || (submission.mode != nil && (isAdmitting || state == .waitingOnRequest
@@ -142,13 +165,13 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
-        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !feed.isEnded else { return stoppedResult }
         feed.enqueue(submissionID: submission.submissionID, text: submission.text, stagedImagePaths: submission.stagedImagePaths)
         return .accepted
     }
 
     private func send(_ submission: AgentChatSubmission, promoting: Bool) async -> AgentChatSubmissionResult {
-        guard !feed.isEnded else { return .rejected(.ended) }
+        guard !feed.isEnded else { return stoppedResult }
         guard !isAdmitting, feed.snapshot.requests.isEmpty else { return .rejected(.busy) }
         submittingID = submission.submissionID
         defer { submittingID = nil }
@@ -174,7 +197,7 @@ actor CodexChatSession: AgentChatBackend {
                 return .accepted
             } catch CodexChatTransportError.rpc {
                 discardSteer(id)
-                guard !feed.isEnded else { return .rejected(.ended) }
+                guard !feed.isEnded else { return stoppedResult }
                 if feed.snapshot.turnState == .idle, feed.snapshot.requests.isEmpty {
                     return await startTurn(submission)
                 }
@@ -264,7 +287,7 @@ actor CodexChatSession: AgentChatBackend {
     }
 
     private func scheduleDrain() {
-        guard !isAdmitting, feed.canDrainQueue else { return }
+        guard !waitingForFirstViewer, !isAdmitting, feed.canDrainQueue else { return }
         Task { [weak self] in await self?.drainQueue() }
     }
 
@@ -404,15 +427,23 @@ actor CodexChatSession: AgentChatBackend {
         } onSendFailure: { _ in self.receivedSkillList = true }
     }
 
+    private func transportClosed() {
+        guard !isStopped else { return }
+        // A dropped Chat socket leaves the terminal's own connection intact.
+        // Finish only the feeds so viewers can re-resolve this tab (WEB-12.12).
+        end(reason: transport.serverIsRunning ? nil : Self.agentExited)
+    }
+
     /// Fails whatever waits on the server and ends every viewer's feed.
-    private func end(reason: String) {
+    private func end(reason: String?) {
         isStopped = true
         let handlers = pending.values
         pending = [:]
         handlers.forEach { $0(.failure(.closed)) }
         answerable = [:]
         questionIDs = [:]
-        feed.finish(reason: reason)
+        if let reason { feed.finish(reason: reason) }
+        else { feed.disconnect() }
     }
 
     private func emit(_ event: AgentChatEvent) {

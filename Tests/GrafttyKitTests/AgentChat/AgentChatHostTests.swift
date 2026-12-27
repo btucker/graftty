@@ -145,6 +145,97 @@ struct AgentChatHostTests {
         #expect(servers.all.count == 2)
     }
 
+    @Test("@spec AGENT-6.374: When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.")
+    func droppedCodexSocketAllowsOnlyThatTabToReconnect() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let tab = endpoint()
+        let sibling = endpoint(agent: "codex-2", thread: "thread-2")
+        let (initial, updates) = try await host.open(tab)
+        let (other, _) = try await host.open(sibling)
+        servers.all[0].disconnect()
+
+        // A terminal event stops the viewer's retry loop even if the
+        // registered app-server is still serving this conversation.
+        for await update in updates {
+            if case .ended(let reason) = update.event {
+                Issue.record("Socket loss ended the conversation: \(reason)")
+            }
+        }
+        let cursor = AgentChatResumeCursor(binding: tab.binding, sinceSequence: initial.sequence,
+                                           sessionToken: initial.sessionToken)
+        let reopened = try await host.openFeed(tab, resume: cursor)
+        guard case .attached(let fresh, _) = reopened else {
+            Issue.record("Expected fresh history from the replacement connection")
+            return
+        }
+        #expect(fresh.binding == tab.binding)
+        #expect(fresh.sessionToken != initial.sessionToken)
+        #expect(fresh.endedReason == nil)
+        let (stillLive, _) = try await host.open(sibling)
+        #expect(stillLive.sessionToken == other.sessionToken)
+        #expect(servers.all.count == 3)
+        #expect(await host.submit(submission("s1", sibling), current: sibling.binding) == .accepted)
+        #expect(servers.all[1].sent("turn/start").count == 1)
+    }
+
+    @Test func reconnectPreservesAcceptedMessagesWithoutReplayingSentTurns() async throws {
+        let servers = Servers()
+        let host = host(servers)
+        let tab = endpoint()
+        let (_, updates) = try await host.open(tab, features: .midTurnSteering)
+        let first = submission("first", tab)
+        let queued = AgentChatSubmission(binding: tab.binding, submissionID: "queued", text: "Follow up", mode: .queue)
+        #expect(await host.submit(first, current: tab.binding) == .accepted)
+        #expect(await host.submit(queued, current: tab.binding, features: .midTurnSteering) == .accepted)
+        servers.all[0].disconnect()
+        for await _ in updates {}
+        #expect(await host.submit(submission("late", tab), current: tab.binding) == .rejected(.unavailable))
+        #expect(await !host.cancelQueued(binding: tab.binding, submissionID: "queued", current: tab.binding))
+
+        // The thread became idle while offline. Only the unsent follow-up should run.
+        _ = try await host.open(tab, features: .midTurnSteering)
+        let replacement = try #require(servers.all.last)
+        for _ in 0..<200 where replacement.sent("turn/start").isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await host.submit(first, current: tab.binding) == .accepted)
+        #expect(await host.submit(queued, current: tab.binding, features: .midTurnSteering) == .accepted)
+        let sent = replacement.sent("turn/start").compactMap { ($0["params"] as? [String: Any])?["clientUserMessageId"] as? String }
+        #expect(sent == ["queued"])
+    }
+
+    @Test(arguments: [false, true])
+    func lateReconnectCannotReplaceTheWinner(changedThread: Bool) async throws {
+        let servers = Servers()
+        let host = AgentChatHost(connect: { _ in
+            let server = servers.make()
+            if servers.all.count == 2 { server.hold("thread/resume") }
+            return server
+        })
+        let tab = endpoint()
+        let (_, updates) = try await host.open(tab)
+        servers.all[0].disconnect()
+        for await _ in updates {}
+
+        let slow = Task { try await host.open(tab).0 }
+        for _ in 0..<200 where servers.all.count < 2 || servers.all[1].sent("thread/resume").isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let held = try #require(servers.all.dropFirst().first)
+        let winner = changedThread ? endpoint(thread: "thread-2") : tab
+        let (opened, _) = try await host.open(winner)
+        held.release("thread/resume")
+        if changedThread {
+            await #expect(throws: AgentChatHostError.sessionReplaced) { try await slow.value }
+        } else {
+            #expect(try await slow.value.sessionToken == opened.sessionToken)
+        }
+        let (current, _) = try await host.open(winner)
+        #expect(current.sessionToken == opened.sessionToken)
+        #expect(servers.all.count == 3)
+    }
+
     @Test func aSubmissionForAReplacedConversationIsRejected() async throws {
         let servers = Servers()
         let host = host(servers)

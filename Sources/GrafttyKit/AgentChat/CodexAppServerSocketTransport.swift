@@ -8,12 +8,21 @@ final class CodexAppServerSocketTransport: CodexChatTransport, @unchecked Sendab
     private let stream: AsyncThrowingStream<String, Error>
     private let continuation: AsyncThrowingStream<String, Error>.Continuation
     private let sendTimeout: TimeInterval
+    private let server: (pid: Int32, start: Int64)?
+
+    var serverIsRunning: Bool {
+        guard let server else { return false }
+        return ProcessIdentityReader.startTimeMicroseconds(ofPID: server.pid) == server.start
+    }
 
     init(socketPath: String, timeout: TimeInterval = 5) throws {
         sendTimeout = timeout
         let deadline = Date().addingTimeInterval(timeout)
         connection = try CodexAppServerWebSocketConnection(socketPath: socketPath, deadline: deadline)
         try connection.performHandshake(deadline: deadline)
+        server = connection.peerProcessID.flatMap { pid in
+            ProcessIdentityReader.startTimeMicroseconds(ofPID: pid).map { (pid, $0) }
+        }
         (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
         let reader = Thread { [connection, continuation] in
             do {
