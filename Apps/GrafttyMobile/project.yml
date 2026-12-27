@@ -200,6 +200,8 @@ targets:
     sources:
       - path: ../../Tests/GrafttyCommandUITests/PeerMessageColorTests.swift
         group: SharedCommandUITests
+      - path: ../../Tests/GrafttyCommandUITests/AgentChatScrollRailTests.swift
+        group: SharedCommandUITests
       - path: ../../Tests/GrafttyMobileKitTests/App/QuestionKeyboardTests.swift
         group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/App/FirstRunTests.swift

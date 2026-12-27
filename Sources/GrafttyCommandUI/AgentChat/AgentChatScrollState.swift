@@ -10,6 +10,7 @@ struct AgentChatScrollState: Equatable {
     private(set) var isScrolledUp = false
     private(set) var isUserInteracting = false
     private(set) var lastDistanceFromBottom: CGFloat = 0
+    private var pendingUnpinnedScroll = false
     private var lastContentHeight: CGFloat = 0
     private var lastContainerHeight: CGFloat = 0
     private var lastVisibleMaxY: CGFloat = 0
@@ -37,16 +38,31 @@ struct AgentChatScrollState: Equatable {
             lastDistanceFromBottom = 0
             isPinnedToBottom = true
             isScrolledUp = false
+            pendingUnpinnedScroll = false
             return
         }
         let remaining = max(0, contentHeight + bottomInset - visibleMaxY)
-        lastDistanceFromBottom = remaining
         let movedUpWithoutGrowth = hasObservedGeometry
             && abs(contentHeight - lastContentHeight) <= 1
             && abs(containerHeight - lastContainerHeight) <= 1
             && visibleMaxY < lastVisibleMaxY - 4
+        let movedDownWithoutGrowth = hasObservedGeometry
+            && abs(contentHeight - lastContentHeight) <= 1
+            && abs(containerHeight - lastContainerHeight) <= 1
+            && visibleMaxY > lastVisibleMaxY + 4
+        let contentShrankAtBottom = hasObservedGeometry
+            && contentHeight < lastContentHeight - 1
+            && remaining <= Self.pinThreshold
+        if remaining > Self.pinThreshold || movedDownWithoutGrowth || contentShrankAtBottom {
+            pendingUnpinnedScroll = false
+        }
+        if !pendingUnpinnedScroll || remaining > Self.pinThreshold {
+            lastDistanceFromBottom = remaining
+        }
         if remaining <= Self.pinThreshold {
-            isPinnedToBottom = true
+            if !pendingUnpinnedScroll {
+                isPinnedToBottom = true
+            }
         } else if (isUserInteracting || movedUpWithoutGrowth), remaining > Self.unpinThreshold {
             isPinnedToBottom = false
         }
@@ -55,17 +71,42 @@ struct AgentChatScrollState: Equatable {
 
     mutating func scrollPhaseChanged(interacting: Bool) {
         isUserInteracting = interacting
+        if interacting {
+            pendingUnpinnedScroll = false
+        }
         if interacting, lastDistanceFromBottom > Self.unpinThreshold {
             isPinnedToBottom = false
             isScrolledUp = lastDistanceFromBottom > Self.jumpButtonThreshold
-        } else if !interacting, lastDistanceFromBottom <= Self.pinThreshold {
+        } else if !interacting, !pendingUnpinnedScroll, lastDistanceFromBottom <= Self.pinThreshold {
             isPinnedToBottom = true
             isScrolledUp = false
+        }
+    }
+
+    mutating func didRequestRailScroll(distanceFromBottom: CGFloat, scrollable: Bool) {
+        guard scrollable else {
+            lastDistanceFromBottom = 0
+            isPinnedToBottom = true
+            isScrolledUp = false
+            pendingUnpinnedScroll = false
+            return
+        }
+        let clamped = max(0, distanceFromBottom)
+        lastDistanceFromBottom = clamped
+        if clamped <= Self.pinThreshold {
+            isPinnedToBottom = true
+            isScrolledUp = false
+            pendingUnpinnedScroll = false
+        } else {
+            isPinnedToBottom = false
+            isScrolledUp = clamped > Self.jumpButtonThreshold
+            pendingUnpinnedScroll = true
         }
     }
 
     mutating func pinToBottom() {
         isPinnedToBottom = true
         isScrolledUp = false
+        pendingUnpinnedScroll = false
     }
 }

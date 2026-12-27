@@ -50,6 +50,44 @@ extension SingleSessionView {
         isPaneFocused && isKeyboardVisible && !keyboardAllowed && !showsChat
     }
 
+    static func showsTerminalScrollbackRail(showsChat: Bool) -> Bool {
+        !showsChat
+    }
+
+    static func floatingRailTopInset(
+        hasFloatingControls: Bool,
+        floatingControlsHeight: CGFloat,
+        inputRequestHeight: CGFloat,
+        topOverlayInset: CGFloat
+    ) -> CGFloat {
+        let controlsHeight = hasFloatingControls ? floatingControlsHeight : 0
+        return max(
+            ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight),
+            inputRequestHeight > 0 ? topOverlayInset : 0
+        )
+    }
+
+    static func chatRailTopInset(
+        isEmbeddedPane: Bool,
+        hasCompactWorkspace: Bool,
+        topSafeAreaInset: CGFloat = 0,
+        hasFloatingControls: Bool,
+        floatingControlsHeight: CGFloat,
+        inputRequestHeight: CGFloat,
+        topOverlayInset: CGFloat
+    ) -> CGFloat {
+        if isEmbeddedPane {
+            return inputRequestHeight > 0 ? inputRequestHeight + 8 : 0
+        }
+        if hasCompactWorkspace {
+            return 0
+        }
+        let controlsHeight = hasFloatingControls ? floatingControlsHeight : 0
+        let belowControls = topSafeAreaInset + ScrollbackMapLayout.topInset(belowControlsAt: 12, controlsHeight: controlsHeight)
+        let belowBanner = inputRequestHeight > 0 ? max(topOverlayInset, belowControls + inputRequestHeight) : 0
+        return max(belowControls, belowBanner)
+    }
+
     static func shouldFocusKeyboardOnOwnerTransition(
         wasOwner: Bool,
         isOwner: Bool,
