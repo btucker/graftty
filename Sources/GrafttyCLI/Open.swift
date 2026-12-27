@@ -4,10 +4,24 @@ import GrafttyKit
 
 struct Open: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Open a file or URL on the device leading this pane"
+        abstract: "Open a file or URL on the device controlling this pane",
+        discussion: """
+        Links and files open on the device controlling the pane: a phone, a tablet, or a Mac, including a Mac \
+        controlling it from another Mac. If no such device can open them, or that Mac's Graftty is older, they \
+        open on this host.
+
+        localhost always means this host, whichever device opens the link. Other devices can't open addresses \
+        such as 0.0.0.0, so use localhost.
+
+        A Mac opens links and files on arrival. A phone or tablet opens a link while its pane is in front, and \
+        lists links and files under Browser. Open on <host> is the viewer's own choice to use Chrome on the host.
+
+        Success means delivered, not seen. Another device has 15 minutes to open it. A file opened on another Mac \
+        is a temporary copy, so edits don't reach the original.
+        """
     )
 
-    @Argument(help: "File path or HTTP(S) URL. Mobile file previews are limited to 20 MB; HTML includes only that file.")
+    @Argument(help: "File path or HTTP(S) URL. Files for another device are limited to 20 MB; HTML includes only that file.")
     var target: String
 
     func run() throws {

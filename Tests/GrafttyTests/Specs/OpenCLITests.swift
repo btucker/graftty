@@ -97,6 +97,15 @@ struct OpenCLITests {
             .offerResource(path: "/project", target: "/tmp/report.html"))
     }
 
+    @Test("@spec PORTS-5.109: When the user asks for help with graftty open, the CLI shall say which device opens links and files, that localhost means the host, that success means delivered, and that a file opened on another Mac is a temporary copy.")
+    func helpExplainsWhereThingsOpen() {
+        let help = Open.helpMessage(columns: 1000)
+        for text in ["device controlling this pane", "older, they open on this host", "localhost always means this host", "0.0.0.0", "Open on <host>",
+                     "under Browser", "delivered, not seen", "15 minutes", "temporary copy"] {
+            #expect(help.contains(text), "\(text)")
+        }
+    }
+
     @Test("@spec PORTS-5.39: When a pane opens a resource after changing directory, the application shall resolve its originating worktree from the pane session and reject an unknown session instead of opening on another device.")
     func routesUsingPaneRatherThanWorkingDirectory() throws {
         let slot = PaneSlotID(id: UUID())
