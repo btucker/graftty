@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyTestSupport
 import Testing
 @testable import GrafttyKit
 
@@ -177,6 +178,48 @@ struct ShellStartupCommandTests {
             #expect(try String(contentsOf: marker, encoding: .utf8) == "a 'quoted' task\n")
             #expect(config.env["GRAFTTY_AGENT_HOOKS_BIN"] == nil)
         }
+    }
+
+    @Test("@spec ZMX-6.12: When the initial command of a fresh zsh session ends and Ghostty's shell integration is loaded, the application shall mark the command's end with its exit status and mark the prompt that follows for the terminal, so that the idle shell is not taken for a running command.", arguments: [true, false])
+    func initialCommandEndIsMarked(shellIntegration: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hooks = root.appendingPathComponent("hooks")
+        _ = try AgentHookInstaller(rootDirectory: hooks, grafttyCLIPath: "/usr/bin/false").install()
+        try "trap 'exit' TERM\nPS1='next-prompt> '\n"
+            .write(to: root.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        let zmx = root.appendingPathComponent("zmx")
+        try "#!/bin/sh\nexec \"$SHELL\" -il\n".write(to: zmx, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: zmx.path)
+        let resources = shellIntegration ? try #require(GhosttyRuntimeResources.bundledResourcesDir()).path : nil
+        let spawn = ZmxSpawnConfiguration.make(
+            launcher: ZmxLauncher(executable: zmx, zmxDir: root), paneSessionID: PaneSessionID(),
+            worktreePath: root.path, socketPath: "/tmp/unused.sock",
+            processEnv: ["SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin", "HOME": root.path],
+            bundleURL: root, ghosttyResourcesDir: resources, agentHooksDisabled: true, agentHooksRoot: hooks,
+            initialCommand: "echo command-output; (exit 3)"
+        )
+        let engine = ZmxAttachEngine(config: .init(zmxExecutable: zmx, zmxDir: root,
+            sessionName: spawn.sessionName, workingDirectory: root, spawnConfiguration: spawn))
+        let output = MutableBox(Data())
+        engine.onPTYData = { data in output.withValue { $0.append(data) } }
+        try engine.start()
+        defer { engine.close() }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        var text = ""
+        while !text.contains("next-prompt> "), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            text = String(decoding: output.value, as: UTF8.self)
+        }
+        let events = text.matches(of: #/\u{1B}\]133;([^\u{07}]*)\u{07}|(command-output|next-prompt> )/#)
+            .map { String($0.output.1 ?? $0.output.2 ?? "") }
+        // Without the integration nothing would ever end a marked prompt, so
+        // every later command's output would be taken for prompt text.
+        #expect(events == (shellIntegration
+            ? ["A", "C", "command-output", "D;3", "A", "next-prompt> "]
+            : ["C", "command-output", "next-prompt> "]))
     }
 
     private func waitForContents(_ expected: String, at marker: URL) async throws {
