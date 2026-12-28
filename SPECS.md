@@ -1392,6 +1392,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
 
+**GIT-5.75** If a generated worktree name only repeats an example from the naming prompt that the task does not mention, then the application shall reject it and build the name from the task's own words; if the task is about that example's subject, then the application shall keep the name.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -6638,7 +6640,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.14** If the user accepts the provider-plugin installation offer after preparation, then the application shall execute every provider-native marketplace and plugin installation step in displayed order, continue with the other provider after an individual failure, and report partial or complete success without requiring shell evaluation.
 
-**AGENT-6.15** When Graftty launches with no previously completed provider installation and an unacknowledged integration revision, the application shall offer to install both plugins with explicit consent; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
+**AGENT-6.15** When Graftty finds Codex or Claude on the Mac and no earlier offer or installation covered its plugin, the application shall offer once, with explicit consent, to install the plugins of only the agents it found, and shall not ask while it finds neither; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
 
 **AGENT-6.16** While a provider sandbox denies a `graftty team` command access to a live Graftty control socket with `EPERM` or `errno 1`, the installed team skill shall instruct the agent to verify the socket and owner read-only, retry the same command with narrowly scoped elevated permission, and avoid deleting or recreating the socket or restarting Graftty as a first response.
 
@@ -6666,7 +6668,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.29** When bundled provider skills or manifests use symbolic links, the application shall materialize their contents as regular files so each prepared plugin remains usable without the source bundle or sibling provider.
 
-**AGENT-6.30** When a new Graftty build launches with a previously completed provider installation, the application shall refresh its bundled provider plugins in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
+**AGENT-6.30** When a new Graftty build launches with a previously completed provider installation, the application shall refresh the bundled provider plugins of the agents installed on the Mac in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
 
 **AGENT-6.31** When a released Graftty build prepares provider plugins, the application shall use its normalized build version in both plugin manifests so provider caches refresh even when the source plugin version is unchanged.
 
@@ -7365,6 +7367,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.385** When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.
 
 **AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
+
+**AGENT-6.420** While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.
 
 ## CLI — CLI
 

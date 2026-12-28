@@ -83,6 +83,23 @@ struct AgentModelPickerTests {
         #expect(NewAgentMenu.title(for: .codex, installed: nil).enabled)
     }
 
+    @Test("@spec AGENT-6.420: While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.")
+    func defaultAgentIsDimmedUntilItIsInstalled() {
+        let none = NewAgentMenu.defaultTitle(for: nil, installed: [])
+        #expect(none.text == "New default agent (not installed)")
+        #expect(!none.enabled)
+        #expect(NewAgentMenu.offersInstallGuides(installed: []))
+        // The configured default would fail even though another agent is present.
+        #expect(!NewAgentMenu.defaultTitle(for: .codex, installed: ["claude"]).enabled)
+        #expect(!NewAgentMenu.offersInstallGuides(installed: ["claude"]))
+        #expect(NewAgentMenu.defaultTitle(for: .claude, installed: ["claude"]) == ("New default agent", true))
+        // A paired host does not name its default here.
+        #expect(NewAgentMenu.defaultTitle(for: nil, installed: ["claude"]).enabled)
+        // Older hosts, and a search still running, report nothing.
+        #expect(NewAgentMenu.defaultTitle(for: .codex, installed: nil).enabled)
+        #expect(!NewAgentMenu.offersInstallGuides(installed: nil))
+    }
+
     @Test("@spec AGENT-5.40: When suggesting a model in a new launch, the application shall keep the last UI choice separate for each provider and apply it only on explicit selection.")
     func suggestions() throws {
         let suite = UUID().uuidString

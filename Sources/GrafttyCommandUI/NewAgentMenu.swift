@@ -37,7 +37,8 @@ public struct NewAgentMenu: View {
                 Divider()
             }
             Group {
-                Button("New default agent") { start(nil) }
+                let standard = Self.defaultTitle(for: defaultProvider, installed: installed)
+                Button(standard.text) { start(nil) }.disabled(!standard.enabled)
                 Divider()
                 ForEach(TeamHookRuntime.allCases, id: \.self) { provider in
                     let item = Self.title(for: provider, installed: installed)
@@ -48,6 +49,13 @@ public struct NewAgentMenu: View {
                 }
                 if let openSetup, TeamHookRuntime.allCases.contains(where: { !Self.title(for: $0, installed: installed).enabled }) {
                     Button("Set up agents…", action: openSetup)
+                }
+                if Self.offersInstallGuides(installed: installed) {
+                    Menu("How to install an agent") {
+                        ForEach(TeamHookRuntime.allCases, id: \.self) { provider in
+                            Link(provider.displayName, destination: provider.installGuide)
+                        }
+                    }
                 }
                 Divider()
                 Button("Choose provider and model…") {
@@ -104,6 +112,16 @@ public struct NewAgentMenu: View {
         return installed?.contains(provider.rawValue) == false ? (title + " (not installed)", false) : (title, true)
     }
 
+    /// `provider` is nil when no default is known, as for a paired host. Any installed agent may then be the default.
+    static func defaultTitle(for provider: TeamHookRuntime?, installed: Set<String>?) -> (text: String, enabled: Bool) {
+        let title = "New default agent"
+        guard let installed else { return (title, true) }
+        let available = provider.map { installed.contains($0.rawValue) } ?? !installed.isEmpty
+        return available ? (title, true) : (title + " (not installed)", false)
+    }
+
+    static func offersInstallGuides(installed: Set<String>?) -> Bool { installed?.isEmpty == true }
+
     private func start(_ provider: String?, model: String? = nil) {
         guard !launching else { return }
         launching = true
@@ -112,6 +130,16 @@ public struct NewAgentMenu: View {
             do { try await launch(provider, model, UUID()) }
             catch is CancellationError { }
             catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+private extension TeamHookRuntime {
+    var installGuide: URL {
+        switch self {
+        case .codex: URL(string: "https://developers.openai.com/codex/cli")!
+        case .claude: URL(string: "https://code.claude.com/docs/en/setup")!
+        case .antigravity: URL(string: "https://antigravity.google/docs/install/?tab=cli")!
         }
     }
 }
