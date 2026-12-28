@@ -268,7 +268,10 @@ public enum AgentControl {
             }
             let repoPath = platform.state.repos[repoIndex].path
             try? repairParentEndpoints(repoPath: repoPath, platform: platform)
-            Task { await reconcileOutbox(platform: platform) }
+            Task { [owner = platform.backgroundOwner] in
+                await reconcileOutbox(platform: platform)
+                withExtendedLifetime(owner) {}
+            }
             guard let repo = platform.state.repos.first(where: { $0.path == repoPath }) else { throw AgentControlError.unknownAgent }
             if request.action == .list {
                 let all = repo.worktrees.flatMap { worktree in
