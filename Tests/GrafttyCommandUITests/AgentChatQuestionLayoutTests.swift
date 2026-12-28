@@ -196,6 +196,24 @@ struct AgentChatQuestionLayoutTests {
         }
     }
 
+    /// SwiftUI can apply a request for a fixed offset after more messages have arrived. That
+    /// must not leave the view at the old end of the conversation (AGENT-6.425).
+    @Test(arguments: [false, true])
+    func aBurstOfMessagesKeepsTheLatestMessage(asks: Bool) async throws {
+        try await withChat(Self.conversation(turns: 1), size: Self.paneSizes[0]) { chat in
+            for number in 1...22 {
+                if asks, number == 10 {
+                    chat.updates.yield(.init(sequence: number, event: .requestOpened(Self.request)))
+                }
+                chat.updates.yield(.init(sequence: asks && number >= 10 ? number + 1 : number, event: .item(.init(
+                    id: "burst-\(number)", turnID: "burst-\(number)", kind: number.isMultiple(of: 2) ? .agent : .user,
+                    text: number.isMultiple(of: 2) ? Self.reply : "Follow-up \(number)", isComplete: true))))
+            }
+            try await chat.settle(for: .milliseconds(700))
+            #expect(chat.distanceFromLatest < 2)
+        }
+    }
+
     @Test func aReaderWhoScrolledUpKeepsTheirPlace() async throws {
         try await withChat(Self.conversation(), size: Self.paneSizes[0]) { chat in
             let transcript = try #require(chat.transcript)

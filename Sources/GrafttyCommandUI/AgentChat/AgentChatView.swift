@@ -911,7 +911,7 @@ private struct AgentChatModernScrollView: View {
             let contentGrew = new.contentHeight > old.contentHeight + 1
             if scrollState.isPinnedToBottom, !scrollState.isUserInteracting,
                containerResized || contentGrew || (scrollState.isSettling && scrollState.lastDistanceFromBottom > 1) {
-                scrollToBottom(animated: false)
+                scrollToBottom(animated: false, messagesArrived: contentGrew && !containerResized)
             }
         }
         .task(id: scrollState.containerChanges) {
@@ -920,7 +920,7 @@ private struct AgentChatModernScrollView: View {
         }
         .onChange(of: contentSignature) { _, _ in
             guard scrollState.isPinnedToBottom, !scrollState.isUserInteracting else { return }
-            scrollToBottom(animated: false)
+            scrollToBottom(animated: false, messagesArrived: true)
         }
         .onChange(of: scrollToBottomTrigger) { _, _ in
             scrollState.pinToBottom()
@@ -968,10 +968,17 @@ private struct AgentChatModernScrollView: View {
         }
     }
 
-    private func scrollToBottom(animated: Bool) {
-        let offset = scrollState.nextBottomOffset(maxScrollOffset: scrollMetrics.maxScrollOffset)
+    private func scrollToBottom(animated: Bool, messagesArrived: Bool = false) {
         withAnimation(animated ? .easeOut(duration: 0.2) : nil) {
-            scrollPosition.scrollTo(y: offset)
+            // SwiftUI finds the edge when it lays out, so more messages can't make the request
+            // out of date. A fixed offset can be applied late and pull the view back up. But
+            // SwiftUI ignores the edge while it is still the last request, so moving there
+            // again for any other reason needs an offset (AGENT-6.425).
+            if messagesArrived || scrollPosition.edge != .bottom {
+                scrollPosition.scrollTo(edge: .bottom)
+            } else {
+                scrollPosition.scrollTo(y: scrollState.nextBottomOffset(maxScrollOffset: scrollMetrics.maxScrollOffset))
+            }
         }
     }
 }
