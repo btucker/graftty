@@ -38,8 +38,11 @@ enum PaneCommands {
                 == path {
                 let state = appState.wrappedValue.repos[repoIdx]
                     .worktrees[wtIdx].state
-                let empty = appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].splitTree.root == nil
-                let startingAgent = empty ? initialAgent : nil
+                let savedTree = appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].splitTree
+                let empty = savedTree.root == nil
+                // Stop keeps an agent's slot in the layout, so a resumed agent starts there.
+                let reopensSlot = state == .closed && initialAgent?.paneSlotID.map(savedTree.containsLeaf) == true
+                let startingAgent = empty || reopensSlot ? initialAgent : nil
                 guard state != .running || startingAgent != nil else { return .alreadyRunning }
                 guard state == .closed || state == .running else { return .unavailable }
 
@@ -48,9 +51,9 @@ enum PaneCommands {
                     let id = startingAgent?.paneSlotID ?? PaneSlotID()
                     appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
                         .splitTree = SplitTree(root: .leaf(id))
-                    if let session = startingAgent?.paneSessionID {
-                        appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].recordPaneSession(session, for: id)
-                    }
+                }
+                if let slot = startingAgent?.paneSlotID, let session = startingAgent?.paneSessionID {
+                    appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].recordPaneSession(session, for: slot)
                 }
 
                 let splitTree = appState.wrappedValue.repos[repoIdx]
@@ -60,7 +63,7 @@ enum PaneCommands {
                     // Stop clears mappings. A retained mapping belongs to a
                     // previous launch and must not replay its default command.
                     // createSurfaces clears this marker if zmx confirms it gone.
-                    if startingAgent == nil, appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
+                    if leafID != startingAgent?.paneSlotID, appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
                         .paneSessions[leafID] != nil {
                         terminalManager.markRehydrated(leafID)
                     }
@@ -77,15 +80,20 @@ enum PaneCommands {
                 if let primaryPane {
                     terminalManager.markFirstPane(primaryPane)
                 }
-                terminalManager.createSurfaces(
-                    for: splitTree,
-                    paneSessions: appState.wrappedValue.repos[repoIdx]
-                        .worktrees[wtIdx].paneSessions,
-                    worktreePath: path,
-                    extraInitialInput: extraInitialInput,
-                    inheritedWindowSize: terminalManager.initialWindowSizeForNewSession(
-                        inheritingFrom: sourceID ?? terminalManager.focusedTerminalID)
-                )
+                let paneSessions = appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].paneSessions
+                let windowSize = terminalManager.initialWindowSizeForNewSession(
+                    inheritingFrom: sourceID ?? terminalManager.focusedTerminalID)
+                func createSurfaces(in slots: Set<PaneSlotID>, input: String?) {
+                    terminalManager.createSurfaces(for: splitTree, slots: slots, paneSessions: paneSessions,
+                        worktreePath: path, extraInitialInput: input, inheritedWindowSize: windowSize)
+                }
+                if let agentSlot = startingAgent?.paneSlotID {
+                    // The launch command belongs to the agent's pane, wherever it sits in the layout.
+                    createSurfaces(in: [agentSlot], input: extraInitialInput)
+                    createSurfaces(in: Set(leaves).subtracting([agentSlot]), input: nil)
+                } else {
+                    createSurfaces(in: Set(leaves), input: extraInitialInput)
+                }
                 if startSurfacesInBackground,
                    !terminalManager.startSurfacesForBackgroundLaunch(
                        in: splitTree
@@ -127,6 +135,8 @@ enum PaneCommands {
                       candidate.splitTree.containsLeaf(targetID) else {
                     continue
                 }
+                // A second leaf for the same slot would corrupt the layout.
+                if let reservedSlot, candidate.splitTree.containsLeaf(reservedSlot) { return nil }
                 // A split never changes which existing pane is primary.
                 // Migrate legacy running state before adding a new leaf so
                 // Split Left/Up cannot accidentally elect the new pane by
