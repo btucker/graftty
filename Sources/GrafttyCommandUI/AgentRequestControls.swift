@@ -27,9 +27,10 @@ enum AgentAnswerPlace: Equatable {
 
     /// Nil until it is known where the request can be answered.
     @MainActor init?(model: AgentChatModel, isChatOnStage: Bool) {
-        if model.snapshot?.requests.contains(where: \.canAnswerInChat) == true, isChatOnStage {
+        let requests = model.snapshot?.requests ?? []
+        if isChatOnStage, requests.contains(where: \.canAnswerInChat) {
             self = .chat
-        } else if model.unavailable != nil || model.snapshot?.turnState == .waitingOnRequest {
+        } else if model.unavailable != nil || !requests.isEmpty || model.snapshot?.turnState == .waitingOnRequest {
             self = .terminal
         } else {
             return nil
@@ -62,10 +63,10 @@ struct AgentApprovalView: View {
             Text(heading).font(.callout.weight(.semibold))
             if AgentChatView.showsSummary(request.summary, heading: heading) {
                 Text(request.summary).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    .lineLimit(8).help(request.summary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let detail = request.detail, detail != request.summary {
-                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { buttons }

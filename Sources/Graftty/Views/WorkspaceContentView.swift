@@ -489,8 +489,8 @@ struct WorkspaceContentView: View {
         stageAgent(slot)
     }
     private var chatSessionsOnStage: Set<String> {
-        Set(layout.gallerySessions.filter { layout.isOnStage($0) && showsChat($0) }
-            .compactMap { worktree.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)))
+        guard chatService != nil else { return [] }
+        return Set(worktree.chatSlotsOnStage.compactMap { worktree.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)))
     }
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }

@@ -140,24 +140,37 @@ struct ProviderQuestionCard<Fallback: View>: View {
         @State private var attempt = 0
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                if !isChatOnStage, let snapshot = model.snapshot, snapshot.requests.contains(where: \.canAnswerInChat) {
-                    ForEach(snapshot.requests.filter(\.canAnswerInChat)) { request in
-                        if request.questions != nil {
-                            AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
-                        } else {
-                            AgentApprovalView(model: model, request: request)
-                        }
-                    }
-                } else {
-                    fallback(AgentAnswerPlace(model: model, isChatOnStage: isChatOnStage))
-                    if model.unavailable != nil {
-                        Button("Retry Chat") { attempt += 1 }
+            AgentLiveRequestsView(model: model, isChatOnStage: isChatOnStage, retry: { attempt += 1 }, fallback: fallback)
+                .task(id: attempt) {
+                    await model.run(connect() ?? .unavailable("This host isn't connected."))
+                }
+        }
+    }
+}
+
+/// The requests of a followed session, or the fallback text when none can be answered here.
+struct AgentLiveRequestsView<Fallback: View>: View {
+    let model: AgentChatModel
+    let isChatOnStage: Bool
+    let retry: () -> Void
+    @ViewBuilder let fallback: (AgentAnswerPlace?) -> Fallback
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !isChatOnStage, let snapshot = model.snapshot, snapshot.requests.contains(where: \.canAnswerInChat) {
+                ForEach(snapshot.requests.filter(\.canAnswerInChat)) { request in
+                    if request.questions != nil {
+                        AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
+                    } else {
+                        AgentApprovalView(model: model, request: request)
                     }
                 }
+                if let reason = model.unavailable { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                fallback(AgentAnswerPlace(model: model, isChatOnStage: isChatOnStage))
             }
-            .task(id: attempt) {
-                await model.run(connect() ?? .unavailable("This host isn't connected."))
+            if model.unavailable != nil {
+                Button("Retry Chat", action: retry).accessibilityIdentifier("agent.card.retry")
             }
         }
     }

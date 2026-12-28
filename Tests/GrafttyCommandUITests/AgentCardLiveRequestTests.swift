@@ -25,12 +25,14 @@ struct AgentCardLiveRequestTests {
     }
 
     private func withCard(
-        _ attention: String, requests: [AgentChatPendingRequest], chatOnStage: Bool = false,
+        _ attention: String, requests: [AgentChatPendingRequest], turnState: AgentChatTurnState = .waitingOnRequest,
+        then events: [AgentChatEvent] = [], chatOnStage: Bool = false,
         onAnswer: @escaping @MainActor (AgentChatDecision) -> Void = { _ in }, _ body: @MainActor (NSView) async throws -> Void
     ) async throws {
         _ = NSApplication.shared
-        let snapshot = AgentChatSnapshot(binding: Self.binding, turnState: .waitingOnRequest, requests: requests)
+        let snapshot = AgentChatSnapshot(binding: Self.binding, turnState: turnState, requests: requests)
         let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        for (index, event) in events.enumerated() { continuation.yield(.init(sequence: snapshot.sequence + index + 1, event: event)) }
         let connection = AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .rejected(.busy) },
                                              answer: { _, _, decision in await onAnswer(decision); return true })
         let card = try #require(AgentCardRequest(context: context(attention), session: "pane-1", foreground: .primary))
@@ -93,6 +95,47 @@ struct AgentCardLiveRequestTests {
         try await withCard("Claude has a plan to review", requests: [terminalOnly], chatOnStage: chatOnStage) { host in
             try await wait(for: "Answer in the agent's terminal.", in: host)
             #expect(!accessibilityContainsText("Answer in Chat.", in: host))
+        }
+        // A card is usually open before its agent asks, and follows requests alone (AGENT-6.258).
+        try await withCard("Claude has a plan to review", requests: [], turnState: .active, then: [.requestOpened(terminalOnly)],
+                           chatOnStage: chatOnStage) { host in
+            try await wait(for: "Answer in the agent's terminal.", in: host)
+        }
+    }
+
+    @Test func aLostConnectionOffersARetryBesideTheRequest() async throws {
+        let snapshot = AgentChatSnapshot(binding: Self.binding, turnState: .waitingOnRequest, requests: [Self.approval])
+        let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        continuation.finish()
+        let model = AgentChatModel(retryDelays: [])
+        await model.run(AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .rejected(.busy) },
+                                            answer: { _, _, _ in false }))
+        let reason = try #require(model.unavailable)
+        _ = NSApplication.shared
+        var retries = 0
+        let host = NSHostingView(rootView: AgentLiveRequestsView(
+            model: model, isChatOnStage: false, retry: { retries += 1 }, fallback: { _ in Text("Fallback") })
+            .environment(\.accessibilityEnabled, true).frame(width: 300, height: 500))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        try await wait(for: "git push origin main", in: host)
+        #expect(accessibilityContainsText(reason, in: host))
+        #expect(accessibilityPress("agent.card.retry", in: host))
+        #expect(retries == 1)
+    }
+
+    @Test func aLongCommandShowsInFull() async throws {
+        let lines = 20
+        let long = AgentChatPendingRequest(id: "r", kind: .commandApproval, summary: (1...lines).map { "echo \($0)" }.joined(separator: "\n"),
+                                           canAnswerInChat: true, decisions: [.accept, .decline])
+        try await withCard("Claude wants to run echo 1", requests: [long]) { host in
+            try await wait(for: "Decline", in: host)
+            let approval = try #require(accessibilityFrame("agent.card.approval", in: host))
+            #expect(approval.height > CGFloat(lines) * 12, "The card cuts off the command it asks to approve")
         }
     }
 }

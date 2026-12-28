@@ -104,7 +104,7 @@ struct RemoteWorkspaceContentView: View {
                                  request: previewRequest,
                                  resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
-        .environment(\.chatSessionsOnStage, Set(layout.gallerySessions.filter { layout.isOnStage($0) && showsChat($0) }))
+        .environment(\.chatSessionsOnStage, canvasSessions.filter { layout.isOnStage($0) && showsChat($0) })
         .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)
@@ -368,9 +368,14 @@ struct RemoteWorkspaceContentView: View {
         zoomed = canvasZoom
     }
 
-    private func publishVisibility() {
+    /// The stage's sessions on screen: all of them, or the zoomed one.
+    private var canvasSessions: Set<String> {
         let canvas = layout.groups.map(\.selected)
-        var sessions = Set(canvasZoom.flatMap { id in canvas.first { slot($0) == id } }.map { [$0] } ?? canvas)
+        return Set(canvasZoom.flatMap { id in canvas.first { slot($0) == id } }.map { [$0] } ?? canvas)
+    }
+
+    private func publishVisibility() {
+        var sessions = canvasSessions
         if layout.drawerVisible, let terminal = layout.selectedTerminal { sessions.insert(terminal) }
         viewer.setWorkspaceVisibleSessions(sessions.filter { !showsNonTerminalContent($0) }, identity: identity, worktreePath: worktree.path)
     }

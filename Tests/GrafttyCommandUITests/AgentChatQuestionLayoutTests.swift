@@ -194,7 +194,7 @@ struct AgentChatQuestionLayoutTests {
             let transcript = try #require(chat.transcript)
             let rail = chat.window.convertFromScreen(try #require(accessibilityFrame("agent.chat.scrollbackMap", in: chat.host)))
             try chat.click(NSPoint(x: rail.midX, y: rail.minY + rail.height * 0.6))
-            try await chat.settle()
+            await chat.wait { chat.distanceFromLatest > 200 }
             try #require(chat.distanceFromLatest > 200)
             try await chat.settle()
             let place = transcript.documentVisibleRect.minY

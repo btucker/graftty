@@ -1000,6 +1000,7 @@ struct SingleSessionView: View {
                                       WorktreeDepartureStore.shared.acted(in: step.host.departureKey(worktreePath: workspace.path))
                                       selectWorkspaceSession(session)
                                   })
+                .environment(\.chatSessionsOnStage, showsChat ? [step.sessionName] : [])
             if let chip = CompactAgentBar.askingChip(worktree: workspace,
                 context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
                 Button { selectWorkspaceSession(chip.session) } label: {

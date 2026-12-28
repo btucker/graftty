@@ -37,6 +37,8 @@ struct AntigravityAttentionState: Sendable {
     private var runStatus: String?
     private var waitingSteps: [Int: (reason: AgentHookAttentionReason, action: String?)] = [:]
     private var announcedSteps: Set<Int> = []
+    /// The waiting step that the attention names.
+    private var namedStep: Int?
     private(set) var isRaisingAttention: Bool
 
     init(wasRaisingAttention: Bool = false) {
@@ -68,12 +70,17 @@ struct AntigravityAttentionState: Sendable {
             announcedSteps.removeAll()
         }
         if !waitingSteps.isEmpty {
-            let newIndices = Set(waitingSteps.keys).subtracting(announcedSteps)
-            guard !newIndices.isEmpty else { return nil }
-            announcedSteps.formUnion(newIndices)
+            var candidates = Set(waitingSteps.keys).subtracting(announcedSteps)
+            if candidates.isEmpty {
+                // Once the named prompt is answered, name one that still waits.
+                guard namedStep.map({ waitingSteps[$0] == nil }) == true else { return nil }
+                candidates = Set(waitingSteps.keys)
+            }
+            announcedSteps.formUnion(candidates)
             isRaisingAttention = true
-            let raised = newIndices.sorted().compactMap { waitingSteps[$0] }
-            guard let shown = raised.first(where: { $0.reason == .permission }) ?? raised.first else { return nil }
+            let ordered = candidates.sorted()
+            namedStep = ordered.first { waitingSteps[$0]?.reason == .permission } ?? ordered.first
+            guard let shown = namedStep.flatMap({ waitingSteps[$0] }) else { return nil }
             return .needsAttention(shown.reason, action: shown.action)
         }
         if isRaisingAttention {

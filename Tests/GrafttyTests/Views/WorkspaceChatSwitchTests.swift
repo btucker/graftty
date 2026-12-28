@@ -151,6 +151,33 @@ struct WorkspaceChatSwitchTests {
         #expect(focused == [slot])
     }
 
+    @Test func aChatBehindAZoomedPaneIsNotOnStage() {
+        let chat = PaneSlotID(), other = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(chat)).inserting(other, at: chat, direction: .horizontal))
+        entry.agents = [chat, other].map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+        entry.paneSessions = [chat: PaneSessionID(), other: PaneSessionID()]
+        let left = WorkspaceLayout<PaneSlotID>.Group(sessions: [chat], selected: chat)
+        let right = WorkspaceLayout<PaneSlotID>.Group(sessions: [other], selected: other)
+        entry.workspaceLayout = WorkspaceLayout(
+            root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)), groups: [left, right])
+        WorkspaceChatSwitch.setView(chat: true, slot: chat, in: &entry)
+        func onStage(zoomed: PaneSlotID?) -> Set<PaneSlotID> {
+            var shown = entry
+            shown.splitTree = shown.splitTree.withZoom(zoomed)
+            shown.focusedPaneSlotID = zoomed
+            return shown.chatSlotsOnStage
+        }
+        #expect(onStage(zoomed: nil) == [chat])
+        #expect(onStage(zoomed: chat) == [chat])
+        #expect(onStage(zoomed: other).isEmpty)
+    }
+
     @Test("@spec LAYOUT-2.278: When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.")
     func choosingAViewOnAnOffStageCardStagesItsAgent() {
         let a = PaneSlotID(), b = PaneSlotID(), c = PaneSlotID()

@@ -111,6 +111,13 @@ struct AntigravityAttentionMonitorTests {
         #expect(state.apply(try Self.frame(steps: [(15, waiting12)])) == .needsAttention(.permission))
         #expect(state.apply(try Self.frame(status: "CASCADE_RUN_STATUS_IDLE")) == .cleared(isRunning: false))
         #expect(state.apply(try Self.frame(status: "CASCADE_RUN_STATUS_IDLE")) == nil)
+
+        // Answering the named prompt names the one that still waits.
+        #expect(state.apply(try Self.frame(steps: [(16, waiting12)])) == .needsAttention(.permission))
+        #expect(state.apply(try Self.frame(steps: [(17, waiting13)])) == .needsAttention(.permission, action: "access out"))
+        #expect(state.apply(try Self.frame(steps: [(17, running)])) == .needsAttention(.permission))
+        #expect(state.apply(try Self.frame()) == nil)
+        #expect(state.apply(try Self.frame(steps: [(16, running)])) == .cleared(isRunning: true))
     }
 
     @Test(arguments: [AgentHookAttentionReason.permission, .question])

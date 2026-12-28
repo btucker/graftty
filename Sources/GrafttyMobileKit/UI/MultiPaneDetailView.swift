@@ -268,8 +268,11 @@ struct MultiPaneDetailView: View {
     private func reconcileWorkspace(revealFocused: Bool) {
         let previous = Set(currentWorkspace.sessions)
         let live = Set(worktree.layout?.leaves.map(\.sessionName) ?? [])
-        chatModels.prune { tab in
-            tab.hostID != host.id || tab.worktreePath != worktree.path || live.contains(tab.sessionName)
+        // A row without a layout has no session list yet. Its drafts stay.
+        if worktree.layout != nil {
+            chatModels.prune { tab in
+                tab.hostID != host.id || tab.worktreePath != worktree.path || live.contains(tab.sessionName)
+            }
         }
         retainedPanes?.retainWorkspace(Set(live.map { .init(hostID: host.id, sessionName: $0) }), owner: retentionOwner)
         workspaceStore.synchronize(hostID: host.id, worktree: worktree, focused: focusedPaneId, revealFocused: revealFocused)
