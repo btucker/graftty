@@ -2384,7 +2384,10 @@ struct RemoteMacsModelTests {
                 paneAttention: text, source: .agentStop, paneAttentionTimestamp: repeatedOccurrence))
         }
         #expect(events.count == 5)
-        #expect(events.last?.title == "Claude wants to run git status")
+        // A lock screen can show the notification, and a command can hold a secret (NOTIF-1.38).
+        #expect(events.last?.title == "Claude needs permission")
+        #expect(events.last?.body.hasSuffix("Claude needs permission") == true)
+        #expect(events.last?.body.contains("git status") == false)
     }
 
     @Test("""
