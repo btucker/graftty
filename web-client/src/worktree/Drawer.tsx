@@ -6,10 +6,10 @@ import type { Arrangement } from './useArrangement';
 import { clampedDrawerHeight, maxDrawerHeight, MIN_DRAWER_HEIGHT, resizedDrawerHeight } from './workspaceLayout';
 
 /** The worktree's shells, below the stage. */
-export function Drawer({ arrangement, available, onNew, onClose }: {
+export function Drawer({ arrangement, available, onNew, onClose, onHide }: {
   arrangement: Arrangement;
   /** The height the stage and the drawer share. */
-  available: number; onNew: () => void; onClose: (session: string) => void;
+  available: number; onNew: () => void; onClose: (session: string) => void; onHide: () => void;
 }) {
   const { layout, focused, focus, titleOf } = arrangement;
   const { terminals, selectedTerminal: selected } = layout;
@@ -32,7 +32,8 @@ export function Drawer({ arrangement, available, onNew, onClose }: {
         <button type="button" className="icon-button" aria-label="New terminal" onClick={onNew}><Icon name="plus" /></button>
         <span className="spacer" />
         {selected ? <ArrangeMenu key={selected} arrangement={arrangement} session={selected} /> : null}
-        {selected ? <button type="button" className="icon-button" aria-label="Close terminal" onClick={() => onClose(selected)}><Icon name="close" size={14} /></button> : null}
+        {selected ? <button type="button" className="icon-button" aria-label="Close terminal" title="Close terminal" onClick={() => onClose(selected)}><Icon name="close" size={14} /></button> : null}
+        <button type="button" className="icon-button" aria-label="Hide terminal drawer" title="Hide terminal drawer" onClick={onHide}><Icon name="down" /></button>
       </div>
       <div className="pane-content">
         {selected
