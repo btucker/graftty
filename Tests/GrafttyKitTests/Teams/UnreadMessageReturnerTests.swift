@@ -135,7 +135,7 @@ struct UnreadMessageReturnerTests {
             target = "claude-aaaaaaaaaaaa"
             try register("one", in: bob, launchAgentID: target)
         case "starting": break
-        default: agent.sessionEnded(reason: "Host stopped", hostStopped: true)
+        default: agent.sessionEnded(reason: "Host stopped", ending: .hostStopped)
         }
         if reason == "starting" || reason == "awaiting host restart" {
             platform.state.repos[0].worktrees[1].agents = [agent]

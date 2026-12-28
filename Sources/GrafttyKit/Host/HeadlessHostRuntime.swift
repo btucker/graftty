@@ -166,7 +166,7 @@ public final class HeadlessHostRuntime {
                     // clients will attach when they choose this pane.
                     if !live.contains(name), let agent = state.repos[ri].worktrees[wi].agents.first(where: { $0.paneSlotID == slot && $0.status != .closed }) {
                         state.repos[ri].worktrees[wi].recordManagedSessionEnd(slot: slot, reason: "Terminal process was absent after restart",
-                            preserveView: !agent.isBoundedAssignment, hostStopped: true)
+                            preserveView: !agent.isBoundedAssignment, ending: .hostStopped)
                         if !agent.isBoundedAssignment { continue }
                         state.repos[ri].worktrees[wi].splitTree = state.repos[ri].worktrees[wi].splitTree.removing(slot)
                         state.repos[ri].worktrees[wi].clearPaneSession(for: slot)
@@ -284,7 +284,7 @@ public final class HeadlessHostRuntime {
         if let ai = worktree.agents.firstIndex(where: { $0.paneSlotID == slot }) {
             let previous = worktree.agents[ai]
             worktree.agents[ai].launchFailed(reason: reason)
-            worktree.updateLaunchFailureNotice(previous: previous, current: worktree.agents[ai])
+            worktree.updateEndNotice(previous: previous, current: worktree.agents[ai])
             if stillLive { worktree.agents[ai].processObservation = .disconnected }
             else { worktree.agents[ai].paneSlotID = nil }
         }

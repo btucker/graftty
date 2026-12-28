@@ -40,6 +40,12 @@ public struct AgentSessionInfo: Codable, Sendable, Hashable, Identifiable {
     public var sidebarActions: [AgentConversationAction] { [makeLeadAction, sidebarAction].compactMap { $0 } }
     public enum ExitRecovery: String, Codable, Sendable { case retryTask, resumeConversation, closeOnly }
     public var exitRecovery: ExitRecovery?
+    /// An `AgentSessionEnding`. Absent for a running agent and from older hosts.
+    public var ending: String?
+    /// Whether a viewer that never showed this agent shows its ended page once.
+    public var showsEndedPage: Bool {
+        AgentSessionEnding.showsPage(ending.flatMap(AgentSessionEnding.init(rawValue:)), recovery: exitRecovery)
+    }
     public var transcriptRevision: String?
     public var presentationSessionName: String? { sessionName ?? retainedSessionName }
     /// The status the host recorded, typed; an unrecognised value from a newer host is `.unknown`.

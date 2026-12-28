@@ -62,7 +62,11 @@ public extension WorktreeEntry {
 
     @discardableResult
     mutating func dismissCompletedTab(_ slot: PaneSlotID) -> Bool {
-        guard workspaceLayout?.sessions.contains(slot) == true, hasCompletedContent(in: slot) else { return false }
+        // Callers try every worktree, so leave one that does not hold this tab alone.
+        guard hasCompletedContent(in: slot) else { return false }
+        // An end not recorded as shown yet would bring the tab back.
+        ensureWorkspaceLayout()
+        guard workspaceLayout?.sessions.contains(slot) == true else { return false }
         workspaceLayout?.remove(slot)
         return true
     }
@@ -111,7 +115,9 @@ public extension WorktreeEntry {
             agents: Set(currentAgents.compactMap(\.paneSlotID)),
             retained: retainedSlots,
             completed: Set(currentAgents.filter { $0.completion != nil || $0.status == .closed }.compactMap(\.presentationSlotID)),
-            failed: currentAgents.filter { exitRecovery(for: $0) == .retryTask }.compactMap(\.presentationSlotID),
+            ended: currentAgents.filter {
+                AgentSessionEnding.showsPage($0.ending, recovery: exitRecovery(for: $0))
+            }.compactMap(\.presentationSlotID),
             preservingSelection: true
         )
         if !hadTerminals { layout.showDrawerForLoneShell() }

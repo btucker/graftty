@@ -31,7 +31,7 @@ public extension HeadlessHostRuntime {
         let pids: [PaneSlotID: Int32]
         if let inventory = try? await terminals.sessionInventory() {
             // Live daemons report both session names and shell PIDs in a single
-            // `zmx list` call, avoiding a second `zmx list --short` subprocess
+            // `zmx list` call, avoiding a second `zmx list` subprocess
             // and skipping daemon log reads when PIDs are already present.
             var resolved: [PaneSlotID: Int32] = [:]
             var missing: [(PaneSlotID, String)] = []

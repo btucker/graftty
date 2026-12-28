@@ -147,7 +147,7 @@ struct MCPStdioTransportParkedWriteTests {
     }
 }
 
-@Suite("@spec AGENT-6.382: When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.")
+@Suite("@spec AGENT-6.387: When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.")
 struct MCPExperimentalCapabilityTests {
     @Test(.timeLimit(.minutes(1)), arguments: [
         #"{"experimental":{"codex/sandbox-state-meta":{}}}"#,

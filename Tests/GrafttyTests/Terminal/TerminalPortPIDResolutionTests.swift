@@ -41,6 +41,27 @@ struct TerminalPortPIDResolutionTests {
         #expect(manager.lookupShellPID(for: pane) == 222)
     }
 
+    @Test("A daemon too busy to answer one port scan keeps its pane's shell PID.")
+    func busyDaemonKeepsItsShellPID() async throws {
+        let fixture = try ZmxListFixture()
+        defer { fixture.remove() }
+        let manager = TerminalManager(socketPath: "/tmp/graftty-port-busy-test.sock")
+        manager.zmxLauncher = fixture.launcher
+        let pane = PaneSlotID(), session = PaneSessionID()
+        manager.recordPaneSession(session, for: pane)
+        try fixture.setListing([session: 222])
+        #expect(await manager.lookupShellPIDForPortScan(for: pane) == 222)
+
+        try "name=\(ZmxLauncher.sessionName(for: session))\terr=Timeout\tstatus=unreachable\n"
+            .write(to: fixture.listing, atomically: true, encoding: .utf8)
+        manager.registerForPortScan(pane, resetting: true)
+        #expect(await manager.lookupShellPIDForPortScan(for: pane) == nil)
+
+        try fixture.setListing([session: 222])
+        manager.registerForPortScan(pane, resetting: true)
+        #expect(await manager.lookupShellPIDForPortScan(for: pane) == 222)
+    }
+
     @Test("@spec PORTS-4.10: When one port PID consumer cancels, the application shall discard that consumer's result without cancelling the shared live-session query needed by other panes.")
     func consumerCancellationPreservesSharedQuery() async throws {
         let fixture = try ZmxListFixture(blocked: true)

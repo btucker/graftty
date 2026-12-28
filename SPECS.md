@@ -2134,7 +2134,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-4.4** When the application quits, it shall close each native host-managed `zmx attach` client and shall not invoke `zmx kill` — detaching the short-lived client while leaving zmx daemons and their shells alive is the desired survival behavior.
 
-**ZMX-4.5** When the application invokes synchronous zmx maintenance commands such as `zmx list --short` or `zmx kill --force <session>`, the subprocess wrapper shall apply a bounded timeout and terminate the command if it does not exit promptly. Cleanup paths, including test teardown, shall not block indefinitely on a degraded zmx daemon, because a wedged cleanup can leave `zmx attach` clients and their PTYs orphaned.
+**ZMX-4.5** When the application invokes synchronous zmx maintenance commands such as `zmx list` or `zmx kill --force <session>`, the subprocess wrapper shall apply a bounded timeout and terminate the command if it does not exit promptly. Cleanup paths, including test teardown, shall not block indefinitely on a degraded zmx daemon, because a wedged cleanup can leave `zmx attach` clients and their PTYs orphaned.
 
 **ZMX-4.6** When a synchronous zmx subprocess emits more than a pipe buffer on stdout or stderr, the application shall drain both streams while the child is running so `pane show` and maintenance commands complete instead of deadlocking while waiting for the child to exit.
 
@@ -2185,6 +2185,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ZMX-7.6** When a worktree needs rehydrated terminal surfaces, the Mac shall probe zmx once for the batch without blocking the main thread and recover only panes whose sessions are confirmed missing.
 
 **ZMX-7.7** While a control request waits for the zmx session list, the host shall continue serving team inbox file I/O.
+
+**ZMX-7.8** When a zmx daemon does not answer the list probe in time, the application shall keep its session among the live sessions, and shall treat a session as gone only when it is not listed or its socket refused the connection.
 
 ### ZMX-8.x — Manual Restart
 
@@ -7360,11 +7362,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.381** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
 
-**AGENT-6.382** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+**AGENT-6.382** When an ongoing agent exits unexpectedly, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, and shall withdraw the notice when the user resumes or closes that agent.
 
-**AGENT-6.383** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+**AGENT-6.383** When an agent's provider exits, the application shall stop showing its pane as working, even if the provider never reported the end of its turn.
 
-**AGENT-6.384** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
+**AGENT-6.384** While an ongoing agent is recorded as ended only because its terminal was missing from a session list, when its provider proves to be running in that terminal, the application shall restore the agent as running, and shall not restore one that the user stopped or whose provider reported its exit.
+
+**AGENT-6.385** When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.
+
+**AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
+
+**AGENT-6.387** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+
+**AGENT-6.388** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+
+**AGENT-6.389** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
 
 ## CLI — CLI
 
