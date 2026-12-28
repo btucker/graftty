@@ -432,13 +432,25 @@ public struct AgentHookInstaller: Sendable {
     /// Ghostty's precmd hook may already have marked a prompt, and a scheduled
     /// command gets no preexec. Without the OSC 133 C mark the terminal takes the
     /// command's output for prompt text and clears it on the next resize (ZMX-6.11).
+    ///
+    /// The prompt drawn after the command gets no precmd of its own either, so end
+    /// the output and mark that prompt here (ZMX-6.12). Without Ghostty's hooks
+    /// nothing would end the prompt mark, and later output would look like a prompt.
+    /// The always block still runs when Control-C ends the command.
     private static func zshInitialCommandSnippet() -> String {
         """
         if [[ -o interactive && -n ${_graftty_initial_command-} ]]; then
             \(initialCommandFunction())
             _graftty_start_initial_command() {
                 builtin printf '\\e]133;C\\a'
-                _graftty_run_initial_command
+                {
+                    _graftty_run_initial_command
+                } always {
+                    local _graftty_status=$?
+                    if (( $+functions[_ghostty_precmd] )); then
+                        builtin printf '\\e]133;D;%d\\a\\e]133;A\\a' $_graftty_status
+                    fi
+                }
             }
             _graftty_prepare_initial_command() {
                 precmd_functions=(${precmd_functions:#_graftty_prepare_initial_command})
