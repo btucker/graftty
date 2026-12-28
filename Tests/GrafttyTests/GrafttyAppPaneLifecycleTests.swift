@@ -185,6 +185,70 @@ struct GrafttyAppPaneLifecycleTests {
         #expect(fixture.worktree.paneSessions == [first: lead.paneSessionID, second: helper.paneSessionID])
     }
 
+    /// Splits a drawer shell in a worktree whose drawer also holds `other`.
+    private func splitDrawerShell(_ split: PaneSplit, splitsDrawer: Bool = true)
+        throws -> (state: AppState, manager: TerminalManager, shell: PaneSlotID, other: PaneSlotID, created: PaneSlotID) {
+        let shell = PaneSlotID(), other = PaneSlotID(), created = PaneSlotID()
+        var worktree = WorktreeEntry(path: "/repo", branch: "main", state: .running,
+            splitTree: SplitTree(root: .leaf(other)).inserting(shell, at: other, direction: .vertical))
+        for slot in [shell, other] { worktree.ensurePaneSession(for: slot) }
+        worktree.focusedPaneSlotID = shell
+        var layout = WorkspaceLayout<PaneSlotID>()
+        layout.addTerminal(other); layout.addTerminal(shell); layout.select(shell)
+        worktree.workspaceLayout = layout
+        var state = AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])])
+        let manager = TerminalManager(socketPath: "/tmp/graftty-drawer-split-test.sock")
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        manager.insertSurfaceForTesting(try #require(SurfaceHandle(terminalID: created, app: fakeApp(), worktreePath: "/repo",
+            socketPath: "/tmp/graftty-drawer-split-test.sock", zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(),
+            surfaceFactory: harness.factory, zmxBackendFactory: { _, _, _, _ in FakeSurfaceHandleZmxBackend() })), for: created)
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let persister = AppStatePersister(write: { _ in }, schedule: { _, _ in {} })
+        let result = GrafttyApp.$appStatePersisterOverride.withValue(persister) {
+            PaneCommands.splitPane(appState: binding, terminalManager: manager, targetID: shell, split: split,
+                splitsDrawer: splitsDrawer, reservedSlot: created)
+        }
+        #expect(result == created)
+        state.repos[0].worktrees[0].ensureWorkspaceLayout()
+        state.repos[0].worktrees[0].workspaceLayout?.select(created)
+        return (state, manager, shell, other, created)
+    }
+
+    @Test("@spec LAYOUT-2.374: When the user splits a shell in the terminal drawer on a Mac, the application shall show the new shell beside it in the same drawer tab, on the side the command names, and shall add a tab only for New Terminal.",
+          arguments: [PaneSplit.right, .down, .left, .up])
+    func splittingADrawerShellStaysInItsTab(split: PaneSplit) throws {
+        let result = try splitDrawerShell(split)
+        let worktree = result.state.repos[0].worktrees[0]
+        #expect(worktree.visiblePaneSlots == [result.shell, result.created])
+        let forward: SplitTree.SpatialDirection = switch split { case .right: .right; case .down: .down; case .left: .left; case .up: .up }
+        #expect(worktree.navigationTree.spatialNeighbor(of: result.shell, direction: forward) == result.created)
+        // The saved layout keeps the split, and every shell once.
+        let restored = try JSONDecoder().decode(WorktreeEntry.self, from: JSONEncoder().encode(worktree))
+        #expect(restored.navigationTree == worktree.navigationTree)
+        #expect(Set(worktree.workspaceLayout?.terminals ?? []).count == 3)
+        #expect(worktree.workspaceLayout?.terminals.count == 3)
+
+        let added = try splitDrawerShell(split, splitsDrawer: false)
+        #expect(added.state.repos[0].worktrees[0].visiblePaneSlots == [added.created])
+    }
+
+    @Test("@spec LAYOUT-2.375: When one shell of a split drawer tab closes, the application shall keep the tab's other shells in place and move keyboard focus to a neighbor in that tab.")
+    func closingOneHalfKeepsTheOther() throws {
+        var result = try splitDrawerShell(.right)
+        result.state.repos[0].worktrees[0].focusedPaneSlotID = result.created
+        let binding = Binding(get: { result.state }, set: { result.state = $0 })
+        let persister = AppStatePersister(write: { _ in }, schedule: { _, _ in {} })
+        GrafttyApp.$appStatePersisterOverride.withValue(persister) {
+            PaneCommands.removeEndedPane(appState: binding, terminalManager: result.manager, targetID: result.created)
+        }
+        result.state.repos[0].worktrees[0].ensureWorkspaceLayout()
+        let worktree = result.state.repos[0].worktrees[0]
+        // `other` is first in the split tree, but it is in a different tab.
+        #expect(worktree.focusedPaneSlotID == result.shell)
+        #expect(worktree.visiblePaneSlots == [result.shell])
+        #expect(worktree.workspaceLayout?.terminals == [result.other, result.shell])
+    }
+
     @Test func splitRefusesAReservedSlotAlreadyInTheLayout() throws {
         let slot = PaneSlotID()
         var worktree = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .running,

@@ -173,6 +173,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         let key = WorktreeKey(identity: identity, worktreePath: worktree.path)
         var layout = storedWorkspaceLayout(key) ?? .initial(for: worktree)
         layout.reconcile(with: worktree, preservingSelection: true)
+        layout = applyingDrawerSplits(to: layout, for: key)
         workspaceLayouts[key] = layout
         return layout
     }
@@ -204,6 +205,31 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 workspaceDefaults.set(data, forKey: storageKey)
             }
         }
+    }
+
+    /// A split of a drawer shell that this Mac asked for. The host sees only a new
+    /// pane, so the viewer remembers where it goes until the pane arrives.
+    struct DrawerSplit: Equatable {
+        let key: WorktreeKey
+        let session, target: String
+        let edge: WorkspaceLayout<String>.Edge
+    }
+    @Published private(set) var pendingDrawerSplits: [DrawerSplit] = []
+
+    /// Places the panes that have arrived. A split of a stage pane, or of a shell that has closed, is dropped.
+    func applyingDrawerSplits(to layout: WorkspaceLayout<String>, for key: WorktreeKey) -> WorkspaceLayout<String> {
+        var layout = layout, waiting: [DrawerSplit] = []
+        for split in pendingDrawerSplits {
+            if split.key == key, layout.sessions.contains(split.session) {
+                if layout.terminals.contains(split.session) {
+                    layout.splitTerminal(split.target, adding: split.session, edge: split.edge)
+                }
+            } else if split.key != key || layout.terminals.contains(split.target) || pendingDrawerSplits.contains(where: { $0.session == split.target }) {
+                waiting.append(split)
+            }
+        }
+        if waiting != pendingDrawerSplits { pendingDrawerSplits = waiting }
+        return layout
     }
 
     private var workspaceVisibility: (key: WorktreeKey, sessions: Set<String>)?
@@ -278,10 +304,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 visible.insert(group.selected)
             }
         }
-        if layout.drawerVisible,
-           let terminal = layout.selectedTerminal,
-           availableSessions.contains(terminal) {
-            visible.insert(terminal)
+        if layout.drawerVisible, let tab = layout.selectedDrawerTab {
+            visible.formUnion(availableSessions.intersection(tab.sessions))
         }
         if let focusedSession,
            availableSessions.contains(focusedSession),
@@ -1141,6 +1165,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 presentError(message)
             case .timedOut:
                 presentError("The remote pane operation on \(mac.label) timed out. Queued commands for this worktree were cancelled.")
+            case .splitCreated(let session, let target, let direction):
+                pendingDrawerSplits.append(.init(key: worktree, session: session, target: target, edge: .init(direction)))
             case .focusCreatedPane(let session):
                 guard isSelected(worktree) else { return }
                 pendingRemoteFocusTarget = worktree
@@ -1152,9 +1178,11 @@ final class RemoteWorktreeViewerController: ObservableObject {
             case .closed(let session, let remaining):
                 guard isSelected(worktree) else { return }
                 let needsReplacement = selectedRemotePaneSessionName == session
+                // LAYOUT-2.375: the first remaining pane may be in another drawer tab.
+                let neighbor = workspaceLayouts[worktree]?.drawerNeighbor(of: session)
                 if needsReplacement { pendingRemoteFocusTarget = worktree }
                 synchronizeRemoteWorktree(remoteMac: mac, worktreePath: worktree.worktreePath,
-                                          preferredSessionName: needsReplacement ? remaining.first : nil,
+                                          preferredSessionName: needsReplacement ? neighbor ?? remaining.first : nil,
                                           focusSelection: needsReplacement)
             }
         }

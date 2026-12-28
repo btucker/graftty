@@ -35,6 +35,9 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
     }
 
     public enum Event {
+        /// A split the user asked for made a pane. New Terminal, which follows
+        /// no pane, sends none. The host may not have published the pane yet.
+        case splitCreated(session: String, target: String, direction: PaneControlRequest.SplitDirection)
         case focusCreatedPane(String)
         case closed(session: String, remaining: [String])
         case focusCloseReplacement(String)
@@ -271,6 +274,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
             state.pendingFocus.append(PendingFocus(intent: intent, session: session))
         }
         updateProjection(state)
+        if intent.followingFocus { intent.receive(.splitCreated(session: session, target: intent.target, direction: direction)) }
     }
 
     private func projectClose(intent: Intent, state: WorktreeState) {

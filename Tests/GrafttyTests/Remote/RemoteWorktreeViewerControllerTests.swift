@@ -538,6 +538,25 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.errors.messages.isEmpty)
     }
 
+    @Test("@spec REMOTE-24.27: When the user splits a shell in a remote worktree's terminal drawer, the viewing Mac shall show the new shell beside it in the same tab, and shall add a tab for New Terminal.",
+          arguments: [false, true])
+    func remoteDrawerSplitStaysInItsTab(newTerminal: Bool) async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        var layout = WorkspaceLayout<String>()
+        layout.addTerminal("a"); layout.select("a")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
+        if newTerminal { viewer.controller.createDrawerTerminal() }
+        else { viewer.surfaces.send(.split(.right), from: try viewer.terminal("a")) }
+        try await viewer.answer(0, .splitCreated(sessionName: "b"))
+        viewer.publish(.split(.leaf("a"), .leaf("b")))
+        await viewer.settle()
+        let updated = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        let shown = viewer.controller.workspaceLayout(identity: viewer.identity, worktree: updated)
+        #expect(shown.drawerTabs.map(\.sessions) == (newTerminal ? [["a"], ["b"]] : [["a", "b"]]))
+        #expect(viewer.controller.pendingDrawerSplits.isEmpty)
+    }
+
     @Test("@spec REMOTE-24.14: If a dispatched remote split or close has no reply after thirty seconds, then the Mac viewer shall report the timeout, cancel that worktree's queued mutations, and ignore the expired dispatch's late result.", arguments: [HostManagedPaneCommand.split(.right), .close])
     func hungMutationTimesOutAndIgnoresLateReply(command: HostManagedPaneCommand) async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))

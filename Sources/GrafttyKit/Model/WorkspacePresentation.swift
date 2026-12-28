@@ -74,8 +74,8 @@ public extension WorktreeEntry {
     var visiblePaneSlots: Set<PaneSlotID> {
         let canvas = canvasTree
         var slots = Set(canvas.zoomed.map { [$0] } ?? canvas.allLeaves)
-        if let layout = workspaceLayout, layout.drawerVisible, let terminal = layout.selectedTerminal {
-            slots.insert(terminal)
+        if let layout = workspaceLayout, layout.drawerVisible, let tab = layout.selectedDrawerTab {
+            slots.formUnion(tab.sessions)
         }
         return slots
     }
@@ -94,9 +94,7 @@ public extension WorktreeEntry {
     var navigationTree: SplitTree {
         guard let layout = workspaceLayout, !layout.sessions.isEmpty else { return splitTree }
         let canvas = layout.visibleSplitTree
-        guard layout.drawerVisible, let terminal = layout.selectedTerminal else { return canvas }
-        guard let root = canvas.root else { return SplitTree(root: .leaf(terminal)) }
-        return SplitTree(root: .split(.init(direction: .vertical, ratio: 0.7, left: root, right: .leaf(terminal))))
+        return layout.drawerVisible ? canvas.above(drawer: layout.drawerSplitTree) : canvas
     }
 
     mutating func ensureWorkspaceLayout() {
@@ -145,6 +143,11 @@ public extension WorkspaceLayout where Session == PaneSlotID {
         return SplitTree(root: root.flatMap(render))
     }
 
+    /// The panes of the drawer's selected tab.
+    var drawerSplitTree: SplitTree {
+        SplitTree(root: selectedDrawerTab.flatMap { SplitTree.Node($0) { $0 } })
+    }
+
     mutating func updateGeometry(from tree: SplitTree) {
         guard Set(tree.allLeaves) == Set(groups.map(\.selected)) else { return }
         let groupIDs = Dictionary(uniqueKeysWithValues: groups.map { ($0.selected, $0.id) })
@@ -157,5 +160,48 @@ public extension WorkspaceLayout where Session == PaneSlotID {
         case .split(let split): .split(vertical: split.direction == .vertical, ratio: split.ratio,
             first: presentationNode(split.left, groupID: groupID), second: presentationNode(split.right, groupID: groupID))
         }
+    }
+}
+
+public extension SplitTree {
+    /// The page's panes with the open drawer beneath them, for moving between panes.
+    func above(drawer: SplitTree) -> SplitTree {
+        guard let drawerRoot = drawer.root else { return self }
+        guard let root else { return drawer }
+        return SplitTree(root: .split(.init(direction: .vertical, ratio: 0.7, left: root, right: drawerRoot)))
+    }
+}
+
+public extension SplitTree.Node {
+    /// Leaves out shells that have no slot here yet.
+    init?<Session>(_ tab: WorkspaceLayout<Session>.DrawerTab, slot: (Session) -> PaneSlotID?) {
+        switch tab {
+        case .terminal(let session):
+            guard let id = slot(session) else { return nil }
+            self = .leaf(id)
+        case .split(let vertical, let ratio, let first, let second):
+            let left = Self(first, slot: slot), right = Self(second, slot: slot)
+            guard let left, let right else {
+                guard let only = left ?? right else { return nil }
+                self = only
+                return
+            }
+            self = .split(.init(direction: vertical ? .vertical : .horizontal, ratio: ratio, left: left, right: right))
+        }
+    }
+}
+
+public extension WorkspaceLayout {
+    /// Saves the ratios of a drawer tab the user resized.
+    mutating func updateDrawerGeometry(from tree: SplitTree, session: (PaneSlotID) -> Session?) {
+        func tab(_ node: SplitTree.Node) -> DrawerTab? {
+            switch node {
+            case .leaf(let slot): return session(slot).map { .terminal($0) }
+            case .split(let split):
+                guard let first = tab(split.left), let second = tab(split.right) else { return nil }
+                return .split(vertical: split.direction == .vertical, ratio: split.ratio, first: first, second: second)
+            }
+        }
+        if let resized = tree.root.flatMap(tab) { updateDrawerTab(resized) }
     }
 }

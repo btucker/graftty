@@ -276,8 +276,10 @@ struct WorkspaceContentView: View {
                 drawerHeader
                 if layout.drawerVisible {
                     Group {
-                        if let slot = layout.selectedTerminal {
-                            TerminalContentView(terminalManager: terminalManager, splitTree: .constant(SplitTree(root: .leaf(slot))),
+                        if layout.selectedDrawerTab != nil {
+                            TerminalContentView(terminalManager: terminalManager,
+                                splitTree: Binding(get: { layout.drawerSplitTree },
+                                                   set: { tree in mutate { $0.updateDrawerGeometry(from: tree) { $0 } } }),
                                 focusedPaneSlotID: worktree.focusedPaneSlotID, theme: theme,
                                 onFocusTerminal: focus, previewWorktreePath: worktree.path,
                                 leadingContentInset: Self.leadingContentInset)
@@ -380,9 +382,9 @@ struct WorkspaceContentView: View {
                 Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly)
             }.buttonStyle(.plain).help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
             if layout.drawerVisible {
-                WorkspaceTabStrip(selected: layout.selectedTerminal) {
+                WorkspaceTabStrip(selected: layout.selectedDrawerTab.map(layout.activeTerminal(in:))) {
                     HStack(spacing: 2) {
-                ForEach(layout.terminals, id: \.self) { slot in
+                ForEach(layout.drawerTabs.map(layout.activeTerminal(in:)), id: \.self) { slot in
                     Button { selectTerminalTab(slot) } label: {
                         WorkspaceTerminalTitle(terminalManager: terminalManager, invalidations: terminalManager.paneTitleInvalidations, slot: slot, worktreePath: worktree.path, agentName: agent(slot)?.name, provider: agent(slot)?.provider.rawValue).workspaceTabLabel().padding(.horizontal, 8).frame(height: 30)
                             .workspaceTabUnderline(selected: layout.selectedTerminal == slot, color: theme.foreground)
