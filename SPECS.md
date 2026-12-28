@@ -618,6 +618,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.373** While the terminal drawer's bar is at the top of the page, the application shall keep the header watermark behind the bar, so that its tabs and buttons stay visible.
 
+**LAYOUT-2.374** When the user splits a shell in the terminal drawer on a Mac, the application shall show the new shell beside it in the same drawer tab, on the side the command names, and shall add a tab only for New Terminal.
+
+**LAYOUT-2.375** When one shell of a split drawer tab closes, the application shall keep the tab's other shells in place and move keyboard focus to a neighbor in that tab.
+
+**LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -822,19 +828,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### TERM-7.x — Focus Management
 
-**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane.
+**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane, whether another pane or a text field held it.
 
 **TERM-7.2** The application shall support keyboard navigation between panes using directional shortcuts (e.g., Cmd+Opt+Arrow).
 
 **TERM-7.3** When the user navigates between panes via directional keyboard (Cmd+Opt+Arrow, or libghostty's `goto_split` left/right/up/down actions), the application shall move focus to the leaf that is spatially adjacent in the requested direction — determined by walking the split tree from the focused leaf up to the nearest ancestor whose split orientation matches the motion axis and whose source-side subtree contains the current leaf, then descending into the opposite subtree's near-edge leaf. If no such ancestor exists, the application shall leave focus unchanged rather than wrapping around the tree in DFS order.
 
-**TERM-7.4** When the application launches with a selected running worktree, the application shall automatically promote that worktree's focused pane to the window's first responder so the user can begin typing without first clicking inside a terminal.
+**TERM-7.4** When the application launches with a selected running worktree, the application shall send typing to that worktree's focused pane, whatever order its panes appear in and however long they take.
 
 **TERM-7.5** When the user selects a worktree in the sidebar, the application shall promote the target pane view to the workspace.
 
 **TERM-7.6** When the user invokes `Previous Pane` / `Next Pane` (libghostty's `goto_split:previous` / `goto_split:next`), the application shall cycle focus through the worktree's leaves in DFS (reading) order regardless of spatial layout. This is distinct from the directional arrow-key navigation in `TERM-7.3` — round-robin cycling is an intentional second mode, not a fallback.
 
-**TERM-7.7** When a pane is created via a split (`splitPane`), a CLI-triggered add (`pane add`), or any other path that mints a fresh `SurfaceHandle` before SwiftUI has had a chance to insert the view into the window hierarchy, the application shall still promote the new pane's `NSView` to the window's first responder — overriding the previously-focused pane whose view is still the current first responder. The implementation seam is `SurfaceHandle.setFocus(true)`: if the target view is already attached to a window, first responder is claimed synchronously; if not, the claim is re-enqueued on the main queue so it runs after SwiftUI mounts the view. Pre-fix behavior: after `Cmd+D`, the model's `focusedPaneSlotID`, the sidebar's focus highlight, and libghostty's focused-cursor rendering all pointed at the new pane, yet AppKit's first responder remained the previously-focused pane — so keystrokes kept landing in the old pane. `SurfaceNSView.viewDidMoveToWindow` cannot fix this on its own because its first-responder grab deliberately yields to an existing `SurfaceNSView` first responder (so an incidentally-remounted view doesn't yank focus from the user); an authoritative `setFocus(true)` call is the signal that distinguishes the two cases.
+**TERM-7.7** When the application focuses a pane that is not on screen yet, as after a split or a tab switch, the application shall send typing to that pane once it appears, even if another pane holds the keyboard, and a pane that reappears without being the focused one shall not take the keyboard from another pane.
 
 ### TERM-8.x — Context Menu
 
@@ -5353,6 +5359,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-24.25** When a viewer closes a remote pane, it shall ask the host to refuse if the pane is running something, and shall close the pane after the user confirms; hosts and viewers without this support shall close as before.
 
 **REMOTE-24.26** When a viewer asks a headless host to close a pane only if it is idle, the host shall name the running process or agent and keep the pane, and shall close it when the viewer repeats the request without that condition.
+
+**REMOTE-24.27** When the user splits a shell in a remote worktree's terminal drawer, the viewing Mac shall show the new shell beside it in the same tab, and shall add a tab for New Terminal.
 
 ### REMOTE-25.x — Dev Container environments
 

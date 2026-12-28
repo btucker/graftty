@@ -32,6 +32,7 @@ final class SurfaceHandleTestHarness {
     var setSizeCalls: [SetSizeCall] = []
     var setOcclusionCalls: [Bool] = []
     var refreshCalls = 0
+    var setFocusCalls: [Bool] = []
     var requestCloseCalls: [ghostty_surface_t] = []
     var sizeStub: ghostty_surface_size_s = .zero
     var onSetSize: (() -> Void)?
@@ -77,6 +78,9 @@ final class SurfaceHandleTestHarness {
             },
             refresh: { [weak self] _ in
                 self?.refreshCalls += 1
+            },
+            setFocus: { [weak self] _, focused in
+                self?.setFocusCalls.append(focused)
             },
             requestClose: { [weak self] surface in
                 self?.requestCloseCalls.append(surface)

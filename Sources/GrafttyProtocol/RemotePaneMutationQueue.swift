@@ -35,6 +35,9 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
     }
 
     public enum Event {
+        /// A split the user asked for made a pane. New Terminal, which follows
+        /// no pane, sends none. The host may not have published the pane yet.
+        case splitCreated(session: String, target: String, direction: PaneControlRequest.SplitDirection)
         case focusCreatedPane(String)
         case closed(session: String, remaining: [String])
         case focusCloseReplacement(String)
@@ -46,6 +49,8 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
 
     public typealias Send = @MainActor (PaneControlRequest) async -> PaneControlResponse
     public typealias Receive = @MainActor (Event) -> Void
+    /// Picks the pane that takes over from a closed one, out of those that remain.
+    public typealias Replacement = @MainActor (_ closed: String, _ remaining: [String]) -> String?
 
     private struct Intent {
         let sequence: UInt64
@@ -53,6 +58,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         var target: String
         let focusGeneration: UInt64
         let followingFocus: Bool
+        let replacement: Replacement
         let send: Send
         let receive: Receive
     }
@@ -129,18 +135,20 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
 
     public func enqueue(
         _ mutation: Mutation, for key: Key, target: String, sessions: [String],
-        followingFocus: Bool = true, send: @escaping Send, receive: @escaping Receive
+        followingFocus: Bool = true, replacement: @escaping Replacement = { $1.first },
+        send: @escaping Send, receive: @escaping Receive
     ) {
         let state = worktrees[key] ?? WorktreeState(sessions: sessions)
         var target = followingFocus ? state.pendingFocus.last?.session ?? target : target
         if state.removed.contains(target) {
-            guard mutation.canMoveToReplacement, let replacement = state.projectedOrder.first else { return }
-            target = replacement
+            guard mutation.canMoveToReplacement, let successor = replacement(target, state.projectedOrder) else { return }
+            target = successor
         }
         worktrees[key] = state
         nextSequence &+= 1
         state.pending.append(Intent(sequence: nextSequence, mutation: mutation, target: target,
-                                    focusGeneration: focusGeneration, followingFocus: followingFocus, send: send, receive: receive))
+                                    focusGeneration: focusGeneration, followingFocus: followingFocus,
+                                    replacement: replacement, send: send, receive: receive))
         dispatchNext(to: key.hostID)
     }
 
@@ -271,6 +279,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
             state.pendingFocus.append(PendingFocus(intent: intent, session: session))
         }
         updateProjection(state)
+        if intent.followingFocus { intent.receive(.splitCreated(session: session, target: intent.target, direction: direction)) }
     }
 
     private func projectClose(intent: Intent, state: WorktreeState) {
@@ -287,7 +296,7 @@ public final class RemotePaneMutationQueue<HostID: Hashable> {
         state.pendingFocus.removeAll { $0.session == session }
         state.projectedOrder.removeAll { $0 == session }
         state.pending.removeAll { $0.target == session && !$0.mutation.canMoveToReplacement }
-        if let replacement = state.projectedOrder.first {
+        if let replacement = intent.replacement(session, state.projectedOrder) {
             for index in state.pending.indices where state.pending[index].target == session {
                 state.pending[index].target = replacement
             }
