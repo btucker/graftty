@@ -86,7 +86,7 @@ struct AgentLaunchFailureTests {
         func close(_ index: Int) throws {
             let previous = worktree.agents[index]
             try worktree.agents[index].beginClose(completion: #require(previous.completion?.id))
-            worktree.updateLaunchFailureNotice(previous: previous, current: worktree.agents[index])
+            worktree.updateEndNotice(previous: previous, current: worktree.agents[index])
         }
         try close(1)
         #expect(worktree.attention?.text == "Claude could not start")

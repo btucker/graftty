@@ -303,7 +303,7 @@ public enum CLIWorktreeCreationRequestHandler {
                     var failed = previous
                     failed.launchFailed(reason: failure)
                     platform.state.repos[index.repo].worktrees[index.worktree].agents[ai] = failed
-                    platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: failed)
+                    platform.state.repos[index.repo].worktrees[index.worktree].updateEndNotice(previous: previous, current: failed)
                 } else {
                     let slot = platform.state.repos[index.repo].worktrees[index.worktree].primaryPaneSlotID
                         ?? platform.state.repos[index.repo].worktrees[index.worktree].splitTree.allLeaves.first
