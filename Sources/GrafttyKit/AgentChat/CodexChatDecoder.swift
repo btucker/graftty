@@ -48,17 +48,20 @@ enum CodexChatDecoder {
             return AgentChatPendingRequest(id: id, questions: questions)
         }
         let reason = params["reason"] as? String
+        // Codex also asks before it types into a command that is already running.
+        let kind = params["kind"] as? String
+        let itemID = kind == nil || kind == "command" ? params["itemId"] as? String : nil
         switch method {
         case "item/commandExecution/requestApproval":
             return AgentChatPendingRequest(
                 id: id, kind: .commandApproval,
                 summary: params["command"] as? String ?? "Run a command",
-                detail: reason, canAnswerInChat: true
+                detail: reason, canAnswerInChat: true, itemID: itemID
             )
         case "item/fileChange/requestApproval":
             return AgentChatPendingRequest(
                 id: id, kind: .fileChangeApproval, summary: "Apply file changes",
-                detail: reason, canAnswerInChat: true
+                detail: reason, canAnswerInChat: true, itemID: itemID
             )
         default:
             return AgentChatPendingRequest(
@@ -153,7 +156,7 @@ enum CodexChatDecoder {
             submissionID: String? = nil, complete: Bool = turnComplete
         ) -> AgentChatItem {
             AgentChatItem(id: id, turnID: turnID, kind: kind, text: text, detail: detail,
-                          submissionID: submissionID, isComplete: complete)
+                          submissionID: submissionID, isComplete: complete, outcome: outcome(raw))
         }
         let running = raw["status"] as? String == "inProgress"
         switch type {
@@ -207,6 +210,14 @@ enum CodexChatDecoder {
             return make(.notice, "Conversation compacted")
         default:
             return nil
+        }
+    }
+
+    private static func outcome(_ raw: [String: Any]) -> AgentChatItem.Outcome? {
+        switch raw["status"] as? String {
+        case "declined": .declined
+        case "failed": .failed
+        default: nil
         }
     }
 

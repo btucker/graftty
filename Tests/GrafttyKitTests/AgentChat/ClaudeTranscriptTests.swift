@@ -109,6 +109,31 @@ struct ClaudeTranscriptTests {
         #expect(notices.dropFirst().map(\.text) == ["[Request interrupted by user for tool use]", "Conversation compacted"])
     }
 
+    @Test("@spec AGENT-6.377: When a Claude tool result is an error, the application shall mark the call declined if Claude did not allow it to start, interrupted if the user stopped it, and failed otherwise.")
+    func resultsSayWhetherTheCallRan() throws {
+        func outcome(_ content: String, isError: Bool = true, _ extra: [String: Any] = [:]) throws -> AgentChatItem.Outcome? {
+            var decoder = ClaudeTranscriptDecoder()
+            let result: [String: Any] = ["type": "tool_result", "tool_use_id": "t", "content": content, "is_error": isError]
+            let row: [String: Any] = ["type": "user", "uuid": "r", "message": ["content": [result]]].merging(extra) { $1 }
+            let item = try #require(transcript([
+                Data(#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make"}}]}}"#.utf8),
+                try JSONSerialization.data(withJSONObject: row),
+            ], decoder: &decoder).items.first)
+            #expect(item.isComplete)
+            return item.outcome
+        }
+        let rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected."
+        #expect(try outcome("ok", isError: false) == nil)
+        #expect(try outcome("Exit code 2\nno rule") == .failed)
+        #expect(try outcome(rejected, ["toolDenialKind": "user-rejected", "toolDenialBeforeRun": true]) == .declined)
+        // Claude uses the same text when the user stops a command that is running.
+        #expect(try outcome(rejected, ["toolDenialKind": "user-rejected"]) == .interrupted)
+        #expect(try outcome(rejected) == .interrupted)
+        #expect(try outcome("Blocked.", ["toolDenialKind": "permission-rule"]) == .declined)
+        #expect(try outcome(ClaudeChatPermissionRegistry.declineMessage) == .declined)
+        #expect(try outcome("", isError: false, ["toolUseResult": ["interrupted": true]]) == .interrupted)
+    }
+
     @Test func openToolUsesTrackUnansweredCallsUntilTheNextPrompt() throws {
         var decoder = ClaudeTranscriptDecoder()
         let all = try lines()

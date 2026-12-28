@@ -9,7 +9,8 @@ const updates = messages.flatMap((message) => ('update' in message ? [message.up
 describe('applyUpdate over the host fixture', () => {
   it('streams text, replaces it with the finished item, and tracks requests, commands and the queue', () => {
     const chat = updates.slice(0, -1).reduce(applyUpdate, start);
-    expect(chat.items.map((item) => item.text)).toEqual(['Hello', 'Hello.']);
+    expect(chat.items.map((item) => item.text)).toEqual(['Hello', 'Hello.', 'ls']);
+    expect(chat.items.at(-1)?.outcome).toBe('declined');
     expect(chat.turnState).toBe('active');
     expect(chat.requests.map((request) => request.id)).toEqual(['r2']);
     expect(chat.commands[0].name).toBe('compact');

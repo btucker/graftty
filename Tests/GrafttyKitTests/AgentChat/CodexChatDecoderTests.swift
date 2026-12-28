@@ -57,6 +57,18 @@ struct CodexChatDecoderTests {
         ])
     }
 
+    @Test(arguments: [("declined", AgentChatItem.Outcome.declined), ("failed", .failed), ("completed", nil)])
+    func aSettledStepKeepsItsOutcome(status: String, outcome: AgentChatItem.Outcome?) {
+        for type in ["commandExecution", "fileChange"] {
+            let events = CodexChatDecoder.events(notification: "item/completed", params: [
+                "threadId": "thread-1", "turnId": "t", "item": ["type": type, "id": "c1", "command": "make", "status": status],
+            ], threadID: thread)
+            guard case .item(let item)? = events.first else { Issue.record("no item"); return }
+            #expect(item.isComplete)
+            #expect(item.outcome == outcome)
+        }
+    }
+
     @Test func reasoningWithNoSummaryLeavesNoRow() throws {
         let started = try json("""
         {"threadId":"thread-1","turnId":"t","startedAtMs":1,
@@ -118,7 +130,7 @@ struct CodexChatDecoderTests {
         )
         #expect(request == AgentChatPendingRequest(
             id: "0", kind: .commandApproval, summary: "/bin/zsh -lc 'touch probe-file'",
-            detail: "needs write access", canAnswerInChat: true
+            detail: "needs write access", canAnswerInChat: true, itemID: "exec-1"
         ))
     }
 

@@ -10,6 +10,10 @@ struct ClaudeTranscriptDecoder {
         let id: String
         let name: String
         let summary: String
+        /// The Chat row that shows this call.
+        let itemID: String
+        /// Pairs the call with its permission request, which carries no tool ID.
+        let callKey: String?
     }
 
     /// Tool calls with no result yet, oldest first. A new prompt clears them.
@@ -60,9 +64,9 @@ struct ClaudeTranscriptDecoder {
         }
     }
 
-    private mutating func decodeUser(_ row: [String: Any], uuid: String, content: Any?) -> [AgentChatEvent] {
+    private mutating func decodeUser(_ line: [String: Any], uuid: String, content: Any?) -> [AgentChatEvent] {
         if let text = content as? String {
-            if row["isMeta"] as? Bool == true {
+            if line["isMeta"] as? Bool == true {
                 guard text.hasPrefix(Self.crossSessionHeader) else { return [] }
                 var body = text.dropFirst(Self.crossSessionHeader.count)
                 if let footer = body.range(of: Self.crossSessionFooter) { body = body[..<footer.lowerBound] }
@@ -88,13 +92,19 @@ struct ClaudeTranscriptDecoder {
                 row.detail = result
             }
             row.isComplete = true
+            if isError {
+                row.outcome = Self.outcome(denial: line["toolDenialKind"] as? String,
+                                           beforeRun: line["toolDenialBeforeRun"] as? Bool == true, result: result)
+            } else if (line["toolUseResult"] as? [String: Any])?["interrupted"] as? Bool == true {
+                row.outcome = .interrupted
+            }
             events.append(.item(row))
         }
         let texts = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
-        if events.isEmpty, !texts.isEmpty, row["isMeta"] as? Bool != true {
+        if events.isEmpty, !texts.isEmpty, line["isMeta"] as? Bool != true {
             let text = texts.joined(separator: "\n")
             // Claude writes some rows itself, such as an interruption.
-            if row["rowSource"] as? String == "harness" { return [.item(item(uuid, .notice, text))] }
+            if line["rowSource"] as? String == "harness" { return [.item(item(uuid, .notice, text))] }
             turnID = uuid
             openToolUses = []
             return [.item(item(uuid, .user, ClaudePaste.unwrapped(text)))]
@@ -133,7 +143,9 @@ struct ClaudeTranscriptDecoder {
                 let diff = kind == .fileChange ? Self.fileChangeDiff(name: name, input: input) : nil
                 let row = item(id, kind, text, detail: diff, isComplete: false)
                 toolRows[toolID] = row
-                openToolUses.append(ToolUse(id: toolID, name: name, summary: text))
+                openToolUses.append(ToolUse(
+                    id: toolID, name: name, summary: text, itemID: id,
+                    callKey: AgentStopHookFilter.toolCallKey(stdinJSON: ["tool_name": name, "tool_input": input])))
                 events.append(.item(row))
             default:
                 continue
@@ -188,6 +200,20 @@ struct ClaudeTranscriptDecoder {
             return AgentChatDiff.synthesize(old: "", new: content, limit: CodexChatDecoder.outputLimit)
         default:
             return nil
+        }
+    }
+
+    /// Claude 2.1.337 and later say why a call was denied. `beforeRun` is missing
+    /// when Claude cannot rule out that the user stopped the call partway.
+    private static func outcome(denial: String?, beforeRun: Bool, result: String?) -> AgentChatItem.Outcome {
+        switch denial {
+        case "user-rejected": return beforeRun ? .declined : .interrupted
+        case .some: return .declined
+        case nil:
+            let result = result ?? ""
+            if result.hasPrefix("The user doesn't want to proceed with this tool use") { return .interrupted }
+            let denied = result == ClaudeChatPermissionRegistry.declineMessage || result.hasPrefix("Permission for this ")
+            return denied ? .declined : .failed
         }
     }
 
