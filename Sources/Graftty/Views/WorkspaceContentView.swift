@@ -157,8 +157,9 @@ struct WorkspaceContentView: View {
         let session = worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:))
         let tileStatus = AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
             isCompleted: hasCompletedContentOrClosed(agent) || isLost, isCached: false, question: question,
-            result: agent?.completion?.result,
-            statusLabel: isLost && !hasCompletedContentOrClosed(agent) ? "Folder deleted" : agent.map(Self.statusLabel) ?? "Terminal",
+            // As a result, since a finished card shows its role before its status.
+            result: isLost && !hasCompletedContentOrClosed(agent) ? "Folder deleted" : agent?.completion?.result,
+            statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
             finishedAt: agent?.completion?.date)
         let isPrimary = agent.map(worktree.isLeadAgent) ?? false
         let scrollback = agentScrollbackMaps[slot]
@@ -197,9 +198,11 @@ struct WorkspaceContentView: View {
     }
 
     /// The worktree's folder is gone, and nothing opens its terminals again.
-    /// One that was open when the folder went stays usable (GIT-3.4).
+    /// One that was open when the folder went stays usable (GIT-3.4), also
+    /// while it reconnects or waits for Retry (TERM-5.15).
     private func lostItsTerminal(_ slot: PaneSlotID) -> Bool {
         worktree.state == .stale && terminalManager.handle(for: slot) == nil
+            && terminalManager.pendingSurfaceRestore(for: slot) == nil && terminalManager.attachmentFailures[slot] == nil
     }
 
     private func lostTerminalContent(_ slot: PaneSlotID) -> AnyView? {
@@ -285,6 +288,9 @@ struct WorkspaceContentView: View {
                         Text("No active agents").font(.headline)
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !showsDrawer, let slot = layout.selectedTerminal {
+                    // The hidden drawer would have filled the page.
+                    lostTerminalContent(slot)
                 }
                 if showsDrawer, layout.drawerVisible, !drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
