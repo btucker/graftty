@@ -329,20 +329,20 @@ public final class SocketServer: @unchecked Sendable {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         let idleTimeout = Duration.seconds(idleTimeoutSeconds)
-        var idleDeadline = ContinuousClock.now.advanced(by: idleTimeout)
+        var idleDeadline = SuspendingClock.now.advanced(by: idleTimeout)
         while buffer.count < cap {
             let remaining = cap - buffer.count
             let toRead = min(chunk.count, remaining)
             let bytesRead = GrafttyPOSIX.recv(fd, &chunk, toRead, Int32(MSG_DONTWAIT))
             if bytesRead > 0 {
                 buffer.append(contentsOf: chunk[0..<bytesRead])
-                idleDeadline = ContinuousClock.now.advanced(by: idleTimeout)
+                idleDeadline = SuspendingClock.now.advanced(by: idleTimeout)
                 continue
             }
             // ATTN-2.43: macOS can fail to wake a blocked read when the
             // client shuts down its side, so check again at short intervals.
             guard bytesRead < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR,
-                  ContinuousClock.now < idleDeadline else { break }
+                  SuspendingClock.now < idleDeadline else { break }
             waitForInput(fd)
         }
         return buffer
