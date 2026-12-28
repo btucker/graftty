@@ -65,6 +65,10 @@ struct ControlRequestCoreTests {
         var closedAgentSlots: [PaneSlotID] = []
         var agentCloseFailure: String?
         var liveAgentSessionNames: Set<String>?
+        /// Answers session questions through a real launcher, as the Mac app does.
+        var zmxLauncher: ZmxLauncher?
+        var endedAgentSessions: [String] = []
+        func agentSessionEnded(paneSessionName: String) { endedAgentSessions.append(paneSessionName) }
         var finishCreation: ((CLIWorktreeCreationPlan) -> String?)?
         var hostDefaultAgent: TeamHookRuntime? = .codex
         var defaultAgentReads = 0
@@ -186,10 +190,12 @@ struct ControlRequestCoreTests {
             return .unavailable
         }
         func agentSessionNames() async throws -> Set<String> {
-            liveAgentSessionNames ?? Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
+            if let zmxLauncher { return try await zmxLauncher.liveSessionNames() }
+            return liveAgentSessionNames ?? Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
         }
         func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool {
             guard let session = state.worktree(forPath: worktree)?.paneSessions[slot] else { return false }
+            if let zmxLauncher { return try await zmxLauncher.confirmedSessionNames().contains(ZmxLauncher.sessionName(for: session)) }
             return liveAgentSessionNames?.contains(ZmxLauncher.sessionName(for: session)) ?? true
         }
         func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws {

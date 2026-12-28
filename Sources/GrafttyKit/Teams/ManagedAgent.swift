@@ -187,8 +187,8 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     public private(set) var completion: Completion?
     public private(set) var results: [Completion]
     public private(set) var failure: String?
-    /// The interrupted completion a host stop caused. Host start restarts that conversation once.
-    public private(set) var hostStopCompletionID: UUID?
+    /// How the current assignment ended; set with `completion`.
+    public private(set) var ending: AgentSessionEnding?
     /// Completion is an outbox item until its exact parent inbox row is durable.
     public var deliveredCompletionID: UUID?
     public var deliveryFailure: String?
@@ -243,6 +243,7 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LifecycleError.emptyResult }
         let record = Completion(id: UUID(), assignmentID: assignmentID, result: result, date: Date(), outcome: .completed)
         completion = record
+        ending = .finished
         results.append(record)
         status = .awaitingCleanup
         failure = nil
@@ -280,14 +281,46 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         guard completion == nil, status != .closed else { return }
         // A launch refused before its pane opened still needs a place to show the failure.
         if presentationSlotID == nil { retainedPaneSlotID = PaneSlotID() }
-        sessionEnded(reason: reason, failedLaunch: true)
+        sessionEnded(reason: reason, ending: .launchFailed)
     }
 
-    public mutating func sessionEnded(reason: String, failedLaunch: Bool = false, hostStopped: Bool = false) {
-        let wasUnfinished = completion == nil
+    public mutating func sessionEnded(reason: String, ending: AgentSessionEnding = .exited) {
         processObservation = .exited
-        recordInterruption(reason: reason, failedLaunch: failedLaunch)
-        if hostStopped, wasUnfinished, completion?.outcome == .interrupted { hostStopCompletionID = completion?.id }
+        recordInterruption(reason: reason, ending: ending)
+    }
+
+    /// The reason recorded when no exit was reported for a missing terminal.
+    static let missingTerminalReason = "Terminal process exited"
+
+    /// The end was inferred from a session list, so a provider found running disproves it.
+    /// A bounded assignment's terminal is closed with the record, so it has nothing to restore.
+    var canRestoreMissingSession: Bool {
+        guard !isBoundedAssignment, status == .interrupted, processObservation == .exited, paneSlotID != nil else { return false }
+        switch ending {
+        case .sessionMissing, .hostStopped: return true
+        // Records from before endings were tracked.
+        case nil: return completion?.result == Self.missingTerminalReason
+        case .finished, .stopped, .exited, .crashed, .launchFailed, .hostRestartAttempted: return false
+        }
+    }
+
+    mutating func restoreMissingSession() {
+        guard canRestoreMissingSession else { return }
+        results.removeAll { $0.id == completion?.id }
+        completion = nil
+        ending = nil
+        deliveredCompletionID = nil
+        failure = nil
+        processObservation = .reachable
+        status = .running
+    }
+
+    /// An ongoing agent ended without the user or the host asking for it. A bounded
+    /// assignment reports to its parent, and a provider the user started in a shell
+    /// can vanish because the user closed that shell.
+    var endedUnexpectedly: Bool {
+        guard !isBoundedAssignment, status == .interrupted else { return false }
+        return ending == .crashed || (ending == .sessionMissing && launchOrigin != .observedSession)
     }
 
     /// A provider bound by the running host did not end with an earlier host stop.
@@ -296,28 +329,46 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
     /// A closed tab has no pane slot, and a bounded assignment keeps its outcome for the parent.
     public var awaitsHostRestart: Bool {
         !isBoundedAssignment && status == .interrupted && paneSlotID != nil && providerSessionID?.isEmpty == false
-            && hostStopCompletionID != nil && hostStopCompletionID == completion?.id
+            && ending == .hostStopped
     }
 
     /// One attempt per host stop: a failed restart leaves the manual Resume action.
-    public mutating func hostRestartAttempted() { hostStopCompletionID = nil }
+    public mutating func hostRestartAttempted() {
+        if ending == .hostStopped { ending = .hostRestartAttempted }
+    }
 
     /// Closing intent records the assignment outcome without claiming the process has exited.
     public mutating func requestSessionClose(reason: String) {
-        recordInterruption(reason: reason, failedLaunch: false)
+        recordInterruption(reason: reason, ending: .stopped)
     }
 
-    private mutating func recordInterruption(reason: String, failedLaunch: Bool) {
+    /// The first recorded end is kept, with two exceptions: a provider's own report replaces
+    /// an inferred end, and a later stop marks an ended session as one the user closed.
+    private mutating func recordInterruption(reason: String, ending: AgentSessionEnding) {
         guard status != .closed else { return }
-        if completion == nil {
-            let record = Completion(id: UUID(), assignmentID: assignmentID, result: reason,
-                date: Date(), outcome: failedLaunch ? .failed : .interrupted)
-            completion = record
-            results.append(record)
-            deliveredCompletionID = nil
-            status = failedLaunch ? .failed : .interrupted
-            failure = reason
+        let replaced = completion
+        if let replaced {
+            switch (self.ending, ending) {
+            case (.sessionMissing, .stopped), (.hostStopped, .stopped), (.hostRestartAttempted, .stopped),
+                 (.exited, .stopped), (.crashed, .stopped):
+                self.ending = .stopped
+                return
+            case (.sessionMissing, .exited), (.sessionMissing, .crashed), (.sessionMissing, .launchFailed):
+                // A close in progress can finish only from its own status.
+                guard status == .interrupted else { return }
+                results.removeAll { $0.id == replaced.id }
+            default: return
+            }
         }
+        let failedLaunch = ending == .launchFailed
+        let record = Completion(id: replaced?.id ?? UUID(), assignmentID: assignmentID, result: reason,
+            date: replaced?.date ?? Date(), outcome: failedLaunch ? .failed : .interrupted)
+        completion = record
+        self.ending = ending
+        results.append(record)
+        if replaced == nil { deliveredCompletionID = nil }
+        status = failedLaunch ? .failed : .interrupted
+        failure = reason
     }
 
     public var isBoundedAssignment: Bool {
@@ -436,6 +487,7 @@ public struct ManagedAgent: Codable, Sendable, Equatable, Identifiable {
         observedProviderSessionID = nil
         resumeLaunchStartedAt = nil
         completion = nil
+        ending = nil
         deliveredCompletionID = nil
         deliveryFailure = nil
         failure = nil

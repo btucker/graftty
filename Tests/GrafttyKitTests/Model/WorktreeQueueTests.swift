@@ -126,7 +126,7 @@ extension WorktreeQueueTests {
         var state = state
         state.repos[0].worktrees[1].agents = [agent]
         try state.changeQueue(path, .block(reason: "Review", interval: 60, checked: nil), now: now)
-        agent.sessionEnded(reason: "Host stopped", hostStopped: true)
+        agent.sessionEnded(reason: "Host stopped", ending: .hostStopped)
         let completion = try #require(agent.completion)
         try agent.beginClose(completion: completion.id)
         agent.didClose()

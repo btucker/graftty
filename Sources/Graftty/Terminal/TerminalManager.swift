@@ -239,7 +239,7 @@ final class TerminalManager: ObservableObject {
     // Daemon logs outlive their shells. Do not reload a known-dead PID while
     // an asynchronous replacement is starting and has not written its log yet.
     private var obsoleteShellPIDs: [PaneSlotID: Int32] = [:]
-    private var portScanSessionQuery: (id: UUID, launcher: ZmxLauncher, task: Task<[String: Int32]?, Never>)?
+    private var portScanSessionQuery: (id: UUID, launcher: ZmxLauncher, task: Task<ZmxLauncher.SessionInventory?, Never>)?
     private var portScanPaneGenerations: [PaneSlotID: UUID] = [:]
     lazy var paneForegroundProcess: @MainActor (PaneSlotID) -> PaneForegroundProcess = { [weak self] in
         guard let pid = self?.lookupShellPID(for: $0) else { return .unknown }
@@ -621,7 +621,7 @@ final class TerminalManager: ObservableObject {
         guard !candidates.isEmpty else { return [:] }
         if portScanSessionQuery?.launcher !== launcher {
             let queryID = UUID()
-            let task = Task.detached(priority: .utility) { try? launcher.listSessionShellPIDs() }
+            let task = Task.detached(priority: .utility) { try? launcher.listSessionInventory() }
             portScanSessionQuery = (queryID, launcher, task)
             Task { @MainActor [weak self] in
                 _ = await task.value
@@ -635,7 +635,7 @@ final class TerminalManager: ObservableObject {
             }
         }
         guard let query = portScanSessionQuery,
-              let sessions = await query.task.value,
+              let inventory = await query.task.value,
               !Task.isCancelled,
               portScanSessionQuery?.id == query.id,
               zmxLauncher === launcher else { return [:] }
@@ -645,7 +645,9 @@ final class TerminalManager: ObservableObject {
             guard zmxSessionName(for: id) == candidate.name,
                   portScanPaneGenerations[id] == candidate.generation,
                   obsoleteShellPIDs[id] == candidate.obsoletePID else { continue }
-            guard let pid = sessions[candidate.name] else {
+            guard let pid = inventory.pids[candidate.name] else {
+                // A busy daemon is listed without its PID; its shell is still running (ZMX-7.8).
+                guard !inventory.sessions.contains(candidate.name) else { continue }
                 if let previous = cachedShellPIDs[id] {
                     obsoleteShellPIDs[id] = previous
                 }

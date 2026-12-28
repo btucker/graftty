@@ -47,9 +47,9 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// Agent tabs this viewer shows as Chat. Every other tab shows Terminal.
     /// Optional so a layout saved before Chat existed still loads.
     public private(set) var chatSessions: Set<Session>?
-    /// Failed launches this viewer has already been shown, so a dismissed one stays hidden.
-    /// Absent in layouts saved before failures were tracked, which cannot tell the two apart.
-    private var shownFailures: Set<Session>?
+    /// Ended agents this viewer has already been shown, so a dismissed one stays hidden.
+    /// Absent in layouts saved before these were tracked, which cannot tell the two apart.
+    private var shownEnds: Set<Session>?
     /// The user's tile order. Absent in layouts saved before the gallery.
     private var storedGalleryOrder: [Session]?
     /// The user's choice to show or hide the gallery; nil follows the agent count.
@@ -68,7 +68,7 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         drawerVisible = false
         drawerHeight = 240
         lastAgent = groups.first?.selected
-        shownFailures = []
+        shownEnds = []
     }
 
     public static func clampedDrawerHeight(_ requested: Double, available: Double) -> Double {
@@ -306,10 +306,10 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// launched agent's pane before binding the agent to it, so the pane first
     /// lands in the drawer; once it is identified it moves to the agent tabs.
     ///
-    /// `failed` names agents whose launch failed. Each is added once, since its
-    /// pane may have closed before this viewer drew it; nil leaves the record alone.
+    /// `ended` names agents whose ended page the user should see. Each is added once, since
+    /// it may have ended before this viewer drew it; nil leaves the record alone.
     public mutating func reconcile(live: [Session], agents: Set<Session>, retained: Set<Session> = [], completed: Set<Session> = [],
-                                   launched: Set<Session> = [], failed: [Session]? = nil, preservingSelection: Bool = false) {
+                                   launched: Set<Session> = [], ended: [Session]? = nil, preservingSelection: Bool = false) {
         let previous = self
         let liveSet = Set(live).union(retained)
         // A retained finished agent is still an agent, never a shell to return to the drawer.
@@ -319,16 +319,22 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
             if agents.contains(session) { addAgent(session, isAgent: isAgent) }
             else { addTerminal(session) }
         }
-        if let failed {
-            if let shownFailures {
-                for session in failed where !shownFailures.contains(session) && liveSet.contains(session) && !sessions.contains(session) {
+        if let ended {
+            if let shownEnds {
+                // An ended page never takes the stage from a running agent.
+                let running = lastAgent.flatMap { agents.contains($0) && !completed.contains($0) && !ended.contains($0) ? $0 : nil }
+                for session in ended where !shownEnds.contains(session) && liveSet.contains(session) && !sessions.contains(session) {
                     addAgent(session, isAgent: isAgent)
+                }
+                if let running, let index = groups.firstIndex(where: { $0.sessions.contains(running) }) {
+                    groups[index].selected = running
+                    lastAgent = running
                 }
             }
             // While a replacement runs, the host stops listing a failure that is still
-            // unretried. Forget it only once a retry clears its completion.
-            let unretried = (shownFailures ?? []).intersection(completed).intersection(liveSet)
-            shownFailures = unretried.union(failed)
+            // unretried. Forget an end only once a retry or resume clears its completion.
+            let stillEnded = (shownEnds ?? []).intersection(completed).intersection(liveSet)
+            shownEnds = stillEnded.union(ended)
         }
         let misfiled = terminals.filter(launched.contains)
         for session in misfiled {

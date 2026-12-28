@@ -45,7 +45,11 @@ public protocol ControlPlatform: ControlTeamPlatform {
     func handlePlatformRequest(_ message: NotificationMessage) async -> ResponseMessage?
     /// Ends the exact session and confirms teardown before removing its live view.
     func closeAgentSession(worktree: String, slot: PaneSlotID, terminating: ManagedAgent?) async throws
+    /// Decides whether an exit is recorded, so it must query after the call starts, never a cached list.
     func agentSessionIsAlive(worktree: String, slot: PaneSlotID) async throws -> Bool
+    /// A provider that ended can no longer report the end of its turn, so its pane stops being busy.
+    func agentSessionEnded(paneSessionName: String)
+    /// May be a recent cached list.
     func agentSessionNames() async throws -> Set<String>
     func recentAgentOutput(session: PaneSessionID) async -> String?
     func appendAgentCompletion(repo: RepoEntry, parent: TeamInboxEndpoint, completionID: UUID, body: String) async throws
@@ -190,6 +194,7 @@ public extension ControlPlatform {
         AgentArchiveStore(directory: worktreeCreation.agentPromptDirectory.appendingPathComponent("archives", isDirectory: true))
     }
     func recentAgentOutput(session: PaneSessionID) async -> String? { nil }
+    func agentSessionEnded(paneSessionName: String) {}
     func agentSessionNames() async throws -> Set<String> {
         Set(state.repos.flatMap(\.worktrees).flatMap { $0.paneSessions.values }.map(ZmxLauncher.sessionName(for:)))
     }

@@ -2132,7 +2132,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-4.4** When the application quits, it shall close each native host-managed `zmx attach` client and shall not invoke `zmx kill` — detaching the short-lived client while leaving zmx daemons and their shells alive is the desired survival behavior.
 
-**ZMX-4.5** When the application invokes synchronous zmx maintenance commands such as `zmx list --short` or `zmx kill --force <session>`, the subprocess wrapper shall apply a bounded timeout and terminate the command if it does not exit promptly. Cleanup paths, including test teardown, shall not block indefinitely on a degraded zmx daemon, because a wedged cleanup can leave `zmx attach` clients and their PTYs orphaned.
+**ZMX-4.5** When the application invokes synchronous zmx maintenance commands such as `zmx list` or `zmx kill --force <session>`, the subprocess wrapper shall apply a bounded timeout and terminate the command if it does not exit promptly. Cleanup paths, including test teardown, shall not block indefinitely on a degraded zmx daemon, because a wedged cleanup can leave `zmx attach` clients and their PTYs orphaned.
 
 **ZMX-4.6** When a synchronous zmx subprocess emits more than a pipe buffer on stdout or stderr, the application shall drain both streams while the child is running so `pane show` and maintenance commands complete instead of deadlocking while waiting for the child to exit.
 
@@ -2183,6 +2183,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **ZMX-7.6** When a worktree needs rehydrated terminal surfaces, the Mac shall probe zmx once for the batch without blocking the main thread and recover only panes whose sessions are confirmed missing.
 
 **ZMX-7.7** While a control request waits for the zmx session list, the host shall continue serving team inbox file I/O.
+
+**ZMX-7.8** When a zmx daemon does not answer the list probe in time, the application shall keep its session among the live sessions, and shall treat a session as gone only when it is not listed or its socket refused the connection.
 
 ### ZMX-8.x — Manual Restart
 
@@ -3043,6 +3045,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-1.3** Wire-format types shared between `GrafttyMobile` and the `GrafttyKit` web server — `SessionInfo`, `WebControlEnvelope` — shall live in a shared library target `GrafttyProtocol`, imported by both targets. This ensures a breaking JSON-shape change is a compile-time error on both sides.
 
 **IOS-1.4** While the iOS application is installed, it shall appear on the home screen and in the app switcher as "Graftty" (via `CFBundleDisplayName`) and shall use the same app icon as the macOS application, sourced from the shared master `Resources/AppIcon.png`. The Xcode target, `.xcodeproj`, on-disk sources directory, and bundle identifier keep the `GrafttyMobile` name internally so `Bundle.main.bundleIdentifier` checks, keychain service strings, and the `GrafttyMobileKit` SPM target continue to work unchanged — "GrafttyMobile" is the codebase's internal handle, "Graftty" is the user-facing brand on both platforms.
+
+**IOS-1.5** When the mobile project is regenerated, XcodeGen shall reproduce the shared Watch scheme in Xcode’s saved form and stop before overwriting custom Watch scheme edits.
 
 ### IOS-2.x — Discovery and host storage
 
@@ -7351,6 +7355,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.380** When an Antigravity step settles, the application shall mark it declined if its permission was refused, failed if it reports an error or a nonzero exit code, and interrupted if it was stopped, and shall keep a queued step open.
 
 **AGENT-6.381** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
+
+**AGENT-6.382** When an ongoing agent exits unexpectedly, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, and shall withdraw the notice when the user resumes or closes that agent.
+
+**AGENT-6.383** When an agent's provider exits, the application shall stop showing its pane as working, even if the provider never reported the end of its turn.
+
+**AGENT-6.384** While an ongoing agent is recorded as ended only because its terminal was missing from a session list, when its provider proves to be running in that terminal, the application shall restore the agent as running, and shall not restore one that the user stopped or whose provider reported its exit.
+
+**AGENT-6.385** When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.
+
+**AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
 
 **AGENT-6.388** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
 
