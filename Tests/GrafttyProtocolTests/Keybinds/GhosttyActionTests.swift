@@ -24,9 +24,10 @@ struct GhosttyActionTests {
         #expect(GhosttyAction.increaseFontSize.rawValue == "increase_font_size:1")
         #expect(GhosttyAction.decreaseFontSize.rawValue == "decrease_font_size:1")
         #expect(GhosttyAction.resetFontSize.rawValue == "reset_font_size")
+        #expect(GhosttyAction.closeWindow.rawValue == "close_window")
     }
 
     @Test func allCasesCountMatchesEnumSize() {
-        #expect(GhosttyAction.allCases.count == 20)
+        #expect(GhosttyAction.allCases.count == 21)
     }
 }

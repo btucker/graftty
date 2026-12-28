@@ -5,8 +5,7 @@ import GrafttyCommandUI
 enum DeleteWorktreeConfirmation {
     /// Cancel is the default button, as in the Force Delete dialog.
     static func configuration(_ prompt: WorktreeDeletionPrompt) -> SheetAlert.Configuration {
-        SheetAlert.Configuration(messageText: prompt.title, informativeText: prompt.message, style: .warning,
-                                 primaryButton: "Cancel", secondaryButton: "Delete Worktree")
+        .endingWork(messageText: prompt.title, informativeText: prompt.message, action: "Delete Worktree")
     }
 
     /// `prompt` can look up files, so it runs before the sheet opens.

@@ -17,6 +17,13 @@ enum SheetAlert {
         var secondaryButton: String?
         var tertiaryButton: String? = nil
         var escapeButton: Response? = nil
+
+        /// Asks before ending or deleting something. Confirming returns `.secondary`.
+        /// Cancel comes first, so AppKit gives `action` no key and Return can't confirm.
+        static func endingWork(messageText: String, informativeText: String, action: String) -> Self {
+            Self(messageText: messageText, informativeText: informativeText, style: .warning,
+                 primaryButton: "Cancel", secondaryButton: action)
+        }
     }
 
     enum Response: Equatable, Sendable {

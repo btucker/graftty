@@ -134,6 +134,8 @@ struct MainWindow: View {
                     }
                 }, onPaneCommandTargetChange: { pane in
                     workspaceWindow.remotePaneID = pane
+                }, onTabCloseChange: { close in
+                    workspaceWindow.closeRemoteTab = close
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                 contextActions: contextActions, previewRequest: previewCatalogRequest(identity: RemoteMacIdentity(remote), snapshot: snapshot),
                 showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
@@ -437,8 +439,12 @@ struct MainWindow: View {
             worktreeHistory.record(target)
             if let previous, previous != target { WorktreeDepartureStore.shared.left(previous.departureKey) }
             if let target { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
-            if selectedRemoteWorktreePath == nil { workspaceWindow.remotePaneID = nil }
+            if selectedRemoteWorktreePath == nil {
+                workspaceWindow.remotePaneID = nil
+                workspaceWindow.closeRemoteTab = nil
+            }
         }
+        .onChange(of: coversPanes, initial: true) { _, covers in workspaceWindow.coversPanes = covers }
         // Leaving the app or closing its window leaves the worktree; the two-minute rule absorbs a quick switch (CONTEXT-113).
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             if let target = currentNavigationTarget { WorktreeDepartureStore.shared.left(target.departureKey) }
@@ -880,6 +886,17 @@ struct MainWindow: View {
         return remoteMacsModel.hydrated(raw, identity: RemoteMacIdentity(remote))
     }
     private var focusedRemoteTerminalID: PaneSlotID? { remoteViewer.focusedTerminalID }
+
+    /// The detail area shows something in place of the selected worktree's panes.
+    private var coversPanes: Bool {
+        if routeSelector.wakeFlow != nil || cloudSelection.rowID != nil { return true }
+        if selectedRemoteMac != nil {
+            guard let row = selectedRemoteWorktreeSnapshot else { return true }
+            return row.showsCreationProgress || (row.isDeletedOnDisk && !row.keepsContentAfterDeletion)
+        }
+        guard let row = selectedWorktree else { return true }
+        return row.showsCreationProgress || (isDeletedOnDisk(row) && !keepsContentAfterDeletion(row))
+    }
 
     private func openContextWorktree(_ path: String, remoteIdentity: RemoteMacIdentity?) -> Bool {
         if let remoteIdentity {
@@ -1920,26 +1937,25 @@ struct MainWindow: View {
 
 
     private func stopWorktreeWithConfirmation(_ worktreePath: String) {
-        Self.stopWorktree(worktreePath, in: $appState, confirm: { repo, worktree in
-            guard terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves) else { return true }
-            // TERM-1.3: use the sidebar label, which also names detached worktrees.
-            let label = sidebarLabel(for: worktree, in: repo)
-            let alert = NSAlert()
-            alert.messageText = "Stop Worktree?"
-            alert.informativeText = "There are running processes in \(label). Stop all terminals?"
-            alert.addButton(withTitle: "Stop")
-            alert.addButton(withTitle: "Cancel")
-            return alert.runModal() == .alertFirstButtonReturn
-        }, destroySurfaces: terminalManager.destroySurfaces)
+        // The sheet opens after the context menu's action has returned, as in Delete.
+        Task { @MainActor in
+            await Self.stopWorktree(worktreePath, in: $appState, confirm: { repo, worktree in
+                let work = PaneCommands.runningWork(appState: appState, terminalManager: terminalManager, worktree: worktree)
+                guard !work.isEmpty else { return true }
+                // TERM-1.3: use the sidebar label, which also names detached worktrees.
+                return await WorktreeStopConfirmation.ask(name: sidebarLabel(for: worktree, in: repo), work: work,
+                                                          on: workspaceWindow.window)
+            }, destroySurfaces: terminalManager.destroySurfaces)
+        }
     }
 
     static func stopWorktree(_ path: String, in state: Binding<AppState>,
-                             confirm: (RepoEntry, WorktreeEntry) -> Bool,
-                             destroySurfaces: ([PaneSlotID]) -> Void) {
+                             confirm: (RepoEntry, WorktreeEntry) async -> Bool,
+                             destroySurfaces: ([PaneSlotID]) -> Void) async {
         let isRunningTarget: (WorktreeEntry) -> Bool = { $0.path == path && $0.state == .running }
         guard let repo = state.wrappedValue.repos.first(where: { $0.worktrees.contains(where: isRunningTarget) }),
               let worktree = repo.worktrees.first(where: isRunningTarget),
-              confirm(repo, worktree) else { return }
+              await confirm(repo, worktree) else { return }
 
         func currentIndices() -> (repo: Int, worktree: Int)? {
             let repos = state.wrappedValue.repos
@@ -1950,7 +1966,7 @@ struct MainWindow: View {
             return (repoIndex, worktreeIndex)
         }
 
-        // Confirmation runs a modal event loop, so read the current leaf list.
+        // The worktree can change while the question is open, so read the current leaf list.
         guard let indices = currentIndices() else { return }
         destroySurfaces(state.wrappedValue.repos[indices.repo].worktrees[indices.worktree].splitTree.allLeaves)
         // Teardown can also call back into app state.

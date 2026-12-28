@@ -1083,6 +1083,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
         handleRemotePaneCommand(command, source: source, sourceTerminalID: slot)
     }
 
+    /// Closes a pane by its session, whether or not its terminal is connected.
+    func closePane(_ session: String, in worktree: WorktreeKey) {
+        guard isSelected(worktree), let mac = selectedRemoteMac else { return }
+        queuePaneMutation(.close, target: session, on: mac, worktree: worktree)
+    }
+
     private func handleRemotePaneCommand(
         _ command: HostManagedPaneCommand,
         source: RemoteTerminalKey,
