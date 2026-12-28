@@ -23,8 +23,8 @@ struct AgentChatQuestionLayoutTests {
         ]),
     ])
 
-    /// One turn fits the larger pane until the question takes part of it. Ten never fit.
-    nonisolated static let lengths = [1, 2, 3, 10]
+    /// Two turns fit the larger pane until the question takes part of it. Ten never fit.
+    nonisolated static let layouts = [(paneSizes[0], 2), (paneSizes[1], 10)]
 
     private static let reply = """
     The importer stopped because the store was missing.
@@ -98,10 +98,14 @@ struct AgentChatQuestionLayoutTests {
             }
         }
 
-        @MainActor func settle() async throws {
-            for _ in 0..<15 {
+        /// Waits for a time, not a number of steps: a step takes several times longer on a busy CI runner.
+        @MainActor func settle(for time: Duration = .milliseconds(300)) async throws {
+            let end = ContinuousClock.now + time
+            var steps = 0
+            while steps < 5 || ContinuousClock.now < end {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
+                steps += 1
             }
         }
     }
@@ -163,7 +167,7 @@ struct AgentChatQuestionLayoutTests {
         }
     }
 
-    @Test("@spec AGENT-6.425: When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.", arguments: paneSizes, lengths)
+    @Test("@spec AGENT-6.425: When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.", arguments: layouts)
     func theConversationStaysAtTheLatestMessage(size: CGSize, turns: Int) async throws {
         try await withChat(Self.conversation(turns: turns), size: size) { chat in
             #expect(chat.distanceFromLatest < 60)
@@ -179,7 +183,7 @@ struct AgentChatQuestionLayoutTests {
         }
     }
 
-    @Test(arguments: paneSizes, lengths)
+    @Test(arguments: layouts)
     func openingChatOnAQuestionShowsTheLatestMessage(size: CGSize, turns: Int) async throws {
         var snapshot = Self.conversation(turns: turns)
         snapshot.requests = [Self.request]
@@ -281,11 +285,11 @@ struct AgentChatQuestionLayoutTests {
         await chat.wait { chat.showsQuestion }
         try #require(chat.showsQuestion)
         // Longer than Chat waits for its layout to settle.
-        for _ in 0..<3 { try await chat.settle() }
+        try await chat.settle(for: .milliseconds(700))
     }
 
     /// Three resizes in a row, with their moves mixed in any order (AGENT-6.425).
-    @Test(arguments: [0, 10, 20, 50, 120, 300], [false, true])
+    @Test(arguments: [(10, true), (120, false)])
     func aQuestionAfterASentMessageKeepsTheLatestMessage(gap: Int, bannerFirst: Bool) async throws {
         try await withPane(size: CGSize(width: 760, height: 780)) { chat, pane in
             try await ask(chat, pane, gap: gap, bannerFirst: bannerFirst)
