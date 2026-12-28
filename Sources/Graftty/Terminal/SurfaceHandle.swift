@@ -749,31 +749,17 @@ final class SurfaceHandle {
         userdata.release()
     }
 
-    private var focusRequestGeneration: UInt64 = 0
-
     func setFocus(_ focused: Bool) {
-        focusRequestGeneration &+= 1
-        let generation = focusRequestGeneration
         surfaceFactory.setFocus(surface, focused)
         // `setFocus(true)` is an authoritative "claim AppKit first
-        // responder now" — claim even if another SurfaceNSView already
+        // responder" — claim even if another SurfaceNSView already
         // holds it, which is exactly the case a split produces. Fresh
-        // surfaces sit outside the view hierarchy until SwiftUI's next
-        // render pass; `SurfaceNSView.viewDidMoveToWindow` can't cover
-        // that case because it deliberately yields to an existing
-        // SurfaceNSView first responder, and the previous pane still
-        // holds it at mount time. Retry on the next main-queue turn
-        // when the view isn't in a window yet. TERM-7.7.
-        guard focused, let surfaceView = view as? SurfaceNSView else { return }
-        if let window = surfaceView.window {
-            window.makeFirstResponder(surfaceView)
-        } else {
-            DispatchQueue.main.async { [weak self, weak surfaceView] in
-                guard let self, self.focusRequestGeneration == generation,
-                      let surfaceView, let window = surfaceView.window else { return }
-                window.makeFirstResponder(surfaceView)
-            }
-        }
+        // and restored surfaces sit outside the view hierarchy until
+        // SwiftUI mounts them, which can take many run-loop turns, so
+        // the view keeps the claim and makes it on mount. TERM-7.7.
+        guard let surfaceView = view as? SurfaceNSView else { return }
+        surfaceView.isFocusTarget = focused
+        if focused { surfaceView.window?.makeFirstResponder(surfaceView) }
     }
 
     func setSize(width: UInt32, height: UInt32) {
@@ -1102,12 +1088,12 @@ final class SurfaceHandle {
     }
 
     func disconnectAttachment() {
-        focusRequestGeneration &+= 1
+        (view as? SurfaceNSView)?.isFocusTarget = false
         zmxBackend?.close()
     }
 
     func requestClose() {
-        focusRequestGeneration &+= 1
+        (view as? SurfaceNSView)?.isFocusTarget = false
         surfaceFactory.requestClose(surface)
     }
 }
@@ -1188,6 +1174,9 @@ final class SurfaceNSView: NSView {
             if surface == nil { agentCompletion.cancel(preserveLiteral: false); voiceInputInterrupted?(); showVoicePreview(""); cancelTextComposition() }
         }
     }
+    /// Whether this is the terminal the app last focused. It takes the keyboard
+    /// from another terminal when it mounts; any other terminal yields.
+    var isFocusTarget = false
     let agentCompletion = AgentCompletionModel()
     var agentCompletionPresentation: MacAgentCompletionPresentation?
     var agentCompletionKeyCodes = Set<UInt16>()
@@ -1357,7 +1346,7 @@ final class SurfaceNSView: NSView {
         }
         guard let window, surface != nil else { return }
         markVisibleForLayout()
-        if !(window.firstResponder is SurfaceNSView) {
+        if isFocusTarget || !(window.firstResponder is SurfaceNSView) {
             window.makeFirstResponder(self)
         }
     }
