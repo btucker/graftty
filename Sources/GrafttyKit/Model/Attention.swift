@@ -7,7 +7,7 @@ import GrafttyProtocol
 // attention owned by that same provider session.
 
 public struct Attention: Codable, Sendable, Equatable {
-    public let text: String
+    public private(set) var text: String
     public let timestamp: Date
     public let clearAfter: TimeInterval?
     public let source: AttentionSource
@@ -64,6 +64,9 @@ public struct Attention: Codable, Sendable, Equatable {
         removing { $0.providerSessionKey == providerSessionKey && $0.source == source }
     }
 
+    /// A session that asks again has usually had its last request declined, which
+    /// no hook reports. The item keeps its time, so it is not a new notification,
+    /// and names the newer request (AGENT-3.7).
     /// A repeated hook for the same event is a replay. Distinct raises with
     /// the same tool input cannot be paired safely until PostToolBatch.
     func recordingOverlap(with request: Attention) -> Attention? {
@@ -74,6 +77,7 @@ public struct Attention: Codable, Sendable, Equatable {
         if request.isSubagentPrompt, request.timestamp > items[index].timestamp {
             items[index].waitForBatch = true
         }
+        if request.timestamp >= items[index].timestamp { items[index].text = request.text }
         return Self.showing(items)
     }
 

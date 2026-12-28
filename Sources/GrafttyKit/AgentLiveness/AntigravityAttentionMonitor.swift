@@ -2,7 +2,8 @@ import Foundation
 
 /// Attention transition observed on a live Antigravity conversation stream.
 public enum AntigravityAttentionTransition: Equatable, Sendable {
-    case needsAttention(AgentHookAttentionReason)
+    /// `action` is what a permission prompt asks for, when the provider names it.
+    case needsAttention(AgentHookAttentionReason, action: String? = nil)
     case cleared(isRunning: Bool)
 }
 
@@ -34,8 +35,10 @@ public struct AntigravityAttentionEvent: Equatable, Sendable {
 struct AntigravityAttentionState: Sendable {
     private var trajectoryID: String?
     private var runStatus: String?
-    private var waitingSteps: [Int: AgentHookAttentionReason] = [:]
+    private var waitingSteps: [Int: (reason: AgentHookAttentionReason, action: String?)] = [:]
     private var announcedSteps: Set<Int> = []
+    /// The waiting step that the attention names.
+    private var namedStep: Int?
     private(set) var isRaisingAttention: Bool
 
     init(wasRaisingAttention: Bool = false) {
@@ -56,7 +59,7 @@ struct AntigravityAttentionState: Sendable {
         }
         for (index, step) in update.steps {
             if let reason = AntigravityChatDecoder.waitingAttentionReason(step: step) {
-                waitingSteps[index] = reason
+                waitingSteps[index] = (reason, AntigravityChatDecoder.permissionAction(step: step))
             } else {
                 waitingSteps.removeValue(forKey: index)
                 announcedSteps.remove(index)
@@ -67,15 +70,18 @@ struct AntigravityAttentionState: Sendable {
             announcedSteps.removeAll()
         }
         if !waitingSteps.isEmpty {
-            let newIndices = Set(waitingSteps.keys).subtracting(announcedSteps)
-            guard !newIndices.isEmpty else { return nil }
-            announcedSteps.formUnion(newIndices)
+            var candidates = Set(waitingSteps.keys).subtracting(announcedSteps)
+            if candidates.isEmpty {
+                // Once the named prompt is answered, name one that still waits.
+                guard namedStep.map({ waitingSteps[$0] == nil }) == true else { return nil }
+                candidates = Set(waitingSteps.keys)
+            }
+            announcedSteps.formUnion(candidates)
             isRaisingAttention = true
-            let sorted = newIndices.sorted()
-            let reason = sorted.compactMap { waitingSteps[$0] }.first { $0 == .permission }
-                ?? sorted.compactMap { waitingSteps[$0] }.first
-                ?? .permission
-            return .needsAttention(reason)
+            let ordered = candidates.sorted()
+            namedStep = ordered.first { waitingSteps[$0]?.reason == .permission } ?? ordered.first
+            guard let shown = namedStep.flatMap({ waitingSteps[$0] }) else { return nil }
+            return .needsAttention(shown.reason, action: shown.action)
         }
         if isRaisingAttention {
             isRaisingAttention = false

@@ -82,13 +82,14 @@ struct MobileNotificationDeduplicationTests {
 
     @Test("@spec NOTIF-1.25: When mobile receives the same input request through direct and relayed connections, the application shall notify once across ledger reloads while preserving later requests and distinct pane slots.")
     func inputRequestsAreDeduplicatedAcrossRoutes() throws {
-        func prompt(_ time: Double, relayed: Bool = false, slot: String = "agent-slot") -> WorktreePanes {
+        func prompt(_ time: Double, relayed: Bool = false, slot: String = "agent-slot",
+                    text: String = "Codex needs input") -> WorktreePanes {
             let source = row(time, relayed: relayed)
             let session = relayed ? "relay-pane-alias" : "local-pane"
             return .init(path: source.path, displayName: source.displayName, repoDisplayName: source.repoDisplayName,
                 displayBranch: source.displayBranch, state: .running, isMainCheckout: false,
                 prBadge: nil, stats: nil, attentionText: nil,
-                layout: .leaf(sessionName: session, title: "Agent", attentionText: "Codex needs input",
+                layout: .leaf(sessionName: session, title: "Agent", attentionText: text,
                     isBusy: false, attentionSource: .agentStop,
                     attentionTimestamp: Date(timeIntervalSinceReferenceDate: time)),
                 origin: source.origin,
@@ -103,5 +104,8 @@ struct MobileNotificationDeduplicationTests {
         #expect(ledger.receive([prompt(20, relayed: true)], hostID: relay).count == 1)
         #expect(ledger.receive([prompt(20)], hostID: direct).isEmpty)
         #expect(ledger.receive([prompt(20, slot: "other-slot")], hostID: UUID()).count == 1)
+        // The host can name a newer request in place, and one route can show it first (AGENT-3.7).
+        #expect(ledger.receive([prompt(30)], hostID: direct).count == 1)
+        #expect(ledger.receive([prompt(30, relayed: true, text: "Codex wants to run ls")], hostID: relay).isEmpty)
     }
 }

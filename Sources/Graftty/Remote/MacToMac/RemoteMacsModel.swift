@@ -135,7 +135,8 @@ final class RemoteMacsModel: ObservableObject {
     private struct RemoteAttentionKey: Hashable {
         let worktreeID: String
         let paneID: String?
-        let text: String
+        /// Nil for a timed prompt. The host renames an open one in place and keeps its time (AGENT-3.7).
+        let text: String?
         let kind: RemoteNotificationEvent.Kind
         let attentionTimestamp: Date?
     }
@@ -2125,10 +2126,11 @@ final class RemoteMacsModel: ObservableObject {
         attentionTimestamp: Date?,
         recapTitle: String? = nil
     ) -> (RemoteAttentionKey, RemoteNotificationEvent) {
+        let isTimedPrompt = kind == .agentStop && recapTitle == nil && attentionTimestamp != nil
         let key = RemoteAttentionKey(
             worktreeID: worktree.path,
             paneID: paneID,
-            text: recapTitle.map { $0 + "\n" + text } ?? text,
+            text: isTimedPrompt ? nil : recapTitle.map { $0 + "\n" + text } ?? text,
             kind: kind,
             attentionTimestamp: attentionTimestamp
         )

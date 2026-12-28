@@ -133,6 +133,7 @@ public enum ControlRequestCore {
             return await teamHook(callerPath: request.callerWorktree, callerAgentID: request.callerAgentID,
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
+                                  attentionAction: request.attentionAction,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
                                   subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight,
                                   contextRequired: request.contextRequired == true, platform: platform)
@@ -302,7 +303,7 @@ public enum ControlRequestCore {
         let revisionBefore = platform.state.persistenceRevision
         let callerAgentID = event.callerAgentID
         switch event.transition {
-        case .needsAttention(let reason):
+        case .needsAttention(let reason, let action):
             recordHookLiveness(
                 callerPath: event.worktreePath,
                 runtime: .antigravity,
@@ -318,7 +319,8 @@ public enum ControlRequestCore {
                 runtime: .antigravity,
                 reason: reason,
                 sessionID: event.conversationID,
-                paneSessionName: event.paneSessionName
+                paneSessionName: event.paneSessionName,
+                action: action
             ) {
                 platform.postAgentNotification(notification, worktreePath: event.worktreePath)
             }
@@ -499,7 +501,7 @@ public enum ControlRequestCore {
 
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
-                                 attentionReason: AgentHookAttentionReason?, stopHookActive: Bool, turnID: String?,
+                                 attentionReason: AgentHookAttentionReason?, attentionAction: String?, stopHookActive: Bool, turnID: String?,
                                  fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool?,
                                  contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
@@ -574,7 +576,7 @@ public enum ControlRequestCore {
         case .record(let reason):
             if let notification = platform.state.recordAgentAttention(
                 callerPath: callerPath, callerAgentID: callerAgentID, runtime: runtime, reason: reason,
-                sessionID: sessionID, paneSessionName: paneSessionName
+                sessionID: sessionID, paneSessionName: paneSessionName, action: attentionAction
             ) {
                 platform.postAgentNotification(notification, worktreePath: callerPath)
             }

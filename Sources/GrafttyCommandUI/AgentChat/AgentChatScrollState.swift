@@ -10,7 +10,13 @@ struct AgentChatScrollState: Equatable {
     private(set) var isScrolledUp = false
     private(set) var isUserInteracting = false
     private(set) var lastDistanceFromBottom: CGFloat = 0
+    /// The last update was the scroll view settling after its container shrank,
+    /// and not the reader. A pinned view goes back to the latest message (AGENT-6.425).
+    private(set) var wasMovedByLayout = false
     private var pendingUnpinnedScroll = false
+    /// How far the container has just shrunk. The scroll view can report the same
+    /// distance as an upward move in the next update.
+    private var unsettledShrink: CGFloat = 0
     private var lastContentHeight: CGFloat = 0
     private var lastContainerHeight: CGFloat = 0
     private var lastVisibleMaxY: CGFloat = 0
@@ -28,7 +34,11 @@ struct AgentChatScrollState: Equatable {
         containerHeight: CGFloat
     ) {
         let scrollable = contentHeight + topInset + bottomInset > containerHeight + 1
+        let shrink = hasObservedGeometry ? max(0, lastContainerHeight - containerHeight) : 0
+        let settledShrink = unsettledShrink
+        wasMovedByLayout = false
         defer {
+            unsettledShrink = shrink > 1 ? shrink : 0
             lastContentHeight = contentHeight
             lastContainerHeight = containerHeight
             lastVisibleMaxY = visibleMaxY
@@ -46,6 +56,8 @@ struct AgentChatScrollState: Equatable {
             && abs(contentHeight - lastContentHeight) <= 1
             && abs(containerHeight - lastContainerHeight) <= 1
             && visibleMaxY < lastVisibleMaxY - 4
+        wasMovedByLayout = movedUpWithoutGrowth && !isUserInteracting && settledShrink > 0
+            && lastVisibleMaxY - visibleMaxY <= settledShrink + 1
         let movedDownWithoutGrowth = hasObservedGeometry
             && abs(contentHeight - lastContentHeight) <= 1
             && abs(containerHeight - lastContainerHeight) <= 1
@@ -63,7 +75,7 @@ struct AgentChatScrollState: Equatable {
             if !pendingUnpinnedScroll {
                 isPinnedToBottom = true
             }
-        } else if (isUserInteracting || movedUpWithoutGrowth), remaining > Self.unpinThreshold {
+        } else if (isUserInteracting || (movedUpWithoutGrowth && !wasMovedByLayout)), remaining > Self.unpinThreshold {
             isPinnedToBottom = false
         }
         isScrolledUp = !isPinnedToBottom && remaining > Self.jumpButtonThreshold
@@ -102,6 +114,11 @@ struct AgentChatScrollState: Equatable {
             isScrolledUp = clamped > Self.jumpButtonThreshold
             pendingUnpinnedScroll = true
         }
+    }
+
+    /// Enough time has passed since the container changed that a move is the reader's.
+    mutating func layoutSettled() {
+        if unsettledShrink != 0 { unsettledShrink = 0 }
     }
 
     mutating func pinToBottom() {

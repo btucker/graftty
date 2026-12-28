@@ -83,12 +83,15 @@ public struct AgentCardRequest: View {
         let secondary = foreground.opacity(ink(0.6))
         return VStack(alignment: .leading, spacing: 10) {
             if let content = Self.content(context: context, session: session) {
-                ProviderQuestionCard(context: context, session: session) {
+                ProviderQuestionCard(context: context, session: session) { place in
                     switch content {
                     case .ask:
-                        WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles)
+                        WorktreeContextAsk(context: context, secondary: secondary, files: context.questionFiles, answerPlace: place)
                     case .question(let text):
-                        Text(agentText: text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(agentText: text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            AgentAnswerPlaceHint(place: place, secondary: secondary)
+                        }
                     }
                 }
                 evidence(files: [], secondary: secondary)
@@ -109,44 +112,65 @@ public struct AgentCardRequest: View {
 }
 
 /// Attention identifies the pane. Only a live Chat request can supply answer
-/// controls. A stopped turn continues to use the occurrence-checked reply.
+/// controls, and they show once: here, or in the Chat beside this card. A stopped turn continues to use the occurrence-checked reply.
 struct ProviderQuestionCard<Fallback: View>: View {
     let context: SidebarWorktreeContext
     let session: String?
-    @ViewBuilder let fallback: () -> Fallback
+    /// The request as text, with where to answer it.
+    @ViewBuilder let fallback: (AgentAnswerPlace?) -> Fallback
     @Environment(\.worktreeContextActions) private var actions
+    @Environment(\.chatSessionsOnStage) private var chatSessionsOnStage
 
     var body: some View {
         if let session, !(context.questionIsStoppedTurn && context.questionPaneID == session),
            let agent = context.worktree.chatAgent(session: session), let connect = actions?.questionChat {
-            LiveQuestions(connect: { connect(context.worktree, agent.id) }, fallback: fallback)
+            LiveRequests(isChatOnStage: chatSessionsOnStage.contains(session),
+                         connect: { connect(context.worktree, agent.id) }, fallback: fallback)
                 .id("\(agent.id)/\(agent.assignmentID ?? "")")
         } else {
-            fallback()
+            fallback(.terminal)
         }
     }
 
-    private struct LiveQuestions: View {
+    private struct LiveRequests: View {
+        let isChatOnStage: Bool
         let connect: @MainActor () -> AgentChatConnection?
-        let fallback: () -> Fallback
+        let fallback: (AgentAnswerPlace?) -> Fallback
         @State private var model = AgentChatModel()
         @State private var attempt = 0
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                if let snapshot = model.snapshot, snapshot.requests.contains(where: { $0.questions != nil }) {
-                    ForEach(snapshot.requests.filter { $0.questions != nil }) { request in
+            AgentLiveRequestsView(model: model, isChatOnStage: isChatOnStage, retry: { attempt += 1 }, fallback: fallback)
+                .task(id: attempt) {
+                    await model.run(connect() ?? .unavailable("This host isn't connected."))
+                }
+        }
+    }
+}
+
+/// The requests of a followed session, or the fallback text when none can be answered here.
+struct AgentLiveRequestsView<Fallback: View>: View {
+    let model: AgentChatModel
+    let isChatOnStage: Bool
+    let retry: () -> Void
+    @ViewBuilder let fallback: (AgentAnswerPlace?) -> Fallback
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !isChatOnStage, let snapshot = model.snapshot, snapshot.requests.contains(where: \.canAnswerInChat) {
+                ForEach(snapshot.requests.filter(\.canAnswerInChat)) { request in
+                    if request.questions != nil {
                         AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
-                    }
-                } else {
-                    fallback()
-                    if model.unavailable != nil {
-                        Button("Retry Chat") { attempt += 1 }
+                    } else {
+                        AgentApprovalView(model: model, request: request)
                     }
                 }
+                if let reason = model.unavailable { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                fallback(AgentAnswerPlace(model: model, isChatOnStage: isChatOnStage))
             }
-            .task(id: attempt) {
-                await model.run(connect() ?? .unavailable("This host isn't connected."))
+            if model.unavailable != nil {
+                Button("Retry Chat", action: retry).accessibilityIdentifier("agent.card.retry")
             }
         }
     }

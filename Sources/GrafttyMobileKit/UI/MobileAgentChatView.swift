@@ -3,6 +3,28 @@ import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 
+/// One agent tab on one host. The assignment is left out: the model itself tells
+/// one conversation in a tab from the next.
+struct MobileChatTab: Hashable {
+    let hostID: UUID
+    let worktreePath: String
+    let sessionName: String
+
+    @MainActor static func makeStore() -> AgentChatModelStore<MobileChatTab> { .init(capacity: 24) }
+}
+
+private struct MobileChatModelsKey: EnvironmentKey {
+    static let defaultValue: AgentChatModelStore<MobileChatTab>? = nil
+}
+
+extension EnvironmentValues {
+    /// Owned by the root, so moving between worktrees keeps each draft and place.
+    var mobileChatModels: AgentChatModelStore<MobileChatTab>? {
+        get { self[MobileChatModelsKey.self] }
+        set { self[MobileChatModelsKey.self] = newValue }
+    }
+}
+
 /// Chat for one agent tab, through this device's connection to its host.
 struct MobileAgentChatView: View {
     let host: Host
