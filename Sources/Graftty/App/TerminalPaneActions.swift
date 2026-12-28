@@ -28,7 +28,8 @@ enum TerminalPaneActions {
                     appState: appState,
                     terminalManager: tm,
                     targetID: terminalID,
-                    split: direction
+                    split: direction,
+                    splitsDrawer: true
                 )
             }
         }

@@ -44,6 +44,9 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     public private(set) var focusedSession: Session?
     public var drawerVisible: Bool
     public var drawerHeight: Double
+    /// Drawer tabs that hold more than one shell. Absent in layouts saved before drawer
+    /// splits; a version without them ignores this and shows each shell as a tab.
+    private(set) var drawerSplits: [DrawerTab]?
     /// Agent tabs this viewer shows as Chat. Every other tab shows Terminal.
     /// Optional so a layout saved before Chat existed still loads.
     public private(set) var chatSessions: Set<Session>?
@@ -195,6 +198,28 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         drawerVisible = true
     }
 
+    /// Shows a shell beside a drawer shell, in the same tab. The selected
+    /// terminal stays selected, so a split that arrives late takes no focus.
+    public mutating func splitTerminal(_ target: Session, adding session: Session, edge: Edge) {
+        guard target != session, let current = drawerTab(containing: target), !current.sessions.contains(session) else { return }
+        let selected = selectedTerminal, focused = focusedSession
+        detach(session)
+        let before = edge == .left || edge == .top
+        let split = DrawerTab.split(vertical: edge == .top || edge == .bottom, ratio: 0.5,
+                                    first: .terminal(before ? session : target), second: .terminal(before ? target : session))
+        guard let index = terminals.firstIndex(of: target), let tab = current.replacing(target, with: split) else { return }
+        terminals.insert(session, at: index + (before ? 0 : 1))
+        drawerSplits = (drawerSplits ?? []).filter { !$0.sessions.contains(target) } + [tab]
+        selectedTerminal = selected
+        focusedSession = focused
+    }
+
+    /// Applies new split ratios to the tab that holds the same shells.
+    public mutating func updateDrawerTab(_ tab: DrawerTab) {
+        guard let index = drawerSplits?.firstIndex(where: { $0.sessions == tab.sessions }) else { return }
+        drawerSplits?[index] = tab
+    }
+
     public mutating func select(_ session: Session) {
         guard sessions.contains(session) else { return }
         focusedSession = session
@@ -243,8 +268,11 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// Takes a tab out of its group or the drawer. Its view choice and tile
     /// position stay, for a move that puts it back somewhere else.
     private mutating func detach(_ session: Session) {
+        let neighbor = drawerNeighbor(of: session)
+        let splits = (drawerSplits ?? []).compactMap { $0.replacing(session, with: nil) }.filter { $0.sessions.count > 1 }
+        drawerSplits = splits.isEmpty ? nil : splits
         terminals.removeAll { $0 == session }
-        if selectedTerminal == session { selectedTerminal = terminals.first }
+        if selectedTerminal == session { selectedTerminal = neighbor ?? terminals.first }
         for i in groups.indices {
             groups[i].sessions.removeAll { $0 == session }
             if groups[i].selected == session, let replacement = groups[i].sessions.first { groups[i].selected = replacement }
@@ -252,7 +280,7 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         for group in groups where group.sessions.isEmpty { root = root?.replacing(group.id, with: nil) }
         groups.removeAll { $0.sessions.isEmpty }
         if lastAgent == session { lastAgent = groups.first?.selected }
-        if focusedSession == session { focusedSession = lastAgent ?? selectedTerminal }
+        if focusedSession == session { focusedSession = neighbor ?? lastAgent ?? selectedTerminal }
     }
 
     public mutating func move(_ session: Session, to target: UUID) {
