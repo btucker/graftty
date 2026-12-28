@@ -119,6 +119,16 @@ struct ClaudeTranscriptTests {
         #expect(!read.isComplete)
     }
 
+    @Test("@spec AGENT-6.420: When Claude asks the user a question with its question tool, Chat history on Mac, GrafttyMobile, and the web shall call the entry Asked a question.")
+    func questionsAreNamedInPlainWords() throws {
+        var decoder = ClaudeTranscriptDecoder()
+        let row = try #require(transcript([
+            Data(#"{"type":"assistant","uuid":"a","message":{"content":[{"type":"tool_use","id":"t","name":"AskUserQuestion","input":{"questions":[{"question":"Which store?"}]}}]}}"#.utf8),
+        ], decoder: &decoder).items.first)
+        #expect(row.kind == .tool)
+        #expect(row.text == "Asked a question")
+    }
+
     @Test("@spec AGENT-6.221: When a message reaches Claude through its cross-session channel, the application shall show in Chat the Graftty, forge or agent message inside it without Claude's own framing, and shall show a message from any other session as a note from that session.")
     func crossSessionMessagesKeepTheirSource() throws {
         func parts(_ message: String, origin: [String: Any]? = nil) throws -> [WorktreePromptContent.Part] {

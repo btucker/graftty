@@ -395,7 +395,8 @@ struct TeamHook: ParsableCommand {
                     fallbackReport: fallbackReport,
                     subagentsRunning: subagentsRunning,
                     contextRequired: requirementID != nil || (effectiveEvent == .stop && changedFiles) ? true : nil,
-                    agentsInFlight: agentsInFlight
+                    agentsInFlight: agentsInFlight,
+                    attentionAction: attentionReason == .permission ? PermissionAction.phrase(stdinJSON: stdinPayload) : nil
                 )
             )
             switch response {
@@ -447,7 +448,8 @@ struct TeamHook: ParsableCommand {
             callerWorktree: worktreePath, runtime: runtime, event: .permissionRequest,
             sessionID: sessionID, paneSessionName: paneSessionName,
             subagentID: subagentID, subagentToolCall: AgentStopHookFilter.toolCallKey(stdinJSON: payload),
-            subagentAttentionReason: attentionReason)
+            subagentAttentionReason: attentionReason,
+            attentionAction: attentionReason == .permission ? PermissionAction.phrase(stdinJSON: payload) : nil)
     }
 
     /// A second Claude `PermissionRequest` hook that offers the tool call to

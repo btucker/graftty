@@ -30,7 +30,7 @@ struct WorktreeEntryAttentionTests {
     }
 
     @Test("""
-    @spec AGENT-3.7: While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall not replace that attention or post another desktop notification.
+    @spec AGENT-3.7: While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall keep that attention and its time, name the most recent request, and post no other desktop notification.
     """)
     func repeatedProviderAttentionIsDeduplicated() {
         var e = WorktreeEntry(path: "/wt", branch: "f")
@@ -53,7 +53,8 @@ struct WorktreeEntryAttentionTests {
 
         #expect(recordedFirst)
         #expect(!recordedDuplicate)
-        #expect(e.paneAttention[slot] == first)
+        #expect(e.paneAttention[slot]?.text == duplicate.text)
+        #expect(e.paneAttention[slot]?.timestamp == first.timestamp)
     }
 
     @Test func differentProviderSessionCanReplaceAttentionAtTheSameTarget() {

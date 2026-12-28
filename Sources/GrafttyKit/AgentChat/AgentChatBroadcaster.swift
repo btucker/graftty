@@ -318,7 +318,7 @@ struct AgentChatBroadcaster {
     private static func delivers(_ event: AgentChatEvent, to features: AgentChatFeatures) -> Bool {
         if features.contains(.requestsOnly) {
             switch event {
-            case .requestOpened, .requestResolved, .ended: return true
+            case .requestOpened, .requestResolved, .turnState, .ended: return true
             default: return false
             }
         }

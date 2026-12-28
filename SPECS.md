@@ -3696,6 +3696,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.53** When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.
 
+**IOS-13.54** When the viewer moves between worktrees or hosts on GrafttyMobile, the application shall keep the unsent draft of each agent tab with that tab alone.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
@@ -6398,7 +6400,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.6** When a provider hook explicitly reports a surfaced permission request, user question, or plan-review prompt, the application shall create the corresponding needs-input attention for that agent.
 
-**AGENT-3.7** While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall not replace that attention or post another desktop notification.
+**AGENT-3.7** While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall keep that attention and its time, name the most recent request, and post no other desktop notification.
 
 **AGENT-3.8** When Codex emits PermissionRequest before its approval reviewer decides whether user input is required, the application shall not create needs-input attention.
 
@@ -6511,6 +6513,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.63** When a covered permission becomes visible again, the application shall order it after the previous display while preserving its original time for cleanup and notifications.
 
 **AGENT-3.64** When the host is unavailable during a subagent permission hook, the host shall recover requests and completions in event order without updating parent activity.
+
+**AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
 ### AGENT-4.x
 
@@ -7122,7 +7126,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.257** When Antigravity invokes ask_question, the application shall raise Needs Attention for the conversation and clear it when the tool finishes.
 
-**AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.
+**AGENT-6.258** While a Needs Attention card follows provider requests, the host shall send request changes, turn state changes and the end of the session without sending transcript rows or terminal drafts.
 
 **AGENT-6.259** When cloud setup or launch needs Anthropic’s ant CLI, the application shall reuse a compatible installation or install and verify it through Homebrew.
 
@@ -7367,6 +7371,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
 
 **AGENT-6.388** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
+
+**AGENT-6.420** When Claude asks the user a question with its question tool, Chat history on Mac, GrafttyMobile, and the web shall call the entry Asked a question.
+
+**AGENT-6.421** While an agent's Chat is on stage and shows a provider request that can be answered there, that agent's card and the question banner shall show the request as text that points to Chat, without a second set of answer controls.
+
+**AGENT-6.422** While Chat shows one question, the application shall keep its Send button on screen above the message box and scroll the choices when they do not fit.
+
+**AGENT-6.423** When the user switches between worktrees on Mac, the application shall keep each agent's unsent Chat message with that agent alone until it is sent or cleared.
+
+**AGENT-6.424** While a provider waits for a permission that Chat can answer and that agent's Chat is not on stage, its agent card shall show the full request with only the decisions it accepts, and shall not tell the user to answer in the terminal.
+
+**AGENT-6.425** When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.
 
 ## CLI — CLI
 
@@ -7736,7 +7752,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-61.x
 
-**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.
+**CONTEXT-61** While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall say Answer in the agent's terminal only for a harness prompt that Chat cannot answer or when the host cannot be answered from here.
 
 ### CONTEXT-62.x
 

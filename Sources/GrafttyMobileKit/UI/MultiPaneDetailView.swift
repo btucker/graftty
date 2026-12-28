@@ -36,7 +36,9 @@ struct MultiPaneDetailView: View {
     @Environment(\.multiHostFeed) private var feed
     @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
-    @State private var chatModels = AgentChatModelStore<String>()
+    @State private var ownChatModels = MobileChatTab.makeStore()
+    @Environment(\.mobileChatModels) private var sharedChatModels
+    private var chatModels: AgentChatModelStore<MobileChatTab> { sharedChatModels ?? ownChatModels }
     @State private var retentionOwner = UUID()
     /// The tree's only keyboard subscription; embedded panes read it from
     /// the environment (IPAD-2.10).
@@ -68,6 +70,7 @@ struct MultiPaneDetailView: View {
             }
         }
         .mobileAgentLinks(host: host, worktree: hydratedWorktree)
+        .environment(\.chatSessionsOnStage, Set(currentWorkspace.gallerySessions.filter { currentWorkspace.isOnStage($0) && showsChat($0) }))
         .clipped()
         .worktreeDecision(context) { context, hide in
             MobileWorktreeDecision(host: host, context: context, hide: hide, theme: theme)
@@ -214,7 +217,7 @@ struct MultiPaneDetailView: View {
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
                             chatAgent: showsChat(sessionName) ? worktree.chatAgent(session: sessionName) : nil,
-                            chatModel: showsChat(sessionName) ? chatModels.model(for: sessionName) : nil,
+                            chatModel: showsChat(sessionName) ? chatModels.model(for: .init(hostID: host.id, worktreePath: worktree.path, sessionName: sessionName)) : nil,
                             onShowTerminal: { setShowsChat(false, for: sessionName) }
                         )
                         .id(sessionName)
@@ -265,7 +268,12 @@ struct MultiPaneDetailView: View {
     private func reconcileWorkspace(revealFocused: Bool) {
         let previous = Set(currentWorkspace.sessions)
         let live = Set(worktree.layout?.leaves.map(\.sessionName) ?? [])
-        chatModels.prune(keeping: live)
+        // A row without a layout has no session list yet. Its drafts stay.
+        if worktree.layout != nil {
+            chatModels.prune { tab in
+                tab.hostID != host.id || tab.worktreePath != worktree.path || live.contains(tab.sessionName)
+            }
+        }
         retainedPanes?.retainWorkspace(Set(live.map { .init(hostID: host.id, sessionName: $0) }), owner: retentionOwner)
         workspaceStore.synchronize(hostID: host.id, worktree: worktree, focused: focusedPaneId, revealFocused: revealFocused)
         if let selected = currentWorkspace.focusedSession, selected != focusedPaneId,

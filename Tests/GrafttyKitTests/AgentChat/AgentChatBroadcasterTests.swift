@@ -47,7 +47,7 @@ struct AgentChatBroadcasterTests {
         #expect(ended.supportsWhy == nil)
     }
 
-    @Test("@spec AGENT-6.258: While a Needs Attention card follows provider requests, the host shall send request changes and the end of the session without sending transcript rows or terminal drafts.")
+    @Test("@spec AGENT-6.258: While a Needs Attention card follows provider requests, the host shall send request changes, turn state changes and the end of the session without sending transcript rows or terminal drafts.")
     func requestsOnly() async {
         var broadcaster = AgentChatBroadcaster(binding: binding)
         broadcaster.emit(.item(item(1)))
@@ -60,10 +60,11 @@ struct AgentChatBroadcasterTests {
         #expect(snapshot.requests == [request])
         broadcaster.emit(.item(item(2)))
         broadcaster.emit(.requestResolved(id: "r"))
+        broadcaster.emit(.turnState(.active))
         broadcaster.finish(reason: "done")
         var events: [AgentChatEvent] = []
         for await update in updates { events.append(update.event) }
-        #expect(events == [.requestResolved(id: "r"), .ended(reason: "done")])
+        #expect(events == [.requestResolved(id: "r"), .turnState(.active), .ended(reason: "done")])
     }
 
     @Test func requestsOnlyTakesPrecedenceOverConversationFeatures() {
