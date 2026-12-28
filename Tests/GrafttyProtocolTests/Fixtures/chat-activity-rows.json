@@ -63,7 +63,7 @@
     { "name": "a command left without a result when the turn ended", "turnState": "idle",
       "items": [["command", "swift test", "open"]], "headline": "Command unfinished: swift test", "statuses": ["unfinished"] },
     { "name": "a tool that asks a question makes no claim", "turnState": "waitingOnRequest",
-      "items": [["tool", "AskUserQuestion", "open"]], "headline": "AskUserQuestion", "statuses": ["unfinished"] },
+      "items": [["tool", "Asked a question", "open"]], "headline": "Asked a question", "statuses": ["unfinished"] },
     { "name": "a failed read is not folded into one that worked", "turnState": "idle",
       "items": [["tool", "Read: a.txt", "done"], ["tool", "Read: a.txt", "failed"]], "headline": "Read a.txt, read failed: a.txt", "statuses": ["done", "failed"] }
   ],

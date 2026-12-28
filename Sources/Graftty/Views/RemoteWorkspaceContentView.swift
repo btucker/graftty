@@ -32,7 +32,12 @@ struct RemoteWorkspaceContentView: View {
     var openAgentLink: (URL, String) -> Void = { _, _ in AgentLinkAlert.show(AgentLink.Failure.unavailable) }
     /// Chat for one of this worktree's agents, through the host connection.
     var chatConnection: @MainActor (String) -> AgentChatConnection? = { _ in nil }
-    @State private var chatModels = AgentChatModelStore<String>()
+    @State private var ownChatModels = WorkspaceChatTab.makeStore()
+    @Environment(\.workspaceChatModels) private var sharedChatModels
+    private var chatModels: AgentChatModelStore<WorkspaceChatTab> { sharedChatModels ?? ownChatModels }
+    private func chatModel(_ agent: AgentSessionInfo) -> AgentChatModel {
+        chatModels.model(for: .init(host: identity, worktreePath: worktree.path, agentID: agent.id))
+    }
     @State private var zoomed: PaneSlotID?
     @State private var workspace: WorkspaceLayout<String>?
     @State private var drawerResize = WorkspaceDrawerResize()
@@ -71,7 +76,7 @@ struct RemoteWorkspaceContentView: View {
     }
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }
-        return AnyView(AgentChatView(model: chatModels.model(for: session), tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
+        return AnyView(AgentChatView(model: chatModel(agent), tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
                                      connection: connection, theme: terminalManager.theme.core,
                                      worktreePath: worktree.path, isPaneFocused: layout.focusedSession == session,
                                      attentionContext: attentionContext, session: session,
@@ -99,6 +104,7 @@ struct RemoteWorkspaceContentView: View {
                                  request: previewRequest,
                                  resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
+        .environment(\.chatSessionsOnStage, Set(layout.gallerySessions.filter { layout.isOnStage($0) && showsChat($0) }))
         .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear {
             workspace = viewer.workspaceLayout(identity: identity, worktree: worktree)
@@ -421,7 +427,7 @@ struct RemoteWorkspaceContentView: View {
                     guard let connection = chatConnection(agent.id) else { return nil }
                     return TerminalWhyRequest(selection: text, agentID: agent.id, assignmentID: agent.assignmentID,
                                               conversationID: conversation,
-                                              model: chatModels.model(for: session), connection: connection)
+                                              model: chatModel(agent), connection: connection)
                 }
             },
             paneDropTarget: headers ? { id, content in AnyView(dropTarget(id, content: content)) } : nil,
@@ -540,7 +546,10 @@ struct RemoteWorkspaceContentView: View {
 
     private func reconcile() {
         workspace?.reconcile(with: worktree, preservingSelection: true)
-        chatModels.prune(keeping: Set(layout.sessions))
+        // A row without details has no agent list yet. Its drafts stay.
+        if let agents = worktree.agents.map({ Set($0.map(\.id)) }) {
+            chatModels.prune { $0.host != identity || $0.worktreePath != worktree.path || agents.contains($0.agentID) }
+        }
         reconcileZoom()
         if viewer.isSelected(worktreeKey), let selected = layout.focusedSession, showsNonTerminalContent(selected) { onFocus(nil) }
     }

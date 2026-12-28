@@ -29,6 +29,8 @@ public final class AgentChatModel {
     }
     var hasAttachments: Bool { !draftDocuments.isEmpty || !draftImages.isEmpty }
     var attachmentPreparation = WorktreePromptPreparation()
+    /// What closing this Chat would lose.
+    var hasUnsentWork: Bool { !draft.isEmpty || hasAttachments || attachmentPreparation.isLoading || isSending }
     public var draft = "" {
         didSet {
             if !isFollowingTerminal, !draft.utf8.elementsEqual(oldValue.utf8) {

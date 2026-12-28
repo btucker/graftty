@@ -248,7 +248,7 @@ public extension AppState {
     mutating func recordAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                        reason: AgentHookAttentionReason, sessionID: String?,
                                        paneSessionName: String?, subagentID: String? = nil, toolCall: String? = nil,
-                                       now: Date = Date()) -> AgentStopNotificationContent? {
+                                       action: String? = nil, now: Date = Date()) -> AgentStopNotificationContent? {
         guard let sessionKey = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
         ), let index = indices(forWorktreePath: callerPath) else { return nil }
@@ -258,7 +258,7 @@ public extension AppState {
         let worktree = repos[index.repo].worktrees[index.worktree]
         let worktreeName = WorktreeNameSanitizer.sanitize(worktree.branch)
         let attention = Attention(
-            text: AgentStopNotification.attentionText(runtime: runtime, reason: reason),
+            text: AgentStopNotification.attentionText(runtime: runtime, reason: reason, action: action),
             timestamp: now, source: .agentStop, providerSessionKey: providerSessionKey
         )
         let pane: PaneSlotID?
@@ -308,7 +308,7 @@ public extension AppState {
             paneSessionName: request.paneSessionName, state: self)?.path ?? request.callerWorktree
         guard let notification = recordAgentAttention(callerPath: path, callerAgentID: request.callerAgentID,
             runtime: request.runtime, reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
-            subagentID: child, toolCall: request.subagentToolCall, now: date) else { return nil }
+            subagentID: child, toolCall: request.subagentToolCall, action: request.attentionAction, now: date) else { return nil }
         return (notification, path)
     }
 

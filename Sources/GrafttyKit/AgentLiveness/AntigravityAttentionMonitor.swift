@@ -2,7 +2,8 @@ import Foundation
 
 /// Attention transition observed on a live Antigravity conversation stream.
 public enum AntigravityAttentionTransition: Equatable, Sendable {
-    case needsAttention(AgentHookAttentionReason)
+    /// `action` is what a permission prompt asks for, when the provider names it.
+    case needsAttention(AgentHookAttentionReason, action: String? = nil)
     case cleared(isRunning: Bool)
 }
 
@@ -34,7 +35,7 @@ public struct AntigravityAttentionEvent: Equatable, Sendable {
 struct AntigravityAttentionState: Sendable {
     private var trajectoryID: String?
     private var runStatus: String?
-    private var waitingSteps: [Int: AgentHookAttentionReason] = [:]
+    private var waitingSteps: [Int: (reason: AgentHookAttentionReason, action: String?)] = [:]
     private var announcedSteps: Set<Int> = []
     private(set) var isRaisingAttention: Bool
 
@@ -56,7 +57,7 @@ struct AntigravityAttentionState: Sendable {
         }
         for (index, step) in update.steps {
             if let reason = AntigravityChatDecoder.waitingAttentionReason(step: step) {
-                waitingSteps[index] = reason
+                waitingSteps[index] = (reason, AntigravityChatDecoder.permissionAction(step: step))
             } else {
                 waitingSteps.removeValue(forKey: index)
                 announcedSteps.remove(index)
@@ -71,11 +72,9 @@ struct AntigravityAttentionState: Sendable {
             guard !newIndices.isEmpty else { return nil }
             announcedSteps.formUnion(newIndices)
             isRaisingAttention = true
-            let sorted = newIndices.sorted()
-            let reason = sorted.compactMap { waitingSteps[$0] }.first { $0 == .permission }
-                ?? sorted.compactMap { waitingSteps[$0] }.first
-                ?? .permission
-            return .needsAttention(reason)
+            let raised = newIndices.sorted().compactMap { waitingSteps[$0] }
+            guard let shown = raised.first(where: { $0.reason == .permission }) ?? raised.first else { return nil }
+            return .needsAttention(shown.reason, action: shown.action)
         }
         if isRaisingAttention {
             isRaisingAttention = false

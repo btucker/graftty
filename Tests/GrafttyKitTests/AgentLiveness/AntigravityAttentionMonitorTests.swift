@@ -57,7 +57,7 @@ struct AntigravityAttentionMonitorTests {
         }
         #expect(transitions.count == 2)
         #expect(transitions.first?.0 == 22)
-        #expect(transitions.first?.1 == .needsAttention(.permission))
+        #expect(transitions.first?.1 == .needsAttention(.permission, action: "run curl -s -o page.html https://example.com"))
         #expect(transitions.last?.0 == 23)
         #expect(transitions.last?.1 == .cleared(isRunning: true))
     }
@@ -103,7 +103,7 @@ struct AntigravityAttentionMonitorTests {
         #expect(state.apply(try Self.frame()) == nil)
 
         // Second overlapping waiting step keeps attention active until both settle.
-        #expect(state.apply(try Self.frame(steps: [(13, waiting13)])) == .needsAttention(.permission))
+        #expect(state.apply(try Self.frame(steps: [(13, waiting13)])) == .needsAttention(.permission, action: "access out"))
         #expect(state.apply(try Self.frame(steps: [(12, running)])) == nil)
         #expect(state.apply(try Self.frame(steps: [(13, running)])) == .cleared(isRunning: true))
 
@@ -229,7 +229,7 @@ struct AntigravityAttentionMonitorTests {
             "requestedInteraction": ["runCommand": ["commandLine": "git push"]],
         ])]))
         try await received.wait(count: 3)
-        #expect(platform.state.worktree(forPath: worktreePath)?.paneAttention[slot]?.text == "Antigravity needs permission")
+        #expect(platform.state.worktree(forPath: worktreePath)?.paneAttention[slot]?.text == "Antigravity wants to run git push")
 
         await monitor.reconcile(records: [])
         try await received.wait(count: 4)
