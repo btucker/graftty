@@ -78,6 +78,9 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     public var sessionID: String?
     public var paneSessionName: String?
     public var attentionReason: AgentHookAttentionReason?
+    /// What the permission prompt asks for, such as "run git push", for the
+    /// agent or the subagent that raised it (AGENT-3.65).
+    public var attentionAction: String?
     public var contextRequired: Bool?
     public var stopHookActive: Bool
     public var turnID: String?
@@ -114,7 +117,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
                 providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
                 subagentsRunning: Bool = false, contextRequired: Bool? = nil,
                 subagentID: String? = nil, subagentToolCall: String? = nil,
-                subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil) {
+                subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil,
+                attentionAction: String? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -122,6 +126,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.sessionID = sessionID
         self.paneSessionName = paneSessionName
         self.attentionReason = attentionReason
+        self.attentionAction = attentionAction
         self.contextRequired = contextRequired
         self.stopHookActive = stopHookActive
         self.turnID = turnID
@@ -141,6 +146,7 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case sessionID = "session_id"
         case paneSessionName = "pane_session_name"
         case attentionReason = "attention_reason"
+        case attentionAction = "attention_action"
         case contextRequired = "context_required"
         case stopHookActive = "stop_hook_active"
         case turnID = "turn_id"
@@ -174,7 +180,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired),
             subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID),
             subagentToolCall: try container.decodeIfPresent(String.self, forKey: .subagentToolCall),
-            agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight)
+            agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight),
+            attentionAction: try container.decodeIfPresent(String.self, forKey: .attentionAction)
         )
         subagentReasonValue = try container.decodeIfPresent(String.self, forKey: .subagentReasonValue)
     }

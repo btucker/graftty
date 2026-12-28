@@ -48,6 +48,12 @@ struct SubagentHookCLITests {
         }
     }
 
+    @Test func promptNamesItsAction() throws {
+        #expect(try message(.permissionRequest, reason: .permission)?.attentionAction == "run touch a")
+        #expect(try message(.permissionRequest, reason: .question)?.attentionAction == nil)
+        #expect(try message(.postToolUse)?.attentionAction == nil)
+    }
+
     @Test func finishedToolCarriesItsPromptsKey() throws {
         let prompt = try #require(try message(.permissionRequest, reason: .permission))
         let finished = try #require(try message(.postToolUse))

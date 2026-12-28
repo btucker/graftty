@@ -24,6 +24,7 @@ public struct RootView: View {
     @State private var iPadAppState = MobileAppModel()
     @State private var decisionStore = WorktreeDecisionStore()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
+    @State private var chatModels = MobileChatTab.makeStore()
     @State private var retainedPanes = RetainedPaneClientPool<RetainedMobilePane>()
     @State private var notificationPaneActivation = MobileNotificationPaneActivation()
     @State private var notificationActivationPath: NavigationPath?
@@ -137,6 +138,7 @@ public struct RootView: View {
         .environment(inputRequestDismissals)
         .environment(decisionStore)
         .environment(\.retainedMobilePanes, retainedPanes)
+        .environment(\.mobileChatModels, chatModels)
         .environment(\.remoteConnectionCoordinator, coordinator)
         .environment(\.projectIconCache, projectIconCache)
         .environment(\.worktreeDrawingCache, worktreeDrawingCache)

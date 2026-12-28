@@ -83,7 +83,7 @@ struct WorktreeContextAskTests {
         #expect(store.form(for: request, in: .init(binding: binding, sessionToken: "two")).decision == nil)
     }
 
-    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall offer only Answer in the agent's terminal for a harness prompt without a live Chat question or when the host cannot be answered from here.")
+    @Test("@spec CONTEXT-61: While an agent has stopped with a question, Context on Mac and mobile shall end with the question under a Waiting for you label, one row per reported option showing its cost and marking the suggested one, the reason inline before the choices, and an editable reply below them, and shall say Answer in the agent's terminal only for a harness prompt that Chat cannot answer or when the host cannot be answered from here.")
     func affordancesFollowTheKindOfQuestion() throws {
         let stopped = WorktreeContextAsk.Affordances(context(worktree(stop: stop(options))), canSend: true)
         #expect(stopped.question == "Hold or ship?")

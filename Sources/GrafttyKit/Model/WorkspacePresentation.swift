@@ -43,6 +43,12 @@ public extension WorktreeEntry {
             && agents.contains { $0.presentationSlotID == slot && AgentChatHost.offers($0) }
     }
 
+    /// The slots whose Chat is on screen.
+    var chatSlotsOnStage: Set<PaneSlotID> {
+        guard let layout = workspaceLayout else { return [] }
+        return visiblePaneSlots.filter { layout.isOnStage($0) && showsChat(in: $0) }
+    }
+
     /// The slot shows something other than a live terminal, so its terminal
     /// must not take the keyboard.
     func showsNonTerminalContent(in slot: PaneSlotID) -> Bool {
