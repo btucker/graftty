@@ -192,6 +192,20 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// row and leave its siblings untouched. The two scopes render in
     /// different rows and do not fall back onto one another.
     public var paneAttention: [PaneSlotID: Attention]
+    /// Dismissal hides the card, but Enter still answers the live permission dialog.
+    private var dismissedPrompts: [PaneSlotID: Attention]?
+
+    func promptOwnsInput(in pane: PaneSlotID) -> Bool {
+        paneAttention[pane]?.awaitsAnswer == true || dismissedPrompts?[pane] != nil
+    }
+
+    private mutating func rememberDismissed(_ attention: Attention, in pane: PaneSlotID) {
+        for prompt in attention.openItems.reversed() where prompt.source == .agentStop {
+            if dismissedPrompts == nil { dismissedPrompts = [:] }
+            let existing = dismissedPrompts?[pane]
+            dismissedPrompts?[pane] = prompt.covering(existing)
+        }
+    }
     public var paneSessions: [PaneSlotID: PaneSessionID]
     /// Retained after terminal teardown so results and parent obligations survive.
     private var agentsSnapshot: WorktreeColdSnapshot<[ManagedAgent]>?
@@ -298,7 +312,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         case agentsSnapshot = "agents"
         case drawingSnapshot = "drawing"
         case workspaceLayoutSnapshot = "workspaceLayout"
-        case id, path, branch, customName, awaitingAgentName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention,
+        case id, path, branch, customName, awaitingAgentName, emoji, emojiSource, drawingHue, emojiChosenByUser, queue, queueDelivery, isPinned, pinnedRank, autoTrackEnabled, autoTrackLastAttempt, createdAt, creationProgress, state, staleSince, attention, unseenAgentStop, unreadAgentNotices, lastAgentStop, agentProgressTimes, consumedAgentReports, paneAttention, dismissedPrompts,
              paneSessions, paneTitleMetadata, splitTree, primaryPaneSlotID, conversationDestinations, conversationGrantSigners, conversationWriterHosts, conversationEpochs, conversationParents, runnerClaudeRevision, activeTurnInputs
         case focusedPaneSlotID = "focusedTerminalID"
     }
@@ -412,6 +426,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
         self.agentProgressTimes = try container.decodeIfPresent([String: Double].self, forKey: .agentProgressTimes) ?? [:]
         self.consumedAgentReports = try container.decodeIfPresent([String: ConsumedAgentReport].self, forKey: .consumedAgentReports) ?? [:]
+        dismissedPrompts = try container.decodeIfPresent([PaneSlotID: Attention].self, forKey: .dismissedPrompts)
         self.paneAttention = try container.decodeIfPresent(
             [PaneSlotID: Attention].self,
             forKey: .paneAttention
@@ -587,12 +602,13 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// Single setter for attention: pane-scoped when `pane` is non-nil,
     /// worktree-scoped otherwise. All three sources (agent-stop, user
     /// notify, command-finished) route through here so the scoping rule
-    /// lives in one place.
+    /// lives in one place. Prompts still open there stay behind it (AGENT-3.61).
     public mutating func setAttention(_ attention: Attention, pane: PaneSlotID?) {
         if let pane {
-            paneAttention[pane] = attention
+            if attention.source == .commandFinished { dismissedPrompts?[pane] = nil }
+            paneAttention[pane] = attention.covering(paneAttention[pane])
         } else {
-            self.attention = attention
+            self.attention = attention.covering(self.attention)
         }
     }
 
@@ -611,8 +627,18 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         } else {
             existing = self.attention
         }
-        if existing?.source == .agentStop,
-           existing?.providerSessionKey == attention.providerSessionKey {
+        var attention = attention
+        if attention.isSubagentPrompt {
+            if let existing, existing.source == .commandFinished, existing.timestamp >= attention.timestamp { return false }
+            if let pane, let dismissed = dismissedPrompts?[pane]?.openItems.first(where: {
+                $0.providerSessionKey == attention.providerSessionKey
+            }) {
+                guard attention.timestamp > dismissed.timestamp else { return false }
+                attention.waitForBatch = true
+            }
+        }
+        if let updated = existing?.recordingOverlap(with: attention) {
+            if let pane { paneAttention[pane] = updated } else { self.attention = updated }
             return false
         }
         setAttention(attention, pane: pane)
@@ -623,8 +649,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// attention until the user leaves (`leaveAttention`), provider progress,
     /// or explicit occurrence dismissal.
     public mutating func viewAttention() {
-        if attention?.source != .agentStop { attention = nil }
-        paneAttention = paneAttention.filter { $0.value.source == .agentStop }
+        updateAttention { $0.removing { $0.source != .agentStop } }
+    }
+
+    /// Replaces every worktree- and pane-scoped item with what `body` leaves of it.
+    @discardableResult
+    private mutating func updateAttention(_ body: (Attention) -> Attention?) -> Bool {
+        let (oldAttention, oldPaneAttention, oldDismissed) = (attention, paneAttention, dismissedPrompts)
+        attention = oldAttention.flatMap(body)
+        paneAttention = oldPaneAttention.compactMapValues(body)
+        dismissedPrompts = oldDismissed?.compactMapValues(body)
+        return attention != oldAttention || paneAttention != oldPaneAttention || dismissedPrompts != oldDismissed
     }
 
     /// STATE-2.13: leaving a worktree for another means its finished turn was
@@ -639,7 +674,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     @discardableResult
     public mutating func viewPaneAttention(_ pane: PaneSlotID) -> Bool {
         guard let existing = paneAttention[pane], existing.source != .agentStop else { return false }
-        paneAttention[pane] = nil
+        paneAttention[pane] = existing.removing { $0.source != .agentStop }
         return true
     }
 
@@ -648,6 +683,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         unseenAgentStop = nil
         unreadAgentNotices.removeAll()
         attention = nil
+        for (pane, shown) in paneAttention { rememberDismissed(shown, in: pane) }
         paneAttention.removeAll()
     }
 
@@ -662,7 +698,10 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         let noticeCount = unreadAgentNotices.count
         unreadAgentNotices.removeAll { $0.paneSlotID == pane.id.uuidString }
         if unreadAgentNotices.count != noticeCount { changed = true }
-        if paneAttention.removeValue(forKey: pane) != nil { changed = true }
+        if let shown = paneAttention.removeValue(forKey: pane) {
+            rememberDismissed(shown, in: pane)
+            changed = true
+        }
         return changed
     }
 
@@ -721,24 +760,64 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
         // Restored overlays predating session ownership use the same
         // timestamp-guarded fallback as legacy stopped-turn reports above.
-        if attention?.source == .agentStop,
-           (attention?.providerSessionKey == nil || attention?.providerSessionKey == providerSessionKey),
-           (attention?.timestamp ?? .distantFuture) <= progressedAt {
-            attention = nil
-            changed = true
-        }
-        if !paneAttention.isEmpty {
-            let filtered = paneAttention.filter { _, attention in
-                attention.source != .agentStop
-                    || (attention.providerSessionKey != nil && attention.providerSessionKey != providerSessionKey)
-                    || attention.timestamp > progressedAt
-            }
-            if filtered.count != paneAttention.count {
-                paneAttention = filtered
-                changed = true
+        let cleared = updateAttention {
+            $0.removing {
+                $0.source == .agentStop && $0.timestamp <= progressedAt
+                    && ($0.providerSessionKey == nil || $0.providerSessionKey == providerSessionKey)
             }
         }
-        return changed
+        return changed || cleared
+    }
+
+    /// Clears the prompt a subagent raised for one tool call, all of its prompts
+    /// when `toolCall` is nil, or every subagent prompt of the session when
+    /// `subagentID` is nil. Subagents never own a stopped turn, so this leaves
+    /// the stop card and progress times alone.
+    @discardableResult
+    public mutating func clearSubagentAttention(
+        parentSessionKey: String?, subagentID: String?, toolCall: String? = nil, progressedAt: Date = Date()
+    ) -> Bool {
+        guard let parentSessionKey else { return false }
+        func isCleared(_ attention: Attention) -> Bool {
+            guard attention.source == .agentStop, attention.timestamp <= progressedAt,
+                  let key = attention.providerSessionKey else { return false }
+            guard let subagentID, let toolCall else {
+                return key.hasPrefix(AgentHookAttentionIdentity.subagentPrefix(parent: parentSessionKey, subagentID: subagentID))
+            }
+            return attention.waitForBatch != true && key == AgentHookAttentionIdentity.subagentKey(
+                parent: parentSessionKey, subagentID: subagentID, toolCall: toolCall)
+        }
+        return updateAttention { $0.removing(where: isCleared) }
+    }
+
+    /// A different session in the pane means the old one's Stop, which would
+    /// have cleared its subagents' prompts, can no longer arrive (as in AGENT-2.12).
+    @discardableResult
+    public mutating func clearSupersededSubagentAttention(pane: PaneSlotID, currentSessionKey: String,
+                                                          progressedAt: Date = Date()) -> Bool {
+        let current = AgentHookAttentionIdentity.subagentPrefix(parent: currentSessionKey)
+        func superseded(_ prompt: Attention) -> Bool {
+            prompt.isSubagentPrompt && prompt.timestamp <= progressedAt && prompt.providerSessionKey?.hasPrefix(current) == false
+        }
+        let existing = paneAttention[pane], dismissed = dismissedPrompts?[pane]
+        paneAttention[pane] = existing?.removing(where: superseded)
+        dismissedPrompts?[pane] = dismissed?.removing {
+            $0.timestamp <= progressedAt && $0.providerSessionKey.map {
+                !AgentHookAttentionIdentity.isOwned($0, bySession: currentSessionKey)
+            } == true
+        }
+        return paneAttention[pane] != existing || dismissedPrompts?[pane] != dismissed
+    }
+
+    /// Dismisses what the pane, or the worktree when `pane` is nil, shows now.
+    /// A prompt still open behind it shows next (AGENT-3.61).
+    @discardableResult
+    mutating func dismissShownAttention(pane: PaneSlotID?) -> Bool {
+        guard let shown = pane.map({ paneAttention[$0] }) ?? attention else { return false }
+        if let pane, shown.source == .agentStop { rememberDismissed(shown.openItems[0], in: pane) }
+        let rest = shown.dismissingShown()
+        if let pane { paneAttention[pane] = rest } else { attention = rest }
+        return true
     }
 
     /// Clears the worktree-scoped attention overlay iff it still has the
@@ -748,8 +827,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     /// pending timer must leave the current state alone.
     @discardableResult
     public mutating func clearAttentionIfTimestamp(_ timestamp: Date) -> Bool {
-        guard attention?.timestamp == timestamp else { return false }
-        attention = nil
+        guard let existing = attention, existing.timestamp == timestamp, existing.source != .agentStop else { return false }
+        attention = existing.dismissingShown()
         return true
     }
 
@@ -763,8 +842,8 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         _ timestamp: Date,
         for terminalID: PaneSlotID
     ) -> Bool {
-        guard paneAttention[terminalID]?.timestamp == timestamp else { return false }
-        paneAttention[terminalID] = nil
+        guard let existing = paneAttention[terminalID], existing.timestamp == timestamp, existing.source != .agentStop else { return false }
+        paneAttention[terminalID] = existing.dismissingShown()
         return true
     }
 
@@ -788,6 +867,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     public mutating func clearPaneSession(for slot: PaneSlotID) {
+        dismissedPrompts?[slot] = nil
         if let session = paneSessions.removeValue(forKey: slot) {
             endExpectedLaunch(in: session)
         }
@@ -807,12 +887,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         for slot: PaneSlotID,
         to target: inout WorktreeEntry
     ) -> PaneSessionID? {
+        // The dialog travels with the terminal. Ordinary badges belong to the source.
+        let prompts = paneAttention.removeValue(forKey: slot)?.removing { $0.source != .agentStop }
         guard let session = takePaneSession(for: slot) else { return nil }
+        target.paneAttention[slot] = prompts
+        if let prompts = dismissedPrompts?.removeValue(forKey: slot) { target.rememberDismissed(prompts, in: slot) }
         target.recordPaneSession(session, for: slot)
         return session
     }
 
     public mutating func clearAllPaneSessions() {
+        dismissedPrompts = nil
         let sessions = Set(paneSessions.values.map(ZmxLauncher.sessionName(for:)))
         paneSessions.removeAll()
         updateHistory { $0.endExpectedLaunches(in: sessions, at: Date()) }

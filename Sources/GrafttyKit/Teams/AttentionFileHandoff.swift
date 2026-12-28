@@ -29,6 +29,7 @@ public struct AttentionFileStopEvent: Codable, Sendable {
     // Optional so stop files queued by older CLIs remain readable.
     public var subagentsRunning: Bool? = nil
     public var finalMessage: AgentFinalMessage? = nil
+    public var agentsInFlight: Bool? = nil
 }
 
 /// The CLI publishes this independently of the provider's eventual Stop.
@@ -64,7 +65,14 @@ public struct AttentionFileResponseEvent: Codable, Sendable {
     public let response: WorktreeHistory.AgentResponse
 }
 
+/// A child hook must never update the parent’s liveness, turn or inbox.
+public struct AttentionFileSubagentEvent: Codable, Sendable {
+    public let request: TeamHookRequest
+    public let occurredAt: Date
+}
+
 public enum AttentionFileActivityEvent: Sendable {
+    case subagent(AttentionFileSubagentEvent)
     case recap(AttentionFileRecapEvent)
     case stop(AttentionFileStopEvent)
     case progress(AttentionFileProgressEvent)
@@ -72,6 +80,7 @@ public enum AttentionFileActivityEvent: Sendable {
 
     public var worktreePath: String {
         switch self {
+        case .subagent(let event): event.request.callerWorktree
         case .recap(let event): event.worktree
         case .stop(let event): event.worktree
         case .progress(let event): event.worktree
@@ -82,13 +91,14 @@ public enum AttentionFileActivityEvent: Sendable {
     public var publishesContextSnapshot: Bool {
         switch self {
         case .recap, .stop: true
-        case .response: false
+        case .subagent, .response: false
         case .progress(let event): event.hookEvent == .sessionStart || event.hookEvent == .userPromptSubmit
         }
     }
 
     var occurredAt: Date {
         switch self {
+        case .subagent(let event): event.occurredAt
         case .recap(let event): event.reportedAt
         case .stop(let event): event.stoppedAt
         case .progress(let event): event.progressedAt
@@ -340,7 +350,7 @@ public struct AttentionFileHandoff: Sendable {
     /// delete a newer report that arrived while the socket request was running.
     public func acknowledgeSocketStop(worktree: String, agentID: String?, sessionID: String?,
                                       turnID: String?, reportedAt: Date?, subagentsRunning: Bool = false,
-                                      requirementID: UUID? = nil) throws {
+                                      agentsInFlight: Bool? = nil, requirementID: UUID? = nil) throws {
         try ensureDirectory()
         let lease = try ExclusiveFileLock(url: rootDirectory.appendingPathComponent(".handoff.lock"))
         defer { withExtendedLifetime(lease) {} }
@@ -355,7 +365,7 @@ public struct AttentionFileHandoff: Sendable {
             if requirementID != nil { try? FileManager.default.removeItem(at: requirementURL(worktree, agentID)) }
         }
         if agentID != nil || sessionID != nil || turnID != nil {
-            try Data(Self.completedTurn(turnID, subagentsRunning: subagentsRunning).utf8).write(
+            try Data(Self.completedTurn(turnID, subagentsRunning: subagentsRunning, agentsInFlight: agentsInFlight).utf8).write(
                 to: markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID), options: .atomic)
         }
     }
@@ -369,6 +379,7 @@ public struct AttentionFileHandoff: Sendable {
         stopHookActive: Bool,
         turnID: String? = nil,
         subagentsRunning: Bool = false,
+        agentsInFlight: Bool? = nil,
         stoppedAt: Date = Date(),
         finalMessage: AgentFinalMessage? = nil
     ) throws -> AttentionFileStopAction {
@@ -377,7 +388,7 @@ public struct AttentionFileHandoff: Sendable {
         defer { withExtendedLifetime(lease) {} }
         let marker = agentID != nil || sessionID != nil || turnID != nil
             ? markerURL(worktree: worktree, agentID: agentID, sessionID: sessionID) : nil
-        let completedTurn = Self.completedTurn(turnID, subagentsRunning: subagentsRunning)
+        let completedTurn = Self.completedTurn(turnID, subagentsRunning: subagentsRunning, agentsInFlight: agentsInFlight)
         if let marker, readText(marker, limit: 65_536) == completedTurn {
             return .queued
         }
@@ -424,13 +435,26 @@ public struct AttentionFileHandoff: Sendable {
             recapReportedAt: published?.reportedAt,
             turnID: turnID,
             subagentsRunning: subagentsRunning ? true : nil,
-            finalMessage: finalMessage
+            finalMessage: finalMessage,
+            agentsInFlight: agentsInFlight
         )
         try enqueueStop(event)
         if let agentID { completeCheck(worktree: worktree, agentID: agentID, reportedAt: published?.reportedAt) }
         if let marker { try? Data(completedTurn.utf8).write(to: marker, options: .atomic) }
         for receipt in [report, answer].compactMap({ $0 }) { try? FileManager.default.removeItem(at: receipt) }
         return .queued
+    }
+
+    /// Queue both raises and clears alongside Stop so a restart cannot
+    /// reorder an offline permission with its online completion.
+    public func subagent(_ request: TeamHookRequest, at date: Date = Date()) throws {
+        guard request.runtime == .claude, request.subagentID?.isEmpty == false,
+              !request.callerWorktree.isEmpty else { throw AttentionFileHandoffError.invalidRecap }
+        try ensureDirectory()
+        let event = AttentionFileSubagentEvent(request: request, occurredAt: date)
+        let data = try JSONEncoder().encode(event)
+        guard data.count <= 65_536 else { throw AttentionFileHandoffError.invalidRecap }
+        try data.write(to: rootDirectory.appendingPathComponent("subagent-\(UUID().uuidString).json"), options: .atomic)
     }
 
     /// Turn-start hooks use this path because a sandboxed agent may be
@@ -508,21 +532,24 @@ public struct AttentionFileHandoff: Sendable {
 
     @discardableResult
     public func consumeActivities(
+        drainAll: Bool = false,
         acceptingWorktree: (String) -> Bool = { _ in true },
         _ handle: (AttentionFileActivityEvent) throws -> Void
     ) throws -> Int {
-        try consumeFiles(includeProgress: true, acceptingWorktree: acceptingWorktree, handle)
+        try processFiles(includeProgress: true, removeHandled: true, drainAll: drainAll,
+                         acceptingWorktree: acceptingWorktree, handle).count
     }
 
     /// Like `consumeActivities`, but leaves each handled event's file in
     /// place and returns it, so a caller that persists asynchronously can
     /// `remove(_:)` the files only once the result is on disk (REMOTE-23.10).
     public func takeActivities(
+        drainAll: Bool = false,
         acceptingWorktree: (String) -> Bool = { _ in true },
         _ handle: (AttentionFileActivityEvent) throws -> Void
     ) throws -> [URL] {
         try processFiles(
-            includeProgress: true, removeHandled: false,
+            includeProgress: true, removeHandled: false, drainAll: drainAll,
             acceptingWorktree: acceptingWorktree, handle
         )
     }
@@ -556,6 +583,7 @@ public struct AttentionFileHandoff: Sendable {
     private func processFiles(
         includeProgress: Bool,
         removeHandled: Bool,
+        drainAll: Bool = false,
         acceptingWorktree: (String) -> Bool,
         _ handle: (AttentionFileActivityEvent) throws -> Void
     ) throws -> [URL] {
@@ -568,7 +596,7 @@ public struct AttentionFileHandoff: Sendable {
             options: [.skipsHiddenFiles]
         ).filter {
             $0.pathExtension == "json" && ($0.lastPathComponent.hasPrefix("stop-")
-                || (includeProgress && ($0.lastPathComponent.hasPrefix("progress-") || $0.lastPathComponent.hasPrefix("response-") || $0.lastPathComponent.hasPrefix("recap-"))))
+                || (includeProgress && ($0.lastPathComponent.hasPrefix("subagent-") || $0.lastPathComponent.hasPrefix("progress-") || $0.lastPathComponent.hasPrefix("response-") || $0.lastPathComponent.hasPrefix("recap-"))))
         }
         var events: [(URL, AttentionFileActivityEvent)] = []
         let decoder = JSONDecoder()
@@ -591,6 +619,9 @@ public struct AttentionFileHandoff: Sendable {
             if name.hasPrefix("stop-") {
                 event = (try? decoder.decode(AttentionFileStopEvent.self, from: data))
                     .map { AttentionFileActivityEvent.stop($0) }
+            } else if name.hasPrefix("subagent-") {
+                event = (try? decoder.decode(AttentionFileSubagentEvent.self, from: data))
+                    .map { AttentionFileActivityEvent.subagent($0) }
             } else if name.hasPrefix("recap-") {
                 event = (try? decoder.decode(AttentionFileRecapEvent.self, from: data))
                     .map { AttentionFileActivityEvent.recap($0) }
@@ -605,21 +636,18 @@ public struct AttentionFileHandoff: Sendable {
                 try? FileManager.default.removeItem(at: file)
                 continue
             }
-            let worktree: String
-            switch event {
-            case .recap(let value): worktree = value.worktree
-            case .stop(let value): worktree = value.worktree
-            case .progress(let value): worktree = value.worktree
-            case .response(let value): worktree = value.worktree
-            }
-            guard acceptingWorktree(worktree) else { continue }
+            guard acceptingWorktree(event.worktreePath) else { continue }
             events.append((file, event))
         }
         events.sort { $0.1.occurredAt < $1.1.occurredAt }
         var handled: [URL] = []
-        for (file, event) in events.prefix(100) {
+        // Background scans are bounded. An explicit input check needs the whole snapshot.
+        for (file, event) in events.prefix(drainAll ? events.count : 100) {
             let isValid: Bool
             switch event {
+            case .subagent(let child):
+                isValid = child.request.runtime == .claude && child.request.subagentID?.isEmpty == false
+                    && !child.request.callerWorktree.isEmpty
             case .recap(let report): isValid = !report.worktree.isEmpty && !report.agentID.isEmpty && report.recap.isValid
             case .stop(let stop): isValid = !stop.worktree.isEmpty && stop.recap?.isValid != false
             case .progress(let progress): isValid = !progress.worktree.isEmpty
@@ -659,8 +687,14 @@ public struct AttentionFileHandoff: Sendable {
 
     /// AGENT-2.12: a Stop that waited on background subagents does not fence
     /// the resumed turn's final Stop when the provider supplies no turn ID.
-    private static func completedTurn(_ turnID: String?, subagentsRunning: Bool) -> String {
-        (turnID ?? "current") + (subagentsRunning ? "\0subagents" : "")
+    private static func completedTurn(_ turnID: String?, subagentsRunning: Bool, agentsInFlight: Bool?) -> String {
+        let turn = turnID ?? "current"
+        if subagentsRunning { return turn + "\0subagents" }
+        switch agentsInFlight {
+        case true: return turn + "\0agents"
+        case false: return turn + "\0finished"
+        case nil: return turn // Also the legacy marker.
+        }
     }
 
     private func markerURL(worktree: String, agentID: String?, sessionID: String?) -> URL {
@@ -734,7 +768,7 @@ public struct AttentionFileHandoff: Sendable {
             guard entry.pointee.d_type != UInt8(DT_DIR) else { continue }
             let name = String(cString: UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self))
             guard name.hasSuffix(".json") else { continue }
-            if name.hasPrefix("stop-") || name.hasPrefix("progress-")
+            if name.hasPrefix("stop-") || name.hasPrefix("subagent-") || name.hasPrefix("progress-")
                 || name.hasPrefix("response-") || name.hasPrefix("recap-") {
                 return true
             }

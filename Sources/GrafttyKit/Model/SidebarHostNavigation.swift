@@ -319,6 +319,15 @@ public enum SidebarHostNavigation {
                      attentionTimestamps: times, unseenAgentStop: worktree.unseenAgentStop ?? worktree.unreadAgentNotices.last, lastAgentStop: worktree.lastAgentStop, brief: worktree.brief, history: worktree.history,
                      agentProgressTimes: worktree.agentProgressTimes, emoji: worktree.path == repositoryPath ? nil : worktree.emoji, isPinned: worktree.isPinned,
                      activityTime: worktree.lastActivity?.timeIntervalSinceReferenceDate, pinnedRank: worktree.isPinned ? worktree.pinnedRank : nil)
+        var displayTimes: [String: Double] = [:]
+        displayTimes["worktree"] = worktree.attention?.displayedAt
+        var waiting: [String] = []
+        for (slot, attention) in worktree.paneAttention {
+            displayTimes[slot.id.uuidString] = attention.displayedAt
+            if attention.source == .userNotify && attention.awaitsAnswer { waiting.append(slot.id.uuidString) }
+        }
+        if !displayTimes.isEmpty { metadata.attentionDisplayTimes = displayTimes }
+        if !waiting.isEmpty { metadata.waitingBehindNotification = waiting.sorted() }
         if worktree.path != repositoryPath, worktree.drawingHue != nil, WorktreeDrawingRenderer.isAvailable {
             metadata.drawingRevision = worktree.drawing?.revision
         }
@@ -395,11 +404,11 @@ public enum SidebarHostNavigation {
                 guard let slot = state.repos[ri].worktrees[wi].paneSlot(forSessionName: paneID),
                       let attention = state.repos[ri].worktrees[wi].paneAttention[slot],
                       occurrence.matches(timestamp: attention.timestamp, text: attention.text, source: attention.source) else { return false }
-                state.repos[ri].worktrees[wi].paneAttention[slot] = nil
+                state.repos[ri].worktrees[wi].dismissShownAttention(pane: slot)
             } else {
                 guard let attention = state.repos[ri].worktrees[wi].attention,
                       occurrence.matches(timestamp: attention.timestamp, text: attention.text, source: attention.source) else { return false }
-                state.repos[ri].worktrees[wi].attention = nil
+                state.repos[ri].worktrees[wi].dismissShownAttention(pane: nil)
             }
             return true
         }

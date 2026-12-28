@@ -113,7 +113,12 @@ struct ControlRequestCoreTests {
 
         var paneSession: String { ZmxLauncher.sessionName(for: state.repos[0].worktrees[0].paneSessions.values.first!) }
 
-        func stateDidChange() throws { stateChanges += 1 }
+        /// Stands in for a host whose disk is full.
+        var saveError: (any Error)?
+        func stateDidChange() throws {
+            stateChanges += 1
+            if let saveError { throw saveError }
+        }
         func providerActivity(path: String, paneSessionName: String?, sessionID: String?,
                               activity: ProviderSleepActivity, runtime: TeamHookRuntime) {}
         func recordHookLiveness(runtime: TeamHookRuntime, event: TeamHookEvent, sessionID: String?,

@@ -86,4 +86,17 @@ struct AgentCardRequestTests {
         #expect(AgentCardRequest(context: context, session: "review", foreground: .white) != nil)
         #expect(AgentCardRequest(context: context, session: "lead", foreground: .white) == nil)
     }
+
+    @Test func notificationCanCoverAWaitingAgent() throws {
+        var sidebar = SidebarWorktreeMetadata(id: "wt", projectID: "p", paneIDs: ["shell": "slot"])
+        sidebar.waitingBehindNotification = ["slot"]
+        let row = WorktreePanes(path: "/wt", displayName: "wt", repoDisplayName: "Project", displayBranch: "wt",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .leaf(sessionName: "shell", title: "", attentionText: "Done", isBusy: false, attentionSource: .userNotify),
+            sidebar: sidebar)
+        let context = SidebarWorktreeContext(worktree: row)
+        #expect(context.pending.first?.title == "Done")
+        #expect(context.needsInput(session: "shell"))
+        #expect(!context.needsInput(session: "another"))
+    }
 }

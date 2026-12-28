@@ -64,12 +64,12 @@ extension SocketRequestRouter: ControlPlatform {
         guard MacPushNotifications.service.isSignedIn, let repo = state.repo(forWorktreePath: worktreePath),
               let worktree = repo.worktrees.first(where: { $0.path == worktreePath }) else { return }
         let attention = pane.map { worktree.paneAttention[$0] } ?? worktree.attention
-        guard let attention, attention.source == .userNotify, attention.timestamp == timestamp else { return }
+        guard let attention = attention?.openItems.first, attention.source == .userNotify, attention.timestamp == timestamp else { return }
         MacPushNotifications.publish(repo: repo, worktree: worktree, kind: .userNotify,
             paneSlotID: pane?.id.uuidString, timestamp: timestamp,
             title: WorktreeNameSanitizer.sanitize(worktree.branch), body: attention.text, isCurrent: { [weak self] in
                 guard let current = self?.state.worktree(forPath: worktreePath) else { return false }
-                return (pane.map { current.paneAttention[$0] } ?? current.attention) == attention
+                return (pane.map { current.paneAttention[$0] } ?? current.attention)?.openItems.first == attention
             })
     }
 

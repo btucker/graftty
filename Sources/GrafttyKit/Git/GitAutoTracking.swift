@@ -136,7 +136,7 @@ public final class GitAutoTracking {
         guard let repoIndex = repos.firstIndex(where: { $0.path == handoff.repoPath }),
               let index = repos[repoIndex].worktrees.firstIndex(where: { $0.path == handoff.path }) else { return }
         // Keep outstanding provider prompts visible. The merge report goes to the inbox.
-        if handoff.isMerge, repos[repoIndex].worktrees[index].attention?.source == .agentStop { return }
+        if handoff.isMerge, repos[repoIndex].worktrees[index].attention?.awaitsAnswer == true { return }
         let text = if handoff.isMerge {
             "Auto-track merge failed"
         } else {

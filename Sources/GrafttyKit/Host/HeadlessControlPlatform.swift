@@ -54,7 +54,7 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     func drainAttentionHandoff() async -> Bool {
         guard let handoff = runtime.maintenance?.handoff else { return true }
         do {
-            try runtime.consumeAttentionActivities(handoff: handoff)
+            try runtime.consumeAttentionActivities(handoff: handoff, drainAll: true)
             return true
         } catch {
             NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error))

@@ -13,7 +13,8 @@ public struct ComputeHints {
     public init() {}
 
     public mutating func update(_ request: TeamHookRequest, available: Bool, output: String) -> String {
-        guard request.runtime == .claude || request.runtime == .codex,
+        // Nothing delivers the reply to a subagent's hook, which shares the parent's session (AGENT-3.61).
+        guard request.subagentID == nil, request.runtime == .claude || request.runtime == .codex,
               request.event == .userPromptSubmit || (request.runtime == .claude && request.event == .postToolUse),
               let session = request.sessionID ?? request.paneSessionName ?? request.callerAgentID else { return output }
         let key = request.callerWorktree + "\0" + session

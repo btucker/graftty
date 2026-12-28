@@ -265,4 +265,25 @@ struct MobileHomeHubTests {
         let newerContext = SidebarWorktreeContext(worktree: newerAsk)
         #expect(!reloaded.isSnoozed(newerContext, now: baseNow.addingTimeInterval(1800)))
     }
+
+    @Test func revealingASnoozedPermissionKeepsTheOriginalDeadline() throws {
+        let suite = "mobile-permission-snooze-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MobileDecisionSnoozeStore(defaults: defaults, now: baseNow)
+        func context(displayedAt: Double?) -> SidebarWorktreeContext {
+            var sidebar = SidebarWorktreeMetadata(id: "wt", projectID: "p")
+            sidebar.attentionDisplayTimes = displayedAt.map { ["agent": $0] }
+            return SidebarWorktreeContext(worktree: WorktreePanes(path: "/wt", displayName: "wt",
+                repoDisplayName: "Project", displayBranch: "wt", state: .running, isMainCheckout: false,
+                prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: "agent", title: "", attentionText: "Claude needs permission", isBusy: false,
+                    attentionSource: .agentStop, attentionTimestamp: baseNow), sidebar: sidebar))
+        }
+        let original = context(displayedAt: nil)
+        let revealed = context(displayedAt: baseNow.timeIntervalSinceReferenceDate + 10)
+        #expect(original.questionOccurrence != revealed.questionOccurrence)
+        store.snooze(original, duration: .oneHour, now: baseNow)
+        #expect(store.isSnoozed(revealed, now: baseNow.addingTimeInterval(30)))
+    }
 }

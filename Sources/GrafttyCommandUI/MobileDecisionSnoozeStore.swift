@@ -57,7 +57,8 @@ public final class MobileDecisionSnoozeStore {
         guard let entry = entries[key] else { return false }
         guard now < entry.until else { return false }
         // A newer question occurrence immediately breaks an older snooze.
-        return entry.occurrence == context.questionOccurrence
+        guard let current = context.questionOccurrence else { return entry.occurrence == nil }
+        return entry.occurrence?.matches(timestamp: current.timestamp, text: current.text, source: current.source) == true
     }
 
     public func pruneExpired(now: Date = .now) {

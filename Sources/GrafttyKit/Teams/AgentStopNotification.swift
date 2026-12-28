@@ -8,6 +8,16 @@ public struct AgentStopNotificationContent: Sendable, Equatable {
     public let userInfo: [String: String]
     public let identifier: String?
     public let stoppedTurn: SidebarAgentStop?
+    public internal(set) var prompt: Attention?
+
+    /// Display order and overlap flags can change while a notification is queued.
+    public func isOpenPrompt(in attention: Attention?) -> Bool {
+        guard let prompt else { return false }
+        return attention?.openItems.contains {
+            $0.source == .agentStop && $0.timestamp == prompt.timestamp && $0.providerSessionKey == prompt.providerSessionKey
+        } == true
+    }
+
     public var identityImage: Data?
     public var identityProject: SidebarProject? = nil
     public var identityProjectPath: String? = nil

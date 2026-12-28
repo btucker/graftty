@@ -111,14 +111,17 @@ struct MobileStopNotificationTests {
     func waitingRequestsNotifyWithoutACompletedTurn() {
         let host = UUID()
         var ledger = MobileStopNotificationLedger()
-        func prompt(_ time: Double, source: AttentionSource = .agentStop, stoppedAt: Double? = nil) -> WorktreePanes {
-            .init(path: "/task", displayName: "Task", repoDisplayName: "Project", displayBranch: "task",
+        func prompt(_ time: Double, source: AttentionSource = .agentStop, stoppedAt: Double? = nil,
+                    displayedAt: Double? = nil) -> WorktreePanes {
+            var sidebar = SidebarWorktreeMetadata(id: "task", projectID: "project", unseenAgentStop: stoppedAt.map {
+                SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: $0))
+            })
+            sidebar.attentionDisplayTimes = displayedAt.map { ["pane": $0] }
+            return .init(path: "/task", displayName: "Task", repoDisplayName: "Project", displayBranch: "task",
                 state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
                 layout: .leaf(sessionName: "pane", title: "Agent", attentionText: "Codex needs permission", isBusy: false,
                     attentionSource: source, attentionTimestamp: Date(timeIntervalSinceReferenceDate: time)),
-                sidebar: .init(id: "task", projectID: "project", unseenAgentStop: stoppedAt.map {
-                    SidebarAgentStop(agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: $0))
-                }))
+                sidebar: sidebar)
         }
         let first = ledger.receive([prompt(10)], hostID: host)
         #expect(first.count == 1)
@@ -126,6 +129,7 @@ struct MobileStopNotificationTests {
         #expect(first.first?.route.paneID == "pane")
         #expect(ledger.receive([prompt(10)], hostID: host).isEmpty)
         #expect(ledger.receive([prompt(20)], hostID: host).count == 1)
+        #expect(ledger.receive([prompt(10, displayedAt: 21)], hostID: host).isEmpty)
         #expect(ledger.receive([prompt(30, source: .commandFinished)], hostID: host).isEmpty)
         #expect(ledger.receive([prompt(20, stoppedAt: 40)], hostID: host).isEmpty)
     }

@@ -289,18 +289,11 @@ enum PaneCommands {
         // panes live there anymore.
         let sourceTree = sourceWt.splitTree.removing(terminalID)
         appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx].splitTree = sourceTree
-        // Drop any pane-scoped attention badge attached to the moving
-        // pane. The ping was tied to the source-worktree context; the
-        // target worktree has its own separate attention state.
-        appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx]
-            .paneAttention[terminalID] = nil
         var sessionSource = appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx]
         var sessionTarget = appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx]
         _ = sessionSource.movePaneSession(for: terminalID, to: &sessionTarget)
-        appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx].paneSessions =
-            sessionSource.paneSessions
-        appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx].paneSessions =
-            sessionTarget.paneSessions
+        appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx] = sessionSource
+        appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx] = sessionTarget
         if sourceTree.root == nil {
             appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx].state = .closed
             appState.wrappedValue.repos[currentRepoIdx].worktrees[currentWorktreeIdx].focusedPaneSlotID = nil

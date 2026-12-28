@@ -400,7 +400,13 @@ struct WorktreeEntryTests {
         let session = PaneSessionID(id: UUID(uuidString: "00000000-0000-0000-0000-000000000020")!)
         source.paneSessions[slot] = session
 
+        let permission = Attention(text: "Claude needs permission", timestamp: Date(), source: .agentStop,
+                                   providerSessionKey: "claude:session:s:subagent:a:call")
+        source.setAttention(permission, pane: slot)
+        source.setAttention(Attention(text: "Build done", timestamp: Date()), pane: slot)
         let moved = source.movePaneSession(for: slot, to: &target)
+        #expect(source.paneAttention[slot] == nil)
+        #expect(target.paneAttention[slot]?.providerSessionKey == permission.providerSessionKey)
 
         #expect(moved == session)
         #expect(source.paneSessions[slot] == nil)

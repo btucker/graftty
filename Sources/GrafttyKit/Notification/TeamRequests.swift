@@ -90,12 +90,31 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     }
     /// Absent rather than false so older hosts and fixtures see no new key.
     private var subagentsRunningFlag: Bool?
+    /// The native subagent the hook fired in. Set only for hooks that raise or
+    /// clear that subagent's own attention (AGENT-3.61).
+    public var subagentID: String?
+    /// Identifies the tool call that raised or ended the prompt. Nil when the
+    /// subagent itself ended.
+    public var subagentToolCall: String?
+    /// Why that subagent asks the user. Nil when its hook clears a prompt instead.
+    /// Separate from `attentionReason`, which an older host would take for the parent's.
+    private var subagentReasonValue: String?
+    public var subagentAttentionReason: AgentHookAttentionReason? {
+        get { subagentReasonValue.flatMap(AgentHookAttentionReason.init(rawValue:)) }
+        set { subagentReasonValue = newValue?.rawValue }
+    }
+    // Unknown reasons from a newer client are neither a raise we understand nor a clear.
+    var clearsSubagentAttention: Bool { subagentReasonValue == nil }
+    /// Only false confirms no background owner. Nil for unavailable registries and legacy hooks.
+    public var agentsInFlight: Bool?
 
     public init(callerWorktree: String, callerAgentID: String? = nil, runtime: TeamHookRuntime,
                 event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
                 attentionReason: AgentHookAttentionReason? = nil, stopHookActive: Bool = false,
                 providerSleepActivity: ProviderSleepActivity? = nil, turnID: String? = nil, fallbackReport: AttentionFileRecapEvent? = nil,
-                subagentsRunning: Bool = false, contextRequired: Bool? = nil) {
+                subagentsRunning: Bool = false, contextRequired: Bool? = nil,
+                subagentID: String? = nil, subagentToolCall: String? = nil,
+                subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -109,6 +128,10 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.fallbackReport = fallbackReport
         self.providerSleepActivity = providerSleepActivity
         self.subagentsRunning = subagentsRunning
+        self.subagentID = subagentID
+        self.subagentToolCall = subagentToolCall
+        self.subagentReasonValue = subagentAttentionReason?.rawValue
+        self.agentsInFlight = agentsInFlight
     }
 
     enum CodingKeys: String, CodingKey {
@@ -124,6 +147,10 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case fallbackReport = "fallback_report"
         case providerSleepActivity = "provider_sleep_activity"
         case subagentsRunningFlag = "subagents_running"
+        case subagentID = "subagent_id"
+        case subagentToolCall = "subagent_tool_call"
+        case subagentReasonValue = "subagent_attention_reason"
+        case agentsInFlight = "agents_in_flight"
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,8 +171,12 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             turnID: try container.decodeIfPresent(String.self, forKey: .turnID),
             fallbackReport: try container.decodeIfPresent(AttentionFileRecapEvent.self, forKey: .fallbackReport),
             subagentsRunning: try container.decodeIfPresent(Bool.self, forKey: .subagentsRunningFlag) ?? false,
-            contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired)
+            contextRequired: try container.decodeIfPresent(Bool.self, forKey: .contextRequired),
+            subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID),
+            subagentToolCall: try container.decodeIfPresent(String.self, forKey: .subagentToolCall),
+            agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight)
         )
+        subagentReasonValue = try container.decodeIfPresent(String.self, forKey: .subagentReasonValue)
     }
 }
 
