@@ -1676,6 +1676,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-3.9** When the application saves its state, it shall include each pane's current title and directory, so a crash or forced quit does not lose terminal tab names.
 
+**PERSIST-3.10** When a saved split tree lists a pane slot more than once, the application shall load the worktree with the first occurrence of that slot and drop the others, preserving the rest of the layout.
+
 ### PERSIST-4.x — Non-Persisted State
 
 **PERSIST-4.1** The application shall not persist shell scrollback, terminal screen buffer content, or the specific processes that were running.
@@ -7335,6 +7337,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.374** When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.
 
 **AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
+
+**AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
 ## CLI — CLI
 
