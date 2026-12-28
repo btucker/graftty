@@ -23,6 +23,9 @@ public struct AgentChatView: View {
     @Environment(\.openURL) private var openURL
     @State private var unsupportedLink = false
     @State private var composerFocused = false
+    /// Below this, half the pane is less than a question needs.
+    private static let shortHeight: CGFloat = 400
+    @State private var isShort = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     private var suspended: Bool { scenePhase == .background }
@@ -67,6 +70,8 @@ public struct AgentChatView: View {
                 }
                 pendingRequests(snapshot)
                     .disabled(model.isReconnecting || model.unavailable != nil)
+                    // A short pane has no room for both, and the agent waits for the answer (AGENT-6.426).
+                    .layoutPriority(isShort ? 1 : 0)
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
@@ -84,6 +89,7 @@ public struct AgentChatView: View {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.height < Self.shortHeight } action: { isShort = $0 }
         .foregroundStyle(theme.foreground)
         .tint(theme.chatTint)
         .agentLinks { url in
@@ -896,13 +902,13 @@ private struct AgentChatModernScrollView: View {
             let containerResized = abs(new.containerHeight - old.containerHeight) > 1
             let contentGrew = new.contentHeight > old.contentHeight + 1
             if scrollState.isPinnedToBottom, !scrollState.isUserInteracting,
-               containerResized || contentGrew || scrollState.wasMovedByLayout {
+               containerResized || contentGrew || (scrollState.isSettling && scrollState.lastDistanceFromBottom > 1) {
                 scrollToBottom(animated: false)
             }
         }
-        .task(id: scrollMetrics.containerHeight) {
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            scrollState.layoutSettled()
+        .task(id: scrollState.containerChanges) {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            if scrollState.layoutSettled() { scrollToBottom(animated: false) }
         }
         .onChange(of: contentSignature) { _, _ in
             guard scrollState.isPinnedToBottom, !scrollState.isUserInteracting else { return }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Observation
 import SwiftUI
 import Testing
 import GrafttyProtocol
@@ -204,6 +205,107 @@ struct AgentChatQuestionLayoutTests {
             try #require(chat.showsQuestion)
             try await chat.settle()
             #expect(abs(transcript.documentVisibleRect.minY - place) < 2)
+        }
+    }
+
+    @MainActor @Observable final class Pane { var banner = false; var height: CGFloat = 780 }
+    /// Chat with the request banner over it, laid out as TerminalContentView does.
+    private struct PaneView: View {
+        let pane: Pane; let model: AgentChatModel; let connection: AgentChatConnection; let store: WorktreeDecisionStore; let width: CGFloat
+        @State private var bannerHeight: CGFloat = 0
+        var body: some View {
+            AnyView(VStack(spacing: 0) {
+                AnyView(AgentChatView(model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: {}))
+                    .padding(.top, bannerHeight)
+                    .overlay(alignment: .top) {
+                        if pane.banner {
+                            Text("Claude has a question").padding(12).frame(maxWidth: .infinity)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                        }
+                    }
+                    .clipped()
+            })
+            .environment(store).environment(\.accessibilityEnabled, true).frame(width: width, height: pane.height)
+        }
+    }
+
+    private func withPane(size: CGSize, _ body: @MainActor (Chat, Pane) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        var idle = Self.conversation()
+        idle.turnState = .idle
+        let snapshot = idle
+        let model = AgentChatModel(retryDelays: []), store = WorktreeDecisionStore(), pane = Pane()
+        pane.height = size.height
+        let (updates, continuation) = AsyncStream<AgentChatUpdate>.makeStream()
+        let connection = AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
+        let host = NSHostingView(rootView: PaneView(pane: pane, model: model, connection: connection, store: store, width: size.width))
+        let window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { continuation.finish(); window.contentView = nil; window.close() }
+        let chat = Chat(host: host, window: window, model: model, store: store, updates: continuation)
+        await chat.wait { model.snapshot != nil && (chat.transcript?.documentView?.bounds.height ?? 0) > 100 }
+        try await chat.settle()
+        try await body(chat, pane)
+    }
+
+    /// The notice, the question and the banner each shrink the conversation, `gap` milliseconds apart.
+    private func ask(_ chat: Chat, _ pane: Pane, gap: Int, bannerFirst: Bool = false) async throws {
+        func pause() async throws {
+            for _ in 0..<(gap / 10) {
+                chat.host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        chat.model.draft = "Ask me something"
+        await chat.model.send()
+        chat.updates.yield(.init(sequence: 1, event: .item(.init(
+            id: "sent", turnID: "sent", kind: .user, text: "Ask me something", isComplete: true))))
+        chat.updates.yield(.init(sequence: 2, event: .turnState(.active)))
+        try await chat.settle()
+        chat.updates.yield(.init(sequence: 3, event: .item(.init(
+            id: "ask", turnID: "sent", kind: .tool, text: "Asked a question", isComplete: false))))
+        chat.updates.yield(.init(sequence: 4, event: .turnState(.waitingOnRequest)))
+        try await pause()
+        if bannerFirst {
+            pane.banner = true
+            try await pause()
+        }
+        chat.updates.yield(.init(sequence: 5, event: .requestOpened(Self.request)))
+        try await pause()
+        pane.banner = true
+        await chat.wait { chat.showsQuestion }
+        try #require(chat.showsQuestion)
+        // Longer than Chat waits for its layout to settle.
+        for _ in 0..<3 { try await chat.settle() }
+    }
+
+    /// Three resizes in a row, with their moves mixed in any order (AGENT-6.425).
+    @Test(arguments: [0, 10, 20, 50, 120, 300], [false, true])
+    func aQuestionAfterASentMessageKeepsTheLatestMessage(gap: Int, bannerFirst: Bool) async throws {
+        try await withPane(size: CGSize(width: 760, height: 780)) { chat, pane in
+            try await ask(chat, pane, gap: gap, bannerFirst: bannerFirst)
+            #expect(chat.distanceFromLatest < 60, "Chat is \(chat.distanceFromLatest) points from the latest message")
+        }
+    }
+
+    @Test("@spec AGENT-6.426: While Chat shows one question in a pane too short for the question and the conversation, the application shall give the question the conversation's space.")
+    func aShortPaneShowsTheQuestion() async throws {
+        // What a 900 x 600 window leaves with the terminal drawer open.
+        try await withPane(size: CGSize(width: 480, height: 280)) { chat, pane in
+            try await ask(chat, pane, gap: 20)
+            let fields = chat.views(NSTextField.self).filter(\.isEditable)
+            let field: NSView = try #require(fields.first)
+            // The field can have a scroll view of its own inside the choices.
+            let scrollViews = sequence(first: field, next: \.superview).compactMap { $0 as? NSScrollView }
+            let choices = try #require(scrollViews.last)
+            #expect(choices.documentVisibleRect.height >= 90, "The choices have \(choices.documentVisibleRect.height) points")
+            let send = chat.window.convertFromScreen(try #require(accessibilityFrame("agent.chat.questions.send", in: chat.host)))
+            let composer = try #require(chat.views(AgentChatPasteTextView.Editor.self).first)
+            #expect(send.minY >= composer.convert(composer.bounds, to: nil).maxY)
+            #expect(composer.convert(composer.bounds, to: nil).minY >= 0)
         }
     }
 }

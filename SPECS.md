@@ -1928,6 +1928,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **NOTIF-1.37** When the mobile application is unlocked with a paired host, it shall ask for notification permission, and shall not ask before the first pairing succeeds.
 
+**NOTIF-1.38** When a notification on GrafttyMobile or a paired Mac announces a permission request that names its action, the application shall name only the agent and say that it needs permission.
+
 ### NOTIF-2.x — Attention Badge Auto-Population
 
 **NOTIF-2.1** When libghostty fires `COMMAND_FINISHED` with a zero exit code on a pane, the application shall set *that pane's* pane-scoped attention overlay to a checkmark indicator that auto-clears after 3 seconds. Sibling panes in the same worktree are unaffected.
@@ -7381,6 +7383,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.424** While a provider waits for a permission that Chat can answer and that agent's Chat is not on stage, its agent card shall show the full request with only the decisions it accepts, and shall not tell the user to answer in the terminal.
 
 **AGENT-6.425** When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.
+
+**AGENT-6.426** While Chat shows one question in a pane too short for the question and the conversation, the application shall give the question the conversation's space.
 
 ## CLI — CLI
 
