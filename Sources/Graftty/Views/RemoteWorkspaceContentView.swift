@@ -97,7 +97,6 @@ struct RemoteWorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-                .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
         .worktreeQuestionPreview(attentionContext, previewPath: identity.previewKey(worktree.path), actions: contextActions,
@@ -269,11 +268,13 @@ struct RemoteWorkspaceContentView: View {
             VStack(spacing: 0) {
                 if let visible = layout.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                     surface(availableNode(visible), headers: true)
+                        .worktreeHeaderWatermarkOverflow()
                 } else if !layout.drawerFillsStage {
                     VStack(spacing: 12) {
                         Text("No active agents").font(.headline)
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .worktreeHeaderWatermarkOverflow()
                 }
                 if layout.drawerVisible, !layout.drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
@@ -309,6 +310,7 @@ struct RemoteWorkspaceContentView: View {
                 if layout.drawerVisible, let tab = layout.selectedDrawerTab {
                     surface(SplitTree.Node(tab, slot: slot), headers: false)
                         .frame(height: layout.drawerFillsStage ? nil : drawerResize.previewHeight ?? drawerHeight(layout.drawerHeight, available: geometry.size.height))
+                        .worktreeHeaderWatermarkOverflow()
                 }
             }
         }
