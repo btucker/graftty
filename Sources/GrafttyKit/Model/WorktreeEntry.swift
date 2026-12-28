@@ -616,7 +616,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         }
     }
 
-    /// @spec AGENT-3.7: While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall not replace that attention or post another desktop notification.
+    /// @spec AGENT-3.7: While provider-owned needs-input attention remains unacknowledged at a pane or worktree target, repeated signals from the same stable provider session shall keep that attention and its time, name the most recent request, and post no other desktop notification.
     /// Records one provider attention transition per target and provider
     /// session. A different provider session may own a later request at the
     /// same target; suppressing it would hide a real prompt.

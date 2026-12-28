@@ -292,8 +292,9 @@ public struct WorkspaceInputRequest: View {
                 .popover(isPresented: $showsQuestion) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            ProviderQuestionCard(context: context, session: paneID) {
+                            ProviderQuestionCard(context: context, session: paneID) { place in
                                 Text(question).font(.body.weight(.semibold)).textSelection(.enabled)
+                                AgentAnswerPlaceHint(place: place)
                             }
                             // The banner stays one line; this view carries the files and words (CONTEXT-112).
                             if let evidence = AgentAskEvidenceView(files: context.questionFiles,

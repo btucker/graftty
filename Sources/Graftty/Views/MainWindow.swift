@@ -42,6 +42,7 @@ struct MainWindow: View {
     @State private var cloudSelection = CloudAgentSelection()
     @State private var sidebarNavigation: SidebarNavigationState
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
+    @State private var chatModels = WorkspaceChatTab.makeStore()
 
     /// Column visibility state — must be a real `@State` rather than a
     /// `.constant(...)` so the toolbar toggle button actually toggles.
@@ -363,6 +364,7 @@ struct MainWindow: View {
             }
             .ignoresSafeArea(.container, edges: .top)
             .environment(inputRequestDismissals)
+            .environment(\.workspaceChatModels, chatModels)
             .environment(workspaceWindow.decisionStore)
         }
         // Tint the NSWindow to match the terminal theme: background color,

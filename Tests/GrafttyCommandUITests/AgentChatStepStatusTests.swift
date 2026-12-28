@@ -91,7 +91,7 @@ struct AgentChatStepStatusTests {
         #expect(label(.waiting, .command, "ls") == "Wants to run ls")
         #expect(label(.declined, .fileChange, "A.swift\nB.swift") == "Edit declined: A.swift, B.swift")
         #expect(label(.failed, .tool, "Read a.txt") == "Read failed: a.txt")
-        #expect(label(.unfinished, .tool, "AskUserQuestion") == "AskUserQuestion")
+        #expect(label(.unfinished, .tool, "Asked a question") == "Asked a question")
         #expect(label(.done, .command, "ls") == "ls")
         #expect(label(.unfinished, .reasoning, "Hm") == "Hm")
     }

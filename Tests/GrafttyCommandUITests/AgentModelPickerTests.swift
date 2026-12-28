@@ -83,7 +83,7 @@ struct AgentModelPickerTests {
         #expect(NewAgentMenu.title(for: .codex, installed: nil).enabled)
     }
 
-    @Test("@spec AGENT-6.420: While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.")
+    @Test("@spec AGENT-6.450: While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.")
     func defaultAgentIsDimmedUntilItIsInstalled() {
         let none = NewAgentMenu.defaultTitle(for: nil, installed: [])
         #expect(none.text == "New default agent (not installed)")

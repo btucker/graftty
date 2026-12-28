@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyCommandUI
 import Testing
 @testable import GrafttyMobileKit
 
@@ -47,4 +48,22 @@ struct AgentChatSwitchTests {
         ) == 60)
         #endif
     }
+
+    #if canImport(UIKit)
+    @MainActor
+    @Test("@spec IOS-13.54: When the viewer moves between worktrees or hosts on GrafttyMobile, the application shall keep the unsent draft of each agent tab with that tab alone.")
+    func draftsStayWithTheirTab() {
+        let store = MobileChatTab.makeStore()
+        let host = UUID()
+        func model(_ session: String, on host: UUID = host, path: String = "/repo/wt") -> AgentChatModel {
+            store.model(for: .init(hostID: host, worktreePath: path, sessionName: session))
+        }
+        model("s1").draft = "Half a thought"
+        #expect(model("s2").draft.isEmpty)
+        #expect(model("s1", path: "/repo/other").draft.isEmpty)
+        #expect(model("s1", on: UUID()).draft.isEmpty)
+        for index in 0..<60 { _ = model("s\(index)", path: "/repo/busy") }
+        #expect(model("s1").draft == "Half a thought")
+    }
+    #endif
 }

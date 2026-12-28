@@ -807,7 +807,7 @@ struct GrafttyApp: App {
             await agents.refresh()
             let offered = await AgentPluginInstallOfferPresenter.presentWhenWindowIsReady(installed: agents.found)
             await FullDiskAccessPromptPresenter.presentWhenWindowIsReady()
-            // The search also makes the New agent menu available again (AGENT-6.420).
+            // The search also makes the New agent menu available again (AGENT-6.450).
             guard !offered, let found = await agents.waitForAny(of: Set(AgentPluginInstallOfferPresenter.offered)) else { return }
             await AgentPluginInstallOfferPresenter.presentWhenWindowIsReady(installed: found, whileWorking: true)
         }

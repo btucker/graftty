@@ -73,7 +73,12 @@ struct WorkspaceContentView: View {
     @Environment(\.localAgentConversation) private var conversation
     @Environment(\.agentWorkspaceRequest) private var request
     @Environment(\.agentChatService) private var chatService
-    @State private var chatModels = AgentChatModelStore<PaneSlotID>()
+    @State private var ownChatModels = WorkspaceChatTab.makeStore()
+    @Environment(\.workspaceChatModels) private var sharedChatModels
+    private var chatModels: AgentChatModelStore<WorkspaceChatTab> { sharedChatModels ?? ownChatModels }
+    private func chatModel(_ agent: ManagedAgent) -> AgentChatModel {
+        chatModels.model(for: .init(host: nil, worktreePath: worktree.path, agentID: agent.id))
+    }
     @State private var failure: String?
     @State private var cloud: CloudPresentation?
     @State private var launching = false
@@ -94,6 +99,7 @@ struct WorkspaceContentView: View {
                                  inlinePane: worktree.presentationPane,
                                  resolveInlineWorktree: { [weak terminalManager] in terminalManager?.worktreePath(for: $0) })
         .environment(\.worktreeContextActions, contextActions)
+        .environment(\.chatSessionsOnStage, chatSessionsOnStage)
         .focusedSceneValue(\.terminalDrawerToggle, .init(isShown: layout.drawerVisible, toggle: toggleDrawer))
         .onAppear { synchronize(initial: true) }
         .onChange(of: worktree.path) { _, _ in synchronize(initial: true) }
@@ -253,7 +259,7 @@ struct WorkspaceContentView: View {
                                 TerminalWhyRequest(
                                     selection: text, agentID: agent.id, assignmentID: agent.assignmentID.uuidString,
                                     conversationID: agent.providerSessionID,
-                                    model: chatModels.model(for: slot),
+                                    model: chatModel(agent),
                                     connection: chatService.connection(worktreePath: worktree.path, agentID: agent.id,
                                         features: .fullChat))
                             }
@@ -482,10 +488,14 @@ struct WorkspaceContentView: View {
         // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
         stageAgent(slot)
     }
+    private var chatSessionsOnStage: Set<String> {
+        guard chatService != nil else { return [] }
+        return Set(worktree.chatSlotsOnStage.compactMap { worktree.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)))
+    }
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }
         return AnyView(AgentChatView(
-            model: chatModels.model(for: slot),
+            model: chatModel(agent),
             tabID: "\(agent.id)/\(agent.providerSessionID ?? "")", agentName: agent.name,
             connection: chatService.connection(
                 worktreePath: worktree.path, agentID: agent.id, features: .fullChat
@@ -565,7 +575,8 @@ struct WorkspaceContentView: View {
         worktree.ensureWorkspaceLayout()
         if initial && !hadLayout, let focused = worktree.focusedPaneSlotID { mutate { $0.select(focused) } }
         if let slot = worktree.presentationPane, worktree.showsNonTerminalContent(in: slot) { clearFocus() }
-        chatModels.prune(keeping: Set(worktree.agents.compactMap(\.presentationSlotID)))
+        let agents = Set(worktree.agents.map(\.id))
+        chatModels.prune { $0.host != nil || $0.worktreePath != worktree.path || agents.contains($0.agentID) }
     }
 }
 
