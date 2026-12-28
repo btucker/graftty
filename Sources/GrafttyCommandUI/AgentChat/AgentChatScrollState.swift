@@ -10,17 +10,18 @@ struct AgentChatScrollState: Equatable {
     private(set) var isScrolledUp = false
     private(set) var isUserInteracting = false
     private(set) var lastDistanceFromBottom: CGFloat = 0
-    /// The last update was the scroll view settling after its container shrank,
-    /// and not the reader. A pinned view goes back to the latest message (AGENT-6.425).
-    private(set) var wasMovedByLayout = false
+    /// The container has just changed size. The scroll view then moves on its own, in a
+    /// number of steps that depends on timing, so only a scroll gesture unpins (AGENT-6.425).
+    private(set) var isSettling = false
+    /// Counts container changes, so that each one restarts the wait for the layout to settle.
+    private(set) var containerChanges = 0
     private var pendingUnpinnedScroll = false
-    /// How far the container has just shrunk. The scroll view can report the same
-    /// distance as an upward move in the next update.
-    private var unsettledShrink: CGFloat = 0
     private var lastContentHeight: CGFloat = 0
     private var lastContainerHeight: CGFloat = 0
     private var lastVisibleMaxY: CGFloat = 0
     private var hasObservedGeometry = false
+
+    private var bottomRequests = 0
 
     static let pinThreshold: CGFloat = 32
     static let unpinThreshold: CGFloat = 48
@@ -34,11 +35,11 @@ struct AgentChatScrollState: Equatable {
         containerHeight: CGFloat
     ) {
         let scrollable = contentHeight + topInset + bottomInset > containerHeight + 1
-        let shrink = hasObservedGeometry ? max(0, lastContainerHeight - containerHeight) : 0
-        let settledShrink = unsettledShrink
-        wasMovedByLayout = false
+        if hasObservedGeometry, abs(containerHeight - lastContainerHeight) > 1 {
+            isSettling = true
+            containerChanges &+= 1
+        }
         defer {
-            unsettledShrink = shrink > 1 ? shrink : 0
             lastContentHeight = contentHeight
             lastContainerHeight = containerHeight
             lastVisibleMaxY = visibleMaxY
@@ -56,8 +57,6 @@ struct AgentChatScrollState: Equatable {
             && abs(contentHeight - lastContentHeight) <= 1
             && abs(containerHeight - lastContainerHeight) <= 1
             && visibleMaxY < lastVisibleMaxY - 4
-        wasMovedByLayout = movedUpWithoutGrowth && !isUserInteracting && settledShrink > 0
-            && lastVisibleMaxY - visibleMaxY <= settledShrink + 1
         let movedDownWithoutGrowth = hasObservedGeometry
             && abs(contentHeight - lastContentHeight) <= 1
             && abs(containerHeight - lastContainerHeight) <= 1
@@ -75,7 +74,7 @@ struct AgentChatScrollState: Equatable {
             if !pendingUnpinnedScroll {
                 isPinnedToBottom = true
             }
-        } else if (isUserInteracting || (movedUpWithoutGrowth && !wasMovedByLayout)), remaining > Self.unpinThreshold {
+        } else if (isUserInteracting || (movedUpWithoutGrowth && !isSettling)), remaining > Self.unpinThreshold {
             isPinnedToBottom = false
         }
         isScrolledUp = !isPinnedToBottom && remaining > Self.jumpButtonThreshold
@@ -117,8 +116,19 @@ struct AgentChatScrollState: Equatable {
     }
 
     /// Enough time has passed since the container changed that a move is the reader's.
-    mutating func layoutSettled() {
-        if unsettledShrink != 0 { unsettledShrink = 0 }
+    /// Returns whether a pinned view was left away from the latest message.
+    mutating func layoutSettled() -> Bool {
+        guard isSettling else { return false }
+        isSettling = false
+        return isPinnedToBottom && !isUserInteracting && lastDistanceFromBottom > 1
+    }
+
+    /// Where to scroll for the latest message. SwiftUI ignores a request for the position it
+    /// last applied, even when a layout pass has moved the view since. So each request differs
+    /// from the ones before it by less than a visible amount (AGENT-6.425).
+    mutating func nextBottomOffset(maxScrollOffset: CGFloat) -> CGFloat {
+        bottomRequests = (bottomRequests + 1) % 8
+        return max(0, maxScrollOffset - CGFloat(bottomRequests) / 32)
     }
 
     mutating func pinToBottom() {
