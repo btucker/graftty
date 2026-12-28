@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { agent, leaf, row } from '../testRows';
 import type { AgentSession, PaneLayoutNode, WorktreePanes } from '../paneTypes';
 import { Workspace } from './Workspace';
@@ -136,7 +136,7 @@ describe('side by side', () => {
   });
 });
 
-// @spec WEB-13.3: While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
+// @spec WEB-13.3: While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has a stage header, its menu shall offer to close the terminal. While a shell has focus, the worktree menu shall offer to close it and, if it is on stage, to move it to the terminal drawer.
 describe('pane headers', () => {
   it('has none for a pane on its own', () => {
     show();
@@ -160,6 +160,25 @@ describe('pane headers', () => {
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body))).toEqual({ type: 'close', target: 'zsh', confirmIfRunning: true });
   });
 
+  it('dismisses an open worktree menu if its close command would target another shell', () => {
+    const { update } = show(worktree([], { layout: panes(['bash', 'zsh']) }), 'bash');
+    expect(actions()).toContain('Close terminal');
+    update(worktree([]));
+    expect(screen.queryByRole('menuitem', { name: 'Close terminal' })).toBeNull();
+    expect(actions()).toContain('Close terminal');
+  });
+
+  it('closes a shell directly from its split header even when the agent has focus', async () => {
+    show(worktree(['one']), 'zsh');
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show beside the stage' }));
+    fireEvent.mouseDown(within(stagePane('one')).getByTestId('terminal'));
+    fireEvent.click(within(stagePane('zsh')).getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close terminal' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body))).toEqual({ type: 'close', target: 'zsh', confirmIfRunning: true });
+  });
+
   it('takes a shell that stands in for the agents back to the drawer', () => {
     show(undefined, 'zsh');
     fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
@@ -174,6 +193,13 @@ describe('pane headers', () => {
   it('leaves the worktree menu alone while an agent is on stage', () => {
     show();
     expect(actions()).not.toContain('Close terminal');
+  });
+
+  it('also offers Close terminal in the worktree menu for a focused split shell', () => {
+    show(worktree(['one']), 'zsh');
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange zsh' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show beside the stage' }));
+    expect(actions()).toContain('Close terminal');
   });
 
   it('names each pane of a split stage and takes one away', () => {
@@ -224,6 +250,58 @@ describe('stage divider', () => {
 describe('drawer', () => {
   const edge = () => screen.getByRole('separator', { name: 'Resize terminals' });
   const height = () => screen.getByRole('region', { name: 'Terminals' }).style.height;
+
+  // @spec WEB-13.11: While the terminal drawer is open, the web client shall let the person hide it without stopping a shell and shall hide it automatically when its last terminal closes.
+  it('hides locally, reopens on the same tab and collapses after the last shell closes', async () => {
+    const { update } = show(worktree(['one'], { layout: panes(['s-one', 'bash', 'zsh']) }), 'zsh');
+    const drawer = () => screen.queryByRole('region', { name: 'Terminals' });
+    fireEvent.click(within(drawer()!).getByRole('button', { name: 'Hide terminal drawer' }));
+    expect(drawer()).toBeNull();
+    expect(keyboard()).toEqual(['s-one']);
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    expect(keyboard()).toEqual(['zsh']);
+    expect(fetch).not.toHaveBeenCalled();
+    update(worktree(['one']));
+    expect(drawer()).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close terminal' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(drawer()).toBeTruthy();
+    update(worktree(['one'], { layout: leaf('s-one') }));
+    expect(drawer()).toBeNull();
+    expect(keyboard()).toEqual(['s-one']);
+    expect(screen.getByRole('button', { name: 'Terminal', pressed: false })).toBeTruthy();
+  });
+
+  it.each(['before', 'after'])('stays hidden when dismissed %s the split reply and before the next poll', async (when) => {
+    let reply!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    const { update } = show(row('a', { layout: leaf('s-one'), agents: [agent('one')] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    const hide = () => fireEvent.click(screen.getByRole('button', { name: 'Hide terminal drawer' }));
+    if (when === 'before') hide();
+    await act(async () => reply(Response.json({ ok: true, createdSessionName: 'zsh' })));
+    if (when === 'after') hide();
+    update(worktree(['one']));
+    expect(terminals()).toEqual(['s-one']);
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal', pressed: false }));
+    expect(keyboard()).toEqual(['zsh']);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a pending close tied to its tab when another tab is clicked', async () => {
+    let reply!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    show(worktree(['one'], { layout: panes(['s-one', 'bash', 'zsh']) }), 'zsh');
+    const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close terminal' }));
+    close();
+    fireEvent.click(screen.getByRole('tab', { name: 'bash' }));
+    close();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    reply(Response.json({ ok: false, code: 'running-process', message: 'vim is still running.' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Close pane' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]!.body))).toEqual({ type: 'close', target: 'zsh' });
+  });
 
   it('resizes by drag and by key within its limits', () => {
     show();
