@@ -25,6 +25,16 @@ struct CloseCommandTests {
         #expect(custom[.closeWindow] == KeyboardShortcut("w"))
     }
 
+    /// If any other window group keeps its default commands, SwiftUI restores its own Close item, which holds
+    /// Command-W, and silently drops Close Window. The scene list is part of the app's type, so this reads the real one.
+    @Test func onlyTheMainWindowGroupAddsFileMenuCommands() {
+        let scenes = String(reflecting: GrafttyApp.Body.self)
+        func count(_ type: String) -> Int { scenes.components(separatedBy: type).count - 1 }
+        #expect(count("SwiftUI.WindowGroup<") >= 2)
+        #expect(count("CommandsRemovedModifier") == count("SwiftUI.WindowGroup<") + count("SwiftUI.Window<")
+            + count("SwiftUI.DocumentGroup<") - 1)
+    }
+
     @Test("@spec TERM-8.19: The application shall reserve Cmd+Comma for its own Settings, and shall list Open Ghostty Settings with a shortcut only when Ghostty's configuration gives `open_config` another chord.")
     func commandCommaBelongsToSettings() {
         #expect(shortcuts([.openConfig: ShortcutChord(key: "comma", modifiers: .command)])[.openConfig] == nil)

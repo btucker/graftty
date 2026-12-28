@@ -574,6 +574,9 @@ struct GrafttyApp: App {
                     .disableWindowRestoration()
             }
         }
+        // With its default commands, SwiftUI restores its own Close item and
+        // drops the main window's Close Pane shortcut and Close Window item.
+        .commandsRemoved()
     }
 
     /// Its own view, so only it re-renders when the focused pane changes.
