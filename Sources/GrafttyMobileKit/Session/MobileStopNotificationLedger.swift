@@ -116,8 +116,9 @@ struct MobileStopNotificationLedger: Codable, Equatable {
         let slot = item.paneID.flatMap { row.sidebar?.paneIDs?[$0] }
         // A session alias alone cannot identify a pane across relay routes.
         guard item.paneID == nil || slot != nil else { return true }
+        // The host can rename an open prompt in place, so its text does not identify it (AGENT-3.7).
         return rememberOccurrence(["input", item.paneID == nil ? "worktree" : "pane",
-                                   slot ?? "", String(time.bitPattern), item.title], row: row)
+                                   slot ?? "", String(time.bitPattern)], row: row)
     }
 
     private mutating func rememberOccurrence(_ occurrence: [String], row: WorktreePanes) -> Bool {

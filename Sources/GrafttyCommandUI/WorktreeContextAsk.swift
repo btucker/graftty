@@ -67,6 +67,10 @@ struct WorktreeContextAsk: View {
     /// What started the agent, after the answer controls: supporting context (CONTEXT-112).
     var evidence: AgentAskEvidenceView?
     var onAnswered: (() -> Void)? = nil
+    /// Where to answer when this view cannot send. Nil while that is unknown.
+    var answerPlace: AgentAnswerPlace? = .terminal
+    /// Chat keeps Send on screen while the question scrolls (AGENT-6.422).
+    var pinsSend = false
     @Environment(\.worktreeContextActions) private var actions
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @State private var localStore = WorktreeDecisionStore()
@@ -76,7 +80,8 @@ struct WorktreeContextAsk: View {
         let ask = Affordances(context, canSend: actions?.answerQuestion != nil)
         let model = (store ?? localStore).model(for: context) ?? WorktreeContextAskModel()
         if let question = ask.question {
-            VStack(alignment: .leading, spacing: 12) {
+            AgentQuestionFormLayout(pinsFooter: pinsSend) {
+                VStack(alignment: .leading, spacing: 12) {
                 Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.orange)
                 if let illustration = context.questionItem?.agentStop?.recap?.illustration {
                     let sideBySide = wide && ask.catchUp != nil
@@ -96,6 +101,9 @@ struct WorktreeContextAsk: View {
                                 identifier: "worktree.context.ask", draft: Binding(get: { model.draft }, set: model.edit),
                                 selected: { model.selection == $0 }, choose: model.select)
                     .disabled(!ask.showsReply || !model.acceptsAnswer)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } footer: {
                 HStack {
                     status(ask, model: model)
                     if let target = ask.target, let answer = actions?.answerQuestion {
@@ -129,7 +137,7 @@ struct WorktreeContextAsk: View {
     @ViewBuilder private func status(_ ask: Affordances, model: WorktreeContextAskModel) -> some View {
         Group {
             if ask.answerInTerminal {
-                Text("Answer in the agent's terminal.")
+                AgentAnswerPlaceHint(place: answerPlace, secondary: secondary)
             } else {
                 switch model.state {
                 case .idle: EmptyView()

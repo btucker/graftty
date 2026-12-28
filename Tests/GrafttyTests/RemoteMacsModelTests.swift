@@ -2376,6 +2376,15 @@ struct RemoteMacsModelTests {
             snapshot(paneAttention: "✓", source: .commandFinished)
         )
         #expect(events.count == 4)
+
+        // The host names a session's newest request in place and keeps its time (AGENT-3.7).
+        registry.onPaneSnapshot(identity, snapshot())
+        for text in ["Claude wants to run git status", "Claude wants to edit App.swift"] {
+            registry.onPaneSnapshot(identity, snapshot(
+                paneAttention: text, source: .agentStop, paneAttentionTimestamp: repeatedOccurrence))
+        }
+        #expect(events.count == 5)
+        #expect(events.last?.title == "Claude wants to run git status")
     }
 
     @Test("""

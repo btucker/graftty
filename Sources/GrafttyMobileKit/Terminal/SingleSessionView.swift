@@ -127,7 +127,12 @@ struct SingleSessionView: View {
     @State private var compactShowsChat = false
     /// Kept while Terminal shows, so the draft is here on the way back.
     @State private var whyRequest: TerminalWhyRequest?
-    @State private var chatModel = AgentChatModel()
+    @State private var ownChatModel = AgentChatModel()
+    @Environment(\.mobileChatModels) private var chatModels
+    private var chatModel: AgentChatModel {
+        guard let path = step.worktreePath, let chatModels else { return ownChatModel }
+        return chatModels.model(for: .init(hostID: step.host.id, worktreePath: path, sessionName: step.sessionName))
+    }
     /// Fired from the terminal's UIKit touch observer before focus/input is
     /// attempted, allowing the split tree to select this leaf first.
     let onPaneInteraction: (() -> Void)?
@@ -995,6 +1000,7 @@ struct SingleSessionView: View {
                                       WorktreeDepartureStore.shared.acted(in: step.host.departureKey(worktreePath: workspace.path))
                                       selectWorkspaceSession(session)
                                   })
+                .environment(\.chatSessionsOnStage, showsChat ? [step.sessionName] : [])
             if let chip = CompactAgentBar.askingChip(worktree: workspace,
                 context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace), session: step.sessionName) {
                 Button { selectWorkspaceSession(chip.session) } label: {
