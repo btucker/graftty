@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import GrafttyCommandUI
+import GrafttyKit
 import GrafttyProtocol
 @testable import Graftty
 
@@ -191,6 +192,62 @@ struct WorktreeHeaderWashTests {
         // A linked worktree without an emoji still gets no wash.
         #expect(WorktreeHeaderWash(identity: .resolve(isMainCheckout: false, emoji: nil), project: project,
             iconData: iconPNG, background: Self.background, isDark: true) == nil)
+    }
+
+    @Test("@spec LAYOUT-2.373: While the terminal drawer's bar is at the top of the page, the application shall keep the header watermark behind the bar, so that its tabs and buttons stay visible.")
+    func watermarkStaysBehindTheTerminalBar() async throws {
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Harbor API", accentHex: "dd33ee")
+        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: nil,
+                                                   background: Self.background, isDark: true))
+        let plain = try await drawerPage(wash: nil), washed = try await drawerPage(wash: wash)
+        // The header is 40 points tall and the bar below it is 30.
+        #expect(Self.changedPixels(plain, washed, rows: 42..<68) == 0)
+        // The artwork still continues over the terminal beneath the bar.
+        #expect(Self.changedPixels(plain, washed, rows: 72..<100) > 0)
+    }
+
+    /// The whole Mac page for a main checkout whose only pane is a shell.
+    private func drawerPage(wash: WorktreeHeaderWash?) async throws -> NSBitmapImageRep {
+        _ = NSApplication.shared
+        let shell = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo", branch: "main", state: .running, splitTree: SplitTree(root: .leaf(shell)))
+        var layout = WorkspaceLayout<PaneSlotID>()
+        layout.addTerminal(shell)
+        entry.workspaceLayout = layout
+        let page = MainWindowDetailLayout(headerWash: wash) {
+            Color.clear.frame(height: 40).background { Self.background.worktreeHeaderWash() }
+        } content: {
+            WorkspaceContentView(terminalManager: TerminalManager(socketPath: "/tmp/graftty-drawer-artwork-test.sock"),
+                worktree: Binding(get: { entry }, set: { entry = $0 }), onFocusTerminal: { _ in }, onNewTerminal: {},
+                onCloseTerminal: { _ in })
+        }
+        .environment(\.colorScheme, .dark)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: page)
+        window.contentView = host
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// Pixels left of the agents column that differ between two pages, in the given rows of points.
+    private static func changedPixels(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, rows: Range<Int>) -> Int {
+        let scale = a.pixelsWide / 1000
+        let columns = 0..<(1000 - Int(WorkspaceGalleryColumn.galleryWidth) - 4)
+        return rows.reduce(0) { total, y in
+            total + columns.count { x in
+                guard let first = a.colorAt(x: x * scale, y: y * scale), let second = b.colorAt(x: x * scale, y: y * scale) else { return true }
+                return abs(first.redComponent - second.redComponent) + abs(first.greenComponent - second.greenComponent)
+                    + abs(first.blueComponent - second.blueComponent) > 0.02
+            }
+        }
     }
 
     @Test("@spec LAYOUT-2.229: While the application draws a header watermark, it shall show the tilted icon at uniform opacity without cropping it at the header's bottom edge, extending below the header band into the terminal and right sidebar.")

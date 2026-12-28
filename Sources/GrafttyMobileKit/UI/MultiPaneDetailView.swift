@@ -51,7 +51,6 @@ struct MultiPaneDetailView: View {
                 }
                 if !showsOnlyDeletedNotice { stage }
             }
-                .worktreeHeaderWatermarkOverflow()
             if showsGallery && !hydratedWorktree.showsCreationProgress && !showsOnlyDeletedNotice {
                 MobileAgentGalleryColumn(host: host, worktree: hydratedWorktree, context: context, agents: galleryAgents,
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
@@ -102,10 +101,12 @@ struct MultiPaneDetailView: View {
         GeometryReader { geometry in
             if hydratedWorktree.showsCreationProgress {
                 MobileCreationDetailView(host: host, worktree: hydratedWorktree, theme: theme)
+                    .worktreeHeaderWatermarkOverflow()
             } else if worktree.layout != nil || currentWorkspace.root != nil {
                 VStack(spacing: 0) {
                     if let visible = currentWorkspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                         render(visible, at: .root)
+                            .worktreeHeaderWatermarkOverflow()
                     } else if !currentWorkspace.drawerFillsStage {
                         emptyWorkspace
                     }
@@ -117,6 +118,7 @@ struct MultiPaneDetailView: View {
                         render(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
                             isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), at: .root)
                             .frame(height: currentWorkspace.drawerFillsStage ? nil : drawerResize.previewHeight ?? MobileWorkspaceStore.drawerHeight(currentWorkspace.drawerHeight, available: geometry.size.height))
+                            .worktreeHeaderWatermarkOverflow()
                     } else if currentWorkspace.drawerVisible {
                         Button("New terminal") { onNewTerminal() }
                             .frame(maxWidth: .infinity)
@@ -162,6 +164,7 @@ struct MultiPaneDetailView: View {
                 MobileNewAgentMenu(host: host, worktree: worktree.path, onSelect: onSelectPane)
             }
         }
+        .worktreeHeaderWatermarkOverflow()
     }
 
     private func render(
