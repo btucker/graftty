@@ -440,9 +440,11 @@ public final class TerminalInputContainerView: UIView,
     var isSelectingLongPressedWord = false
     var longPressURL: URL?
     private(set) var terminalGridMetrics: TerminalGridMetrics?
-    /// Opens a link through the originating pane's browser on the host.
+    /// Opens a link on this device through the originating pane, which reaches the host's localhost servers.
     var openURL: (URL) -> Void = { _ in }
-    /// Opens a link on this device, in its default browser.
+    /// Opens a link in Chrome on the originating pane's host.
+    var openURLOnHost: (URL) -> Void = { _ in }
+    /// Opens a public link in this device's browser app.
     var openURLLocally: (URL) -> Void = { UIApplication.shared.open($0) }
     /// The host's name, for the menu action that opens a link there.
     var hostLabel: String?
@@ -455,6 +457,7 @@ public final class TerminalInputContainerView: UIView,
     }
     func detachBrowserControls() {
         openURL = { _ in }
+        openURLOnHost = { _ in }
         hostLabel = nil
         linkContext = nil
         // Even a context-free caller can hold actions capturing its old route.

@@ -870,11 +870,12 @@ struct IPadDetailColumn: View {
                         // auto-open new previews.
                         WorktreePreviewMenu(host: host, worktree: worktree.path, theme: previewTheme)
                         if let controls = focusedPaneControls, controls.browserAvailable {
-                            Button(action: controls.openBrowser) {
+                            // Tapping opens the page; holding lists every place it can open.
+                            Menu { controls.menu } label: {
                                 Label("Browser", systemImage: "globe")
-                            }
+                            } primaryAction: { controls.openBrowser() }
                             .disabled(controls.isDownloading)
-                            .accessibilityValue("\(controls.browserOfferCount) available resources")
+                            .accessibilityValue("\(controls.menu.offers.count) available resources")
                             .accessibilityIdentifier("workspace.pane.browser")
                         }
                         Button { drawerToggleRequests += 1 } label: {

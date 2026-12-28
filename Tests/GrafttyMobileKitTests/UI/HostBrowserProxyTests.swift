@@ -19,7 +19,7 @@ struct HostBrowserProxyTests {
     // configures its own tunnel, loads a fresh document and checks the DOM.
     private static let loopbackHostID = UUID()
 
-    @Test("@spec CHROME-4.8: When Local browser preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.")
+    @Test("@spec CHROME-4.8: When a device page's preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.")
     func safariWaitsForPresentationAppearance() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -40,7 +40,7 @@ struct HostBrowserProxyTests {
             previous?.makeKey()
         }
         try #require(anchor.view.window != nil)
-        anchor.url = URL(string: "https://example.invalid/")!
+        anchor.page = .init(id: UUID(), url: URL(string: "https://example.invalid/")!)
         anchor.presentIfReady()
         try #require(anchor.presentedViewController == nil, "An attached view can still be in its parent's presentation transition")
         anchor.beginAppearanceTransition(true, animated: false)
@@ -90,8 +90,9 @@ struct HostBrowserProxyTests {
         return port
     }
 
-    @Test("@spec PORTS-5.55: When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.")
-    func agentPageUsesPinnedListener() async throws {
+    @Test("@spec PORTS-5.55: When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.",
+          arguments: ["localhost", "[::1]", "app.localhost", "localhost.", "127.1", "[::ffff:127.0.0.1]"])
+    func agentPageUsesPinnedListener(address: String) async throws {
         let decoyPort = try await unusedLoopbackPort()
         let decoy = try BrowserProxy(forwardingTo: "127.0.0.1", port: decoyPort) { socket, _, _ in
             try await Self.startHTTPFixture(socket: socket, reply: Data()) { _ in
@@ -102,22 +103,23 @@ struct HostBrowserProxyTests {
         _ = try await decoy.start()
         defer { decoy.stop() }
         let pagePort = try await unusedLoopbackPort()
-        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
-            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
-        let url = URL(string: "http://localhost:\(pagePort)/board/open?key=a%2Fb#detail")!
-        let link = try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
-            .openResource(.url(URL(string: "http://127.0.0.1:\(pagePort)/")!))
-        }
+        let url = URL(string: "http://\(address):\(pagePort)/board/open?key=a%2Fb#detail")!
+        let listener = address == "[::1]" ? "::1" : "127.0.0.1"
+        let link = try AgentLink.relayed(url, response: .openResource(.agentPort(
+            URL(string: "http://\(address == "[::1]" ? address : listener):\(pagePort)/")!)))
+        let decoys = ["0.0.0.0", "0", "2130706433", "[::]", "[::ffff:127.0.0.1]"]
+            .map { "<script src='http://\($0):\(decoyPort)/decoy'></script>" }.joined()
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let configuration = try await network.startAgentPage(link, hostID: UUID()) { socket, host, port, reply in
-            #expect(host == "127.0.0.1" && port == Int(pagePort))
+        let configuration = try await network.startRelayedPage(link) { socket, host, port, reply in
+            #expect(host == listener && port == Int(pagePort))
             try await Self.startHTTPFixture(socket: socket, reply: reply) { data in
                 let request = String(decoding: data, as: UTF8.self)
-                #expect(request.contains("Host: localhost:\(pagePort)"))
+                let sent = ["127.1": "127.0.0.1", "[::ffff:127.0.0.1]": "[::ffff:7f00:1]"][address] ?? address
+                #expect(request.contains("Host: \(sent):\(pagePort)"))
                 let body: String
                 if request.hasPrefix("GET /board/open?key=a%2Fb HTTP/") {
-                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='relative.js'></script></body>"
+                    body = "<body>origin<script src='http://127.0.0.1:\(decoyPort)/decoy'></script><script src='http://other.localhost:\(decoyPort)/decoy'></script>\(decoys)<script src='relative.js'></script></body>"
                 } else if request.hasPrefix("GET /board/relative.js HTTP/") {
                     body = "document.body.textContent += location.hash"
                 } else { return Self.pageResponse("unexpected") }
@@ -129,7 +131,7 @@ struct HostBrowserProxyTests {
         try await expectPage("origin#detail", url: url, configuration: configuration)
         let second = HostBrowserNetwork()
         await #expect(throws: (any Error).self) {
-            try await second.startAgentPage(link, hostID: UUID()) { _, _, _, _ in
+            try await second.startRelayedPage(link) { _, _, _, _ in
                 Issue.record("Contacted another host")
             }
         }
@@ -232,31 +234,31 @@ struct HostBrowserProxyTests {
         }
         let network = HostBrowserNetwork()
         defer { network.stop() }
-        let hostID = UUID()
         await #expect(throws: (any Error).self) {
-            try await network.startAgentPage(link, hostID: hostID, connect: origin)
+            try await network.startRelayedPage(link, connect: origin)
         }
         #expect(await requests.hits.isEmpty)
         await viewer.stopAndWait()
-        let configuration = try await network.startAgentPage(link, hostID: hostID, connect: origin)
+        let configuration = try await network.startRelayedPage(link, connect: origin)
         #expect(!configuration.websiteDataStore.isPersistent)
         let other = HostBrowserNetwork()
         defer { other.stop() }
         await #expect(throws: (any Error).self) {
-            try await other.startAgentPage(link, hostID: hostID, connect: origin)
+            try await other.startRelayedPage(link, connect: origin)
         }
         try await expectPage("origin#details", url: url, configuration: configuration)
         #expect(await requests.hits == ["origin page", "origin relative"])
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
-    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]"])
+    @Test("@spec PORTS-5.13: When the host browser loads a worktree URL, the application shall send WebKit's HTTP request through the paired host's authenticated tunnel and render the host's response.", .timeLimit(.minutes(10)), arguments: ["127.0.0.1", "localhost", "[::1]", "app.localhost"])
     func webKitLoadsLoopbackPageThroughProxy(targetHost: String) async throws {
         let url = URL(string: "http://\(targetHost):32123/")!
         let network = HostBrowserNetwork()
         defer { network.stop() }
         let configuration = try await network.start(url: url, dataStoreIdentifier: Self.loopbackHostID) { socket, host, port, reply in
-            #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
+            #expect(host == targetHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    || (host == "localhost" && targetHost.hasSuffix(".localhost")))
             #expect(port == 32123)
             try await Self.servePage("graftty-tunneled-page", socket: socket, reply: reply)
         }
@@ -394,7 +396,7 @@ struct HostBrowserProxyTests {
     }
 
     // Ten minutes leaves room for a WebKit launch stall; see MainThreadStallDeadline.
-    @Test("@spec CHROME-4.3: When a Local Safari sign-in redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.", .timeLimit(.minutes(10)))
+    @Test("@spec CHROME-4.3: When a sign-in open in the device's Safari redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.", .timeLimit(.minutes(10)))
     func safariRedirectUsesOriginalLoopbackCallback() async throws {
         let provider = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "graftty.safari.fixture")
@@ -424,27 +426,38 @@ struct HostBrowserProxyTests {
         }
         defer { provider.cancel() }
         let providerPort = try #require(provider.port)
-        var authorization = URLComponents(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
-        authorization.queryItems = [URLQueryItem(name: "redirect_uri", value: "http://localhost:32182/callback")]
+        // The app opens a public page. Safari loads the fixture that stands in for it over loopback,
+        // because a test machine may not let Safari reach a network address.
+        let authorization = URL(string: "https://provider.example/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32182%2Fcallback")!
+        try #require(DeviceBrowserLink(url: authorization) == .signIn)
+        let fixture = URL(string: "http://127.0.0.1:\(providerPort.rawValue)/authorize")!
+        var opened: [URL] = []
         let local = LocalBrowserController()
         defer { local.stop() }
-        // Local provider is a simulator fixture. Production authentication
-        // approves only an external provider and its original host callback.
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let hostID = UUID()
         var parentDisappeared = false
-        let anchor = UIHostingController(rootView: Color.clear
-            .onDisappear { parentDisappeared = true }
-            .sheet(isPresented: .constant(true)) {
-            BrowserModeView(target: "fixture-pane", hostID: hostID, connectionProvider: { nil },
-                            originalURL: authorization.url!, authenticate: { url in
-                                .init(url: url, callbackHost: "127.0.0.1")
-                            }, isPaneOwner: { true }, local: local)
-        }.environment(\.scenePhase, .active))
+        let chrome = ChromeOpenCounter()
+        let anchor = UIHostingController(rootView: DeviceBrowserSheet {
+            DeviceBrowserView(target: "fixture-pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"),
+                              canUseHost: true, connectionProvider: { nil }, originalURL: authorization,
+                              authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true },
+                              local: local, makeTunnel: {
+                                  LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, reply in
+                                      #expect(host == "127.0.0.1" && port == 32182 && reply.isEmpty)
+                                      await probe.callbackConnected()
+                                      try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
+                                          await probe.record(request)
+                                          return Self.pageResponse("Fixture callback received by the original host")
+                                      }
+                                  })
+                              }, driverProvider: { chrome.opened() }, makeSafari: { opened.append($0); return SFSafariViewController(url: fixture) })
+        }
+        .onDisappear { parentDisappeared = true }
+        .environment(\.scenePhase, .active))
         window.rootViewController = anchor
         window.makeKeyAndVisible()
         defer {
@@ -453,23 +466,8 @@ struct HostBrowserProxyTests {
             window.rootViewController = nil
             previous?.makeKey()
         }
-        // Match a user's Local selection after the containing sheet appears.
-        // SwiftUI can publish readiness before its UIKit transition finishes.
-        try await waitForBrowserState("The browser sheet must finish appearing before choosing Local") {
-            guard let sheet = anchor.presentedViewController else { return false }
-            return local.allowed && sheet.view.window != nil && !sheet.isBeingPresented
-        }
+        try await waitForBrowserState("The browser sheet must appear") { anchor.presentedViewController != nil }
         let browserSheet = try #require(anchor.presentedViewController)
-        local.open(url: authorization.url!, hostID: hostID, makeTunnel: {
-            LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, reply in
-                #expect(host == "127.0.0.1" && port == 32182 && reply.isEmpty)
-                await probe.callbackConnected()
-                try await Self.startHTTPFixture(socket: socket, reply: reply) { request in
-                    await probe.record(request)
-                    return Self.pageResponse("Fixture callback received by the original host")
-                }
-            })
-        }, authenticate: { url in .init(url: url, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
         try await waitForBrowserState("Safari must finish presenting before its callback is awaited") {
             guard let safari = browserSheet.presentedViewController as? SFSafariViewController else { return false }
             return !safari.isBeingPresented
@@ -483,25 +481,22 @@ struct HostBrowserProxyTests {
         }
         let stage = await probe.stage
         let request = try #require(await probe.request,
-            "Safari callback timed out: \(stage); local error: \(local.session.error ?? "none")")
+            "Safari callback timed out: \(stage); error: \(local.session.error ?? "none")")
+        #expect(opened == [authorization])
         #expect(request.hasPrefix("GET /callback?code=fixture&state=unchanged HTTP/1.1"))
         try await Task.sleep(for: .milliseconds(350))
         #expect(scene.activationState == .foregroundActive)
         #expect(!parentDisappeared)
         #expect(browserSheet.presentedViewController === safari)
-        // Done closes the production presenter and does not replay its URL when
-        // its covered anchor becomes visible again.
+        #expect(chrome.count == 0, "Signing in on the device must not start host Chrome")
         safari.delegate?.safariViewControllerDidFinish?(safari)
-        try await waitForBrowserState("Done must clear the Local session and dismiss Safari") {
-            local.session.url == nil && browserSheet.presentedViewController == nil
+        try await waitForBrowserState("Done must close Safari and its sheet") {
+            local.session.url == nil && anchor.presentedViewController == nil
         }
-        #expect(browserSheet.presentedViewController == nil)
-        #expect(anchor.presentedViewController === browserSheet)
-        #expect(local.session.url == nil)
-
+        #expect(chrome.count == 0)
     }
 
-    @Test("@spec CHROME-4.6: When an established Local browser backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished Local preparation.", .timeLimit(.minutes(1)), arguments: [false, true])
+    @Test("@spec CHROME-4.6: When a page open on the device backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished preparation until the pane is ready again.", .timeLimit(.minutes(1)), arguments: [false, true])
     func localSafariSurvivesBackgroundAndReconnect(loopback: Bool) async throws {
         let local = LocalBrowserController()
         let state = BrowserLifecycleState()
@@ -510,8 +505,9 @@ struct HostBrowserProxyTests {
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
-        let root = UIHostingController(rootView: Color.clear.sheet(isPresented: .constant(true)) {
-            BrowserLifecycleFixture(state: state, local: local)
+        let url = URL(string: loopback ? "http://127.0.0.1:32186/" : "https://example.com")!
+        let root = UIHostingController(rootView: DeviceBrowserSheet {
+            BrowserLifecycleFixture(state: state, local: local, url: url)
         })
         window.rootViewController = root
         window.makeKeyAndVisible()
@@ -522,21 +518,8 @@ struct HostBrowserProxyTests {
             window.rootViewController = nil
             previous?.makeKey()
         }
-        try await waitForBrowserState("The browser sheet must appear with the initial pane ready") {
-            guard let sheet = root.presentedViewController else { return false }
-            return local.allowed && sheet.view.window != nil && !sheet.isBeingPresented
-        }
+        try await waitForBrowserState("The browser sheet must appear") { root.presentedViewController != nil }
         let host = try #require(root.presentedViewController)
-        let url = URL(string: loopback ? "http://127.0.0.1:32186/" : "https://example.com")!
-        local.open(url: url, hostID: UUID(), makeTunnel: {
-            let generation = state.generation
-            return LocalBrowserTunnel(isConnected: { await MainActor.run { state.generation == generation } },
-                                      connect: { socket, _, _, _ in
-                await MainActor.run { state.lastConnected = generation }
-                try await BrowserProxy.send(Data("alive".utf8), to: socket)
-                socket.cancel()
-            })
-        }, authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { state.owner })
         try await waitForBrowserState("Safari must finish presenting") {
             guard let safari = host.presentedViewController as? SFSafariViewController else { return false }
             return !safari.isBeingPresented
@@ -544,7 +527,7 @@ struct HostBrowserProxyTests {
         let safari = try #require(host.presentedViewController as? SFSafariViewController)
         state.active = false; state.ready = false; state.owner = false
         // Apply the background transition before replacing the transport.
-        try await waitForBrowserState("Backgrounding must suspend Local callbacks") {
+        try await waitForBrowserState("Backgrounding must suspend callbacks") {
             state.renderedReadiness == BrowserLifecycleReadiness(active: false, ready: false) && !local.allowed
         }
         state.generation += 1
@@ -558,7 +541,7 @@ struct HostBrowserProxyTests {
         #expect(local.session.url == url)
         #expect(Bool(host.presentedViewController === safari))
         state.owner = true; state.ready = true
-        try await waitForBrowserState("Reconnected foreground readiness must resume Local callbacks") { local.allowed }
+        try await waitForBrowserState("Reconnected foreground readiness must resume callbacks") { local.allowed }
         try #require(local.allowed && local.session.url == url)
         #expect(Bool(host.presentedViewController === safari))
         if loopback {
@@ -569,42 +552,320 @@ struct HostBrowserProxyTests {
             #expect(state.lastConnected == state.generation)
         }
         safari.delegate?.safariViewControllerDidFinish?(safari)
-        try await waitForBrowserState("Done must clear the Local session and dismiss Safari") {
-            local.session.url == nil && host.presentedViewController == nil
+        try await waitForBrowserState("Done must close Safari and its sheet") {
+            local.session.url == nil && root.presentedViewController == nil
         }
-        #expect(local.session.url == nil)
-        // Suspension cancels preparation rather than publishing a late approval.
-        var approval: CheckedContinuation<WorktreePortClient.AuthenticationPreview, Never>?
-        var approvalReturned = false
-        let authorization = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32187%2Fcallback")!
-        defer {
-            let pending = approval
-            approval = nil
-            pending?.resume(returning: .init(url: authorization, callbackHost: "localhost"))
+    }
+
+    @Test("@spec CHROME-4.12: If the pane becomes unavailable while a page is still being prepared on the device, then the application shall discard that attempt and prepare the page again when the pane is ready.", .timeLimit(.minutes(1)))
+    func interruptedPreparationRestarts() async throws {
+        let local = LocalBrowserController(), state = BrowserLifecycleState()
+        let signIn = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32187%2Fcallback")!
+        var approvals: [CheckedContinuation<WorktreePortClient.AuthenticationPreview, Never>] = []
+        let approved = WorktreePortClient.AuthenticationPreview(url: signIn, callbackHost: "localhost")
+        defer { approvals.forEach { $0.resume(returning: approved) } }
+        let fixture = try present {
+            BrowserLifecycleFixture(state: state, local: local, url: signIn, authenticate: { _ in
+                await withCheckedContinuation { approvals.append($0) }
+            })
         }
-        local.open(url: authorization, hostID: UUID(), makeTunnel: {
-            Issue.record("Canceled preparation must not bind a callback listener.")
-            return nil
-        }, authenticate: { _ in
-            let result = await withCheckedContinuation { approval = $0 }
-            approvalReturned = true
-            return result
-        }, isPaneOwner: { state.owner })
-        try await waitForBrowserState("Local preparation must request authentication") { approval != nil }
-        let pending = try #require(approval)
+        defer { local.stop(); fixture.close() }
+        try await waitForBrowserState("Preparation must request authentication") { approvals.count == 1 }
         state.active = false; state.ready = false
-        try await waitForBrowserState("Suspension must cancel unfinished Local preparation") {
+        try await waitForBrowserState("Suspension must cancel unfinished preparation") {
             !local.allowed && !local.session.preparing
         }
-        #expect(!local.session.preparing)
-        approval = nil
-        pending.resume(returning: .init(url: authorization, callbackHost: "localhost"))
+        approvals.removeFirst().resume(returning: approved)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(local.session.url == nil, "A late approval must not open a page while the pane is unavailable")
         state.active = true; state.ready = true
-        try await waitForBrowserState("Late authentication must return after foreground readiness resumes") {
-            approvalReturned && local.allowed
-        }
+        try await waitForBrowserState("Preparation must restart when the pane is ready") { approvals.count == 1 }
         #expect(local.session.url == nil)
+        approvals.removeFirst().resume(returning: approved)
+        try await waitForBrowserState("The restarted attempt must open Safari") {
+            fixture.sheet?.presentedViewController is SFSafariViewController
+        }
+    }
 
+    @Test("A failed page explains why and waits for the user to choose the host", .timeLimit(.minutes(1)), arguments: [true, false])
+    func failedPageOffersTheHost(canUseHost: Bool) async throws {
+        let chrome = ChromeOpenCounter()
+        let launch = ChromeTabInitialLaunch(id: UUID(), url: "http://127.0.0.1:32189/")
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"),
+                              canUseHost: canUseHost, connectionProvider: { nil }, originalURL: URL(string: "http://127.0.0.1:32189/"),
+                              authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true },
+                              initialLaunch: launch, makeTunnel: { nil }, driverProvider: { chrome.opened() })
+        }
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure must explain what went wrong") {
+            fixture.labels.contains { $0.contains("mini is disconnected") }
+        }
+        #expect(fixture.labels.contains("Open on iPhone"))
+        #expect(fixture.labels.contains("Open on mini") == canUseHost)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(chrome.count == 0, "A failure must not switch to the host")
+        guard canUseHost else { return }
+        try #require(fixture.element("Open on mini")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the host must open its Chrome") { chrome.count > 0 }
+    }
+
+    @Test("@spec CHROME-4.13: While a page is open in the device's Safari and the user controls the pane, the application shall offer the host in the share menu; when the user chooses it, the application shall close Safari and send the original URL to host Chrome.", .timeLimit(.minutes(1)))
+    func shareMenuOpensTheHost() async throws {
+        let chrome = ChromeOpenCounter(), url = URL(string: "https://example.com/original")!
+        var appeared = 0
+        let launch = ChromeTabInitialLaunch(id: UUID(), url: url.absoluteString)
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: url,
+                              authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true },
+                              initialLaunch: launch, onLaunch: { appeared += 1 }, driverProvider: { chrome.opened() })
+        }
+        defer { fixture.close() }
+        let safari = try await openSafari(in: fixture)
+        try await waitForBrowserState("Safari's appearance must complete the request") { appeared == 1 }
+        #expect(chrome.count == 0)
+        let current = URL(string: "https://example.com/elsewhere")!
+        let activities = safari.delegate?.safariViewController?(safari, activityItemsFor: current, title: nil) ?? []
+        #expect(activities.map(\.activityTitle) == ["Open on mini"])
+        // Choosing an activity can leave the share menu above Safari.
+        let shareMenu = UIViewController()
+        safari.present(shareMenu, animated: false)
+        try #require(activities.first).perform()
+        try await waitForBrowserState("The host must receive the original page") {
+            chrome.actions.contains(.launchOffer(id: launch.offerID, url: url.absoluteString))
+        }
+        try await waitForBrowserState("Safari must close behind its share menu") { fixture.sheet?.presentedViewController == nil }
+        #expect(fixture.sheet != nil)
+    }
+
+    @Test("@spec CHROME-4.21: When the user moves a page between the device and host Chrome, the application shall keep the page open in the place the user chose last, however quickly the choices follow each other.", .timeLimit(.minutes(1)), arguments: [1, 4])
+    func movingAPageKeepsTheLastChoice(moves: Int) async throws {
+        let port = Int(try await unusedLoopbackPort()), chrome = ChromeOpenCounter()
+        let fixture = try await presentAgentLink(URL(string: "http://localhost:\(port)/a")!, onHost: true, chrome: chrome)
+        defer { fixture.close() }
+        for move in 1...moves {
+            try await chooseDevice(in: fixture)
+            // Move on as soon as Safari starts to appear.
+            try await waitForBrowserState("Safari must appear on move \(move)", timeout: .seconds(15)) {
+                fixture.sheet?.presentedViewController is SFSafariViewController
+            }
+            guard move < moves else { break }
+            try chooseHost(in: try #require(fixture.sheet?.presentedViewController as? SFSafariViewController))
+            try await waitForBrowserState("Safari must close even while it is appearing") { fixture.sheet?.presentedViewController == nil }
+        }
+        let safari = try await openSafari(in: fixture)
+        // The view that showed an earlier choice goes away a moment later.
+        for _ in 0..<10 {
+            try await Task.sleep(for: .milliseconds(100))
+            try #require(fixture.sheet?.presentedViewController === safari, "Shown: \(fixture.labels)")
+        }
+        let page = connection(to: port)
+        defer { page.cancel() }
+        let expected = Data("127.0.0.1:\(port)".utf8)
+        #expect(try await Self.receive(expected.count, from: page) == expected)
+
+        try chooseHost(in: safari)
+        try await waitForBrowserState("Host Chrome must return", timeout: .seconds(15)) { fixture.placePicker != nil }
+        for _ in 0..<10 {
+            try await Task.sleep(for: .milliseconds(100))
+            try #require(fixture.sheet?.presentedViewController == nil && fixture.placePicker != nil, "Shown: \(fixture.labels)")
+        }
+        // The device no longer holds the page's port.
+        let other = try BrowserProxy(forwardingTo: "127.0.0.1", port: UInt16(port)) { socket, _, _ in socket.cancel() }
+        #expect(try await other.start() == UInt16(port))
+        await other.stopAndWait()
+    }
+
+    @Test("@spec CHROME-4.22: If something else covers the browser when a page is ready on the device, then the application shall open the page when the cover closes, or after five seconds say why it could not open and offer to try again.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func coveredBrowserDoesNotWaitForever(closesInTime: Bool) async throws {
+        let local = LocalBrowserController(), state = BrowserLifecycleState()
+        state.ready = false
+        let fixture = try present { BrowserLifecycleFixture(state: state, local: local, url: URL(string: "https://example.com/")!) }
+        defer { local.stop(); fixture.close() }
+        try await waitForBrowserState("The browser must appear") {
+            fixture.labels.contains { $0.contains("Waiting") } && fixture.sheet?.isBeingPresented == false
+        }
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .overFullScreen
+        fixture.sheet?.present(cover, animated: false)
+        state.ready = true
+        try await waitForBrowserState("The page must be ready") { local.session.url != nil }
+        if closesInTime {
+            try await Task.sleep(for: .milliseconds(300))
+            cover.dismiss(animated: false)
+        } else {
+            try await waitForBrowserState("The browser must say why it stopped waiting", timeout: .seconds(15)) {
+                fixture.labels.contains { $0.contains("Close any other dialog and try again.") }
+            }
+            cover.dismiss(animated: false)
+            try await waitForBrowserState("The cover must close") { fixture.sheet?.presentedViewController == nil }
+            try #require(fixture.element("Open on iPhone")).accessibilityActivate()
+        }
+        _ = try await openSafari(in: fixture)
+    }
+
+    @Test("@spec CHROME-4.14: When the user taps Done in the device's Safari or opens its page in the browser app, the application shall close the whole browser and return to the terminal.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func leavingSafariClosesTheBrowser(done: Bool) async throws {
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: URL(string: "https://example.com/")!,
+                              authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+        }
+        defer { fixture.close() }
+        let safari = try await openSafari(in: fixture)
+        if done { safari.delegate?.safariViewControllerDidFinish?(safari) }
+        else { safari.delegate?.safariViewControllerWillOpenInBrowser?(safari) }
+        try await waitForBrowserState("Leaving Safari must close its sheet") { fixture.sheet == nil }
+    }
+
+    @Test("@spec CHROME-4.15: If Graftty locks while a page is open on the device, then the application shall close the page and shall not load it again until the user asks after unlocking.", .timeLimit(.minutes(1)))
+    func lockingClosesThePageWithoutReloading() async throws {
+        let gate = BiometricGate(authenticator: UnlockingAuthenticator(), idleTimeout: 0)
+        gate.applicationWillEnterForeground()
+        await gate.authenticate()
+        var appeared = 0
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: URL(string: "https://example.com/")!,
+                              authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true },
+                              onLaunch: { appeared += 1 })
+                .environment(\.biometricGate, gate)
+        }
+        defer { fixture.close() }
+        _ = try await openSafari(in: fixture)
+        try await waitForBrowserState("Safari must finish appearing") { appeared == 1 }
+        gate.applicationDidEnterBackground()
+        gate.applicationWillEnterForeground()
+        try #require(gate.state == .locked)
+        try await waitForBrowserState("Locking must close Safari and hide the page") {
+            fixture.sheet?.presentedViewController == nil && fixture.labels.contains("Unlock Graftty")
+        }
+        #expect(!fixture.labels.contains("Open on iPhone"))
+        await gate.authenticate()
+        try await waitForBrowserState("Unlocking must wait for a choice") { fixture.labels.contains("Open on iPhone") }
+        #expect(appeared == 1 && fixture.sheet?.presentedViewController == nil)
+        try #require(fixture.element("Open on iPhone")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the device must open the page again") { appeared == 2 }
+    }
+
+    private struct UnlockingAuthenticator: BiometricAuthenticator {
+        func authenticate() async -> Result<Void, Error> { .success(()) }
+    }
+
+    @MainActor
+    private struct SheetFixture {
+        let window: UIWindow
+        let previous: UIWindow?
+        var sheet: UIViewController? { window.rootViewController?.presentedViewController }
+        var labels: [String] { elements.compactMap(\.accessibilityLabel) }
+        func element(_ label: String) -> NSObject? { elements.first { $0.accessibilityLabel == label } }
+        /// Host Chrome's choice between this device and the host.
+        var placePicker: UISegmentedControl? {
+            elements.lazy.compactMap { $0 as? UISegmentedControl }.first { $0.isEnabled && $0.titleForSegment(at: 1) == "mini" }
+        }
+        func close() {
+            window.rootViewController?.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        private var elements: [NSObject] {
+            var result: [NSObject] = [], pending: [NSObject] = sheet.map { [$0.view] } ?? [], seen: Set<ObjectIdentifier> = []
+            while let object = pending.popLast(), result.count < 4096 {
+                guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
+                result.append(object)
+                if let view = object as? UIView { pending.append(contentsOf: view.subviews) }
+                pending.append(contentsOf: (object.accessibilityElements ?? []).compactMap { $0 as? NSObject })
+                pending.append(contentsOf: (object.automationElements ?? []).compactMap { $0 as? NSObject })
+                for index in 0..<max(0, min(object.accessibilityElementCount(), 128)) {
+                    if let child = object.accessibilityElement(at: index) as? NSObject { pending.append(child) }
+                }
+            }
+            return result
+        }
+    }
+
+    private func present<Content: View>(@ViewBuilder _ content: @escaping () -> Content) throws -> SheetFixture {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = UIHostingController(rootView: DeviceBrowserSheet(content: content)
+            .environment(\.scenePhase, .active).environment(\.accessibilityEnabled, true))
+        window.makeKeyAndVisible()
+        return SheetFixture(window: window, previous: previous)
+    }
+
+    /// Chooses the device in host Chrome's picker.
+    private func chooseDevice(in fixture: SheetFixture) async throws {
+        try await waitForBrowserState("Host Chrome must offer the device", timeout: .seconds(15)) { fixture.placePicker != nil }
+        let picker = try #require(fixture.placePicker)
+        picker.selectedSegmentIndex = 0
+        picker.sendActions(for: .valueChanged)
+    }
+
+    /// Chooses the host in Safari's share menu.
+    private func chooseHost(in safari: SFSafariViewController) throws {
+        let page = URL(string: "http://localhost/")!
+        try #require(safari.delegate?.safariViewController?(safari, activityItemsFor: page, title: nil).first).perform()
+    }
+
+    private func openSafari(in fixture: SheetFixture) async throws -> SFSafariViewController {
+        try await waitForBrowserState("Safari must finish presenting") {
+            guard let safari = fixture.sheet?.presentedViewController as? SFSafariViewController else { return false }
+            return !safari.isBeingPresented
+        }
+        return try #require(fixture.sheet?.presentedViewController as? SFSafariViewController)
+    }
+
+    /// Owns its presentation, so the browser can dismiss it as it does in a pane.
+    private struct DeviceBrowserSheet<Content: View>: View {
+        @ViewBuilder let content: () -> Content
+        @State private var isPresented = true
+        var body: some View {
+            Color.clear.sheet(isPresented: $isPresented) { content() }
+        }
+    }
+
+    /// Records every attempt to reach Chrome on the host.
+    @MainActor
+    private final class ChromeOpenCounter {
+        private let driver = RecordingChromeDriver()
+        private(set) var count = 0
+        var requests: [ChromeTabRequest] { driver.recorded }
+        var actions: [ChromeTabAction] { requests.map(\.action) }
+        func opened() -> any ChromeTabChannelDriver { count += 1; return driver }
+    }
+
+    private final class RecordingChromeDriver: ChromeTabChannelDriver, @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [ChromeTabRequest] = []
+        private var url = "https://example.com/original"
+        private var size = (ChromeTabFrame.viewportWidth, ChromeTabFrame.viewportHeight)
+        private var revision: UInt64 = 1
+        var recorded: [ChromeTabRequest] { lock.withLock { values } }
+        func open() async throws {}
+        func close() {}
+        func send(_ request: ChromeTabRequest) async throws -> ChromeTabResponse {
+            let (url, size, revision) = lock.withLock {
+                values.append(request)
+                switch request.action {
+                case .launch(let raw), .launchOffer(_, let raw): url = raw; revision += 1
+                case .viewport(_, let width, let height): size = (width, height); revision += 1
+                default: break
+                }
+                return (url, size, revision)
+            }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let jpeg = UIGraphicsImageRenderer(size: CGSize(width: size.0, height: size.1), format: format)
+                .jpegData(withCompressionQuality: 0.1) { $0.fill(CGRect(x: 0, y: 0, width: size.0, height: size.1)) }
+            return .init(state: .init(tabs: [.init(id: "page", title: "Page", url: url, urlTruncated: false)], selectedTabID: "page",
+                frame: .init(tabID: "page", jpeg: jpeg, sequence: revision, width: size.0, height: size.1, viewportID: revision),
+                width: size.0, height: size.1, viewportID: revision))
+        }
     }
 
     private func waitForBrowserState(_ message: String, timeout: Duration = .seconds(5),
@@ -617,7 +878,230 @@ struct HostBrowserProxyTests {
         try #require(await condition(), "\(message)")
     }
 
-    @Test("@spec CHROME-4.7: While multiple Local browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.", .timeLimit(.minutes(1)))
+    // MARK: Localhost links from the terminal, Chat, questions, reports and previews
+
+    @Test("@spec PORTS-5.66: When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.", .timeLimit(.minutes(1)), arguments: ["localhost", "[::1]", "app.localhost"])
+    func agentLinkOpensInSafariThroughItsCheckedListener(address: String) async throws {
+        let pagePort = Int(try await unusedLoopbackPort()), callbackPort = try await unusedLoopbackPort()
+        let url = URL(string: "http://\(address):\(pagePort)/a?b=1&redirect_uri=http%3A%2F%2Flocalhost%3A\(callbackPort)%2Fcb")!
+        let chrome = ChromeOpenCounter()
+        let fixture = try await presentAgentLink(url, chrome: chrome, tunnel: Self.destinationTunnel)
+        defer { fixture.close() }
+        _ = try await openSafari(in: fixture)
+        let listener = address == "[::1]" ? "::1" : "127.0.0.1"
+        let page = connection(to: pagePort, host: listener)
+        defer { page.cancel() }
+        let expected = Data("\(listener):\(pagePort)".utf8)
+        #expect(try await Self.receive(expected.count, from: page) == expected)
+        // The callback port stays free, so another listener can bind it.
+        let other = try BrowserProxy(forwardingTo: "127.0.0.1", port: callbackPort) { socket, _, _ in socket.cancel() }
+        #expect(try await other.start() == callbackPort)
+        await other.stopAndWait()
+        #expect(chrome.count == 0)
+    }
+
+    @Test("@spec PORTS-5.67: If the device cannot open a localhost link from an agent, then the application shall show why and shall start host Chrome only after the user chooses it, offering that choice only while the user controls the link's pane and its host can pin the checked listener.", .timeLimit(.minutes(1)),
+          arguments: [(true, true), (false, true), (true, false)])
+    func busyAgentPortOffersTheHostOnlyWithControl(controlsPane: Bool, pinned: Bool) async throws {
+        let port = try await unusedLoopbackPort()
+        let busy = try BrowserProxy(forwardingTo: "127.0.0.1", port: port) { socket, _, _ in socket.cancel() }
+        _ = try await busy.start()
+        defer { busy.stop() }
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://127.0.0.1:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, controlsPane: controlsPane, pinned: pinned, chrome: chrome)
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure must name the busy port", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("couldn’t use port \(port)") }
+        }
+        #expect(fixture.labels.contains("Open on mini") == (controlsPane && pinned))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(chrome.count == 0 && fixture.sheet?.presentedViewController == nil)
+        guard controlsPane, pinned else { return }
+        try #require(fixture.element("Open on mini")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the host must open the checked page") { !chrome.requests.isEmpty }
+        let request = try #require(chrome.requests.first)
+        guard case .launchOffer(_, let opened) = request.action else { Issue.record("Expected a launch"); return }
+        #expect(opened == url.absoluteString && request.agentListener == "127.0.0.1" && request.target == "pane")
+    }
+
+    @Test("@spec PORTS-5.71: If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address; if the agent is reached through another Mac, then the application shall say only that the link could not open.", .timeLimit(.minutes(1)))
+    func unavailableDeviceAddressIsExplained() async throws {
+        let port = try await unusedLoopbackPort()
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://127.0.0.10:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, chrome: chrome)
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure must name the address", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("can’t open pages at 127.0.0.10") }
+        }
+        #expect(chrome.count == 0)
+        try #require(fixture.element("Open on mini")).accessibilityActivate()
+        try await waitForBrowserState("Choosing the host must open the checked page") { !chrome.requests.isEmpty }
+        let request = try #require(chrome.requests.first)
+        guard case .launchOffer(_, let opened) = request.action else { Issue.record("Expected a launch"); return }
+        #expect(opened == url.absoluteString && request.agentListener == "127.0.0.10")
+    }
+
+    @Test("@spec PORTS-5.68: When the user chooses the host for a localhost link, the application shall open it in host Chrome without opening it on the device; if that host cannot open it, then the application shall say why.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func choosingTheHostNeverOpensTheDevice(pinned: Bool) async throws {
+        let port = try await unusedLoopbackPort()
+        let chrome = ChromeOpenCounter(), url = URL(string: "http://localhost:\(port)/a?b=1")!
+        let fixture = try await presentAgentLink(url, onHost: true, pinned: pinned, chrome: chrome)
+        defer { fixture.close() }
+        if pinned {
+            try await waitForBrowserState("The host must open the link") { !chrome.requests.isEmpty }
+            #expect(chrome.requests.first?.agentListener == "127.0.0.1")
+        } else {
+            try await waitForBrowserState("An older host must be explained") {
+                fixture.labels.contains { $0.contains("Update Graftty on mini") }
+            }
+            #expect(chrome.count == 0)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!(fixture.sheet?.presentedViewController is SFSafariViewController))
+    }
+
+    @Test("@spec PORTS-5.111: While the host's worktree list is unavailable, the application shall wait five seconds for it before it connects for a localhost link, then open the link, or say that the host is disconnected and offer to try again.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func aMissingHostListDoesNotBlockTheLink(connected: Bool) async throws {
+        let url = URL(string: "http://localhost:\(try await unusedLoopbackPort())/")!
+        let connect = Self.destinationTunnel.connect
+        let fixture = try await presentAgentLink(url, feed: MultiHostFeed(coordinator: nil, updates: { _ in nil }), chrome: ChromeOpenCounter(),
+                                                 tunnel: LocalBrowserTunnel(isConnected: { connected }, connect: connect))
+        defer { fixture.close() }
+        try await waitForBrowserState("The browser must wait for the host first") {
+            fixture.labels.contains { $0.contains("Waiting for pane connection") }
+        }
+        if connected {
+            try await waitForBrowserState("The link must open without the list", timeout: .seconds(15)) {
+                fixture.sheet?.presentedViewController is SFSafariViewController
+            }
+        } else {
+            try await waitForBrowserState("The browser must say why", timeout: .seconds(15)) {
+                fixture.labels.contains { $0.contains("mini is disconnected") }
+            }
+            #expect(fixture.labels.contains(Self.openOnDevice))
+        }
+    }
+
+    @Test("@spec PORTS-5.112: When a localhost page opens on the device again, the application shall first ask the host to check its server again; if the host refuses a link from an agent, then the application shall show the reason and shall not offer the host.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func tryingAgainChecksTheServerAgain(serverRuns: Bool) async throws {
+        let port = try await unusedLoopbackPort()
+        let busy = try BrowserProxy(forwardingTo: "127.0.0.1", port: port) { socket, _, _ in socket.cancel() }
+        _ = try await busy.start()
+        defer { busy.stop() }
+        var checks = 0
+        let fixture = try await presentAgentLink(URL(string: "http://127.0.0.1:\(port)/")!, chrome: ChromeOpenCounter(), checked: {
+            checks += 1
+            if checks > 1, !serverRuns { throw AgentLink.Failure("The server stopped.") }
+        })
+        defer { fixture.close() }
+        try await waitForBrowserState("The first try must fail", timeout: .seconds(15)) { fixture.labels.contains(Self.openOnDevice) }
+        #expect(checks == 1 && fixture.labels.contains("Open on mini"))
+        await busy.stopAndWait()
+        try #require(fixture.element(Self.openOnDevice)).accessibilityActivate()
+        if serverRuns {
+            _ = try await openSafari(in: fixture)
+        } else {
+            try await waitForBrowserState("The host's reason must appear", timeout: .seconds(15)) {
+                fixture.labels.contains { $0.contains("The server stopped.") }
+            }
+            #expect(fixture.labels.contains(Self.openOnDevice) && !fixture.labels.contains("Open on mini"))
+        }
+        #expect(checks == 2)
+    }
+
+    @Test("A check from the host is used only while it is recent", .timeLimit(.minutes(1)), arguments: [30, 61])
+    func anOldCheckIsMadeAgain(age: Int) async throws {
+        let port = try await unusedLoopbackPort(), listener = try #require(BrowserDestination(host: "127.0.0.1", port: Int(port)))
+        var checks = 0
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: URL(string: "http://localhost:\(port)/")!,
+                              checkedListener: listener, approvedAt: .now - .seconds(age), checkAgain: { _ in checks += 1; return listener },
+                              authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true },
+                              makeTunnel: { Self.destinationTunnel })
+        }
+        defer { fixture.close() }
+        _ = try await openSafari(in: fixture)
+        #expect(checks == (age > 60 ? 1 : 0))
+    }
+
+    @Test func anotherHostsPaneDoesNotControlTheLink() async throws {
+        let url = URL(string: "http://localhost:3000/")!
+        let link = try await checkedLink(url, pinned: true)
+        let relay = Self.host("relay"), origin = Self.host("origin")
+        // The pane is controlled through the relay, which its own host does not recognize.
+        let page = try MobileAgentLink(url: url, host: relay, worktree: nil).page(link, on: origin, session: "pane")
+        #expect(page.hostLaunch == nil)
+        #expect(throws: AgentLink.Failure.self) {
+            try MobileAgentLink(url: url, host: relay, worktree: nil, onHost: true).page(link, on: origin, session: "pane")
+        }
+        #expect(try MobileAgentLink(url: url, host: origin, worktree: nil).page(link, on: origin, session: nil).hostLaunch == nil)
+    }
+
+    @Test("@spec PORTS-5.69: While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.", .timeLimit(.minutes(1)), arguments: [false, true])
+    func suspendedPaneKeepsOnlySafariOpen(relayed: Bool) async throws {
+        let url = URL(string: "http://localhost:\(try await unusedLoopbackPort())/")!
+        let state = PaneControlState(), chrome = ChromeOpenCounter()
+        let fixture = try await presentAgentLink(url, relayed: relayed, state: state, chrome: chrome, tunnel: Self.destinationTunnel)
+        defer { fixture.close() }
+        if relayed {
+            try await waitForBrowserState("The isolated page must appear") { fixture.labels.contains("Via mini") }
+            #expect(!(fixture.sheet?.presentedViewController is SFSafariViewController))
+        } else { _ = try await openSafari(in: fixture) }
+        state.controlsPane = false
+        if relayed {
+            try await waitForBrowserState("Suspension must close the isolated page") { fixture.sheet == nil }
+        } else {
+            // A dismissal under Safari finishes later than an uncovered sheet's.
+            for _ in 0..<20 {
+                try await Task.sleep(for: .milliseconds(100))
+                try #require(fixture.sheet?.presentedViewController is SFSafariViewController)
+            }
+        }
+        #expect(chrome.count == 0)
+    }
+
+    @MainActor @Observable
+    final class PaneControlState { var controlsPane = true }
+
+    private static let openOnDevice: String = {
+        let place = BrowserPlace.thisDevice(host: nil)
+        return place.openOn(place.device)
+    }()
+
+    private static func host(_ name: String) -> Host { Host(label: name, baseURL: URL(string: "tailcat:")!) }
+
+    /// Answers each connection with the address it was forwarded to.
+    nonisolated private static let destinationTunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
+        try await BrowserProxy.send(Data("\(host):\(port)".utf8), to: socket)
+        socket.cancel()
+    })
+
+    private func checkedLink(_ url: URL, pinned: Bool) async throws -> AgentLink {
+        let row = WorktreePanes(path: "/fixture", displayName: "fixture", repoDisplayName: "fixture",
+            displayBranch: "main", state: .running, isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        let listener = WorktreeAuthenticationURL.canonicalLoopbackHost(url.host ?? "") == "localhost" ? try #require(URL(string: "http://127.0.0.1:\(url.port ?? 80)/")) : url
+        return try await AgentLink.resolve(url, in: row, deviceID: nil) { _ in
+            .openResource(pinned ? .agentPort(listener) : .url(listener))
+        }
+    }
+
+    private func presentAgentLink(_ url: URL, onHost: Bool = false, controlsPane: Bool = true, pinned: Bool = true, relayed: Bool = false,
+                                  state: PaneControlState? = nil, feed: MultiHostFeed? = nil, chrome: ChromeOpenCounter,
+                                  checked: @escaping @MainActor () throws -> Void = {},
+                                  tunnel: LocalBrowserTunnel = HostBrowserProxyTests.destinationTunnel) async throws -> SheetFixture {
+        let link = relayed ? try AgentLink.relayed(url, response: .openResource(.agentPort(url))) : try await checkedLink(url, pinned: pinned)
+        let host = Self.host("mini")
+        let request = MobileAgentLink(url: url, host: host, worktree: nil, session: "pane", onHost: onHost)
+        return try present {
+            MobileAgentBrowser(request: request, controlsPane: state?.controlsPane ?? controlsPane, belongsToPane: state != nil)
+                .environment(\.multiHostFeed, feed)
+                .environment(\.agentPageTransport, .init(load: { try checked(); return try $0.page(link, on: host, session: "pane") },
+                                                         makeTunnel: { tunnel }, driverProvider: { chrome.opened() }))
+        }
+    }
+
+    @Test("@spec CHROME-4.7: While multiple device browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.", .timeLimit(.minutes(1)))
     func suspendedLocalLeaseFallsBackToActiveWindow() async throws {
         let first = LocalBrowserController(), second = LocalBrowserController()
         first.allowed = true; second.allowed = true
@@ -638,7 +1122,7 @@ struct HostBrowserProxyTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try #require(local.session.url == url,
-                         "Local browser \(index + 1) did not prepare after \(started.duration(to: ContinuousClock.now)); preparing=\(local.session.preparing), error=\(local.session.error ?? "none")")
+                         "Browser \(index + 1) did not prepare after \(started.duration(to: ContinuousClock.now)); preparing=\(local.session.preparing), error=\(local.session.error ?? "none")")
         }
         second.allowed = false
         let socket = NWConnection(host: "127.0.0.1", port: 32188, using: .tcp)
@@ -664,11 +1148,21 @@ struct HostBrowserProxyTests {
     private struct BrowserLifecycleFixture: View {
         let state: BrowserLifecycleState
         let local: LocalBrowserController
+        let url: URL
+        var authenticate: (URL) async throws -> WorktreePortClient.AuthenticationPreview = { .init(url: $0, callbackHost: "localhost") }
         var body: some View {
             let readiness = BrowserLifecycleReadiness(active: state.active, ready: state.ready)
-            BrowserModeView(target: "pane", hostID: UUID(), connectionProvider: { nil },
-                            originalURL: nil, authenticate: { .init(url: $0, callbackHost: "localhost") },
-                            isPaneOwner: { state.owner }, paneReady: state.ready, local: local)
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: state.owner,
+                              connectionProvider: { nil }, originalURL: url, authenticate: authenticate,
+                              isPaneOwner: { state.owner }, paneReady: state.ready, local: local, makeTunnel: {
+                                  let generation = state.generation
+                                  return LocalBrowserTunnel(isConnected: { await MainActor.run { state.generation == generation } },
+                                                            connect: { socket, _, _, _ in
+                                      await MainActor.run { state.lastConnected = generation }
+                                      try await BrowserProxy.send(Data("alive".utf8), to: socket)
+                                      socket.cancel()
+                                  })
+                              })
                 .environment(\.scenePhase, state.active ? .active : .background)
                 .onChange(of: readiness, initial: true) { _, value in
                     state.renderedReadiness = value
@@ -676,7 +1170,7 @@ struct HostBrowserProxyTests {
         }
     }
 
-    @Test("@spec CHROME-4.4: If a canceled Local attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.", .timeLimit(.minutes(1)))
+    @Test("@spec CHROME-4.4: If a canceled device attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.", .timeLimit(.minutes(1)))
     func staleLocalTransportCannotReleaseReplacementListener() async throws {
         let local = LocalBrowserController()
         local.allowed = true
@@ -707,6 +1201,172 @@ struct HostBrowserProxyTests {
         defer { socket.cancel() }
         #expect(try await Self.receive(5, from: socket) == Data("alive".utf8))
         #expect(local.session.url == url)
+    }
+
+    @Test func busyDevicePortIsNamed() async throws {
+        let place = BrowserPlace(device: "iPhone", host: "mini")
+        let first = LocalBrowserController(place: place), second = LocalBrowserController(place: place)
+        first.allowed = true; second.allowed = true
+        defer { first.stop(); second.stop() }
+        let url = URL(string: "http://127.0.0.1:32190/")!
+        let tunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, _, _, _ in socket.cancel() })
+        for local in [first, second] {
+            local.open(url: url, hostID: UUID(), makeTunnel: { tunnel },
+                       authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+            try await waitForBrowserState("Preparation must finish", timeout: .seconds(15)) {
+                local.session.url != nil || local.session.error != nil
+            }
+        }
+        #expect(first.session.url == url)
+        #expect(second.session.error == "Port 32190 is already in use by a page or sign-in from another host, or to another address. Close it and try again.")
+    }
+
+    @Test("@spec CHROME-4.17: If the host refuses to prepare a sign-in on the device, then the application shall show the host's reason.", .timeLimit(.minutes(1)))
+    func hostSignInRefusalIsShown() async throws {
+        let reason = "The sign-in callback is no longer listening in this worktree. Start re-auth again."
+        let signIn = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32191%2Fcallback")!
+        let fixture = try present {
+            DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                              connectionProvider: { nil }, originalURL: signIn, authenticate: { url in
+                                  try await WorktreePortClient.authenticate(url, in: "/tree") { _ in
+                                      .error(code: "authentication-unavailable", message: reason, forceAllowed: false, shortStatus: nil)
+                                  }
+                              }, isPaneOwner: { true })
+        }
+        defer { fixture.close() }
+        try await waitForBrowserState("The failure screen must appear") { fixture.labels.contains("Open on iPhone") }
+        #expect(fixture.labels.contains { $0.contains(reason) }, "Shown: \(fixture.labels)")
+    }
+
+    @Test("@spec CHROME-4.18: When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name only the port that it cannot use.", .timeLimit(.minutes(1)))
+    func localhostSignInPageForwardsBothPorts() async throws {
+        let place = BrowserPlace(device: "iPhone", host: "mini")
+        let first = LocalBrowserController(place: place), second = LocalBrowserController(place: place)
+        first.allowed = true; second.allowed = true
+        defer { first.stop(); second.stop() }
+        let url = URL(string: "http://localhost:32192/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A32193%2Fcb")!
+        let tunnel = LocalBrowserTunnel(isConnected: { true }, connect: { socket, host, port, _ in
+            try await BrowserProxy.send(Data("\(host):\(port)".utf8), to: socket)
+            socket.cancel()
+        })
+        for local in [first, second] {
+            local.open(url: url, hostID: UUID(), makeTunnel: { tunnel }, authenticate: { url in
+                try await WorktreePortClient.authenticate(url, in: "/tree") { _ in
+                    Issue.record("A localhost page has no sign-in to approve")
+                    throw CancellationError()
+                }
+            }, isPaneOwner: { true })
+            try await waitForBrowserState("Preparation must finish", timeout: .seconds(15)) {
+                local.session.url != nil || local.session.error != nil
+            }
+        }
+        try #require(first.session.url == url, "\(first.session.error ?? "none")")
+        for port in [32192, 32193] {
+            let socket = connection(to: port)
+            defer { socket.cancel() }
+            #expect(try await Self.receive(15, from: socket) == Data("localhost:\(port)".utf8))
+        }
+        #expect(second.session.error == place.portHeld(32192))
+        first.stop()
+        var busy: BrowserProxy?
+        try await waitForBrowserState("The callback's port must be free again") {
+            busy = try? BrowserProxy(forwardingTo: "127.0.0.1", port: 32193) { socket, _, _ in socket.cancel() }
+            return (try? await busy?.start()) != nil
+        }
+        defer { busy?.stop() }
+        second.open(url: url, hostID: UUID(), makeTunnel: { tunnel },
+                    authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+        try await waitForBrowserState("The page must fail", timeout: .seconds(15)) {
+            second.session.url != nil || second.session.error != nil
+        }
+        #expect(second.session.error == "iPhone couldn’t use port 32193. Close anything using that port and try again.")
+    }
+
+    @Test("@spec CHROME-4.19: If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.", .timeLimit(.minutes(1)))
+    func refusedConnectionKeepsThePageOpen() async throws {
+        let calls = ConnectionCounter()
+        let local = try await openSignIn(callbackPort: 32194, tunnel: LocalBrowserTunnel(isConnected: { true }, connect: { socket, _, _, _ in
+            // The sign-in tool answers its callback, then exits before the favicon request.
+            guard await calls.next() == 1 else { throw RefusedConnection() }
+            try await BrowserProxy.send(Data("alive".utf8), to: socket)
+            socket.cancel()
+        }))
+        defer { local.stop() }
+        let callback = connection(to: 32194)
+        defer { callback.cancel() }
+        #expect(try await Self.receive(5, from: callback) == Data("alive".utf8))
+        let favicon = connection(to: 32194)
+        defer { favicon.cancel() }
+        try await waitForBrowserState("The second request must reach the host") { await calls.count == 2 }
+        let refused = (try? await Self.receive(5, from: favicon)) ?? Data()
+        #expect(refused.isEmpty, "The refused connection must close without data")
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(local.session.url != nil && local.session.error == nil, "\(local.session.error ?? "none")")
+    }
+
+    @Test("A lost host connection still closes the page and says so", .timeLimit(.minutes(1)), arguments: [true, false])
+    func lostHostConnectionClosesThePage(noTransport: Bool) async throws {
+        let calls = ConnectionCounter()
+        let local = try await openSignIn(callbackPort: 32195, tunnel: LocalBrowserTunnel(
+            // Without a transport, only the failed request can report the loss here.
+            isConnected: { if noTransport { true } else { await calls.count == 0 } },
+            connect: { _, _, _, _ in
+                _ = await calls.next()
+                if noTransport { throw DirectSSHHostConnection.ConnectionError.notConnected }
+                throw RefusedConnection()
+            }))
+        defer { local.stop() }
+        let socket = connection(to: 32195)
+        defer { socket.cancel() }
+        try await waitForBrowserState("The loss must close the page") { local.session.error != nil }
+        #expect(local.session.url == nil && local.session.error?.contains("mini") == true)
+    }
+
+    private struct RefusedConnection: Error {}
+
+    private actor ConnectionCounter {
+        private(set) var count = 0
+        func next() -> Int { count += 1; return count }
+    }
+
+    @Test("@spec PORTS-5.108: If a link that opens on the device or through its host names an address that means something else on each machine, then the mobile application shall say that the device can't open it, without connecting to the host.", .timeLimit(.minutes(1)),
+          arguments: ["http://0.0.0.0:3000/", "http://0:3000/", "http://2852039166/"], [true, false])
+    func addressesOfTheDeviceItselfAreRefused(text: String, onDevice: Bool) async throws {
+        let url = try #require(URL(string: text))
+        let fixture = try present {
+            if onDevice {
+                DeviceBrowserView(target: "pane", hostID: UUID(), place: .init(device: "iPhone", host: "mini"), canUseHost: true,
+                                  connectionProvider: { Issue.record("Connected to the host"); return nil }, originalURL: url,
+                                  authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+            } else {
+                HostBrowserView(url: url, host: Self.host("mini"), connectionProvider: { Issue.record("Connected to the host"); return nil })
+            }
+        }
+        defer { fixture.close() }
+        try await waitForBrowserState("The refusal must name the address", timeout: .seconds(15)) {
+            fixture.labels.contains { $0.contains("can’t open") && $0.contains(url.host ?? "") }
+        }
+        #expect(fixture.sheet?.presentedViewController == nil)
+    }
+
+    private func connection(to port: Int, host: String = "127.0.0.1") -> NWConnection {
+        let socket = NWConnection(host: .init(host), port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
+        socket.start(queue: DispatchQueue(label: "graftty.safari.page.test"))
+        return socket
+    }
+
+    /// An approved public sign-in whose callback port is forwarded to the host.
+    private func openSignIn(callbackPort: Int, tunnel: LocalBrowserTunnel) async throws -> LocalBrowserController {
+        let local = LocalBrowserController(place: .init(device: "iPhone", host: "mini"))
+        local.allowed = true
+        let url = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A\(callbackPort)%2Fcallback")!
+        local.open(url: url, hostID: UUID(), makeTunnel: { tunnel },
+                   authenticate: { .init(url: $0, callbackHost: "127.0.0.1") }, isPaneOwner: { true })
+        try await waitForBrowserState("The sign-in must be ready", timeout: .seconds(15)) {
+            local.session.url != nil || local.session.error != nil
+        }
+        try #require(local.session.url == url, "\(local.session.error ?? "none")")
+        return local
     }
 
     @Test func cancelledListenerStartCannotReleaseActiveLocalPage() async throws {

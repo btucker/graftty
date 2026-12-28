@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import GrafttyProtocol
 
-/// A local page opens only after an explicit mode selection in its originating scope.
+/// A page opens on this device only while its originating scope allows it.
 @MainActor @Observable
 final class LocalBrowserSession {
     private(set) var url: URL?
@@ -38,7 +38,7 @@ final class LocalBrowserSession {
         } catch {
             guard self.generation == generation else { return }
             // Do not expose untrusted callback URLs or OAuth parameters in errors.
-            stop(reason: (error as? Failure)?.message ?? "Local browser unavailable. Reconnect with pane control and try again.")
+            stop(reason: (error as? Failure)?.message ?? "The page couldn’t open. Take control of the pane, reconnect and try again.")
         }
     }
 
@@ -56,18 +56,25 @@ final class LocalBrowserSession {
     }
 }
 
-/// OAuth uses the retained offer. Ordinary browsing follows the selected remote page.
+/// Moving from host Chrome to this device: sign-in uses the retained offer, and
+/// ordinary browsing follows the page selected on the host.
 enum LocalBrowserSelection {
-    static func url(originalOffer: URL?, selectedPage: URL?) throws -> URL {
+    /// `checkedServer` is the only localhost server the host checked for an agent's link.
+    static func url(originalOffer: URL?, selectedPage: URL?, checkedServer: BrowserDestination? = nil) throws -> URL {
+        if let checkedServer, let page = selectedPage, WorktreeAuthenticationURL.isLoopbackHost(page.host ?? "") {
+            guard BrowserDestination(url: page) == checkedServer else {
+                throw LocalBrowserSession.Failure(message: "This page uses a different server. Open its link from the terminal or Chat instead.")
+            }
+            return page
+        }
         if let originalOffer, ChromeTabAction.launch(url: originalOffer.absoluteString).isValid,
-           WorktreeAuthenticationURL(url: originalOffer) != nil,
-           !WorktreeAuthenticationURL.isLoopbackHost(originalOffer.host ?? "") { return originalOffer }
+           DeviceBrowserLink(url: originalOffer) == .signIn { return originalOffer }
         guard let url = selectedPage,
               ChromeTabAction.launch(url: url.absoluteString).isValid else {
-            throw LocalBrowserSession.Failure(message: "Select an HTTP or HTTPS page before opening Local mode.")
+            throw LocalBrowserSession.Failure(message: "Select an HTTP or HTTPS page first.")
         }
         guard WorktreeAuthenticationURL(url: url) == nil else {
-            throw LocalBrowserSession.Failure(message: "Open the original sign-in offer before selecting Local mode.")
+            throw LocalBrowserSession.Failure(message: "Open the original sign-in link instead of this page.")
         }
         return url
     }

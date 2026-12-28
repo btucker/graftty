@@ -114,9 +114,11 @@ public struct TerminalPaneView: UIViewRepresentable {
     /// (e.g., terminal control-bar buttons) per IOS-11.7.
     public let captureContainer: ((TerminalInputContainerView) -> Void)?
     public let retainedContainer: TerminalInputContainerView?
-    /// Routes an explicit native or menu link activation to the owning pane.
     public let onExplainSelection: ((String) -> Void)?
+    /// Opens a link on this device: one that the terminal reports, or a localhost link's Open Link action.
     public let onOpenURL: ((URL) -> Void)?
+    /// Opens a link in Chrome on the pane's host.
+    public let onOpenURLOnHost: ((URL) -> Void)?
     /// Change when the origin or owner changes to invalidate captured menu actions.
     public let linkContext: AnyHashable?
     /// The host's name, shown on the link action that opens a link there.
@@ -148,6 +150,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         retainedContainer: TerminalInputContainerView? = nil,
         onExplainSelection: ((String) -> Void)? = nil,
         onOpenURL: ((URL) -> Void)? = nil,
+        onOpenURLOnHost: ((URL) -> Void)? = nil,
         linkContext: AnyHashable? = nil,
         hostLabel: String? = nil
     ) {
@@ -176,6 +179,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         self.retainedContainer = retainedContainer
         self.onExplainSelection = onExplainSelection
         self.onOpenURL = onOpenURL
+        self.onOpenURLOnHost = onOpenURLOnHost
         self.linkContext = linkContext
         self.hostLabel = hostLabel
     }
@@ -240,6 +244,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         view.onBackRequested = onBackRequested
         view.onExplainSelection = onExplainSelection
         view.openURL = onOpenURL ?? { _ in }
+        view.openURLOnHost = onOpenURLOnHost ?? { _ in }
         view.linkContext = linkContext
         view.hostLabel = hostLabel
         coordinator.onFocusRequestsConsumed = onFocusRequestsConsumed

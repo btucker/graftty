@@ -85,6 +85,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
     private var pendingNativeInput: [@MainActor (Bool) -> Void] = []
     private var pendingInputBytes = 0
     @MainActor var isLinuxHost = false
+    /// Called when `controlEpoch` changes while the connection is open.
+    @MainActor var onControlChange: (() -> Void)?
     @MainActor var openAgentLink: ((URL) -> Void)?
     @MainActor var hostDeviceID: RemoteDeviceID?
     @MainActor private var supportsFilePaste = false
@@ -229,7 +231,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
                         role: .interactive,
                         visible: visibility == .visible,
                         cols: Int(grid.cols),
-                        rows: Int(grid.rows)
+                        rows: Int(grid.rows),
+                        opensLinks: true
                     )
                 }
                 if visibility != .visible || visibility != initialVisibility {
@@ -834,6 +837,11 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
         }
     }
 
+    /// This Mac's current turn at the display, or nil while it doesn't control it.
+    var controlEpoch: UInt64? {
+        lock.withLock { lifecycle == .running && isOwnerLocked ? ownershipSnapshot?.epoch : nil }
+    }
+
     private var isOwnerLocked: Bool {
         ownershipSnapshot?.ownerClientID == displayClientID
             && ownershipSnapshot?.ownerKind == .mac
@@ -967,7 +975,8 @@ final class RemoteTerminalSurfaceBackend: @unchecked Sendable {
 
     @MainActor
     private func handleOwnershipSnapshot(_ snapshot: DisplayOwnershipSnapshot) {
-
+        let previousEpoch = controlEpoch
+        defer { if controlEpoch != previousEpoch { onControlChange?() } }
         var nativeInput: [@MainActor (Bool) -> Void] = []
         var allowNativeInput = false
         let callbacks = lock.withLock { () -> (refresh: () -> Void, ownershipLoss: (() -> Void)?)? in

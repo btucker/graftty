@@ -717,6 +717,7 @@ struct GrafttyApp: App {
         Task { @MainActor in
             await services.remoteMacsModel.connectSavedHostsAtLaunch()
         }
+        Task.detached(priority: .utility) { OpenedOfferFiles.removeLeftovers() }
 
         // TERM-11.5: pane backends consult the registry to decide whether
         // the IOS-12.1 silent gate applies (remote client attached to the

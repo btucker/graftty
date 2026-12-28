@@ -97,7 +97,7 @@ struct RemoteAuthenticationOffersTests {
         #expect(retainedTracker.consume([offer, secondPane], sessionName: "pane", ownerDeviceID: owner) == nil)
     }
 
-    @Test("@spec PORTS-5.37: When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall present its host Chrome tab once and shall ignore offers from other panes, devices and followers.")
+    @Test("@spec PORTS-5.37: When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall open it once in the phone's browser without starting host Chrome, and shall ignore offers from other panes, devices and followers.")
     func opensOnlyNewAuthenticationOffersForOwnedPane() throws {
         let url = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback")!
         func offer(_ session: String?, _ url: URL) -> RemoteOpenOffer {
@@ -157,7 +157,7 @@ struct RemoteAuthenticationOffersTests {
                 "Done remains consumed after a new view/presentation is created")
     }
 
-    @Test("@spec CHROME-2.4: When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until host launch succeeds or the user dismisses it.")
+    @Test("@spec CHROME-2.4: When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until it appears on the device, host Chrome opens it, or the user dismisses it.")
     func retainsUnlaunchedAuthenticationOffer() {
         let owner = RemoteDeviceID(value: "phone")
         let url = URL(string: "https://example.com/authorize?state=A%2Bb&redirect_uri=http%3A%2F%2Flocalhost%3A4567%2Fcallback")!

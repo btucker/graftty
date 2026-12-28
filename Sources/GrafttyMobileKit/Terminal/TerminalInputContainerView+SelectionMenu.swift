@@ -105,15 +105,16 @@ extension TerminalInputContainerView {
     }
 
     /// Actions for the long-pressed link: open it on this device, open it
-    /// through the originating pane's browser on the host, or copy it.
+    /// in Chrome on the pane's host, or copy it.
     /// Empty when the press was not on a link. Each action checks that its
     /// menu is still the current one, so a stale menu cannot act on a
     /// replacement pane.
     func linkMenuElements(for generation: UInt) -> [UIMenuElement] {
         guard let url = longPressURL else { return [] }
-        let openLocally = openURLLocally
-        let openOnHost = openURL
-        let host = hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A localhost link needs the pane's host to reach its server.
+        let openOnDevice = AgentLink.handles(url) ? openURL : openURLLocally
+        let openOnHost = openURLOnHost
+        let place = BrowserPlace.thisDevice(host: hostLabel)
         func action(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> UIAction {
             UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
                 guard let self, self.longPressMenuGeneration == generation else { return }
@@ -121,8 +122,8 @@ extension TerminalInputContainerView {
             }
         }
         return [
-            action("Open Link", "safari") { (AgentLink.handles(url) ? openOnHost : openLocally)(url) },
-            action("Open on \(host.isEmpty ? "Host" : host)", "network") { openOnHost(url) },
+            action("Open Link", "safari") { openOnDevice(url) },
+            action(place.openOn(place.host), "network") { openOnHost(url) },
             action("Copy Link", "doc.on.doc") { [weak self] in self?.copyLink(url) },
         ]
     }

@@ -213,7 +213,7 @@ struct MultiPaneDetailView: View {
                             },
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
-                            showsChat: showsChat(sessionName),
+                            chatAgent: showsChat(sessionName) ? worktree.chatAgent(session: sessionName) : nil,
                             chatModel: showsChat(sessionName) ? chatModels.model(for: sessionName) : nil,
                             onShowTerminal: { setShowsChat(false, for: sessionName) }
                         )
@@ -471,7 +471,7 @@ private struct MultiPaneLeafView: View {
     let retainedPanes: RetainedPaneClientPool<RetainedMobilePane>?
     var paneHeader: AnyView? = nil
     var paneBanner: AnyView? = nil
-    var showsChat = false
+    var chatAgent: AgentSessionInfo? = nil
     var chatModel: AgentChatModel? = nil
     var onShowTerminal: () -> Void = {}
 
@@ -494,7 +494,7 @@ private struct MultiPaneLeafView: View {
             isEmbeddedPane: true,
             embeddedPaneHeader: paneHeader,
             embeddedPaneBanner: paneBanner,
-            embeddedShowsChat: showsChat,
+            embeddedChatAgent: chatAgent,
             onEmbeddedShowTerminal: onShowTerminal,
             embeddedChatModel: chatModel,
             onPaneInteraction: onSelect,

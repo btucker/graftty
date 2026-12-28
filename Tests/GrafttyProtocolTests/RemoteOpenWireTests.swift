@@ -7,7 +7,8 @@ struct RemoteOpenWireTests {
         let id = UUID()
         let requests: [WorktreeManagementRequest] = [
             .openResource(worktreeID: "/project", request: .list),
-            .openResource(worktreeID: "relay-worktree-123", request: .read(id: id, offset: 4096))
+            .openResource(worktreeID: "relay-worktree-123", request: .read(id: id, offset: 4096)),
+            .openResource(worktreeID: "/project", request: .openOnHost(id: id))
         ]
         for request in requests {
             #expect(try JSONDecoder().decode(WorktreeManagementRequest.self, from: JSONEncoder().encode(request)) == request)

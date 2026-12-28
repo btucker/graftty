@@ -646,7 +646,7 @@ struct TerminalPaneViewTests {
         }
     }
 
-    @Test("@spec PORTS-5.50: When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.")
+    @Test("@spec PORTS-5.50: When a mobile user chooses Open Link for a loopback terminal URL, the application shall ask the originating pane to open the unchanged URL on this device, and shall neither hand it to the browser app nor open it on the host.")
     func loopbackOpenLink() throws {
         let container = TerminalInputContainerView(frame: .zero)
         container.terminalView.contentScaleFactor = 1
@@ -657,7 +657,9 @@ struct TerminalPaneViewTests {
         var routed: [URL] = []
         container.openURL = { routed.append($0) }
         container.openURLLocally = { _ in Issue.record("Opened viewer loopback") }
-        for link in ["http://localhost:49172/a%20b?q=1#tab", "https://127.0.0.1:49172/path"] {
+        container.openURLOnHost = { _ in Issue.record("Opened on the host") }
+        for link in ["http://localhost:3000/a?b=1", "http://localhost:49172/a%20b?q=1#tab", "https://127.0.0.1:49172/path",
+                     "http://127.1:3000/a", "http://2130706433/a", "http://[::ffff:7f00:1]:3000/a"] {
             container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: link)
             let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
                 .children.compactMap { $0 as? UIAction }.first { $0.title == "Open Link" })
@@ -666,9 +668,13 @@ struct TerminalPaneViewTests {
             button.sendActions(for: .touchUpInside)
             #expect(routed.last?.absoluteString == link)
         }
+        for refused in ["http://0.0.0.0:3000/a", "http://0:3000/a", "http://2852039166/a"] {
+            container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: refused)
+            #expect(!container.longPressMenuActionTitlesForTesting(hasPasteContent: false).contains("Open Link"), "\(refused)")
+        }
     }
 
-    @Test("@spec IOS-11.13: When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.")
+    @Test("@spec IOS-11.13: When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the URL on the device, then an action naming the host, which opens any URL in Chrome on that host, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.")
     func longPressOffersTheLinkOnTheDeviceThenOnTheHost() throws {
         let container = TerminalInputContainerView(frame: .zero)
         let text = "See https://example.com/first and https://example.org/path?q=hello#part."
@@ -679,7 +685,8 @@ struct TerminalPaneViewTests {
         ))
         var openedOnHost: [URL] = []
         var openedLocally: [URL] = []
-        container.openURL = { openedOnHost.append($0) }
+        container.openURL = { _ in Issue.record("A public link opens in the browser app") }
+        container.openURLOnHost = { openedOnHost.append($0) }
         container.openURLLocally = { openedLocally.append($0) }
         container.hostLabel = "Studio"
         container.prepareLongPressMenu(
@@ -704,6 +711,16 @@ struct TerminalPaneViewTests {
         #expect(openedOnHost.map(\.absoluteString) == ["https://example.org/path?q=hello#part"])
         #expect(openedLocally.count == 1)
 
+        // A localhost link must reach the host too, not this device.
+        container.prepareLongPressMenu(at: CGPoint(x: 35, y: 10), text: "http://localhost:3000/a?b=1")
+        _ = try tap("Open on Studio")
+        #expect(openedOnHost.last?.absoluteString == "http://localhost:3000/a?b=1")
+        #expect(openedOnHost.count == 2 && openedLocally.count == 1)
+        container.prepareLongPressMenu(
+            at: CGPoint(x: CGFloat((text as NSString).range(of: "hello").location) * 10 + 5, y: 10),
+            text: text
+        )
+
         container.hostLabel = "  "
         #expect(container.longPressMenuActionTitlesForTesting(hasPasteContent: false).prefix(2) == ["Open Link", "Open on Host"])
         container.hostLabel = nil
@@ -718,7 +735,7 @@ struct TerminalPaneViewTests {
         local.sendActions(for: .touchUpInside)
         remote.sendActions(for: .touchUpInside)
         #expect(openedLocally.count == 1, "A dismissed menu must not open a stale URL")
-        #expect(openedOnHost.count == 1, "A dismissed menu must not open a stale URL")
+        #expect(openedOnHost.count == 2, "A dismissed menu must not open a stale URL")
     }
 
     @Test("@spec IOS-11.24: If a terminal link menu outlives its originating session or ownership context, then the application shall discard its Open and Copy actions instead of invoking callbacks for a replacement pane.")
@@ -730,6 +747,7 @@ struct TerminalPaneViewTests {
         var opened = 0
         var copied = 0
         container.openURL = { _ in opened += 1 }
+        container.openURLOnHost = { _ in opened += 1 }
         container.openURLLocally = { _ in opened += 1 }
         container.copyLink = { _ in copied += 1 }
         container.prepareLongPressMenu(at: CGPoint(x: 105, y: 10), text: "https://example.com/first")
@@ -891,6 +909,7 @@ struct TerminalPaneViewTests {
         let before = responses.snapshot().count
         var opened: URL?
         container.openURL = { opened = $0 }
+        container.openURLOnHost = { opened = $0 }
         let gesture = LinkTestLongPress()
         gesture.point = point
         container.terminalView.handleLongPressForSelection(gesture)
@@ -956,7 +975,7 @@ struct TerminalPaneViewTests {
         ))
         let url = URL(string: "https://example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=test")!
         var opened: [URL] = []
-        container.openURL = { opened.append($0) }
+        container.openURLOnHost = { opened.append($0) }
         container.prepareLongPressMenu(at: CGPoint(x: 105, y: 10), text: url.absoluteString)
         let action = try #require(container.longPressMenuForTesting(hasPasteContent: false)
             .children.compactMap { $0 as? UIAction }.first { $0.title == "Open on Host" })

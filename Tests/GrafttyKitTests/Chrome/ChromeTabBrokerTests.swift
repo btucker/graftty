@@ -23,7 +23,7 @@ private actor ChromeFixture: ChromeTabBackend {
 }
 
 struct ChromeTabBrokerTests {
-    @Test("@spec PORTS-5.57: If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.")
+    @Test("@spec PORTS-5.57: When the user opens a localhost link from an agent in host Chrome, the application shall preserve the original authority and recheck authorization for only its pinned listener.")
     func pinsAgentLink() async throws {
         let fixture = ChromeFixture()
         let listener = try #require(BrowserDestination(host: "::1", port: 3000))
@@ -42,6 +42,13 @@ struct ChromeTabBrokerTests {
         _ = await broker.handle(.init(target: "pane", action: action, agentListener: "127.0.0.1"),
                                 peerID: "phone", viewerID: viewer)
         #expect(await fixture.address(origin) == nil)
+        // A numeric address allows only a listener at that address.
+        let numeric = ChromeTabAction.launchOffer(id: UUID(), url: "http://[::1]:3000/board")
+        #expect(await broker.handle(.init(target: "pane", action: numeric, agentListener: "::1"),
+                                    peerID: "phone", viewerID: viewer).error == nil)
+        #expect(await fixture.address(listener) == "::1")
+        #expect(await broker.handle(.init(target: "pane", action: numeric, agentListener: "127.0.0.1"),
+                                    peerID: "phone", viewerID: viewer).error == "Invalid agent browser destination.")
         await broker.disconnect(viewerID: viewer)
     }
 

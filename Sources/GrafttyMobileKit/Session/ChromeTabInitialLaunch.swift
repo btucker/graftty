@@ -33,3 +33,8 @@ final class ChromeTabInitialLaunch {
         return true
     }
 }
+
+extension ChromeTabInitialLaunch: Equatable {
+    /// A launch retains its acknowledged tab, so equal means the same request.
+    static func == (lhs: ChromeTabInitialLaunch, rhs: ChromeTabInitialLaunch) -> Bool { lhs === rhs }
+}

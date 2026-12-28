@@ -51,7 +51,7 @@ final class AgentLinkScope: Sendable {
         let denied = WorktreeManagementResponse.error(code: "agent-link-unavailable", message: AgentLink.Failure.unavailable.message,
                                                      forceAllowed: false, shortStatus: nil)
         guard case .openResource(let encoded, .port(let port, let host?, let pane?)) = request,
-              host == "localhost" || host == "127.0.0.1", port > 0,
+              WorktreeAuthenticationURL.isLoopbackHost(host), port > 0,
               AgentLinkRoute.decode(AgentLinkRoute.Target.self, from: encoded) == origin.target,
               pane == origin.target.paneID, peer.fingerprint == origin.viewer,
               claimed.withLockedValue({ used in defer { used = true }; return !used }),

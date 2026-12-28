@@ -33,6 +33,9 @@ final class SocketRequestRouter {
     /// AGENT-6.225: nil leaves Claude's permission hook with the terminal.
     let chatPermissions: ClaudeChatPermissionRegistry?
     var onAntigravityHook: (@MainActor () -> Void)?
+    /// Where `graftty open` stores what another device opens, and how it opens the rest. Tests replace both.
+    var openStore = RemoteOpenStore.shared
+    var resourceOpener = LocalResourceOpener.live
 
     init(
         appState: Binding<AppState>,
@@ -69,6 +72,15 @@ final class SocketRequestRouter {
         self.remoteTeamRouter = remoteTeamRouter
         self.attentionAnswerDeduplicator = attentionAnswerDeduplicator
         self.chatPermissions = chatPermissions
+    }
+
+    /// Opens a link here because the paired Mac that controls its pane couldn't open it.
+    func openOfferedLink(id: UUID, worktree: String, for device: RemoteDeviceID) async throws {
+        let link = try await openStore.link(id: id, worktree: worktree, deviceID: device)
+        guard let session = link.paneSessionName,
+              let owner = terminalManager.displayOwnershipStore?.snapshot(sessionName: session).ownerClientID,
+              BrowserTunnelApprovalStore.deviceID(for: owner) == device else { throw RemoteOpenStore.Failure.notControlling }
+        try await resourceOpener.open(.web(link.url))
     }
 
     var parentMCPConnections: MCPConnectionSupervisor?
@@ -551,6 +563,8 @@ final class SocketRequestRouter {
             teamInbox: teamInbox,
             remoteMacsModel: remoteMacsModel,
             remoteTeamRouter: remoteTeamRouter,
+            openStore: openStore,
+            resourceOpener: resourceOpener,
             expectedSendTarget: targetBinding
         )
         if case .linuxSetupIdentity(let identity) = response {
@@ -611,6 +625,8 @@ extension SocketRequestRouter {
         teamInbox: TeamInbox,
         remoteMacsModel: RemoteMacsModel,
         remoteTeamRouter: RemoteTeamRouter,
+        openStore: RemoteOpenStore,
+        resourceOpener: LocalResourceOpener,
         expectedSendTarget: PaneBinding? = nil
     ) async -> ResponseMessage? {
         if case .sendPane(let path, let index, _, _) = message, let expectedSendTarget,
@@ -685,30 +701,16 @@ extension SocketRequestRouter {
                         ownershipStore: ownershipStore
                     )
                 } else {
-                    destination = .mac
+                    destination = .host
                 }
-                switch (destination, resource) {
-                case (.mobile, .web(let url)):
-                    let ownerClientID = paneSessionName.flatMap {
-                        terminalManager.displayOwnershipStore?.snapshot(sessionName: $0).ownerClientID
-                    }
-                    _ = try await RemoteOpenStore.shared.offer(
-                        file: url, worktree: worktree.path, browserOwnerClientID: ownerClientID,
-                        paneSessionName: paneSessionName
+                switch destination {
+                case let .device(client, fileRecipient, controlEpoch):
+                    try await openStore.offer(
+                        resource, to: client, fileRecipient: fileRecipient,
+                        worktree: worktree.path, paneSessionName: paneSessionName, controlEpoch: controlEpoch
                     )
-                case (.mobile, .document(let document)):
-                    let snapshot = try await OffMainIO.run { try document.snapshot() }
-                    _ = try await RemoteOpenStore.shared.offerSnapshot(
-                        bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree.path, paneSessionName: paneSessionName
-                    )
-                case (.mac, .document(let document)):
-                    defer { withExtendedLifetime(document) {} }
-                    guard let application = NSWorkspace.shared.urlForApplication(toOpen: document.contentType) else {
-                        return .error("No application is available for this document type.")
-                    }
-                    _ = try await NSWorkspace.shared.open([document.referenceURL], withApplicationAt: application, configuration: .init())
-                case (.mac, .web(let url)):
-                    guard NSWorkspace.shared.open(url) else { return .error("macOS could not open this resource.") }
+                case .host:
+                    try await resourceOpener.open(resource)
                 }
                 return .ok
             } catch {

@@ -1,7 +1,14 @@
+import GrafttyProtocol
+
 public enum OpenResourceRouting {
     public enum Destination: Equatable {
-        case mobile
-        case mac
+        /// Offered to the device that controls the pane, which fetches and opens it.
+        /// `fileRecipient` is the only device that may see an offered file. It is nil
+        /// for a phone, whose files stay available to the worktree's other devices.
+        /// `controlEpoch` identifies the owner's current turn at the pane.
+        case device(DisplayClientID, fileRecipient: RemoteDeviceID?, controlEpoch: UInt64)
+        /// Opened by this host.
+        case host
     }
 
     public static func worktree(path: String, paneSessionName: String?, state: AppState) -> WorktreeEntry? {
@@ -16,10 +23,18 @@ public enum OpenResourceRouting {
         belongsToWorktree: Bool,
         ownershipStore: SessionDisplayOwnershipStore
     ) -> Destination {
-        guard let paneSessionName, belongsToWorktree,
-              ownershipStore.snapshot(sessionName: paneSessionName).ownerKind == .ios else {
-            return .mac
+        guard let paneSessionName, belongsToWorktree else { return .host }
+        let snapshot = ownershipStore.snapshot(sessionName: paneSessionName)
+        guard let owner = snapshot.ownerClientID else { return .host }
+        switch snapshot.ownerKind {
+        case .ios:
+            return .device(owner, fileRecipient: nil, controlEpoch: snapshot.epoch)
+        case .mac:
+            // A Mac on this host, an older one, or one behind a relay never fetches offers.
+            guard snapshot.ownerOpensLinks, let device = BrowserTunnelApprovalStore.deviceID(for: owner) else { return .host }
+            return .device(owner, fileRecipient: device, controlEpoch: snapshot.epoch)
+        case .web, .preview, nil:
+            return .host
         }
-        return .mobile
     }
 }

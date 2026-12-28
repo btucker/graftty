@@ -130,16 +130,20 @@ public actor RemoteOpenStore {
         return revised
     }
 
-    public enum Failure: LocalizedError {
-        case invalidFile, invalidBrowserOwner, tooLarge, expired, invalidOffset, superseded
+    public enum Failure: LocalizedError, Equatable {
+        case invalidFile, invalidBrowserOwner, tooLarge, expired, invalidOffset, superseded, notControlling
+        /// The device can't open this link's address.
+        case unopenableAddress(URL)
         public var errorDescription: String? {
             switch self {
             case .invalidFile: "Choose a readable regular file."
-            case .invalidBrowserOwner: "The mobile browser owner is unavailable. Try again."
+            case .invalidBrowserOwner: "The device that controls this pane is unavailable. Try again."
             case .tooLarge: "File previews are limited to 20 MB."
             case .expired: "This file offer expired. Run graftty open again."
             case .invalidOffset: "Invalid file download offset."
             case .superseded: "A newer request already replaced this preview."
+            case .notControlling: "Take control of the pane that opened this link and try again."
+            case .unopenableAddress(let url): BrowserPlace.cannotOpen(url, on: "The device that controls this pane")
             }
         }
     }
@@ -149,10 +153,13 @@ public actor RemoteOpenStore {
         worktree: String,
         browserOwnerClientID: DisplayClientID? = nil,
         paneSessionName: String? = nil,
+        controlEpoch: UInt64? = nil,
         now: Date = Date()
     ) throws -> RemoteOpenOffer {
         if !file.isFileURL {
-            guard let destination = BrowserDestination(url: file), !destination.isBlocked else { throw Failure.invalidFile }
+            guard let destination = BrowserDestination(url: file), !destination.isBlocked else {
+                throw Failure.unopenableAddress(file)
+            }
             purge(now: now)
             let expires = now.addingTimeInterval(900)
             guard let browserOwnerClientID,
@@ -166,7 +173,8 @@ public actor RemoteOpenStore {
             }
             if entries.count >= 20 { evictOldest() }
             let offer = RemoteOpenOffer(id: UUID(), filename: file.absoluteString, byteCount: 0, url: file,
-                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID, createdAt: now)
+                                        paneSessionName: paneSessionName, browserOwnerDeviceID: deviceID,
+                                        controlEpoch: controlEpoch, createdAt: now)
             entries.append(Entry(offer: offer, worktree: worktree, bytes: Data(), expires: expires, previewRevision: nil))
             return offer
         }
@@ -176,6 +184,28 @@ public actor RemoteOpenStore {
         catch { throw Failure.invalidFile }
         return try offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
                                  paneSessionName: paneSessionName, now: now)
+    }
+
+    /// Offers what `graftty open` was given to the device that controls the pane.
+    @discardableResult
+    public nonisolated func offer(
+        _ target: OpenResourceTarget,
+        to client: DisplayClientID,
+        fileRecipient: RemoteDeviceID?,
+        worktree: String,
+        paneSessionName: String?,
+        controlEpoch: UInt64? = nil
+    ) async throws -> RemoteOpenOffer {
+        switch target {
+        case .web(let url):
+            return try await offer(file: url, worktree: worktree, browserOwnerClientID: client,
+                                   paneSessionName: paneSessionName, controlEpoch: controlEpoch)
+        case .document(let document):
+            let snapshot = try await OffMainIO.run { try document.snapshot() }
+            return try await offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
+                                           paneSessionName: paneSessionName, browserOwnerDeviceID: fileRecipient,
+                                           controlEpoch: controlEpoch)
+        }
     }
 
     /// Inserts a collection atomically so polling never observes half a request.
@@ -212,6 +242,7 @@ public actor RemoteOpenStore {
     public func offerSnapshot(bytes: Data, filename: String, worktree: String,
                               paneSessionName: String? = nil, previewRevision: UInt64? = nil,
                               previewKind: String? = nil, previewOwnerDeviceID: RemoteDeviceID? = nil,
+                              browserOwnerDeviceID: RemoteDeviceID? = nil, controlEpoch: UInt64? = nil,
                               now: Date = Date()) throws -> RemoteOpenOffer {
         guard bytes.count <= RemoteOpenOffer.maxBytes else { throw Failure.tooLarge }
         guard !filename.isEmpty, URL(fileURLWithPath: filename).lastPathComponent == filename else { throw Failure.invalidFile }
@@ -229,7 +260,7 @@ public actor RemoteOpenStore {
             evictOldest()
         }
         let offer = RemoteOpenOffer(id: UUID(), filename: filename, byteCount: bytes.count, paneSessionName: paneSessionName,
-                                    previewKind: previewKind, previewOwnerDeviceID: previewOwnerDeviceID, createdAt: now)
+                                    browserOwnerDeviceID: browserOwnerDeviceID, controlEpoch: controlEpoch, previewKind: previewKind, previewOwnerDeviceID: previewOwnerDeviceID, createdAt: now)
         entries.append(Entry(offer: offer, worktree: worktree, bytes: bytes, expires: now.addingTimeInterval(900),
                              previewRevision: previewRevision))
         return offer
@@ -273,6 +304,14 @@ public actor RemoteOpenStore {
     /// Remote callers must supply the authenticated transport identity.
     public func list(worktree: String, deviceID: RemoteDeviceID, now: Date = Date()) -> [RemoteOpenOffer] {
         list(worktree: worktree, now: now).filter { isVisible($0, to: deviceID) }
+    }
+
+    /// A link that this device was asked to open.
+    public func link(id: UUID, worktree: String, deviceID: RemoteDeviceID, now: Date = Date()) throws -> (url: URL, paneSessionName: String?) {
+        purge(now: now)
+        guard let offer = entries.first(where: { $0.offer.id == id && $0.worktree == worktree })?.offer,
+              offer.browserOwnerDeviceID == deviceID, let url = offer.url else { throw Failure.expired }
+        return (url, offer.paneSessionName)
     }
 
     public func read(id: UUID, worktree: String, offset: Int, deviceID: RemoteDeviceID, now: Date = Date()) throws -> Data {
@@ -346,6 +385,11 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             port: Int(destination.port), requiresHostConfirmation: true)
     }
 
+    /// Every localhost name reaches the same server, so they share an approval.
+    private static func shared(_ destination: BrowserDestination) -> BrowserDestination {
+        BrowserDestination(host: destination.canonicalHost, port: Int(destination.port)) ?? destination
+    }
+
     public func revision(for deviceID: RemoteDeviceID) -> UInt64 {
         lock.withLock { revisions[deviceID, default: 0] }
     }
@@ -359,6 +403,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
               destination.isLoopback || hostConfirmed else { return false }
         return lock.withLock {
             if let requiredRevision, requiredRevision != revisions[deviceID, default: 0] { return false }
+            let destination = Self.shared(destination)
             var approval = approvals[deviceID]?[destination] ?? Approval()
             approval.expires = max(approval.expires, expiry)
             if hostConfirmed { approval.confirmedUntil = max(approval.confirmedUntil, expiry) }
@@ -373,7 +418,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         return lock.withLock {
             let active = approvals[deviceID]?.filter { $0.value.expires > now } ?? [:]
             approvals[deviceID] = active.isEmpty ? nil : active
-            guard let approval = active[destination] else { return false }
+            guard let approval = active[Self.shared(destination)] else { return false }
             return !requiresHostConfirmation || approval.confirmedUntil > now
         }
     }

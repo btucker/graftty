@@ -86,8 +86,8 @@ public actor DirectSSHHostConnection {
     public func openRelayedAgentLink(_ url: URL, route: AgentLinkRoute, pin: RemoteIdentityFingerprint,
                                       stillPaired: @escaping @Sendable () -> Bool = { true })
         async throws -> (AgentLink, DirectSSHHostConnection) {
-        guard pin != expectedHostFingerprint, AgentLink.handles(url),
-              let endpoint = BrowserDestination(url: url) else { throw AgentLink.Failure.unavailable }
+        let endpoint = try AgentLink.server(of: url)
+        guard pin != expectedHostFingerprint else { throw AgentLink.Failure.unavailable }
         let inner = DirectSSHHostConnection(clientKey: clientKey, expectedHostFingerprint: pin)
         let stream = try await agentStream(AgentLinkRoute.relayPrefix + AgentLinkRoute.encode(route))
         do {
@@ -96,7 +96,7 @@ public actor DirectSSHHostConnection {
             guard stillPaired() else { throw AgentLink.Failure.unavailable }
             let response = try await inner.sendWorktreeManagement(.openResource(
                 worktreeID: try AgentLinkRoute.encode(route.target),
-                request: .port(endpoint.port, host: endpoint.host, session: route.target.paneID)))
+                request: .port(endpoint.port, host: endpoint.canonicalHost, session: route.target.paneID)))
             try Task.checkCancellation()
             return (try AgentLink.relayed(url, response: response), inner)
         } catch {
@@ -395,7 +395,7 @@ public actor DirectSSHHostConnection {
         case .openResource(_, let resource):
             switch resource {
             case .list, .read: return true
-            case .port, .authenticate: return false
+            case .port, .authenticate, .openOnHost: return false
             }
         default:
             return false

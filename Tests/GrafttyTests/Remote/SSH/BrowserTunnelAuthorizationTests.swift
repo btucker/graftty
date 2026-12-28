@@ -5,13 +5,16 @@ import Testing
 @testable import GrafttyHostAgent
 
 struct BrowserTunnelAuthorizationTests {
-    @Test("@spec PORTS-5.58: When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.")
+    @Test("@spec PORTS-5.58: When an agent link specifies a numeric localhost address, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.")
     func exactLinkApproval() async throws {
-        let listeners = PortBinding.worktreePorts(from: [
+        let bindings: [PortBinding] = [
             .init(port: 3000, scope: .loopback, processName: "other", pid: 1, host: "::1"),
             .init(port: 3000, scope: .loopback, processName: "board", pid: 2, host: "127.0.0.1")
-        ], requestedHost: "127.0.0.1")
+        ]
+        let listeners = PortBinding.worktreePorts(from: bindings, requestedHost: "127.0.0.1")
         #expect(listeners.map(\.host) == ["127.0.0.1"])
+        #expect(PortBinding.worktreePorts(from: bindings, requestedHost: "::1").map(\.host) == ["::1"])
+        #expect(PortBinding.worktreePorts(from: bindings, requestedHost: "127.0.0.10").isEmpty)
         let box = AuthenticatedPeerBox()
         let device = RemoteDeviceID(value: "test")
         box.peer = TrustedPeer(id: device, kind: .iphone,
@@ -98,6 +101,16 @@ struct BrowserTunnelAuthorizationTests {
             ))
         }
     }
+    @Test func namesUnderLocalhostShareOneApproval() {
+        let approvals = BrowserTunnelApprovalStore(), device = RemoteDeviceID(value: "laptop")
+        #expect(approvals.approve(deviceID: device, host: "app.localhost", port: 3000, until: .now.addingTimeInterval(60)))
+        for host in ["localhost", "app.localhost", "other.localhost", "localhost."] {
+            #expect(approvals.isApproved(deviceID: device, host: host, port: 3000), "\(host)")
+            #expect(!approvals.isApproved(deviceID: device, host: host, port: 3001))
+        }
+        #expect(!approvals.isApproved(deviceID: device, host: "127.0.0.1", port: 3000))
+    }
+
     @Test("@spec REMOTE-4.6: When an ask-each-time peer requests a LAN-bound listener, the host shall require an explicit approval for the advertised endpoint, including wildcard listeners advertised on loopback.")
     func lanPortRequiresHostConfirmation() {
         let approvals = BrowserTunnelApprovalStore()
@@ -122,7 +135,8 @@ struct BrowserTunnelAuthorizationTests {
     }
 
     @Test("@spec REMOTE-4.5: If a browser tunnel targets a link-local or cloud metadata address, then the host shall deny the request even when the paired peer has destination approval.",
-          arguments: ["169.254.169.254", "169.254.1.2", "fe80::1", "febf::1", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200"])
+          arguments: ["169.254.169.254", "169.254.1.2", "fe80::1", "febf::1", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200",
+                      "2852039166", "0xa9fea9fe", "169.254.43518", "::ffff:a9fe:a9fe", "0", "::ffff:0:0"])
     func blocksMetadata(host: String) {
         #expect(!BrowserTunnelAuthorization.allows(capability: .askEachTime, host: host, hasUserApproval: true))
     }

@@ -102,6 +102,36 @@ struct WebControlEnvelopeTests {
         #expect(try WebControlEnvelope.parse(Data(ownership.encoded().utf8)) == ownership)
     }
 
+    @Test("@spec REMOTE-9.31: When a terminal client attaches, its hello may declare that it opens links addressed to its device; peers shall treat a hello or ownership snapshot without that field as undeclared, and an undeclared field shall not appear on the wire.")
+    func linkOpeningDeclarationIsOptionalOnTheWire() throws {
+        func hello(_ opensLinks: Bool?) -> TerminalAttachHello {
+            TerminalAttachHello(clientID: .init("mac"), kind: .mac, role: .interactive, visible: true,
+                                cols: 80, rows: 24, opensLinks: opensLinks)
+        }
+        for value in [true, false, nil] {
+            let envelope = hello(value).envelope
+            #expect(envelope == .hello(clientID: .init("mac"), kind: .mac, role: .interactive, visible: true,
+                                       cols: 80, rows: 24, opensLinks: value))
+            #expect(try WebControlEnvelope.parse(Data(envelope.encoded().utf8)) == envelope)
+            let request = TerminalAttachRequest(sessionName: "main", cols: 80, rows: 24, hello: hello(value))
+            #expect(TerminalAttachRequest.decode(try request.encoded()) == request)
+        }
+        // An older peer's bytes are exactly what an undeclared client still sends.
+        let legacy = #"{"clientID":"mac","cols":80,"kind":"mac","role":"interactive","rows":24,"type":"hello","visible":true}"#
+        #expect(hello(nil).envelope.encoded() == legacy)
+        #expect(try WebControlEnvelope.parse(Data(legacy.utf8)) == hello(nil).envelope)
+        #expect(!String(decoding: try JSONEncoder().encode(hello(nil)), as: UTF8.self).contains("opensLinks"))
+
+        func snapshot(_ opensLinks: Bool) throws -> DisplayOwnershipSnapshot {
+            try DisplayOwnershipSnapshot(sessionName: "main", ownerClientID: .init("mac"), ownerKind: .mac,
+                                         grid: .daemonFallback, epoch: 1, ownerOpensLinks: opensLinks)
+        }
+        let undeclared = try JSONEncoder().encode(snapshot(false))
+        #expect(!String(decoding: undeclared, as: UTF8.self).contains("ownerOpensLinks"))
+        #expect(try JSONDecoder().decode(DisplayOwnershipSnapshot.self, from: undeclared) == snapshot(false))
+        #expect(try JSONDecoder().decode(DisplayOwnershipSnapshot.self, from: JSONEncoder().encode(snapshot(true))) == snapshot(true))
+    }
+
     @Test
     func retainedLeaderIdentitySurvivesOwnershipRoundTrip() throws {
         let snapshot = try DisplayOwnershipSnapshot(
