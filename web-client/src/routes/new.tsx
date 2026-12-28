@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, Link } from '@tanstack/react-router';
 import { attachmentsProblem, draftDocument, pngImage, type DraftDocument, type DraftImage } from '../chat/attachments';
 import { postToHost, worktreeCommand, type RepositoryBranch, type RepositoryDetails } from '../host';
@@ -81,7 +81,8 @@ function NewWorktreeForm({ repos, asked }: { repos: RepoInfo[]; asked?: string }
   const formOpen = useRef(true);
 
   const cancel = useCallback(() => { void navigate({ to: '/' }); }, [navigate]);
-  useEffect(() => {
+  // A layout effect listens before the form is painted, so no Escape is missed.
+  useLayoutEffect(() => {
     formOpen.current = true;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) cancel(); };
     window.addEventListener('keydown', onKey);
