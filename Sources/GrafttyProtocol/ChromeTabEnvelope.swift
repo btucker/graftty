@@ -21,22 +21,40 @@ public struct BrowserDestination: Hashable, Sendable {
     }
 
     public init?(host: String, port: Int) {
-        guard let port = UInt16(exactly: port), port > 0, host.utf8.count <= 253 else { return nil }
-        let host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-        let lower = host.lowercased()
+        guard let port = UInt16(exactly: port), port > 0 else { return nil }
+        let unbracketed = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        guard let lower = Self.asciiHost(unbracketed)?.lowercased() else { return nil }
         let name = lower.hasSuffix(".") ? String(lower.dropLast()) : lower
-        guard !name.isEmpty, name.utf8.allSatisfy({
-            (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 || $0 == 95
-        }) || Self.addressBytes(name) != nil else { return nil }
-        self.host = Self.numericAddress(name) ?? name
+        if name.contains(":") {
+            // An interface name doesn't change what kind of address it is.
+            guard let address = Self.numericAddress(String(name.prefix { $0 != "%" })) else { return nil }
+            self.host = address
+        } else if Self.endsInNumber(name) {
+            guard let bytes = Self.ipv4(name) else { return nil }
+            self.host = Self.dotted(bytes)
+        } else {
+            guard (1...253).contains(name.utf8.count), name.utf8.allSatisfy(Self.isNameByte) else { return nil }
+            self.host = name
+        }
         self.port = port
     }
 
+    /// localhost and every name below it, which always mean the machine that looks them up.
     public var usesLocalhostName: Bool { host == "localhost" || host.hasSuffix(".localhost") }
+
+    /// The host, with one name for every localhost name. They all reach the same server.
+    public var canonicalHost: String { usesLocalhostName ? "localhost" : host }
 
     public var numericHost: String? {
         if usesLocalhostName { return "127.0.0.1" }
         return Self.numericAddress(host)
+    }
+
+    /// An IPv4 address as the IPv4-mapped IPv6 address in the form that browsers write.
+    public var mappedHost: String? {
+        guard let bytes = Self.addressBytes(host), bytes.count == 4 else { return nil }
+        return "::ffff:" + [(bytes[0], bytes[1]), (bytes[2], bytes[3])]
+            .map { String(UInt16($0) << 8 | UInt16($1), radix: 16) }.joined(separator: ":")
     }
 
     public var isLoopback: Bool {
@@ -45,17 +63,18 @@ public struct BrowserDestination: Hashable, Sendable {
     }
 
     public var isBlocked: Bool {
-        guard let numericHost, let raw = Self.addressBytes(numericHost) else { return false }
-        let bytes = Self.unmapIPv4(raw)
+        guard let numericHost, let bytes = Self.addressBytes(numericHost) else { return false }
         if bytes.count == 4 {
             return bytes[0] == 0 || (bytes[0] == 169 && bytes[1] == 254) || bytes == [100, 100, 100, 200]
         }
         return (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80) || numericHost == "fd00:ec2::254" || numericHost == "::"
     }
 
+    /// The address means something else on each machine, so a link to it must never open on another one.
+    public var isMachineLocal: Bool { isLoopback || isBlocked }
+
     public var isPublicAddress: Bool {
-        guard !isBlocked, let numericHost, let raw = Self.addressBytes(numericHost) else { return false }
-        let bytes = Self.unmapIPv4(raw)
+        guard !isBlocked, let numericHost, let bytes = Self.addressBytes(numericHost) else { return false }
         if bytes.count == 16 {
             // Global unicast only. Exclude transition ranges that embed IPv4.
             return bytes[0] & 0xe0 == 0x20 && !bytes.starts(with: [0x20, 0x02])
@@ -69,12 +88,52 @@ public struct BrowserDestination: Hashable, Sendable {
             && !(a == 198 && (b == 18 || b == 19))
     }
 
-    private static func unmapIPv4(_ bytes: [UInt8]) -> [UInt8] {
-        if bytes.count == 16, bytes.prefix(10).allSatisfy({ $0 == 0 }), bytes[10] == 255, bytes[11] == 255 {
-            return Array(bytes.suffix(4))
-        }
-        return bytes
+    /// The host as browsers look it up. They map full-width digits, for example, to plain ones, even
+    /// when percent-encoded. `URL` maps a host only when it isn't encoded, so give it the decoded one.
+    private static func asciiHost(_ host: String) -> String? {
+        if host.utf8.allSatisfy({ $0 < 0x80 }) { return host }
+        // Anything else could end the host early, such as a slash.
+        guard host.utf8.allSatisfy({ $0 >= 0x80 || (65...90).contains($0) || isNameByte($0) }),
+              let mapped = URL(string: "http://\(host)/")?.host, mapped.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        return mapped
     }
+
+    private static func isNameByte(_ byte: UInt8) -> Bool {
+        (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 46 || byte == 95
+    }
+
+    /// Whether browsers read a name as an IPv4 address, valid or not: its last part is a number.
+    private static func endsInNumber(_ name: String) -> Bool {
+        guard let last = name.split(separator: ".", omittingEmptySubsequences: false).last, !last.isEmpty else { return false }
+        return last.utf8.allSatisfy { (48...57).contains($0) } || ipv4Part(last) != nil
+    }
+
+    /// Parses an IPv4 address as browsers do (WHATWG URL Standard): up to four parts, the last of which fills
+    /// the remaining bytes. `127.1`, `0x7f000001` and `2130706433` all mean 127.0.0.1.
+    private static func ipv4(_ name: String) -> [UInt8]? {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false).map(ipv4Part)
+        guard (1...4).contains(parts.count), let last = parts[parts.count - 1] else { return nil }
+        var address: UInt64 = 0
+        for part in parts.dropLast() {
+            guard let part, part <= 255 else { return nil }
+            address = address << 8 | part
+        }
+        let lastBits = UInt64(8 * (5 - parts.count))
+        guard last < 1 << lastBits else { return nil }
+        address = address << lastBits | last
+        return [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: address >> $0) }
+    }
+
+    /// Decimal, octal after `0`, or hexadecimal after `0x`, which alone means 0.
+    private static func ipv4Part(_ text: Substring) -> UInt64? {
+        let isHex = text.hasPrefix("0x"), radix = isHex ? 16 : text.count > 1 && text.hasPrefix("0") ? 8 : 10
+        let digits = isHex ? text.dropFirst(2) : text
+        if isHex, digits.isEmpty { return 0 }
+        guard digits.utf8.allSatisfy({ (48...57).contains($0) || (isHex && (97...102).contains($0)) }) else { return nil }
+        return UInt64(digits, radix: radix)
+    }
+
+    private static func dotted(_ bytes: [UInt8]) -> String { bytes.map(String.init).joined(separator: ".") }
 
     private static func addressBytes(_ host: String) -> [UInt8]? {
         #if canImport(Darwin) || canImport(Glibc)
@@ -89,6 +148,8 @@ public struct BrowserDestination: Hashable, Sendable {
     private static func numericAddress(_ host: String) -> String? {
         #if canImport(Darwin) || canImport(Glibc)
         guard let bytes = addressBytes(host) else { return nil }
+        // An IPv4-mapped IPv6 address reaches the IPv4 address in its last four bytes.
+        if bytes.count == 16, bytes.prefix(12) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255] { return dotted(Array(bytes.suffix(4))) }
         var output = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         return bytes.withUnsafeBytes { input in
             guard inet_ntop(bytes.count == 4 ? AF_INET : AF_INET6, input.baseAddress, &output, socklen_t(output.count)) != nil

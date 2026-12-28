@@ -9,7 +9,7 @@ graftty pane list                            # panes in the current worktree
 graftty pane add --command "claude"          # split + run a command
 graftty pane close 2                         # close pane 2
 graftty preview report.html chart.png        # Quick Look preview on the device leading this pane
-graftty open https://example.com             # open a file or URL on the device leading this pane
+graftty open https://example.com             # open a file or URL on the device controlling this pane
 
 # Inspect worktrees, retained context, and Attention across local and paired remote hosts:
 graftty worktree list --json --git

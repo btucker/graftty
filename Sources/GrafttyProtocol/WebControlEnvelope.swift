@@ -45,13 +45,16 @@ public enum WebControlEnvelope: Equatable {
     /// screen server grid can be scrolled horizontally on a phone while
     /// the Mac pane holds its original width.
     case grid(cols: UInt16, rows: UInt16)
+    /// `opensLinks` declares that the client opens links the host addresses to
+    /// its device. The encoder omits nil, and older hosts ignore the field.
     case hello(
         clientID: DisplayClientID,
         kind: DisplayClientKind,
         role: DisplayClientRole,
         visible: Bool,
         cols: UInt16,
-        rows: UInt16
+        rows: UInt16,
+        opensLinks: Bool? = nil
     )
     case takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: UInt16, rows: UInt16)
     /// REMOTE-9.12: `xpixel`/`ypixel` carry the owner's terminal pixel size
@@ -134,7 +137,8 @@ public enum WebControlEnvelope: Equatable {
                 role: role,
                 visible: visible,
                 cols: grid.cols,
-                rows: grid.rows
+                rows: grid.rows,
+                opensLinks: dict["opensLinks"] as? Bool
             )
         case "takeControl":
             let clientID = try parseClientID(dict)
@@ -207,8 +211,8 @@ public enum WebControlEnvelope: Equatable {
             return Self.encodeObject(["cols": cols, "rows": rows, "type": "resize"])
         case let .grid(cols, rows):
             return Self.encodeObject(["cols": cols, "rows": rows, "type": "grid"])
-        case let .hello(clientID, kind, role, visible, cols, rows):
-            return Self.encodeObject([
+        case let .hello(clientID, kind, role, visible, cols, rows, opensLinks):
+            var object: [String: Any] = [
                 "clientID": clientID.rawValue,
                 "cols": cols,
                 "kind": kind.rawValue,
@@ -216,7 +220,9 @@ public enum WebControlEnvelope: Equatable {
                 "rows": rows,
                 "type": "hello",
                 "visible": visible,
-            ])
+            ]
+            if let opensLinks { object["opensLinks"] = opensLinks }
+            return Self.encodeObject(object)
         case let .takeControl(clientID, kind, cols, rows):
             return Self.encodeObject([
                 "clientID": clientID.rawValue,

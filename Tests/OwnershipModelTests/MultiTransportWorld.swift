@@ -134,7 +134,7 @@ struct MultiTransportWorld {
     /// The browser-side protocol client ID an envelope is addressed from, if any.
     private func protocolClientID(of envelope: WebControlEnvelope) -> DisplayClientID? {
         switch envelope {
-        case let .hello(id, _, _, _, _, _): return id
+        case let .hello(id, _, _, _, _, _, _): return id
         case let .takeControl(id, _, _, _): return id
         case let .ownerResize(id, _, _, _, _, _): return id
         default: return nil
@@ -155,7 +155,7 @@ struct MultiTransportWorld {
     /// Records the browser-side client ID from `.hello` frames so violations
     /// can be attributed to the right target.
     mutating func webHandle(_ envelope: WebControlEnvelope) {
-        if case let .hello(clientID, _, _, _, _, _) = envelope {
+        if case let .hello(clientID, _, _, _, _, _, _) = envelope {
             webClientID = clientID
         }
         let protocolID = protocolClientID(of: envelope) ?? webClientID ?? DisplayClientID("web-default")

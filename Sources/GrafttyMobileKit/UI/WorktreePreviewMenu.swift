@@ -40,7 +40,6 @@ struct WorktreePreviewMenu: View {
     var isLatestBusy = false
     /// List and read through the same transport as the enclosing browser button.
     var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
-    @Environment(\.multiHostFeed) private var feed
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
@@ -89,7 +88,7 @@ struct WorktreePreviewMenu: View {
         }
         .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
             MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { presented = nil })
-                .mobileAgentLinks(host: host, worktree: feed?.state.rawRows(of: host.id).first { $0.path == worktree })
+                .mobileAgentLinks(host: host, worktreePath: worktree)
         }
         .onChange(of: scope) { _, _ in
             cancelDownload()

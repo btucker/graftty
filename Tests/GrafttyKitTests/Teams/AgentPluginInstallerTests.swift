@@ -766,11 +766,12 @@ struct AgentPluginInstallerTests {
     }
 
     @Test("""
-    @spec AGENT-6.34: When Graftty prepares provider plugins, the application shall bundle a `graftty-open` skill for both providers that routes finished review artifacts through graftty preview and documents external file opening, URL routing, worktree scope and mobile limits.
+    @spec AGENT-6.34: When Graftty prepares provider plugins, the application shall bundle a `graftty-open` skill for both providers that routes finished review artifacts through graftty preview and documents which device opens links and files, what localhost means, the viewer's choice of the host, and delivery limits.
     """)
     func preparesOpenSkillForBothProviders() throws {
         for skill in try preparedSkillTexts(named: "graftty-open") {
-            for token in ["name: graftty-open", "graftty open", "20 MB", "15 minutes", "http://localhost:3000"] {
+            for token in ["name: graftty-open", "graftty open", "20 MB", "15 minutes", "http://localhost:3000",
+                          "device controlling the pane", "**Browser**", "**Open on <host>**", "0.0.0.0", "sent, not opened", "temporary copy"] {
                 #expect(skill.contains(token))
             }
         }

@@ -22,6 +22,56 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.liveTerminal(forSession: "a") != nil)
     }
 
+    @Test("@spec PORTS-5.94: While this Mac controls attached panes of a directly connected Mac, the application shall count each of them, hidden or visible, with its current turn as controlled, and shall stop counting it when another display takes control or the pane closes.")
+    func reportsControlledPanes() async throws {
+        let surfaces = FakeViewerSurfaces()
+        surfaces.runsBackends = true
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")), surfaces: surfaces)
+        defer { surfaces.backends.values.forEach { $0.close(); $0.surfaceWasFreed() } }
+        let clientIDs = surfaces.createdDisplayClientIDs
+        let sockets = viewer.model.sockets
+        #expect(viewer.controller.controlledPanes.isEmpty)
+        func deliver(_ index: Int, owner: DisplayClientID, epoch: UInt64) async throws {
+            let reports = viewer.model.controlReports.count
+            sockets[index].deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+                sessionName: sockets[index].sessionName, ownerClientID: owner, ownerKind: .mac,
+                grid: DisplayGrid(cols: 80, rows: 24), epoch: epoch, revision: epoch
+            )).encoded()))
+            for _ in 0..<400 where viewer.model.controlReports.count == reports { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(viewer.model.controlReports.count == reports + 1)
+        }
+        func pane(_ index: Int, _ epoch: UInt64) -> ControlledPane {
+            ControlledPane(worktree: ViewerHarness.path, session: sockets[index].sessionName, epoch: epoch)
+        }
+        try await deliver(0, owner: clientIDs[0], epoch: 4)
+        #expect(viewer.controller.controlledPanes == [viewer.identity: [pane(0, 4)]])
+        try await deliver(1, owner: clientIDs[1], epoch: 9)
+        #expect(viewer.model.controlReports.last == [viewer.identity: [pane(0, 4), pane(1, 9)]])
+        surfaces.backends[sockets[0].sessionName]?.setRendererVisible(false)
+        #expect(viewer.controller.controlledPanes == [viewer.identity: [pane(0, 4), pane(1, 9)]])
+        try await deliver(0, owner: DisplayClientID("other"), epoch: 5)
+        #expect(viewer.controller.controlledPanes == [viewer.identity: [pane(1, 9)]])
+        surfaces.backends[sockets[1].sessionName]?.close()
+        #expect(viewer.controller.controlledPanes.isEmpty)
+    }
+
+    @Test("@spec PORTS-5.95: While a pane reaches this Mac through another Mac, the application shall not list offers for it.")
+    func relayedPanesAreNotCounted() async throws {
+        let surfaces = FakeViewerSurfaces()
+        surfaces.runsBackends = true
+        let origin = WorktreeOrigin(deviceID: .init(value: "worker"), deviceLabel: "Worker", relayDepth: 1)
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"), surfaces: surfaces, origin: origin)
+        defer { surfaces.backends.values.forEach { $0.close(); $0.surfaceWasFreed() } }
+        let backend = try #require(surfaces.backends["a"])
+        try #require(viewer.model.sockets.first).deliver(.text(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "a", ownerClientID: surfaces.createdDisplayClientIDs[0], ownerKind: .mac,
+            grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 1
+        )).encoded()))
+        for _ in 0..<400 where backend.controlEpoch == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(backend.controlEpoch == 1)
+        #expect(viewer.controller.controlledPanes.isEmpty)
+    }
+
     @Test("@spec REMOTE-33.47: When the saved host a window is showing is removed, the application shall clear that window's remote selection and return it to local content.")
     func removedHostClearsSelection() async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
@@ -294,7 +344,7 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.surfaces.visibility[b] == true)
     }
 
-    @Test("@spec REMOTE-36.16: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.")
+    @Test("@spec REMOTE-36.16: When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello, which declares that this Mac opens links, and visibility into each remote terminal open.")
     func hiddenGalleryAndDrawerPanesAttachLazilyWithBundledHello() async throws {
         let surfaces = FakeViewerSurfaces()
         surfaces.startupGrid = try DisplayGrid(cols: 110, rows: 36)
@@ -334,6 +384,7 @@ struct RemoteWorktreeViewerControllerTests {
         let firstOpen = try #require(harness.model.openedTerminalRequests.first)
         #expect(firstOpen.hello?.kind == .mac)
         #expect(firstOpen.hello?.visible == true)
+        #expect(firstOpen.hello?.opensLinks == true)
         #expect(firstOpen.hello?.cols == 110 && firstOpen.hello?.rows == 36)
         #expect(firstOpen.visibility == .visible)
         #expect(surfaces.createdDisplayClientIDs.first == firstOpen.hello?.clientID)
@@ -1154,7 +1205,11 @@ private final class FakePaneControl {
 
 @MainActor
 private final class FakeViewerModel: RemoteWorktreeViewerModel {
-    func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? { nil }
+    var kind: RemoteDeviceKind?
+    func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind? { kind }
+    /// The panes a viewer controlled each time it reported a change.
+    private(set) var controlReports: [[RemoteMacIdentity: Set<ControlledPane>]] = []
+    func controlChanged(in source: any ControlledPaneSource) { controlReports.append(source.controlledPanes) }
     @Published var savedRemoteMacs: [RemoteMac]
     var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { $savedRemoteMacs.eraseToAnyPublisher() }
     var worktreePanesByRemote: [RemoteMacIdentity: [WorktreePanes]] = [:]
@@ -1255,8 +1310,14 @@ private final class FakeViewerTerminalClient: WebSocketClient, @unchecked Sendab
     }
 
     func send(_ frame: WebSocketFrame) async throws {}
-    func receive() async throws -> WebSocketFrame { throw CancellationError() }
-    func close() { didClose = true }
+    let supportsWebControlTextFrames = true
+    private let frames = AsyncStream<WebSocketFrame>.makeStream()
+    func deliver(_ frame: WebSocketFrame) { frames.continuation.yield(frame) }
+    func receive() async throws -> WebSocketFrame {
+        for await frame in frames.stream { return frame }
+        throw CancellationError()
+    }
+    func close() { didClose = true; frames.continuation.finish() }
 }
 
 @MainActor
@@ -1272,6 +1333,9 @@ private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
     var pauseCursors: [PaneSlotID: TerminalResumeCursor] = [:]
     private(set) var createdDisplayClientIDs: [DisplayClientID] = []
     private(set) var createdInitialVisibilities: [TerminalVisibility] = []
+    /// Set to give each surface a running backend, keyed by session.
+    var runsBackends = false
+    private(set) var backends: [String: RemoteTerminalSurfaceBackend] = [:]
     var focused: PaneSlotID?
     private(set) var visibility: [PaneSlotID: Bool] = [:]
     private var sessionBySurface: [PaneSlotID: String] = [:]
@@ -1313,13 +1377,22 @@ private final class FakeViewerSurfaces: RemoteWorktreeViewerSurfaces {
     ) -> Bool {
         createdDisplayClientIDs.append(displayClientID)
         createdInitialVisibilities.append(initialVisibility)
-        return createRemoteSurface(
+        guard createRemoteSurface(
             terminalID: terminalID,
             worktreePath: worktreePath,
             client: client,
             onUnexpectedClose: onUnexpectedClose,
             agentCompletions: agentCompletions
-        )
+        ) else { return false }
+        if runsBackends, let session = sessionBySurface[terminalID] {
+            let backend = RemoteTerminalSurfaceBackend(client: client, displayClientID: displayClientID,
+                                                       initialVisibility: initialVisibility, onUnexpectedClose: {})
+            backends[session] = backend
+            onBackendCreated(backend)
+            backend.bindSurfaceSync(currentGridSize: { (80, 24) }, requestRefresh: {})
+            try? backend.start(surface: fakeSurface())
+        }
+        return true
     }
 
     func pauseAndDestroySurface(terminalID: PaneSlotID) -> TerminalResumeCursor? {

@@ -619,6 +619,26 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         ))
     }
 
+    public func sendHello(
+        clientID: DisplayClientID,
+        kind: DisplayClientKind,
+        role: DisplayClientRole,
+        visible: Bool,
+        cols: Int,
+        rows: Int,
+        opensLinks: Bool
+    ) async {
+        await sendControlEnvelope(.hello(
+            clientID: clientID,
+            kind: kind,
+            role: role,
+            visible: visible,
+            cols: Self.gridDimension(cols),
+            rows: Self.gridDimension(rows),
+            opensLinks: opensLinks
+        ))
+    }
+
     public func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
         await sendControlEnvelope(.takeControl(
             clientID: clientID,

@@ -4,7 +4,7 @@ import GrafttyRemoteClient
 import SwiftUI
 import UIKit
 
-/// Rendering and OAuth callbacks both execute on the host Mac.
+/// Shows Chrome running on the host. Rendering and sign-in callbacks both execute there.
 @MainActor
 struct ChromeTabViewer: View {
     let target: String
@@ -12,13 +12,13 @@ struct ChromeTabViewer: View {
     var initialLaunch: ChromeTabInitialLaunch?
     var paneReady: Bool
     var onLaunch: () -> Void
-    var onChooseLocal: ((URL?) -> Void)?
-    var localPreparing: Bool
-    var localError: String?
+    let place: BrowserPlace
+    var onChooseDevice: ((URL?) -> Void)?
+    var deviceError: String?
     private var driverProvider: (() async throws -> any ChromeTabChannelDriver)?
     @State private var model: ChromeTabViewerModel
     @State private var connectionAttempt = 0
-    @State private var mode = BrowserMode.remote
+    @State private var mode = BrowserMode.host
     @State private var showingAddress = false
     @State private var launchURL = ""
     @State private var text = ""
@@ -27,11 +27,11 @@ struct ChromeTabViewer: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.biometricGate) private var gate
 
-    private enum BrowserMode: Hashable { case local, remote }
+    private enum BrowserMode: Hashable { case device, host }
     private struct RunScope: Hashable { let ready: Bool; let attempt: Int }
     private var ready: Bool { paneReady && LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
     private var selectedTab: ChromeTab? { model.state.tabs.first { $0.id == model.state.selectedTabID } }
-    private var localPageURL: URL? {
+    private var devicePageURL: URL? {
         guard model.image != nil, model.error == nil,
               let tab = selectedTab, tab.urlTruncated != true,
               tab.urlTruncated != nil || tab.url.utf8.count < 2048,
@@ -42,8 +42,8 @@ struct ChromeTabViewer: View {
 
     init(target: String, connectionProvider: @escaping RemoteConnectionProvider,
          initialLaunch: ChromeTabInitialLaunch? = nil, paneReady: Bool = true,
-         onLaunch: @escaping () -> Void = {}, onChooseLocal: ((URL?) -> Void)? = nil,
-         localPreparing: Bool = false, localError: String? = nil,
+         onLaunch: @escaping () -> Void = {}, place: BrowserPlace? = nil,
+         onChooseDevice: ((URL?) -> Void)? = nil, deviceError: String? = nil,
          model: ChromeTabViewerModel? = nil,
          driverProvider: (() async throws -> any ChromeTabChannelDriver)? = nil) {
         self.target = target
@@ -51,9 +51,9 @@ struct ChromeTabViewer: View {
         self.initialLaunch = initialLaunch
         self.paneReady = paneReady
         self.onLaunch = onLaunch
-        self.onChooseLocal = onChooseLocal
-        self.localPreparing = localPreparing
-        self.localError = localError
+        self.place = place ?? .thisDevice(host: nil)
+        self.onChooseDevice = onChooseDevice
+        self.deviceError = deviceError
         self.driverProvider = driverProvider
         self._model = State(initialValue: model ?? ChromeTabViewerModel())
     }
@@ -66,11 +66,7 @@ struct ChromeTabViewer: View {
                     status
                     page
                 } else {
-                    ContentUnavailableView {
-                        Label("Graftty is locked", systemImage: "lock.fill")
-                    } actions: {
-                        Button("Unlock Graftty") { Task { await gate?.authenticate() } }
-                    }
+                    LockedBrowserView()
                 }
             }
             .background(Color(uiColor: .systemBackground))
@@ -95,11 +91,11 @@ struct ChromeTabViewer: View {
                 Button("Cancel", role: .cancel) {}
             }
             .onChange(of: mode) { _, chosen in
-                guard chosen == .local else { return }
-                mode = .remote
+                guard chosen == .device else { return }
+                mode = .host
                 model.keyboardPresented = false
                 textFocused = false
-                chooseLocal()
+                chooseDevice()
             }
             .onChange(of: ready) { _, active in
                 if !active { model.keyboardPresented = false; textFocused = false }
@@ -124,14 +120,14 @@ struct ChromeTabViewer: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            if onChooseLocal != nil, localPageURL != nil {
-                Picker("Browser mode", selection: $mode) {
-                    Text("Local").tag(BrowserMode.local)
-                    Text("Remote").tag(BrowserMode.remote)
+            if onChooseDevice != nil, devicePageURL != nil {
+                Picker("Browser location", selection: $mode) {
+                    Text(place.device).tag(BrowserMode.device)
+                    Text(place.host).tag(BrowserMode.host)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 140)
-                .disabled(!ready || !model.isConnected || localPreparing || model.busy)
+                .frame(width: 160)
+                .disabled(!ready || !model.isConnected || model.busy)
                 .accessibilityIdentifier("chrome-browser-mode")
             }
 
@@ -143,7 +139,7 @@ struct ChromeTabViewer: View {
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if model.busy || localPreparing { ProgressView().controlSize(.mini) }
+                    if model.busy { ProgressView().controlSize(.mini) }
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 8)
@@ -169,11 +165,11 @@ struct ChromeTabViewer: View {
 
     @ViewBuilder
     private var status: some View {
-        if let error = localError ?? model.error ?? model.initialLaunchError {
+        if let error = deviceError ?? model.error ?? model.initialLaunchError {
             HStack(spacing: 8) {
                 Text(error).font(.caption).foregroundStyle(.red)
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                if localError == nil, initialLaunch != nil, model.error != nil || model.initialLaunchError != nil {
+                if deviceError == nil, initialLaunch != nil, model.error != nil || model.initialLaunchError != nil {
                     Button("Retry") { connectionAttempt += 1 }
                         .disabled(model.busy || !ready)
                         .accessibilityLabel("Retry sign-in")
@@ -304,9 +300,9 @@ struct ChromeTabViewer: View {
 
     private func send(_ action: ChromeTabAction) { Task { await model.send(action, target: target) } }
 
-    private func chooseLocal() {
-        guard ready, model.isConnected, !model.busy, !localPreparing, let page = localPageURL else { return }
-        onChooseLocal?(page)
+    private func chooseDevice() {
+        guard ready, model.isConnected, !model.busy, let page = devicePageURL else { return }
+        onChooseDevice?(page)
     }
 
     private func launch() {

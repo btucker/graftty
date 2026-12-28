@@ -22,6 +22,48 @@ struct RemoteOpenStoreTests {
         }
     }
 
+    @Test("@spec IOS-12.11: When graftty open offers a resource to a controlling Mac, the host shall disclose its listing and bytes only to that Mac; a file offered to GrafttyMobile shall name no recipient.")
+    func openedResourcesReachOnlyTheControllingMac() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        let bytes = Data("Notes".utf8)
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = RemoteOpenStore()
+        let mac = RemoteDeviceID.generate(), other = RemoteDeviceID.generate()
+        let client = DisplayClientID("ssh-\(mac.value)-\(UUID().uuidString)")
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: mac) }
+
+        let document = try OpenResourceTarget.prepare(file.path)
+        let addressed = try await store.offer(document, to: client, fileRecipient: mac, worktree: "/repo", paneSessionName: "pane")
+        #expect(addressed.browserOwnerDeviceID == mac)
+        #expect(addressed.paneSessionName == "pane")
+        #expect(!addressed.isNativePreview)
+        let link = try await store.offer(OpenResourceTarget.prepare("http://localhost:43117/"), to: client, fileRecipient: mac,
+                                         worktree: "/repo", paneSessionName: "pane")
+        #expect(link.browserOwnerDeviceID == mac)
+        let approvals = BrowserTunnelApprovalStore.shared
+        #expect(approvals.isApproved(deviceID: mac, host: "localhost", port: 43117))
+        #expect(!approvals.isApproved(deviceID: mac, host: "localhost", port: 43118))
+        #expect(!approvals.isApproved(deviceID: other, host: "localhost", port: 43117))
+
+        #expect(await store.list(worktree: "/repo", deviceID: mac) == [addressed, link])
+        #expect(await store.list(worktree: "/repo", deviceID: other).isEmpty)
+        #expect(try await store.read(id: addressed.id, worktree: "/repo", offset: 0, deviceID: mac) == bytes)
+        await #expect(throws: RemoteOpenStore.Failure.self) {
+            try await store.read(id: addressed.id, worktree: "/repo", offset: 0, deviceID: other)
+        }
+        #expect(await store.filesForBrowsers(worktree: "/repo").isEmpty)
+        await #expect(throws: RemoteOpenStore.Failure.self) {
+            try await store.fileForBrowsers(id: addressed.id, worktree: "/repo")
+        }
+
+        let shared = try await store.offer(OpenResourceTarget.prepare(file.path), to: DisplayClientID("phone"), fileRecipient: nil,
+                                           worktree: "/phone", paneSessionName: "pane")
+        #expect(shared == RemoteOpenOffer(id: shared.id, filename: file.lastPathComponent, byteCount: bytes.count,
+                                          paneSessionName: "pane", createdAt: shared.createdAt))
+        #expect(await store.list(worktree: "/phone", deviceID: other) == [shared])
+    }
+
     @Test("@spec IMAGE-2.7: When validated image snapshots are offered to mobile, the application shall attach explicit image intent and recipient metadata, preserve revision ordering and replace only older image snapshots in the same worktree and pane.")
     func imageSnapshotMetadataAndReplacement() async throws {
         let store = RemoteOpenStore()
@@ -89,6 +131,7 @@ struct RemoteOpenStoreTests {
         defer { approvals.revoke(deviceID: phone) }
         let now = Date()
         let localURL = URL(string: "http://localhost:3000/docs")!
+        #expect(!RemoteOpenStore.Failure.invalidBrowserOwner.localizedDescription.contains("mobile"))
         await #expect(throws: RemoteOpenStore.Failure.self) {
             try await store.offer(file: localURL, worktree: "/project")
         }

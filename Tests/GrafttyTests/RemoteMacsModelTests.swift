@@ -85,6 +85,35 @@ struct RemoteMacsModelTests {
         #expect(await recorder.requests() == [.open(worktreeID: row.path)])
     }
 
+    @Test("@spec REMOTE-13.101: When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.", arguments: [true, false])
+    func relayHidesFilesAddressedToOneDevice(pairedClient: Bool) async throws {
+        let remote = try remoteMac()
+        let shared = RemoteOpenOffer(id: UUID(), filename: "shared.txt", byteCount: 1)
+        let preview = RemoteOpenOffer(id: UUID(), filename: "preview.md", byteCount: 1, previewKind: "file",
+                                      previewOwnerDeviceID: .init(value: "phone"))
+        let addressed = RemoteOpenOffer(id: UUID(), filename: "addressed.txt", byteCount: 1,
+                                        browserOwnerDeviceID: .init(value: "this-mac"))
+        let recorder = RemoteMacsModelManagementRecorder(response: .openResource(.offers([shared, preview, addressed])))
+        let (model, registry) = try await projectControlModel(remotes: [remote], recorder: recorder)
+        let identity = RemoteMacIdentity(remote)
+        defer { model.disconnect(identity: identity) }
+        registry.onPaneSnapshot(identity, [WorktreePanes(
+            path: "/repo", displayName: "feature", repoDisplayName: "Project", repositoryID: "/repo", displayBranch: "feature",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil
+        )])
+        let alias = try #require(model.promotedWorktreesForRelay(includeRelayed: !pairedClient).first?.path)
+        func send(_ request: RemoteOpenRequest) async -> WorktreeManagementResponse? {
+            let request = WorktreeManagementRequest.openResource(worktreeID: alias, request: request)
+            return pairedClient ? await model.sendPairedClientWorktreeManagement(request)
+                : await model.sendRelayedWorktreeManagement(request)
+        }
+        guard case .openResource(.offers(let offers)) = await send(.list) else { Issue.record("Expected offers"); return }
+        #expect(offers.map(\.id) == (pairedClient ? [shared.id] : [shared.id, preview.id]))
+        #expect(await send(.read(id: addressed.id, offset: 0)) == nil)
+        #expect(!(await recorder.requests()).contains(.openResource(worktreeID: "/repo", request: .read(id: addressed.id, offset: 0))))
+        #expect(await send(.read(id: shared.id, offset: 0)) != nil)
+    }
+
     @Test("Relayed agent creation forwards the provider and operation and returns promoted worktree and pane identities.")
     func relayedAgentLaunchUsesOwningHost() async throws {
         let remote = try remoteMac()

@@ -100,14 +100,15 @@ struct ChromeTabViewerRenderingTests {
         #expect(views.compactMap { $0 as? UISegmentedControl }.isEmpty)
     }
 
-    @Test("@spec CHROME-2.25: While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the Local/Remote toggle; when that page renders successfully, the application shall offer Local only through the toggle without a Try Local button or explanatory copy.")
-    func localToggleWaitsForRenderedRemotePage() async throws {
+    @Test("@spec CHROME-2.25: While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the toggle between the device and the host; when that page renders successfully, the application shall offer the device only through the toggle, naming each side after the device and the host.")
+    func deviceToggleWaitsForRenderedHostPage() async throws {
         let model = ChromeTabViewerModel()
         let frame = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240)).image { _ in }
         model.state = .init(tabs: [.init(id: "page", title: "Page", url: "https://example.com")], selectedTabID: "page")
         model.image = frame
         let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil }, paneReady: false,
-                                     onChooseLocal: { _ in }, localError: "Local browser unavailable.", model: model)
+                                     place: .init(device: "iPhone", host: "mini"),
+                                     onChooseDevice: { _ in }, deviceError: "Page unavailable.", model: model)
         let fixture = try makeFixture(viewer)
         defer { close(fixture) }
 
@@ -118,9 +119,8 @@ struct ChromeTabViewerRenderingTests {
         try await waitForRender(in: fixture) { modePicker(in: fixture) != nil }
         let modes = try #require(modePicker(in: fixture))
         #expect(modes.numberOfSegments == 2 && modes.selectedSegmentIndex == 1)
-        #expect(modes.titleForSegment(at: 0) == "Local" && modes.titleForSegment(at: 1) == "Remote")
-        #expect(!descendants(of: fixture.host.view).contains { $0.accessibilityLabel == "Try Local" })
-        model.error = "Remote browser failed."
+        #expect(modes.titleForSegment(at: 0) == "iPhone" && modes.titleForSegment(at: 1) == "mini")
+        model.error = "Chrome failed."
         try await waitForRender(in: fixture) { modePicker(in: fixture) == nil }
         model.error = nil
         try await waitForRender(in: fixture) { modePicker(in: fixture) != nil }
@@ -128,8 +128,8 @@ struct ChromeTabViewerRenderingTests {
         try await waitForRender(in: fixture) { modePicker(in: fixture) == nil }
     }
 
-    @Test("@spec CHROME-2.10: When the user explicitly chooses Local in the remote browser, the application shall request local presentation once without choosing Local automatically when the remote view appears.")
-    func localModeRequiresExplicitChoice() async throws {
+    @Test("@spec CHROME-2.10: When the user explicitly chooses the device in host Chrome, the application shall request the selected page on the device once without choosing the device automatically when host Chrome appears.")
+    func deviceRequiresExplicitChoice() async throws {
         var requests: [URL?] = []
         let offer = RemoteOpenOffer(id: UUID(), filename: "Sign in", byteCount: 0,
                                    url: URL(string: "https://example.com/authorize?state=unchanged"), paneSessionName: "pane")
@@ -137,7 +137,7 @@ struct ChromeTabViewerRenderingTests {
         let model = ChromeTabViewerModel()
         let driver = RenderedPageDriver(page: UIImage())
         let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil }, initialLaunch: launch,
-                                     onChooseLocal: { requests.append($0) }, model: model, driverProvider: { driver })
+                                     onChooseDevice: { requests.append($0) }, model: model, driverProvider: { driver })
         let fixture = try makeFixture(viewer, scenePhase: .active)
         defer { model.close(); close(fixture) }
         // Listing, launching and resizing can each replace the frame. Wait for
@@ -164,7 +164,7 @@ struct ChromeTabViewerRenderingTests {
         let page = try renderBrowserFrame()
         let model = ChromeTabViewerModel(), driver = RenderedPageDriver(page: page)
         let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil },
-                                     onChooseLocal: { _ in }, model: model,
+                                     onChooseDevice: { _ in }, model: model,
                                      driverProvider: { driver })
         let fixture = try makeFixture(viewer, scenePhase: .active)
         defer { close(fixture) }
@@ -220,12 +220,12 @@ struct ChromeTabViewerRenderingTests {
         try saveSceneRender(fixture, name: "page-390-keyboard-visible-scene")
     }
 
-    @Test("@spec CHROME-2.14: While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent Local browser selection and use the acknowledged selected tab's URL when Local is chosen afterward.")
-    func localSelectionWaitsForHostAcknowledgment() async throws {
-        let driver = LocalChoiceDriver(), model = ChromeTabViewerModel()
+    @Test("@spec CHROME-2.14: While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent choosing the device and use the acknowledged selected tab's URL when the device is chosen afterward.")
+    func deviceChoiceWaitsForHostAcknowledgment() async throws {
+        let driver = DeviceChoiceDriver(), model = ChromeTabViewerModel()
         var requests: [URL?] = []
         let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil },
-                                     onChooseLocal: { requests.append($0) }, model: model,
+                                     onChooseDevice: { requests.append($0) }, model: model,
                                      driverProvider: { driver })
         let fixture = try makeFixture(viewer, scenePhase: .active)
         defer { model.close(); close(fixture) }
@@ -423,7 +423,7 @@ private final class RenderedPageDriver: ChromeTabChannelDriver, @unchecked Senda
     private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 }
 
-private final class LocalChoiceDriver: ChromeTabChannelDriver, @unchecked Sendable {
+private final class DeviceChoiceDriver: ChromeTabChannelDriver, @unchecked Sendable {
     private let lock = NSLock()
     private var selected = "old"
     private var closed = false

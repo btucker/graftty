@@ -1088,6 +1088,7 @@ struct RemoteTerminalSurfaceBackendTests {
         }
         #expect(client.visibilities() == [.visible])
         #expect(client.hellos().first?.visible == true)
+        #expect(client.hellos().first?.opensLinks == true)
     }
 
     @MainActor
@@ -1287,6 +1288,7 @@ private struct RecordedHello: Equatable {
     let visible: Bool
     let cols: Int
     let rows: Int
+    var opensLinks = false
 }
 
 private struct RecordedTakeControl: Equatable {
@@ -1457,6 +1459,18 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
         cols: Int,
         rows: Int
     ) async {
+        await sendHello(clientID: clientID, kind: kind, role: role, visible: visible, cols: cols, rows: rows, opensLinks: false)
+    }
+
+    func sendHello(
+        clientID: DisplayClientID,
+        kind: DisplayClientKind,
+        role: DisplayClientRole,
+        visible: Bool,
+        cols: Int,
+        rows: Int,
+        opensLinks: Bool
+    ) async {
         lock.withLock {
             recordedHellos.append(RecordedHello(
                 clientID: clientID,
@@ -1464,7 +1478,8 @@ private final class FakeRemoteTerminalWebSocketClient: WebSocketClient, @uncheck
                 role: role,
                 visible: visible,
                 cols: cols,
-                rows: rows
+                rows: rows,
+                opensLinks: opensLinks
             ))
         }
     }

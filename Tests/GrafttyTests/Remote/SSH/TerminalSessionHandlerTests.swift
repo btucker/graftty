@@ -31,6 +31,54 @@ final class TerminalSessionHandlerTests: XCTestCase {
         _ = try? await channel.finish()
     }
 
+    /// @spec REMOTE-9.33: When an SSH terminal hello declares that the client opens links, the host shall record the declaration for the authenticated device in every accepted hello form and shall ignore the client ID that the hello claims.
+    func testLinkOpeningDeclarationReachesOwnershipStore() async throws {
+        for form in ["bundled", "envelope", "oversized"] {
+            let store = SessionDisplayOwnershipStore()
+            let handler = TerminalSessionHandler(streamFactory: { _, _ in EchoStream() },
+                ownershipStore: store, ownershipBroadcaster: .init(), deviceID: .init(value: "laptop"),
+                defaultKind: .mac, singleRTTAttach: true)
+            let channel = try await Self.channel(handler)
+            let hello = TerminalAttachHello(
+                clientID: .init("ssh-another-\(UUID().uuidString)"), kind: .mac, role: .interactive, visible: true,
+                cols: form == "oversized" ? 20_000 : 80, rows: 24, opensLinks: true)
+            let attach = try TerminalAttachRequest(sessionName: "alpha", cols: 80, rows: 24,
+                                                   hello: form == "bundled" ? hello : nil).encoded()
+            let packet = try XCTUnwrap(StdErrControlFraming.encode(attach))
+            try await channel.writeInbound(SSHChannelData(type: .stdErr, data: .byteBuffer(ByteBuffer(bytes: packet))))
+            if form != "bundled" { try await sendControlEnvelope(channel, hello.envelope) }
+            try await waitUntil { store.snapshot(sessionName: "alpha").ownerClientID != nil }
+            let snapshot = store.snapshot(sessionName: "alpha")
+            XCTAssertTrue(snapshot.ownerOpensLinks, form)
+            XCTAssertEqual(OpenResourceRouting.destination(paneSessionName: "alpha", belongsToWorktree: true, ownershipStore: store),
+                           try .device(XCTUnwrap(snapshot.ownerClientID), fileRecipient: .init(value: "laptop"), controlEpoch: snapshot.epoch), form)
+            _ = try? await channel.finish()
+        }
+    }
+
+    /// @spec REMOTE-9.34: If a paired device may not manage worktrees on the host, then the host shall ignore its declaration that it opens links, so that graftty open never stores an offer the device can't list.
+    func testLinkOpeningNeedsPermissionToListOffers() async throws {
+        for form in ["bundled", "envelope"] {
+            let store = SessionDisplayOwnershipStore()
+            let handler = TerminalSessionHandler(streamFactory: { _, _ in EchoStream() },
+                ownershipStore: store, ownershipBroadcaster: .init(), deviceID: .init(value: "laptop"),
+                defaultKind: .mac, singleRTTAttach: true, canListOffers: { false })
+            let channel = try await Self.channel(handler)
+            let hello = TerminalAttachHello(clientID: .init("viewer"), kind: .mac, role: .interactive, visible: true,
+                                            cols: 80, rows: 24, opensLinks: true)
+            let attach = try TerminalAttachRequest(sessionName: "alpha", cols: 80, rows: 24,
+                                                   hello: form == "bundled" ? hello : nil).encoded()
+            let packet = try XCTUnwrap(StdErrControlFraming.encode(attach))
+            try await channel.writeInbound(SSHChannelData(type: .stdErr, data: .byteBuffer(ByteBuffer(bytes: packet))))
+            if form != "bundled" { try await sendControlEnvelope(channel, hello.envelope) }
+            try await waitUntil { store.snapshot(sessionName: "alpha").ownerClientID != nil }
+            XCTAssertFalse(store.snapshot(sessionName: "alpha").ownerOpensLinks, form)
+            XCTAssertEqual(OpenResourceRouting.destination(paneSessionName: "alpha", belongsToWorktree: true, ownershipStore: store),
+                           .host, form)
+            _ = try? await channel.finish()
+        }
+    }
+
     /// @spec REMOTE-9.30: While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
     func testPagedV3TrailingFrameLimits() async throws {
         for testBytes in [false, true] {

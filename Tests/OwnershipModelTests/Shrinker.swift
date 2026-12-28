@@ -224,7 +224,7 @@ private func greedyReduce<T>(_ items: [T], predicate: ([T]) -> Bool) -> [T] {
 /// equivalent, for use in `ShrunkFailure.ops`.
 private func webEnvelopeToOp(_ env: WebControlEnvelope) -> Op {
     switch env {
-    case let .hello(id, kind, role, visible, cols, rows):
+    case let .hello(id, kind, role, visible, cols, rows, _):
         let grid = (try? DisplayGrid(cols: cols, rows: rows)) ?? .daemonFallback
         return .attach(ModelClient(id: id, kind: kind, role: role), visible: visible, grid: grid)
     case let .takeControl(id, _, cols, rows):
@@ -300,7 +300,7 @@ private func opSourceLiteral(_ op: Op) -> String {
 
 private func webEnvelopeSourceLiteral(_ env: WebControlEnvelope) -> String {
     switch env {
-    case let .hello(id, kind, role, visible, cols, rows):
+    case let .hello(id, kind, role, visible, cols, rows, _):
         return ".hello(clientID: DisplayClientID(\"\(id.rawValue)\"), kind: .\(kind.rawValue), role: .\(role.rawValue), visible: \(visible), cols: \(cols), rows: \(rows))"
     case let .takeControl(id, kind, cols, rows):
         return ".takeControl(clientID: DisplayClientID(\"\(id.rawValue)\"), kind: .\(kind.rawValue), cols: \(cols), rows: \(rows))"

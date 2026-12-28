@@ -521,7 +521,7 @@ private func nextWebOp(
 
 private func opLabel(_ op: WebControlEnvelope) -> String {
     switch op {
-    case .hello(let id, _, _, _, let c, let r): return "hello(\(id.rawValue),\(c)x\(r))"
+    case .hello(let id, _, _, _, let c, let r, _): return "hello(\(id.rawValue),\(c)x\(r))"
     case .takeControl(let id, _, let c, let r): return "takeControl(\(id.rawValue),\(c)x\(r))"
     case .ownerResize(let id, let e, let c, let r, _, _): return "ownerResize(\(id.rawValue),epoch=\(e),\(c)x\(r))"
     default: return "\(op)"

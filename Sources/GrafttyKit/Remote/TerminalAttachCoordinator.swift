@@ -158,7 +158,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
 
     private var registration: DisplayOwnershipBroadcaster.Registration?
     private var boundProtocolClientID: DisplayClientID?
-    private var attachment: (role: DisplayClientRole, grid: DisplayGrid)?
+    private var attachment: (role: DisplayClientRole, grid: DisplayGrid, opensLinks: Bool)?
     private var attached: Bool { attachment != nil }
     private var detached = false
     private var lastAcceptedOwnerGrid: DisplayGrid?
@@ -170,6 +170,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     private let dispatchImageCommit: @Sendable (@escaping @Sendable () -> Void) -> Void
     /// Nil when the pane's shell cannot read this host's files (IOS-11.33).
     private let fileStaging: HostFileStaging?
+    /// A device without this permission can't fetch what `graftty open` addresses to it.
+    private let canListOffers: @Sendable () -> Bool
     private var imageUpload = ImagePasteUpload()
     private var reservation: HostUploadBudget.Reservation?
     private var uploadDeadline: Task<Void, Never>?
@@ -192,6 +194,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         supportsImagePaste: Bool = true,
         pasteImage: (@MainActor @Sendable (Data) -> Bool)? = nil,
         fileStaging: HostFileStaging? = nil,
+        canListOffers: @escaping @Sendable () -> Bool = { true },
         dispatchImageCommit: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
     ) {
         self.sessionName = sessionName
@@ -207,6 +210,7 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
         self.supportsImagePaste = supportsImagePaste
         self.pasteImage = pasteImage ?? { HostImagePasteboard.write($0) }
         self.fileStaging = fileStaging
+        self.canListOffers = canListOffers
         self.dispatchImageCommit = dispatchImageCommit
         self.registration = broadcaster.register(sessionName: sessionName, clientID: clientID) { [weak self] snapshot in
             self?.sendOwnershipSnapshot(snapshot)
@@ -220,12 +224,13 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
     public func handleControl(_ envelope: WebControlEnvelope) {
         guard lock.withLock({ !detached }) else { return }
         switch envelope {
-        case let .hello(protocolClientID, _, role, visible, cols, rows):
+        case let .hello(protocolClientID, _, role, visible, cols, rows, opensLinks):
             guard bindOrVerify(protocolClientID: protocolClientID) else { return }
             let kind = defaultKind
             let grid = try! DisplayGrid(cols: cols, rows: rows)
+            let opensLinks = opensLinks == true && canListOffers()
             lock.lock()
-            attachment = (role, grid)
+            attachment = (role, grid, opensLinks)
             lock.unlock()
             Self.trace.notice("coordinator hello \(self.sessionName, privacy: .public) client=\(self.clientID.rawValue, privacy: .public) kind=\(kind.rawValue, privacy: .public) role=\(String(describing: role), privacy: .public) visible=\(visible) grid=\(cols)x\(rows)")
             let snapshot = ownershipStore.attachClient(
@@ -235,7 +240,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
                 role: role,
                 visible: visible,
                 grid: grid,
-                identity: ownerIdentity
+                identity: ownerIdentity,
+                opensLinks: opensLinks
             )
             noteAcceptedOwnerGridIfCurrentOwner(snapshot: snapshot)
             broadcaster.broadcast(snapshot)
@@ -297,7 +303,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             guard let attachment = lock.withLock({ self.attachment }) else { return }
             let snapshot = ownershipStore.attachClient(
                 sessionName: sessionName, clientID: clientID, kind: defaultKind,
-                role: attachment.role, visible: mode == .visible, grid: attachment.grid, identity: ownerIdentity
+                role: attachment.role, visible: mode == .visible, grid: attachment.grid, identity: ownerIdentity,
+                opensLinks: attachment.opensLinks
             )
             noteAcceptedOwnerGridIfCurrentOwner(snapshot: snapshot)
             broadcaster.broadcast(snapshot)
@@ -551,7 +558,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             lock.unlock()
             return
         }
-        attachment = (.interactive, grid)
+        // Without a hello, nothing says that this client opens links.
+        attachment = (.interactive, grid, false)
         lock.unlock()
         let snapshot = ownershipStore.attachClient(
             sessionName: sessionName,
@@ -636,7 +644,8 @@ public final class TerminalAttachCoordinator: @unchecked Sendable {
             grid: snapshot.grid,
             epoch: snapshot.epoch,
             revision: snapshot.revision,
-            ownerIdentity: snapshot.ownerIdentity
+            ownerIdentity: snapshot.ownerIdentity,
+            ownerOpensLinks: snapshot.ownerOpensLinks
         )
     }
 

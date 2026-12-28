@@ -73,6 +73,9 @@ public struct DisplayOwnershipSnapshot: Sendable, Hashable, Codable {
     public let ownerKind: DisplayClientKind?
     /// Host-authenticated device identity used to restore leadership across transports.
     public let ownerIdentity: String?
+    /// The owner's attached client declared that it opens links and files the
+    /// host addresses to its device. False once that client detaches.
+    public let ownerOpensLinks: Bool
     public let grid: DisplayGrid
     public let epoch: UInt64
     /// Monotonic per-session revision that advances on every observable store
@@ -94,7 +97,8 @@ public struct DisplayOwnershipSnapshot: Sendable, Hashable, Codable {
         grid: DisplayGrid,
         epoch: UInt64,
         revision: UInt64 = 0,
-        ownerIdentity: String? = nil
+        ownerIdentity: String? = nil,
+        ownerOpensLinks: Bool = false
     ) throws {
         guard (ownerClientID == nil) == (ownerKind == nil) else {
             throw ValidationError.inconsistentOwnerFields
@@ -106,12 +110,14 @@ public struct DisplayOwnershipSnapshot: Sendable, Hashable, Codable {
         self.epoch = epoch
         self.revision = revision
         self.ownerIdentity = ownerIdentity
+        self.ownerOpensLinks = ownerOpensLinks
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionName
         case ownerClientID
         case ownerIdentity
+        case ownerOpensLinks
         case ownerKind
         case grid
         case epoch
@@ -129,7 +135,8 @@ public struct DisplayOwnershipSnapshot: Sendable, Hashable, Codable {
             epoch: try container.decode(UInt64.self, forKey: .epoch),
             // Backward compatible with wire messages predating the revision field.
             revision: try container.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0,
-            ownerIdentity: try container.decodeIfPresent(String.self, forKey: .ownerIdentity)
+            ownerIdentity: try container.decodeIfPresent(String.self, forKey: .ownerIdentity),
+            ownerOpensLinks: try container.decodeIfPresent(Bool.self, forKey: .ownerOpensLinks) ?? false
         )
     }
 
@@ -138,6 +145,7 @@ public struct DisplayOwnershipSnapshot: Sendable, Hashable, Codable {
         try container.encode(sessionName, forKey: .sessionName)
         try container.encodeIfPresent(ownerClientID, forKey: .ownerClientID)
         try container.encodeIfPresent(ownerIdentity, forKey: .ownerIdentity)
+        if ownerOpensLinks { try container.encode(true, forKey: .ownerOpensLinks) }
         try container.encodeIfPresent(ownerKind, forKey: .ownerKind)
         try container.encode(grid, forKey: .grid)
         try container.encode(epoch, forKey: .epoch)

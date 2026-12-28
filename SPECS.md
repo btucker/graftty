@@ -3506,7 +3506,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.12** When the user taps Paste from the terminal long-press edit menu, the application shall forward the clipboard paste request and re-focus the eligible `UITerminalView` after UIKit's edit-menu dismissal completes, so the dismissal cannot subsequently resign the terminal and leave the user without keyboard control.
 
-**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens external URLs on the device and loopback URLs through the originating pane, then an action naming the host, which routes it through the originating pane browser, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
+**IOS-11.13** When the user presses and holds a displayed HTTP or HTTPS URL on mobile, the application shall offer Open Link, which opens the URL on the device, then an action naming the host, which opens any URL in Chrome on that host, then Copy Link, ahead of its text-selection actions. Pressing ordinary text shall not offer link actions.
 
 **IOS-11.15** When a clipboard image is transferred, the application shall carry bounded image chunks separately from PTY bytes and require a complete, ordered upload before committing the paste.
 
@@ -3576,11 +3576,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-12.7** When displaying an offered file, the application shall use the sandboxed document viewer for HTML and Markdown, Quick Look for other supported files, and the system sharing interface for other file types.
 
-**IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, the host shall offer its resource to mobile; when Mac or another client leads or no pane session is supplied, the host shall open it with macOS.
+**IOS-12.8** When graftty open runs in a pane led by GrafttyMobile, or by a paired Mac whose attached client declares that it opens links, the host shall offer its resource to that device; when a local Mac, a Mac without that declaration or another client leads, or no pane session in the worktree is supplied, the host shall open it itself.
 
 **IOS-12.9** When graftty open successfully enqueues a resource, the CLI shall stay quiet without claiming browser completion, and shall propagate host rejection and transport failures.
 
 **IOS-12.10** When a pane offers a local resource, the host shall accept regular non-executable documents and reject links, bundles, scripts, shortcuts and executable files before opening them.
+
+**IOS-12.11** When graftty open offers a resource to a controlling Mac, the host shall disclose its listing and bytes only to that Mac; a file offered to GrafttyMobile shall name no recipient.
 
 ### IOS-13.x
 
@@ -4720,6 +4722,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.30** While a paged-v3 terminal attach is pending, the host shall accept at most sixteen trailing control frames and one MiB of trailing wire data.
 
+**REMOTE-9.31** When a terminal client attaches, its hello may declare that it opens links addressed to its device; peers shall treat a hello or ownership snapshot without that field as undeclared, and an undeclared field shall not appear on the wire.
+
+**REMOTE-9.32** While a remote client leads a pane, the host shall keep its declaration that it opens links through visibility changes, control claims and a returning leader, and shall treat the leader as undeclared once it disconnects, attaches again without the declaration, attaches as a preview or loses control to a client without it.
+
+**REMOTE-9.33** When an SSH terminal hello declares that the client opens links, the host shall record the declaration for the authenticated device in every accepted hello form and shall ignore the client ID that the hello claims.
+
+**REMOTE-9.34** If a paired device may not manage worktrees on the host, then the host shall ignore its declaration that it opens links, so that graftty open never stores an offer the device can't list.
+
 ### REMOTE-10.x
 
 **REMOTE-10.1** When an engine's callback surface (`onPTYData`) is installed before `start()`, the application shall not yield PTY output chunks into `inboundBytes` — the unselected delivery surface must not retain bytes nobody will ever drain.
@@ -4949,6 +4959,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.98** When Graftty first offers compute for a project and destination, the Mac shall explain automatic reuse, identify the project and computer, and allow deferring the offer.
 
 **REMOTE-13.99** When a relaying Mac promotes a downstream repository for Add Worktree, the application shall preserve its default agent provider and installed agent list without exposing direct-only runner setup capabilities.
+
+**REMOTE-13.100** When a Mac relays a terminal from another host, it shall attach there as itself without declaring that it opens links, bundling its hello, visibility and resume cursor into the attach.
+
+**REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5842,7 +5856,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-36.15** When a Mac viewer opens a remote terminal with a bundled hello, RemoteTerminalSurfaceBackend shall skip redundant sendHello, recognize ownership for the bundled client ID, track streamSync and resumeAck stream cursors, and call closeAfterPause when suspending for fast-resume.
 
-**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello and visibility into each remote terminal open.
+**REMOTE-36.16** When a Mac selects a remote worktree, the viewer shall attach SSH terminal sessions lazily for visible panes rather than unmounted gallery tabs or closed-drawer shells, and shall thread initial bundled hello, which declares that this Mac opens links, and visibility into each remote terminal open.
 
 **REMOTE-36.17** While switching between remote worktrees or to local worktrees on Mac, the viewer shall retain a bounded LRU of recent remote worktree surfaces transitioned to hidden visibility instead of destroying them immediately, and on eviction or sleep shall call closeAfterPause and retain each pane's resume cursor for fast reattachment.
 
@@ -5964,7 +5978,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.3** When a Chrome viewer closes, the application shall cancel queued input before it can reach a replacement connection.
 
-**CHROME-2.4** When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until host launch succeeds or the user dismisses it.
+**CHROME-2.4** When an OAuth offer awaits ownership, connection or presentation, the application shall retain its exact original URL and identity until it appears on the device, host Chrome opens it, or the user dismisses it.
 
 **CHROME-2.5** When a Chrome sign-in viewer reconnects after launch acknowledgment, the application shall select its retained host tab without navigating the OAuth URL again.
 
@@ -5976,7 +5990,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.9** While the remote browser page is displayed, the application shall use compact browser controls and keep address and keyboard text fields hidden until the user explicitly opens them.
 
-**CHROME-2.10** When the user explicitly chooses Local in the remote browser, the application shall request local presentation once without choosing Local automatically when the remote view appears.
+**CHROME-2.10** When the user explicitly chooses the device in host Chrome, the application shall request the selected page on the device once without choosing the device automatically when host Chrome appears.
 
 **CHROME-2.11** When browser geometry changes, the application shall block image input immediately and accept only a fresh frame matching the acknowledged viewport and selected tab.
 
@@ -5984,9 +5998,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.13** When the user requests the browser keyboard, the application shall expose keyboard input through observable presentation state and hide it when the viewer closes.
 
-**CHROME-2.14** While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent Local browser selection and use the acknowledged selected tab's URL when Local is chosen afterward.
+**CHROME-2.14** While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent choosing the device and use the acknowledged selected tab's URL when the device is chosen afterward.
 
-**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, present through the existing browser only in its active originating owned pane, and reject stale host, worktree, session or owner scope.
+**CHROME-2.15** When a terminal link is activated, the application shall retain its exact URL and user-request identity, open on the device, or on the host when the user chose it, only from its active originating owned pane, and reject stale host, worktree, session or owner scope.
 
 **CHROME-2.16** When a mobile user selects an identified browser offer, the application shall reject another pane or paired device's offer instead of launching it in the currently focused pane, and shall retain explicit ordinary browsing for legacy offers without identities.
 
@@ -6006,7 +6020,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHROME-2.24** When tab selection changes during a pending viewport resize, the application shall resize only the selected tab, apply the latest requested geometry without duplicate requests, and cancel remaining resize work on close.
 
-**CHROME-2.25** While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the Local/Remote toggle; when that page renders successfully, the application shall offer Local only through the toggle without a Try Local button or explanatory copy.
+**CHROME-2.25** While the selected remote HTTP(S) page has no rendered frame or a current remote browser error, the application shall hide the toggle between the device and the host; when that page renders successfully, the application shall offer the device only through the toggle, naming each side after the device and the host.
 
 **CHROME-2.26** When the mobile remote browser reconnects after suspension, the application shall restore its selected tab if it still exists and shall not repeat a successfully acknowledged initial URL launch.
 
@@ -6040,21 +6054,49 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CHROME-4.x
 
-**CHROME-4.1** When Local browser mode is selected, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.
+**CHROME-4.1** When a page opens on the device, the application shall authorize and prepare the retained original URL before presenting it and shall reject any changed URL.
 
-**CHROME-4.2** If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel Local presentation, release callback listeners and require another explicit selection.
+**CHROME-4.2** If the originating browser scope loses ownership or is dismissed during authorization or listener preparation, then the application shall cancel the device page, release callback listeners and require another explicit open.
 
-**CHROME-4.3** When a Local Safari sign-in redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.
+**CHROME-4.3** When a sign-in open in the device's Safari redirects to the unchanged localhost callback, the application shall keep its foreground callback leases alive and forward the original request to the authorized host.
 
-**CHROME-4.4** If a canceled Local attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.
+**CHROME-4.4** If a canceled device attempt resumes after another explicit attempt opens its callback, then the application shall preserve the replacement listener and ignore the obsolete transport result.
 
-**CHROME-4.5** When Local browser mode is selected, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.
+**CHROME-4.5** When the user moves from host Chrome to the device, the application shall use the retained original OAuth offer for sign-in, otherwise use the current selected HTTP(S) page, and reject an authorization page without its originating offer.
 
-**CHROME-4.6** When an established Local browser backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished Local preparation.
+**CHROME-4.6** When a page open on the device backgrounds or waits for foreground transport reconnection, the application shall retain the same Safari presentation and callback listener, resume callbacks through the current host connection when ready, and cancel unfinished preparation until the pane is ready again.
 
-**CHROME-4.7** While multiple Local browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.
+**CHROME-4.7** While multiple device browsers share a Mac callback endpoint, the application shall skip a suspended browser's retained connector and forward through an active browser before writing socket data.
 
-**CHROME-4.8** When Local browser preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.
+**CHROME-4.8** When a device page's preparation finishes before its presenting view has appeared, the application shall defer Safari presentation until that view has appeared.
+
+**CHROME-4.9** While a page can open on the user's device or on its host, the application shall name each choice after the device or host whose browser it uses, describe a page loaded through the host as localhost via that host, and call a host without a name Host.
+
+**CHROME-4.10** When a link opens on the phone, the application shall start in the phone's browser and shall use host Chrome only after the user chooses the host, passing it the original URL and request identity.
+
+**CHROME-4.11** If the phone cannot open a link, then the application shall show the reason and offer to try the phone again or, while the user controls the pane, to open the link on the host, and shall not switch to the host automatically.
+
+**CHROME-4.12** If the pane becomes unavailable while a page is still being prepared on the device, then the application shall discard that attempt and prepare the page again when the pane is ready.
+
+**CHROME-4.13** While a page is open in the device's Safari and the user controls the pane, the application shall offer the host in the share menu; when the user chooses it, the application shall close Safari and send the original URL to host Chrome.
+
+**CHROME-4.14** When the user taps Done in the device's Safari or opens its page in the browser app, the application shall close the whole browser and return to the terminal.
+
+**CHROME-4.15** If Graftty locks while a page is open on the device, then the application shall close the page and shall not load it again until the user asks after unlocking.
+
+**CHROME-4.16** While the pane's Browser menu or list shows web pages, the application shall offer each page on the device and on the host, naming each, offer the host's Chrome tabs, and enable host choices only while the user controls the pane.
+
+**CHROME-4.17** If the host refuses to prepare a sign-in on the device, then the application shall show the host's reason.
+
+**CHROME-4.18** When a localhost page with a localhost sign-in callback opens on the device, the application shall forward both the page's port and the callback's port without requesting sign-in approval, and name only the port that it cannot use.
+
+**CHROME-4.19** If a server on the host refuses one connection from a page open on the device, then the application shall fail only that connection and keep the page open.
+
+**CHROME-4.20** When a link opens in the browser of the user's device, the application shall load a localhost page through the host, ask the host to approve a public sign-in page that returns to localhost, open other public pages directly, and refuse a localhost return address it cannot identify, an address or return address that means something else on each machine, such as 0.0.0.0, and any link that is not HTTP or HTTPS.
+
+**CHROME-4.21** When the user moves a page between the device and host Chrome, the application shall keep the page open in the place the user chose last, however quickly the choices follow each other.
+
+**CHROME-4.22** If something else covers the browser when a page is ready on the device, then the application shall open the page when the cover closes, or after five seconds say why it could not open and offer to try again.
 
 ### CHROME-5.x
 
@@ -6624,7 +6666,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.33** When an agent session starts, the application shall instruct the agent to load Graftty skills for sparse context updates, coordination and durable roles, and native previews of requested or completed review artifacts, and require a task-specific emoji on initialization independently of cached skill instructions.
 
-**AGENT-6.34** When Graftty prepares provider plugins, the application shall bundle a `graftty-open` skill for both providers that routes finished review artifacts through graftty preview and documents external file opening, URL routing, worktree scope and mobile limits.
+**AGENT-6.34** When Graftty prepares provider plugins, the application shall bundle a `graftty-open` skill for both providers that routes finished review artifacts through graftty preview and documents which device opens links and files, what localhost means, the viewer's choice of the host, and delivery limits.
 
 **AGENT-6.35** When the user installs the renamed Graftty plugin manually, the application shall remove installed legacy plugins only after verifying that the new installation is enabled, and verify that the legacy registration is gone.
 
@@ -7291,6 +7333,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.373** While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.
 
 **AGENT-6.374** When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.
+
+**AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
 
 ## CLI — CLI
 
@@ -8282,9 +8326,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.36** When a Mac Graftty pane invokes open with one HTTP(S) URL, the application shall route it through the pane owner without falling back after a routing failure, and shall preserve native open arguments outside a pane or for other invocations.
 
-**PORTS-5.37** When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall present its host Chrome tab once and shall ignore offers from other panes, devices and followers.
+**PORTS-5.37** When a new HTTP or HTTPS URL is offered by the mobile user's focused owned pane, the application shall open it once in the phone's browser without starting host Chrome, and shall ignore offers from other panes, devices and followers.
 
-**PORTS-5.38** When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.
+**PORTS-5.38** When a remote open offer crosses a host connection, the application shall preserve its originating pane session and the paired device meant to open it, and decode older offers without those identities as unspecified.
 
 **PORTS-5.39** When a pane opens a resource after changing directory, the application shall resolve its originating worktree from the pane session and reject an unknown session instead of opening on another device.
 
@@ -8308,23 +8352,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.49** When a direct TCP tunnel uses a localhost name, the application shall connect only to numeric loopback addresses and shall support listeners on either IP family.
 
-**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall send the unchanged URL through the originating pane and never open it on the device.
+**PORTS-5.50** When a mobile user chooses Open Link for a loopback terminal URL, the application shall ask the originating pane to open the unchanged URL on this device, and shall neither hand it to the browser app nor open it on the host.
 
 **PORTS-5.51** When chat renders Markdown or plain HTTP(S) loopback links, the application shall retain the complete URL for activation and avoid fetching local resources during rendering.
 
-**PORTS-5.52** When a user activates a loopback link, the application shall classify only HTTP(S) localhost and 127.0.0.1 authorities and preserve the original URL separately from its authorized listener.
+**PORTS-5.52** When a user activates a link, the application shall treat HTTP(S) links to localhost, a name that ends in .localhost, ::1 or any 127.0.0.0/8 address, in any form that browsers read as one of these, as links to the agent's host, match localhost and those names to that host's loopback listeners and a numeric address only to a listener at that exact address, and preserve the original URL separately from its authorized listener.
 
 **PORTS-5.53** When a direct route is available for a relayed link, the application shall prefer a unique match for the origin device and stable worktree identity.
 
 **PORTS-5.54** If the source is unavailable or its port is denied or mismatched, then the application shall stop without opening a browser on another host.
 
-**PORTS-5.55** When the mobile agent browser opens localhost, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
+**PORTS-5.55** When the mobile application opens a localhost link from an agent reached through another Mac, the application shall serve the original page and relative requests through the exact approved listener with isolated browser storage.
 
 **PORTS-5.56** When a Mac opens a remote localhost page with a conflicting viewer port, the application shall route both the page and relative requests through the approved SSH listener without contacting the viewer.
 
-**PORTS-5.57** If a device port is busy and host Chrome opens an agent link, then the application shall preserve the original authority and recheck authorization for only its pinned listener.
+**PORTS-5.57** When the user opens a localhost link from an agent in host Chrome, the application shall preserve the original authority and recheck authorization for only its pinned listener.
 
-**PORTS-5.58** When an agent link specifies 127.0.0.1, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
+**PORTS-5.58** When an agent link specifies a numeric localhost address, the host shall filter listeners before deduplication and reject mismatched or protected ports before granting approval.
 
 **PORTS-5.59** When a mobile link comes from a relayed pane, the application shall use the paired origin and its corresponding session even if the delivering host advertises the same project and port.
 
@@ -8337,6 +8381,106 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.63** If only a relay has a live mobile feed, then the application shall require a single saved origin and a current agent alias and prefer the direct feed when it returns.
 
 **PORTS-5.64** When validating a one-hop agent route, the application shall reject missing, ambiguous, mismatched or stale pane and worktree identities.
+
+**PORTS-5.65** When the user moves from host Chrome back to the device after opening a localhost link from an agent, the application shall open localhost pages only from the server the host checked for that link.
+
+**PORTS-5.66** When a localhost link from an agent opens on the device, the application shall load its original URL in Safari, forward only that page's port to the listener the host checked, treat a sign-in callback in the URL as data, and not start host Chrome.
+
+**PORTS-5.67** If the device cannot open a localhost link from an agent, then the application shall show why and shall start host Chrome only after the user chooses it, offering that choice only while the user controls the link's pane and its host can pin the checked listener.
+
+**PORTS-5.68** When the user chooses the host for a localhost link, the application shall open it in host Chrome without opening it on the device; if that host cannot open it, then the application shall say why.
+
+**PORTS-5.69** While a localhost link from the terminal is open in the device's Safari, the application shall keep it open when the pane's connection is suspended; if the page came through another Mac, then the application shall close it.
+
+**PORTS-5.70** When a user opens a link to localhost, ::1, a 127.0.0.0/8 address or an address that means something else on each machine from the terminal’s Open Link action, its action naming the host, or Chat, the application shall find the pane's worktree in its host's latest report at that moment, so the link opens the same way from an iPhone terminal and an iPad pane.
+
+**PORTS-5.71** If a localhost link uses a numeric address that the device does not have, then the application shall say that the device cannot open pages at that address and offer host Chrome with the listener at that address; if the agent is reached through another Mac, then the application shall say only that the link could not open.
+
+**PORTS-5.72** When a user opens a localhost link in an iPad pane that is not focused, the application shall focus the pane and open the link on the first try; if this device does not control that pane, then the application shall explain why instead of opening the link.
+
+**PORTS-5.73** If a user opens a localhost link from a terminal whose pane is missing from its host's latest report, then the application shall say so rather than ask the user to take control of the pane.
+
+**PORTS-5.74** When graftty open runs in a pane, the host shall either open the resource itself or store it for the device that controls the pane, never both, and shall mark a stored offer with that device's current turn at the pane.
+
+**PORTS-5.75** If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].
+
+**PORTS-5.76** When a paired Mac asks its host to open a link instead, the host shall open only an unexpired link that was offered to that Mac from a pane it still controls.
+
+**PORTS-5.77** The application shall track each offer addressed to this device in exactly one state: missed, refused, opening, opened, failed or handled earlier.
+
+**PORTS-5.78** When a host lists offers, the application shall open an offer only if it is addressed to this device, is not a native preview, comes from a pane that this device controls now, was made during its current turn at that pane, and could not have waited longer than a minute; the application shall open each offer at most once.
+
+**PORTS-5.79** If an offer arrives while this device doesn't control its pane, then the application shall leave it unopened, including after this device regains control.
+
+**PORTS-5.80** If an offer from this device's current turn at a pane may have waited longer than a minute, such as while its host was slow to list it, then the application shall not open it on arrival, and shall say so once with a way to open it here or, for a link, on the host; the application shall stay silent about offers from an earlier turn.
+
+**PORTS-5.81** The application shall remember which offers it dealt with, across launches, for as long as their hosts list them and 16 minutes longer, whatever the system clock says, and shall remember no new offers from a host while it has 512 of that host's, where an offer from an earlier launch counts once its host lists it again.
+
+**PORTS-5.82** When this device opens an offer, the application shall use the default browser for a public page, the host at the exact offered address for a localhost page, including any name that ends in .localhost, an approved forward of the return address for a sign-in page, and a download for a file, and shall refuse a page whose return address it can't forward.
+
+**PORTS-5.83** When this device downloads an offered file, the application shall name the copy so that it stays in its own folder, is visible, and shows its real extension.
+
+**PORTS-5.84** While this device controls a pane on a directly connected host, the application shall list that worktree's offers every 3 seconds, one listing at a time per host; when it controls no pane there, the application shall send no listings.
+
+**PORTS-5.85** If one host is slow or fails to list its offers, then the application shall keep opening offers from other hosts.
+
+**PORTS-5.86** When an offer opens, the application shall save that it was dealt with before opening it, so that neither a later listing nor a relaunch opens it again.
+
+**PORTS-5.87** When a sign-in link arrives, the application shall have the host approve its return address, forward that address, and only then open the link in the default browser.
+
+**PORTS-5.88** If this device's turn at a pane ends while an offer from it is opening, then the application shall stop, close any port it forwarded, and neither open the offer nor show an error.
+
+**PORTS-5.89** If an offer can't open, then the application shall show why once, one failure at a time, and shall open the offer again only when the user chooses Try Again or, for a link, chooses to open it on the host.
+
+**PORTS-5.90** If the user asks to open a failed offer again after this device lost control of its pane, then the application shall ask them to take control instead of opening it.
+
+**PORTS-5.91** When this device opens a sign-in page for a host, the application shall forward exactly the return address's port, on loopback only and at each address that localhost names, to the return address the host approved.
+
+**PORTS-5.92** If this device can't use a sign-in page's return port, then the application shall say whether something on this device is using it, another sign-in or page is using it for a different address, the system reserves it, or the sign-in was cancelled, and shall not forward another port.
+
+**PORTS-5.93** When a sign-in page's return address was last used a minute ago, its host's 15-minute approval ends, or the host disconnects, the application shall stop forwarding that address.
+
+**PORTS-5.94** While this Mac controls attached panes of a directly connected Mac, the application shall count each of them, hidden or visible, with its current turn as controlled, and shall stop counting it when another display takes control or the pane closes.
+
+**PORTS-5.95** While a pane reaches this Mac through another Mac, the application shall not list offers for it.
+
+**PORTS-5.96** When an offered file arrives, the application shall save it as a quarantined private copy that replaces no other file, and open it in its default app after the checks that graftty open makes on a local file.
+
+**PORTS-5.97** If an offered file is an app, a script or another type that graftty open refuses, or is larger than 20 MB, then the application shall not open it, and shall say why for a refused type.
+
+**PORTS-5.98** If an offered localhost page can't open because Google Chrome is missing or the page doesn't reach its server, then the application shall say which; once the page has reached its server, later failures shall not be reported.
+
+**PORTS-5.99** The application shall accept at most 10 new links and files from one listing and 20 from one host in 5 minutes, and at most 512 remembered offers for each host; it shall leave the rest unopened for good, and shall show at most one message about offers over the first two limits for each host in 5 minutes.
+
+**PORTS-5.100** When the application shows what a host said went wrong, it shall show one line of at most 200 characters without control or text-direction characters.
+
+**PORTS-5.101** If a host answers a listing with an error, then the application shall ask again after 30 seconds, except that it shall not ask a host that doesn't support listing again until its control there changes.
+
+**PORTS-5.102** The application shall open at most 4 offers from one host at the same time, and shall ask first about an offer that waited longer than a minute for its turn.
+
+**PORTS-5.103** While files from other hosts are open in their default apps, the application shall keep the 20 newest copies and any opened in the last 10 minutes, and shall delete the others; when it launches, it shall delete copies that are more than a day old.
+
+**PORTS-5.104** If this Mac's device identity can't be read when it first controls a pane, then the application shall log it and try again every 10 seconds while it controls a pane.
+
+**PORTS-5.105** When a link or endpoint names a numeric host, the application shall read it as browsers do before applying any address rule: an IPv4 address as one to four decimal, octal or hexadecimal parts, and an IPv4-mapped IPv6 address as its IPv4 address; it shall reject a host whose last part is a number if the host isn't a valid IPv4 address, and shall otherwise use the name's ASCII form, however its characters are encoded.
+
+**PORTS-5.106** If a link from an agent on another host names an address that means something else on each machine, such as 0.0.0.0, a link-local address or a cloud metadata address, in any form that browsers read as one, or has no host that can be checked, then the application shall refuse it with an explanation, suggest localhost in place of 0.0.0.0 or [::], and never open it in this device's browser.
+
+**PORTS-5.107** If a host offers more than this device has room to remember, then the application shall say when that begins that nothing new from it opens until about 16 minutes after it stops, shall meanwhile leave its new offers unopened for good, and shall then open its offers again; while there is room to remember a new offer, the application shall not extend that time and shall repeat the message at most once every 5 minutes.
+
+**PORTS-5.108** If a link that opens on the device or through its host names an address that means something else on each machine, then the mobile application shall say that the device can't open it, without connecting to the host.
+
+**PORTS-5.109** When the user asks for help with graftty open, the CLI shall say which device opens links and files, that localhost means the host, that success means sent rather than opened, and that a file opened on another Mac is a temporary copy.
+
+**PORTS-5.110** If an offer can't open while no window can show why, such as while Graftty is hidden, then this Mac shall ask for the user's attention and show the reason once a window can, and its terminals and connections shall keep working until then.
+
+**PORTS-5.111** While the host's worktree list is unavailable, the application shall wait five seconds for it before it connects for a localhost link, then open the link, or say that the host is disconnected and offer to try again.
+
+**PORTS-5.112** When a localhost page opens on the device again, the application shall first ask the host to check its server again; if the host refuses a link from an agent, then the application shall show the reason and shall not offer the host.
+
+**PORTS-5.113** When a localhost page returns to its own port under another localhost address, the application shall forward that port once instead of reporting that the port is in use.
+
+**PORTS-5.114** If this device can't forward every port that a page needs, then the application shall give the reason for the port that failed and name only that port.
 
 ## PROJECT — PROJECT
 

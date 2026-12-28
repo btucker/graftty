@@ -93,6 +93,9 @@ public struct TerminalAttachHello: Codable, Sendable, Equatable {
     public let visible: Bool
     public let cols: UInt16
     public let rows: UInt16
+    /// True when this app opens links and files the host addresses to its device.
+    /// Nil from older clients, and from a relay, which would never open them.
+    public let opensLinks: Bool?
 
     public init(
         clientID: DisplayClientID,
@@ -100,7 +103,8 @@ public struct TerminalAttachHello: Codable, Sendable, Equatable {
         role: DisplayClientRole,
         visible: Bool,
         cols: UInt16,
-        rows: UInt16
+        rows: UInt16,
+        opensLinks: Bool? = nil
     ) {
         self.clientID = clientID
         self.kind = kind
@@ -108,6 +112,7 @@ public struct TerminalAttachHello: Codable, Sendable, Equatable {
         self.visible = visible
         self.cols = cols
         self.rows = rows
+        self.opensLinks = opensLinks
     }
 
     public var envelope: WebControlEnvelope {
@@ -117,7 +122,8 @@ public struct TerminalAttachHello: Codable, Sendable, Equatable {
             role: role,
             visible: visible,
             cols: cols,
-            rows: rows
+            rows: rows,
+            opensLinks: opensLinks
         )
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// @spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.
+/// @spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and the paired device meant to open it, and decode older offers without those identities as unspecified.
 /// @spec IMAGE-2.1: When a native preview offer crosses a host connection, the application shall preserve optional native preview intent, collection identity and recipient metadata while decoding absent or unknown intent without treating it as a native preview request.
 public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public static let maxBytes = 20 * 1024 * 1024
@@ -10,7 +10,12 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public let byteCount: Int
     public let url: URL?
     public package(set) var paneSessionName: String?
+    /// The only device that may list, read and open this offer. Set for every link,
+    /// and for a file only when a Mac controls the pane.
     public let browserOwnerDeviceID: RemoteDeviceID?
+    /// The pane's `DisplayOwnershipSnapshot.epoch` when the host addressed this offer.
+    /// It changes whenever control does, so an offer from an earlier turn at the pane is recognizable.
+    public let controlEpoch: UInt64?
     /// The explicit "image" and "file" values identify native preview requests.
     /// Unknown intent values remain ordinary manually opened resources.
     public var isNativePreview: Bool { previewKind == "image" || previewKind == "file" }
@@ -23,7 +28,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     public let contentRevision: Int?
 
     public init(id: UUID, filename: String, byteCount: Int, url: URL? = nil,
-                paneSessionName: String? = nil, browserOwnerDeviceID: RemoteDeviceID? = nil,
+                paneSessionName: String? = nil, browserOwnerDeviceID: RemoteDeviceID? = nil, controlEpoch: UInt64? = nil,
                 previewKind: String? = nil, previewOwnerDeviceID: RemoteDeviceID? = nil, previewGroupID: UUID? = nil, createdAt: Date? = nil, contentRevision: Int? = nil) {
         self.id = id
         self.filename = filename
@@ -31,6 +36,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
         self.url = url
         self.paneSessionName = paneSessionName
         self.browserOwnerDeviceID = browserOwnerDeviceID
+        self.controlEpoch = controlEpoch
         self.previewGroupID = previewGroupID
         self.previewKind = previewKind
         self.previewOwnerDeviceID = previewOwnerDeviceID
@@ -42,7 +48,7 @@ public struct RemoteOpenOffer: Codable, Sendable, Equatable, Identifiable {
     /// this offer refresh it rather than treat it as a new request to open.
     public func revised(byteCount: Int, contentRevision: Int) -> RemoteOpenOffer {
         RemoteOpenOffer(id: id, filename: filename, byteCount: byteCount, url: url,
-                        paneSessionName: paneSessionName, browserOwnerDeviceID: browserOwnerDeviceID,
+                        paneSessionName: paneSessionName, browserOwnerDeviceID: browserOwnerDeviceID, controlEpoch: controlEpoch,
                         previewKind: previewKind, previewOwnerDeviceID: previewOwnerDeviceID,
                         previewGroupID: previewGroupID, createdAt: createdAt, contentRevision: contentRevision)
     }
@@ -53,6 +59,8 @@ public enum RemoteOpenRequest: Codable, Sendable, Equatable {
     case read(id: UUID, offset: Int)
     case port(UInt16, host: String? = nil, session: String? = nil)
     case authenticate(URL)
+    /// The device couldn't open an offered link, so the host opens it itself.
+    case openOnHost(id: UUID)
 }
 
 public enum RemoteOpenResponse: Codable, Sendable, Equatable {

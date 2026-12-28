@@ -1,5 +1,6 @@
 #if canImport(Network)
 import Foundation
+import GrafttyProtocol
 import Network
 
 /// A loopback-only, authenticated SOCKS5 listener for one mobile browser sheet.
@@ -28,17 +29,10 @@ public final class BrowserProxy: @unchecked Sendable {
                             connect: @escaping @Sendable (NWConnection, String, Int) async throws -> Void) throws {
         let normalized = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         let localHost = (localHost ?? host).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        guard Self.isLoopbackHost(normalized), Self.isLoopbackHost(localHost), port > 0,
+        guard WorktreeAuthenticationURL.isLoopbackHost(normalized), WorktreeAuthenticationURL.isLoopbackHost(localHost), port > 0,
               let localPort = NWEndpoint.Port(rawValue: port) else { throw ProxyError.invalidHandshake }
         try self.init(localHost: localHost, localPort: localPort,
                       forwardDestination: (normalized, Int(port)), connect: connect)
-    }
-
-    public static func isLoopbackHost(_ host: String) -> Bool {
-        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host == "localhost" { return true }
-        if let address = IPv4Address(host) { return address.rawValue.first == 127 }
-        return IPv6Address(host) == IPv6Address.loopback
     }
 
     private init(localHost: String, localPort: NWEndpoint.Port,
@@ -48,6 +42,11 @@ public final class BrowserProxy: @unchecked Sendable {
         self.forwardDestination = forwardDestination
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(localHost), port: localPort)
+        #if os(macOS)
+        // A localhost page needs its port at both 127.0.0.1 and ::1. Without this, macOS refuses the second
+        // listener because of the first. A port that anything else is using is still refused.
+        parameters.allowLocalEndpointReuse = forwardDestination != nil
+        #endif
         listener = try NWListener(using: parameters)
     }
 

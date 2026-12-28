@@ -46,6 +46,8 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         var role: DisplayClientRole
         var visible: Bool
         var identity: String?
+        /// The client said that its app opens links addressed to its device.
+        var opensLinks: Bool
         let firstAttachedRevision: UInt64
 
         // Only the host can supply a stable identity. Never trust the hello ID
@@ -222,7 +224,8 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         role: DisplayClientRole,
         visible: Bool,
         grid: DisplayGrid,
-        identity: String? = nil
+        identity: String? = nil,
+        opensLinks: Bool = false
     ) -> DisplayOwnershipSnapshot {
         var changedSnapshot: DisplayOwnershipSnapshot?
         defer { changedSnapshot.map(notifyObservers) }
@@ -232,6 +235,7 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
         var record = records[sessionName] ?? Record()
         let previousAttachment = record.attachedClients[clientID]
         let attached = AttachedClient(kind: kind, role: role, visible: visible, identity: identity,
+                                      opensLinks: opensLinks && role == .interactive,
                                       firstAttachedRevision: previousAttachment?.firstAttachedRevision ?? record.revision + 1)
         record.attachedClients[clientID] = attached
         // A repeated hello on a superseded channel is not a new open. Local
@@ -534,7 +538,9 @@ public final class SessionDisplayOwnershipStore: @unchecked Sendable {
             grid: record.grid ?? fallbackGrid,
             epoch: record.epoch,
             revision: record.revision,
-            ownerIdentity: record.ownerIdentity
+            ownerIdentity: record.ownerIdentity,
+            // Read from the attachment, so it ends when the owner changes or disconnects.
+            ownerOpensLinks: record.ownerClientID.flatMap { record.attachedClients[$0] }?.opensLinks ?? false
         )
     }
 

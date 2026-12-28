@@ -703,7 +703,7 @@ struct SessionClientTests {
         } }
         let owner = try ws.sent.compactMap { frame -> DisplayClientID? in
             guard case .text(let text) = frame,
-                  case .hello(let id, _, _, _, _, _) = try WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
+                  case .hello(let id, _, _, _, _, _, _) = try WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
             return id
         }.first
         guard let owner else {
@@ -781,6 +781,7 @@ struct SessionClientTests {
         var opened: [URL] = []
         var copied: [URL] = []
         container.openURL = { opened.append($0) }
+        container.openURLOnHost = { opened.append($0) }
         container.copyLink = { copied.append($0) }
         container.linkContext = hasContext ? AnyHashable("original pane") : nil
         let grid = try #require(container.terminalGridMetrics)
@@ -795,8 +796,8 @@ struct SessionClientTests {
         let point = CGPoint(x: Double(grid.cellWidthPixels) * 10.5 / scale, y: Double(grid.cellHeightPixels) / (2 * scale))
         container.prepareLongPressMenu(at: point, text: "https://example.com/detached")
         let actions = container.longPressMenuForTesting(hasPasteContent: false).children
-            .compactMap { $0 as? UIAction }.filter { ["Open Link", "Copy Link"].contains($0.title) }
-        #expect(actions.count == 2)
+            .compactMap { $0 as? UIAction }.filter { ["Open Link", "Open on Host", "Copy Link"].contains($0.title) }
+        #expect(actions.count == 3)
         container.terminalDidResize(grid)
         let menuButton = UIButton()
         for action in actions { menuButton.addAction(action, for: .touchUpInside) }
@@ -804,7 +805,8 @@ struct SessionClientTests {
         pane.detachControls()
         #expect(container.onBackRequested == nil)
         menuButton.sendActions(for: .touchUpInside)
-        #expect(copied.isEmpty)
+        #expect(copied.isEmpty && opened.isEmpty)
+        container.openURLOnHost(URL(string: "https://example.com/detached")!)
         container.terminalDidRequestOpenURL("https://example.com/detached", kind: .text)
         #expect(opened.isEmpty)
         #expect(container.linkContext == nil)
@@ -1483,7 +1485,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else { Issue.record("Expected hello"); return }
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else { Issue.record("Expected hello"); return }
         client.handleTextFrame(WebControlEnvelope.ownership(try ownershipSnapshot(
             ownerClientID: clientID, ownerKind: .ios, cols: 80, rows: 24)).encoded())
         client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(columns: 80, rows: 24,
@@ -1636,7 +1638,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else {
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else {
             Issue.record("Expected hello"); return
         }
         let ownership = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, cols: 120, rows: 24)
@@ -1797,7 +1799,7 @@ struct SessionClientTests {
 
     private func firstHelloClientID(_ ws: FakeWS) -> DisplayClientID? {
         for envelope in envelopes(ws) {
-            if case let .hello(clientID, _, _, _, _, _) = envelope {
+            if case let .hello(clientID, _, _, _, _, _, _) = envelope {
                 return clientID
             }
         }
@@ -2676,7 +2678,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         _ = try await waitForHelloClientID(ws)
-        guard case let .hello(_, kind, role, visible, cols, rows)? = envelopes(ws).first else {
+        guard case let .hello(_, kind, role, visible, cols, rows, _)? = envelopes(ws).first else {
             Issue.record("Expected preview hello text frame")
             return
         }
@@ -2738,7 +2740,7 @@ struct SessionClientTests {
         client.start()
         defer { client.stop() }
         _ = try await waitForHelloClientID(ws)
-        guard case let .hello(clientID, kind, role, visible, cols, rows)? = envelopes(ws).first else {
+        guard case let .hello(clientID, kind, role, visible, cols, rows, _)? = envelopes(ws).first else {
             Issue.record("Expected hello text frame")
             return
         }
@@ -3073,7 +3075,7 @@ struct SessionClientTests {
         let firstID = try #require(first.sent.compactMap { frame -> DisplayClientID? in
             guard case let .text(text) = frame,
                   let envelope = try? WebControlEnvelope.parse(Data(text.utf8)),
-                  case let .hello(id, _, _, _, _, _) = envelope else { return nil }
+                  case let .hello(id, _, _, _, _, _, _) = envelope else { return nil }
             return id
         }.last)
         let initial = try ownershipSnapshot(ownerClientID: firstID, ownerKind: .ios, cols: 80, rows: 24, epoch: 1)
@@ -3464,7 +3466,7 @@ struct SessionClientTests {
             guard case .text(let text) = frame else { return nil }
             return try? WebControlEnvelope.parse(Data(text.utf8))
         }.first)
-        guard case .hello(let clientID, _, _, _, _, _) = hello else {
+        guard case .hello(let clientID, _, _, _, _, _, _) = hello else {
             Issue.record("expected hello"); return
         }
         let checkpoint = PagedTerminalCheckpoint(incarnation: 1, id: 1, cols: 120, rows: 50,

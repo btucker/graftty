@@ -25,21 +25,26 @@ struct RemoteOpenOfferTests {
         legacy["previewKind"] = "future"
         #expect(try JSONDecoder().decode(RemoteOpenOffer.self, from: JSONSerialization.data(withJSONObject: legacy)).previewKind == "future")
     }
-    @Test("@spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and intended paired mobile device, and decode older offers without those identities as unspecified.")
+    @Test("@spec PORTS-5.38: When a remote open offer crosses a host connection, the application shall preserve its originating pane session and the paired device meant to open it, and decode older offers without those identities as unspecified.")
     func paneIdentityRoundTripsWithoutChangingLegacyOffers() throws {
         let url = URL(string: "https://example.com/authorize?state=unchanged")!
         let offer = RemoteOpenOffer(id: UUID(), filename: url.absoluteString, byteCount: 0,
-                                    url: url, paneSessionName: "graftty-pane", browserOwnerDeviceID: RemoteDeviceID(value: "phone"))
+                                    url: url, paneSessionName: "graftty-pane", browserOwnerDeviceID: RemoteDeviceID(value: "phone"), controlEpoch: 7)
         let bytes = try JSONEncoder().encode(offer)
         #expect(try JSONDecoder().decode(RemoteOpenOffer.self, from: bytes) == offer)
         var old = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         old.removeValue(forKey: "paneSessionName")
         old.removeValue(forKey: "browserOwnerDeviceID")
+        old.removeValue(forKey: "controlEpoch")
         let legacy = try JSONDecoder().decode(RemoteOpenOffer.self, from: JSONSerialization.data(withJSONObject: old))
         #expect(legacy.paneSessionName == nil)
         #expect(legacy.browserOwnerDeviceID == nil)
+        #expect(legacy.controlEpoch == nil)
         #expect(legacy.url == url)
         #expect(legacy.id == offer.id)
+        let file = RemoteOpenOffer(id: UUID(), filename: "report.pdf", byteCount: 4, paneSessionName: "graftty-pane",
+                                   browserOwnerDeviceID: RemoteDeviceID(value: "laptop"))
+        #expect(try JSONDecoder().decode(RemoteOpenOffer.self, from: JSONEncoder().encode(file)) == file)
     }
     @Test("@spec IMAGE-2.14: When a client browses worktree previews, the application shall show the newest collection first, preserve file order within each collection, and include previews from other panes and devices without including ordinary browser offers.")
     func sharedPreviewCollectionOrder() {

@@ -391,7 +391,7 @@ public actor DedicatedChromeBackend: ChromeTabBackend {
     }
 
     func openAgentPage(_ url: URL, headless: Bool = false, tunnel: @escaping AgentTunnel) async throws {
-        guard pipe == nil, AgentLink.handles(url), let endpoint = BrowserDestination(url: url) else {
+        guard pipe == nil, let endpoint = BrowserDestination(url: url), endpoint.isLoopback else {
             throw Failure.invalidTab
         }
         authorization = { true }

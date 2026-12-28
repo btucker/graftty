@@ -10,6 +10,8 @@ import GrafttyRemoteClient
 protocol RemoteWorktreeViewerModel: AnyObject {
     func openAgentLink(_ url: URL, from identity: RemoteMacIdentity, worktreePath: String, session: String?)
     func pairedKind(for remote: RemoteMac) -> RemoteDeviceKind?
+    /// Called when this Mac gains or loses control of a pane that `source` shows.
+    func controlChanged(in source: any ControlledPaneSource)
     var savedRemoteMacs: [RemoteMac] { get }
     /// Emits the current list on subscription and the new list on every change.
     var savedRemoteMacsChanges: AnyPublisher<[RemoteMac], Never> { get }
@@ -352,7 +354,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
     private var warmWorktreeLRU: [WorktreeKey] = []
     private final class WeakRemoteBackend {
         weak var backend: RemoteTerminalSurfaceBackend?
-        init(_ backend: RemoteTerminalSurfaceBackend) { self.backend = backend }
+        /// Relays hide offers addressed to this Mac, and Linux hosts make none.
+        let receivesOffers: Bool
+        init(_ backend: RemoteTerminalSurfaceBackend, receivesOffers: Bool) {
+            self.backend = backend
+            self.receivesOffers = receivesOffers
+        }
     }
     private var remoteBackends: [PaneSlotID: WeakRemoteBackend] = [:]
     private var savedResumeCursors: [RemoteTerminalKey: TerminalResumeCursor] = [:]
@@ -892,7 +899,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 role: .interactive,
                 visible: initiallyVisible,
                 cols: helloGrid.cols,
-                rows: helloGrid.rows
+                rows: helloGrid.rows,
+                opensLinks: true
             )
             let resumeCursor = consumeResumeCursor(for: key)
             Task { [weak self, model, surfaces] in
@@ -952,7 +960,12 @@ final class RemoteWorktreeViewerController: ObservableObject {
                                 controller.model.openAgentLink(url, from: identity, worktreePath: worktreePath, session: key.sessionName)
                             }
                             backend.isLinuxHost = controller?.model.pairedKind(for: remoteMac) == .linux
-                            controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend)
+                            let receivesOffers = !backend.isLinuxHost && AgentLink.isDirect(worktree, deviceID: identity.id)
+                            controller?.remoteBackends[terminalID] = WeakRemoteBackend(backend, receivesOffers: receivesOffers)
+                            backend.onControlChange = { [weak controller] in
+                                guard let controller else { return }
+                                controller.model.controlChanged(in: controller)
+                            }
                         },
                         onUnexpectedClose: { [weak controller = self] in
                             Task { @MainActor in
@@ -1652,5 +1665,16 @@ extension TerminalManager: RemoteWorktreeViewerSurfaces {
             view.configureAgentCompletion(currentWorktreePath: worktreePath, loader: agentCompletions)
         }
         return true
+    }
+}
+
+extension RemoteWorktreeViewerController: ControlledPaneSource {
+    var controlledPanes: [RemoteMacIdentity: Set<ControlledPane>] {
+        remoteTerminalSlots.reduce(into: [:]) { panes, entry in
+            guard let remote = remoteBackends[entry.value], remote.receivesOffers, let epoch = remote.backend?.controlEpoch else { return }
+            panes[entry.key.identity, default: []].insert(
+                ControlledPane(worktree: entry.key.worktreePath, session: entry.key.sessionName, epoch: epoch)
+            )
+        }
     }
 }
