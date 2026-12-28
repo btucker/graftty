@@ -134,11 +134,6 @@ struct TermTodo {
     func term_6_2() async throws { }
 
     @Test("""
-@spec TERM-7.1: When the user clicks a terminal pane, the application shall set keyboard focus to that pane.
-""", .disabled("not yet implemented"))
-    func term_7_1() async throws { }
-
-    @Test("""
 @spec TERM-7.2: The application shall support keyboard navigation between panes using directional shortcuts (e.g., Cmd+Opt+Arrow).
 """, .disabled("not yet implemented"))
     func term_7_2() async throws { }

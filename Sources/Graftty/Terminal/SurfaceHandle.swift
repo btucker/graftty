@@ -1122,6 +1122,12 @@ struct SurfaceNSViewGhosttySurfaceOperations {
     var key: (ghostty_surface_t, ghostty_input_key_s) -> Bool = { surface, event in
         GhosttyClipboardRead.withUserInput { ghostty_surface_key(surface, event) }
     }
+    var mousePosition: (ghostty_surface_t, Double, Double, ghostty_input_mods_e) -> Void = { surface, x, y, mods in
+        ghostty_surface_mouse_pos(surface, x, y, mods)
+    }
+    var mouseButton: (ghostty_surface_t, ghostty_input_mouse_state_e, ghostty_input_mouse_button_e, ghostty_input_mods_e) -> Void = { surface, state, button, mods in
+        _ = ghostty_surface_mouse_button(surface, state, button, mods)
+    }
     var bindingAction: (ghostty_surface_t, String) -> Bool = { surface, action in
         GhosttyClipboardRead.withUserInput {
             action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
@@ -1503,7 +1509,7 @@ final class SurfaceNSView: NSView {
         // Tell libghostty where the cursor is (so selection anchor is
         // correct) before the press event — same order as Ghostty upstream.
         sendMousePos(event, to: surface)
-        _ = ghostty_surface_mouse_button(
+        surfaceOperations.mouseButton(
             surface,
             GHOSTTY_MOUSE_PRESS,
             GHOSTTY_MOUSE_LEFT,
@@ -1540,7 +1546,7 @@ final class SurfaceNSView: NSView {
             return
         }
         sendMousePos(event, to: surface)
-        _ = ghostty_surface_mouse_button(
+        surfaceOperations.mouseButton(
             surface,
             GHOSTTY_MOUSE_RELEASE,
             GHOSTTY_MOUSE_LEFT,
@@ -1612,7 +1618,7 @@ final class SurfaceNSView: NSView {
     /// top-left-origin coords with `frame.height - pos.y`.
     private func sendMousePos(_ event: NSEvent, to surface: ghostty_surface_t) {
         let pos = convert(event.locationInWindow, from: nil)
-        ghostty_surface_mouse_pos(
+        surfaceOperations.mousePosition(
             surface,
             pos.x,
             frame.height - pos.y,

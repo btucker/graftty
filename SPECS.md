@@ -826,7 +826,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### TERM-7.x — Focus Management
 
-**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane.
+**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane, whether another pane or a text field held it.
 
 **TERM-7.2** The application shall support keyboard navigation between panes using directional shortcuts (e.g., Cmd+Opt+Arrow).
 
