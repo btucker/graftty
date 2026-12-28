@@ -448,7 +448,7 @@ struct TeamEventDispatcherTests {
 
         // 4. Agent lifecycle transition routes quietly to root.
         var agent = ManagedAgent(name: "Reviewer", provider: .claude, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
-        agent.sessionEnded(reason: "Exited with status 1", failedLaunch: true)
+        agent.sessionEnded(reason: "Exited with status 1", ending: .launchFailed)
         try dispatcher.dispatchAgentLifecycle(
             worktreePath: "/repo/.worktrees/alice",
             agent: agent,

@@ -52,6 +52,8 @@ extension SocketRequestRouter: ControlPlatform {
                                  subagentsRunning: subagentsRunning)
     }
 
+    func agentSessionEnded(paneSessionName: String) { agentRegistry.removePane(paneSessionName) }
+
     func instructionsDefaultBranch(repoPath: String, hint: String?) -> String? {
         remoteBranchStore.resolvedDefaultBranch(forRepoAt: repoPath, hint: hint)
     }
@@ -117,7 +119,7 @@ extension SocketRequestRouter: ControlPlatform {
             }), let agent = worktree.agents.first(where: { $0.paneSlotID == slot && $0.status != .closed }) else { return }
             try AgentControl.sessionEnded(path: worktree.path, slot: slot,
                 reason: "Terminal process was absent after restart", preserveView: !agent.isBoundedAssignment,
-                hostStopped: true, platform: self)
+                ending: .hostStopped, platform: self)
         }
         terminalManager.managedPaneClose = { [weak self] slot, userInitiated in
             guard let self, let worktree = self.state.repos.flatMap(\.worktrees).first(where: {
@@ -159,7 +161,7 @@ extension SocketRequestRouter: ControlPlatform {
 
     func agentSessionIsAlive(worktree path: String, slot: PaneSlotID) async throws -> Bool {
         guard let session = state.worktree(forPath: path)?.paneSessions[slot], let launcher = terminalManager.zmxLauncher else { return false }
-        return try await launcher.liveSessionNames().contains(ZmxLauncher.sessionName(for: session))
+        return try await launcher.confirmedSessionNames().contains(ZmxLauncher.sessionName(for: session))
     }
 
     func recentAgentOutput(session: PaneSessionID) async -> String? {

@@ -129,41 +129,12 @@ struct ZmxLauncherUnitTests {
         #expect(argv == ["/usr/bin/zmx", "attach", "graftty-cafe1234", "/bin/zsh"])
     }
 
-    // MARK: parseListOutput
-    //
-    // `zmx list --short` emits one session name per line.
-
-    @Test func parsesEmptyListOutput() throws {
+    @Test func parsesSessionNames() {
         let launcher = ZmxLauncher(executable: URL(fileURLWithPath: "/dev/null"))
-        #expect(launcher.parseListOutput("") == [])
-        #expect(launcher.parseListOutput("\n") == [])
-    }
-
-    @Test func parsesSingleSession() throws {
-        let launcher = ZmxLauncher(executable: URL(fileURLWithPath: "/dev/null"))
-        #expect(launcher.parseListOutput("graftty-deadbeef\n") == ["graftty-deadbeef"])
-    }
-
-    @Test func parsesManySessions() throws {
-        let launcher = ZmxLauncher(executable: URL(fileURLWithPath: "/dev/null"))
-        let output = """
-        graftty-aaaa1111
-        graftty-bbbb2222
-        graftty-cccc3333
-        """
-        #expect(
-            launcher.parseListOutput(output) ==
-            ["graftty-aaaa1111", "graftty-bbbb2222", "graftty-cccc3333"]
-        )
-    }
-
-    @Test func parseListSkipsBlankLines() throws {
-        let launcher = ZmxLauncher(executable: URL(fileURLWithPath: "/dev/null"))
-        let output = "graftty-aaaa1111\n\n\ngraftty-bbbb2222\n"
-        #expect(
-            launcher.parseListOutput(output) ==
-            ["graftty-aaaa1111", "graftty-bbbb2222"]
-        )
+        #expect(launcher.parseSessionInventory("").sessions == [])
+        #expect(launcher.parseSessionInventory("\n").sessions == [])
+        #expect(launcher.parseSessionInventory("name=graftty-aaaa1111\tpid=1\n\n\nname=graftty-bbbb2222\tpid=2\n").sessions
+                == ["graftty-aaaa1111", "graftty-bbbb2222"])
     }
 
     @Test func liveShellPIDsHandleFocusedAndUnfocusedRows() {

@@ -775,7 +775,7 @@ struct SocketRouterCharacterizationTests {
     func sessionProbeLeavesInboxQueueFree() async throws {
         let fixture = try RequestRouter()
         let probe = try ZmxListFixture(blocked: true)
-        try "live".write(to: probe.listing, atomically: true, encoding: .utf8)
+        try "name=live".write(to: probe.listing, atomically: true, encoding: .utf8)
         defer { probe.remove() }
         fixture.terminalManager.zmxLauncher = probe.launcher
         let router = fixture.router(for: Self.fixture().box)
@@ -786,6 +786,30 @@ struct SocketRouterCharacterizationTests {
         let names = try await router.agentSessionNames()
         try await inbox.value
         #expect(names == ["live"])
+    }
+
+    @Test("A Mac asks zmx again before it reports a pane's terminal as gone, although a list from before the pane is still cached.")
+    func agentLivenessIgnoresTheCachedList() async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let router = fixture.router(for: box)
+        try listing.setListing([:])
+        #expect(try await router.agentSessionNames().isEmpty)
+        try listing.setListing([try #require(box.worktree.paneSessions[slots[0]]): getppid()])
+        #expect(try await router.agentSessionIsAlive(worktree: Self.worktreePath, slot: slots[0]))
+    }
+
+    @Test func endedAgentStopsWorkingOnMac() throws {
+        let fixture = try RequestRouter()
+        let router = fixture.router(for: Self.fixture().box)
+        router.recordHookLiveness(runtime: .claude, event: .userPromptSubmit, sessionID: "conversation",
+                                  paneSessionName: "graftty-aaaa1111", attentionReason: nil, subagentsRunning: false)
+        #expect(router.agentRegistry.livenessBySession["graftty-aaaa1111"] == .busy)
+        router.agentSessionEnded(paneSessionName: "graftty-aaaa1111")
+        #expect(router.agentRegistry.livenessBySession["graftty-aaaa1111"] == nil)
     }
 
     @Test func routesParentMCPRequestsToAppOwnedService() async throws {

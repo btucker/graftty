@@ -17,7 +17,7 @@ struct TerminalAttachmentRecoveryTests {
         let tree = SplitTree(root: .leaf(live)).inserting(missing, at: live, direction: .horizontal)
             .inserting(removed, at: missing, direction: .vertical)
         let probe = try ZmxListFixture(blocked: true)
-        try ZmxLauncher.sessionName(for: #require(sessions[live])).write(to: probe.listing, atomically: true, encoding: .utf8)
+        try ("name=" + ZmxLauncher.sessionName(for: #require(sessions[live]))).write(to: probe.listing, atomically: true, encoding: .utf8)
         defer { probe.remove() }
         manager.zmxLauncher = probe.launcher
         for slot in tree.allLeaves { manager.markRehydrated(slot) }
@@ -131,7 +131,7 @@ struct TerminalAttachmentRecoveryTests {
         let executable = try makeFakeZmx(attachCommand: "/bin/sleep 5")
         let root = executable.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: root) }
-        try "#!/bin/sh\nif [ \"$1\" = list ]; then echo retained; exit 0; fi\n: > attached\n[ -z \"${GRAFTTY_INITIAL_COMMAND-}\" ] || : > replayed\n/bin/sleep 5\n"
+        try "#!/bin/sh\nif [ \"$1\" = list ]; then echo name=retained; exit 0; fi\n: > attached\n[ -z \"${GRAFTTY_INITIAL_COMMAND-}\" ] || : > replayed\n/bin/sleep 5\n"
             .write(to: executable, atomically: true, encoding: .utf8)
         try Data().write(to: root.appendingPathComponent("retained"))
         let receipt = root.appendingPathComponent("new-receipt")
