@@ -70,6 +70,31 @@ struct AgentChatPresentationTests {
         #expect(parts == [.notes(sender: "reviewer", messages: ["Check the retry.", "Check the timeout."]), .user("Try again.")])
     }
 
+    @Test func automatedMessagesAreNotTheUsersWords() {
+        let forge = "<graftty-forge-message provider=\"github\">\nPR #1 merged\n</graftty-forge-message>"
+        #expect(AgentChatPresentation.promptParts(forge) == [.notice(.init(kind: .forge, source: "GitHub"), "PR #1 merged")])
+        let item = AgentChatItem(id: "u", turnID: nil, kind: .user, text: forge + "\nGo on.", isComplete: true)
+        // The rail marks people and agents only, at the index of the row that shows them.
+        #expect(AgentChatScrollRail.messages(forItems: [item], isHidden: false, isActivity: false).map(\.id) == ["u#1"])
+    }
+
+    @Test func anOutsideSessionKeepsItsWholeName() {
+        let note = WorktreePromptContent.peerMessage(from: "Fix #12 and a/b tests", text: "Hi.")
+        #expect(AgentChatPresentation.promptParts(note) == [.notes(sender: "Fix #12 and a/b tests", messages: ["Hi."])])
+    }
+
+    @Test func aTaskThatReportsDuringAWhyTurnShowsWithoutRevealingTheTurn() {
+        func row(_ id: String, _ kind: AgentChatItem.Kind, _ text: String, isSteer: Bool? = nil) -> AgentChatItem {
+            .init(id: id, turnID: "why", kind: kind, text: text, isComplete: true, isSteer: isSteer)
+        }
+        let task = "<task-notification>\n<summary>Tests passed</summary>\n</task-notification>"
+        let items = [row("why", .user, AgentChatWhy.invocation(UUID())), row("task", .user, task, isSteer: true), row("answer", .agent, "Because.")]
+        #expect(AgentChatPresentation.rows(items).filter { !$0.isHidden }.map(\.id) == ["task"])
+        #expect(AgentChatPresentation.rows(items + [row("steer", .user, "Stop.", isSteer: true)]).last?.isHidden == false)
+        // A request that joined a turn that had just started stays hidden too.
+        #expect(AgentChatPresentation.rows([row("why", .user, AgentChatWhy.invocation(UUID()), isSteer: true)]).map(\.isHidden) == [true])
+    }
+
     private func item(_ id: String, _ kind: AgentChatItem.Kind, turn: String? = "turn", complete: Bool = true) -> AgentChatItem {
         AgentChatItem(id: id, turnID: turn, kind: kind, text: id, isComplete: complete)
     }

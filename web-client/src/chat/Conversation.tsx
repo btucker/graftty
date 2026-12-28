@@ -3,7 +3,7 @@ import { DocumentDialog } from '../preview/QuestionFiles';
 import '../preview/preview.css';
 import { currentStep, isDiff, liveLabel, messageContent, parseDiff, progressOf, rowsOf, stepLabel, type ActivityRow, type Diff, type FileDiff, type PreviewFileName, type Row, type StepStatus } from './activity';
 import { CopyButton } from './CopyButton';
-import { promptParts, visibleItems } from './prompt';
+import { promptParts, visibleItems, type Notice } from './prompt';
 import { Reply } from './Reply';
 import type { ChatItem, ChatSnapshot } from './transcript';
 
@@ -68,13 +68,32 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
 // Memoized because streaming renders the list for every few characters.
 const Message = memo(function Message({ item }: { item: ChatItem }) {
   switch (item.kind) {
-    case 'user': return promptParts(item.text).map(({ from, text }, index) => (from === undefined
+    case 'user': return promptParts(item.text).map(({ from, notice, text }, index) => (notice
+      ? <NoticeLine key={index} notice={notice} text={text} />
+      : from === undefined
       ? <UserMessage key={index} message={text} />
       : <details key={index} className="chat-peer"><summary>{from} sent a note</summary><p>{text}</p></details>));
     case 'agent': return <Reply text={item.text} isComplete={item.isComplete} />;
     default: return <div className="chat-note chat-notice">{item.text}</div>;
   }
 });
+
+function noticeIcon({ kind, status }: Notice): string {
+  if (kind !== 'task') return kind === 'forge' ? '⑂' : '▣';
+  return status === 'completed' ? '✓' : status === 'failed' ? '!' : '◷';
+}
+
+function NoticeLine({ notice, text }: { notice: Notice; text: string }) {
+  const line = (
+    <>
+      <span className="chat-notice-icon" aria-hidden="true">{noticeIcon(notice)}</span>
+      <b className="chat-source">{notice.source}</b> · <span className="chat-headline">{text}</span>
+    </>
+  );
+  return notice.detail === undefined
+    ? <div className="chat-automated">{line}</div>
+    : <details className="chat-automated"><summary>{line}</summary><p>{notice.detail}</p></details>;
+}
 
 const SHOWN_LINES = 9;
 

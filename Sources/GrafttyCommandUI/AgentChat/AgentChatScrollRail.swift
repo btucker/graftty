@@ -110,6 +110,7 @@ enum AgentChatScrollRail {
                         sender: nil,
                         isIncomingPeer: false
                     ))
+                case .notice: continue
                 case .notes(let sender, let notes):
                     let joined = notes
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

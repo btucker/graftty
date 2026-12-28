@@ -2592,7 +2592,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.11** When a person closes a pane in the web client while something runs in it, the application shall ask before stopping it.
 
-**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+**WEB-10.12** When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, shall fold another agent's note under that agent's name, and shall show a Graftty, forge or background task message as a quiet line with its source, which expands when there is more text.
 
 **WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 
@@ -7044,7 +7044,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.220** When a Claude tool call edits a file, the application shall show a file-change row naming the file, and other tools as tool rows.
 
-**AGENT-6.221** When another Claude session sends this agent a message, the application shall show it in Chat as a notice with the message text.
+**AGENT-6.221** When a message reaches Claude through its cross-session channel, the application shall show in Chat the Graftty, forge or agent message inside it without Claude's own framing, and shall show a message from any other session as a note from that session.
 
 **AGENT-6.222** When a Claude transcript line is written in two pieces, the application shall decode it once, after it is complete.
 
@@ -7298,7 +7298,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.354** When Claude records a prompt with a long paste inside pasted_content tags, the application shall show the prompt in Chat and in the agent's history without the tags.
 
-**AGENT-6.355** When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.
+**AGENT-6.355** When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall keep messages from other agents and task notifications in the envelopes that tell them apart from the user's.
 
 **AGENT-6.356** When a viewer stops a Claude turn while Claude's vim input is inserting text, the application shall send one Escape to leave that mode and, once the screen shows that it has left and the turn is still running, a second Escape to interrupt the turn.
 
@@ -7351,6 +7351,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.380** When an Antigravity step settles, the application shall mark it declined if its permission was refused, failed if it reports an error or a nonzero exit code, and interrupted if it was stopped, and shall keep a queued step open.
 
 **AGENT-6.381** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
+
+**AGENT-6.388** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
 
 ## CLI — CLI
 

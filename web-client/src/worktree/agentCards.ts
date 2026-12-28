@@ -90,7 +90,7 @@ function gist(text: string): string {
 /** What the person typed in a prompt, without what Graftty or another agent added. */
 function wordsOf({ source, text, parts }: NonNullable<WorktreeHistory['inputs']>[number]): string {
   if (!parts && source && !('user' in source)) return '';
-  const typed = parts ? parts.filter((part) => 'user' in part.source) : promptParts(text).filter((part) => !part.from);
+  const typed = parts ? parts.filter((part) => 'user' in part.source) : promptParts(text).filter((part) => part.from === undefined && !part.notice);
   return typed.map((part) => part.text).join('\n');
 }
 

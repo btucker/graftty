@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import prompts from '../../../Tests/GrafttyProtocolTests/Fixtures/chat-user-prompts.json';
+import type { PromptPart } from './prompt';
+import promptFixture from '../../../Tests/GrafttyProtocolTests/Fixtures/chat-user-prompts.json';
 import wire from '../../../Tests/GrafttyProtocolTests/Fixtures/agent-chat-wire.json';
 import { messageContent } from './activity';
 import { ChatPanel } from './ChatPanel';
 import { drafts } from './drafts';
 import type { ChatEvent, ChatRequest, ChatSnapshot, ClientMessage, ServerMessage } from './transcript';
+
+const prompts = promptFixture as { text: string; parts: PromptPart[] }[];
 
 class FakeSocket {
   static OPEN = 1;
@@ -240,7 +243,7 @@ describe('ChatPanel', () => {
     expect(scroller.scrollTop).toBe(900);
   });
 
-  // @spec WEB-10.12: When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, and shall fold another agent's note under that agent's name.
+  // @spec WEB-10.12: When a chat message holds text that the person did not write, the web client shall leave out Graftty's own instructions and Why requests, shall fold another agent's note under that agent's name, and shall show a Graftty, forge or background task message as a quiet line with its source, which expands when there is more text.
   it('shows as the person’s words only what the person wrote', async () => {
     const user = (id: string, text: string) => ({ id, turnID: id, kind: 'user' as const, text, isComplete: true });
     const reply = (turnID: string, text: string) => ({ id: `${turnID}-reply`, turnID, kind: 'agent' as const, text, isComplete: true });
@@ -250,11 +253,26 @@ describe('ChatPanel', () => {
       user('next', 'Go on.'), reply('next', 'Done.'),
     ] }));
     const own = [...document.querySelectorAll('.chat-user')].map((bubble) => bubble.textContent);
-    expect(own).toEqual([...prompts.flatMap(({ parts }) => parts.filter((part) => part.from === undefined).map((part) => messageContent(part.text).text)), 'Go on.']);
+    expect(own).toEqual([...prompts.flatMap(({ parts }) => parts.filter((part) => part.from === undefined && !part.notice).map((part) => messageContent(part.text).text)), 'Go on.']);
     const notes = [...document.querySelectorAll('.chat-peer')].map((note) => [note.querySelector('summary')?.textContent, note.querySelector('p')?.textContent]);
     expect(notes).toEqual(prompts.flatMap(({ parts }) => parts.filter((part) => part.from !== undefined).map((part) => [`${part.from} sent a note`, part.text])));
+    const lines = [...document.querySelectorAll('.chat-automated')].map((line) => ({
+      source: line.querySelector('.chat-source')?.textContent, text: line.querySelector('.chat-headline')?.textContent, detail: line.querySelector('p')?.textContent,
+    }));
+    expect(lines).toEqual(prompts.flatMap(({ parts }) => parts.flatMap(({ notice, text }) => (notice ? [{ source: notice.source, text, detail: notice.detail }] : []))));
     expect(screen.queryByText('Because.')).toBeNull();
     expect(screen.getByText('Done.')).toBeTruthy();
+  });
+
+  it('keeps a Why turn hidden when a background task reports during it', async () => {
+    const item = (id: string, kind: 'user' | 'agent', text: string, isSteer?: boolean) => ({ id, turnID: 'why', kind, text, isComplete: true, isSteer });
+    await open(snapshot({ items: [
+      item('why', 'user', prompts.find((prompt) => prompt.parts.length === 0)!.text),
+      item('task', 'user', '<task-notification>\n<summary>Tests passed</summary>\n</task-notification>', true),
+      item('answer', 'agent', 'Because.'),
+    ] }));
+    expect(screen.getByText('Tests passed')).toBeTruthy();
+    expect(screen.queryByText('Because.')).toBeNull();
   });
 
   it('streams text into the transcript', async () => {

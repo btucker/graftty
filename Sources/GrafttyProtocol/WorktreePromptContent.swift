@@ -15,12 +15,16 @@ public enum WorktreePromptContent {
         public let text: String
         public let presentation: HarnessTimelinePresentation?
         public let wasTruncated: Bool?
+        /// Set only by `chatParts`. History leaves these messages out.
+        public let notice: ChatNotice?
         /// Keep the existing source encoding readable by older paired clients.
         /// Generated context with presentation is a visible session notice.
         var isHidden: Bool { source == .generated && presentation == nil }
 
-        public init(source: Source, text: String, presentation: HarnessTimelinePresentation? = nil, wasTruncated: Bool? = nil) {
+        public init(source: Source, text: String, presentation: HarnessTimelinePresentation? = nil, wasTruncated: Bool? = nil,
+                    notice: ChatNotice? = nil) {
             self.source = source; self.text = text; self.presentation = presentation; self.wasTruncated = wasTruncated
+            self.notice = notice
         }
     }
 
@@ -32,15 +36,30 @@ public enum WorktreePromptContent {
         return parse(text, source: .user, plugins: selected, opening: opening)
     }
 
+    /// The parts of one agent input as Chat shows them: people, agents, and the
+    /// automated messages that history leaves out.
+    public static func chatParts(in text: String) -> [Part] {
+        guard AgentChatWhy.requestID(in: text) == nil else { return [] }
+        guard text.contains("<graftty-") || text.contains("<task-notification") else {
+            return [Part(source: .user, text: text)]
+        }
+        return parse(text, source: .user, plugins: HarnessTimelinePlugins.builtins,
+                     opening: builtinOpenings[""] ?? sharedOpening, keepsNotices: true)
+    }
+
+    /// A message in the envelope that names the agent it came from.
+    public static func peerMessage(from sender: String?, text: String) -> String {
+        let attribute = sender.map { " agent=\"\(escapeAttribute($0))\"" } ?? ""
+        return "<graftty-peer-message\(attribute) graftty-history-encoding=\"xml-v1\">\n\(escapeAttribute(text))\n</graftty-peer-message>"
+    }
+
     /// Retain mixed input without letting generated context consume its budget.
     /// Keep peer frames so restored inputs can still recover their provenance.
     static func retainedText(from parts: [Part]) -> String {
         parts.map { part in
             switch part.source {
             case .user: return part.text
-            case .agent(let sender):
-                let attribute = sender.map { " agent=\"\(escapeAttribute($0))\"" } ?? ""
-                return "<graftty-peer-message\(attribute) graftty-history-encoding=\"xml-v1\">\n\(escapeAttribute(part.text))\n</graftty-peer-message>"
+            case .agent(let sender): return peerMessage(from: sender, text: part.text)
             case .generated: return ""
             }
         }.joined(separator: "\n\n")
@@ -130,7 +149,7 @@ public enum WorktreePromptContent {
     }
 
     private static func parse(_ text: String, source: Part.Source, plugins: [any HarnessTimelinePlugin],
-                              opening: NSRegularExpression) -> [Part] {
+                              opening: NSRegularExpression, keepsNotices: Bool = false) -> [Part] {
         var suppressesGeneratedPreamble = false
         if source == .user,
            let part = plugins.lazy.compactMap({ $0.parseText(text.trimmingCharacters(in: .whitespacesAndNewlines)) }).first {
@@ -175,6 +194,13 @@ public enum WorktreePromptContent {
                     // A bounded durable input can end inside a generated frame.
                     // Its opening envelope still establishes non-human provenance.
                     let body = String(text[bodyStart..<(close?.lowerBound ?? text.endIndex)])
+                    if keepsNotices, source == .user,
+                       let part = ChatNotice.part(name: name, header: header, body: body) {
+                        suppressesGeneratedPreamble = false
+                        if !part.text.isEmpty { result.append(part) }
+                        cursor = close?.upperBound ?? text.endIndex
+                        continue
+                    }
                     switch name {
                     case "graftty-peer-message":
                         suppressesGeneratedPreamble = false
@@ -284,7 +310,7 @@ public enum WorktreePromptContent {
 
     private static let legacyPeerHeading = try! NSRegularExpression(pattern: #"(?m)^Worktree message from `([^`]+)`:[\t ]*\n"#)
 
-    static func attribute(_ name: String, in header: String) -> String? {
+    public static func attribute(_ name: String, in header: String) -> String? {
         let pattern = "(?:^|\\s)" + NSRegularExpression.escapedPattern(for: name) + #"\s*=\s*"([^"]*)""#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: header, range: NSRange(header.startIndex..., in: header)),
@@ -293,7 +319,7 @@ public enum WorktreePromptContent {
         return value.isEmpty ? nil : value
     }
 
-    private static func unescape(_ value: String) -> String {
+    public static func unescape(_ value: String) -> String {
         value
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")

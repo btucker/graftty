@@ -52,11 +52,11 @@ struct AgentChatTranscriptView: View {
                         item: item,
                         markdown: markdown,
                         theme: theme,
-                        canAskWhy: snapshot.canAskWhy
+                        canAskWhy: snapshot.canAskWhy,
+                        isFirst: item.id == rows.first?.id
                     )
                     .equatable()
                     .environment(\.chatExplainActivity, snapshot.canAskWhy ? explain : nil)
-                    .padding(.top, item.kind == .user && item.id != rows.first?.id ? 14 : 0)
                 }
             }
             if snapshot.turnState == .active, snapshot.endedReason == nil {
@@ -124,9 +124,11 @@ private struct AgentChatMessageRow: View, Equatable {
     let markdown: AgentChatMarkdown.Cache
     let theme: GhosttyThemeColors
     let canAskWhy: Bool
+    let isFirst: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
+            && lhs.isFirst == rhs.isFirst
             && lhs.theme == rhs.theme
             && lhs.canAskWhy == rhs.canAskWhy
             && lhs.markdown === rhs.markdown
@@ -141,21 +143,28 @@ private struct AgentChatMessageRow: View, Equatable {
         switch item.kind {
         case .user:
             let parts = AgentChatPresentation.promptParts(item.text)
-            ForEach(parts.indices, id: \.self) { index in
-                let markID = AgentChatScrollRail.markID(itemID: item.id, partIndex: index, partCount: parts.count)
-                switch parts[index] {
-                case .user(let prompt):
-                    AgentChatUserMessage(id: item.id, text: prompt, theme: theme)
-                        .id(markID)
-                        .reportChatRailRowTop(id: markID)
-                case .notes(let sender, let messages):
-                    DisclosureGroup(messages.count == 1 ? "\(sender) sent a note" : "\(sender) sent \(messages.count) notes") {
-                        ForEach(messages.indices, id: \.self) { index in
-                            Text(agentText: messages[index]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }.font(.callout).foregroundStyle(.secondary)
-                        .id(markID)
-                        .reportChatRailRowTop(id: markID)
+            // The equatable row centers loose parts, so they need their own stack.
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(parts.indices, id: \.self) { index in
+                    let markID = AgentChatScrollRail.markID(itemID: item.id, partIndex: index, partCount: parts.count)
+                    switch parts[index] {
+                    case .user(let prompt):
+                        AgentChatUserMessage(id: item.id, text: prompt, theme: theme)
+                            .id(markID)
+                            .reportChatRailRowTop(id: markID)
+                            // A person's message opens a new exchange. Automated lines stay close together.
+                            .padding(.top, index == 0 && !isFirst ? 14 : 0)
+                    case .notice(let notice, let text):
+                        AgentChatNoticeLine(notice: notice, text: text)
+                    case .notes(let sender, let messages):
+                        DisclosureGroup(messages.count == 1 ? "\(sender) sent a note" : "\(sender) sent \(messages.count) notes") {
+                            ForEach(messages.indices, id: \.self) { index in
+                                Text(agentText: messages[index]).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.font(.callout).foregroundStyle(.secondary)
+                            .id(markID)
+                            .reportChatRailRowTop(id: markID)
+                    }
                 }
             }
         case .agent:
@@ -239,6 +248,63 @@ private struct AgentChatMessageRow: View, Equatable {
     #else
     private static let agentTrailingMargin: CGFloat = 12
     #endif
+}
+
+/// AGENT-6.388: a message that Graftty, a forge or a background task put in the
+/// agent's input.
+struct AgentChatNoticeLine: View {
+    let notice: ChatNotice
+    let text: String
+    @State private var expanded = false
+
+    private var symbol: String {
+        switch notice.kind {
+        case .graftty: "square.stack"
+        case .forge: "arrow.triangle.branch"
+        case .task:
+            switch notice.status {
+            case "completed": "checkmark.circle"
+            case "failed": "exclamationmark.circle"
+            default: "clock"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if notice.detail == nil {
+                line
+            } else {
+                Button { expanded.toggle() } label: { line.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            }
+            if expanded, let detail = notice.detail {
+                Text(agentText: detail).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 23)
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary)
+    }
+
+    private var line: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: symbol).frame(width: 16).accessibilityHidden(true)
+            // With nothing to expand, the whole line has to be readable as it is.
+            Text("\(Text(notice.source).fontWeight(.semibold)) · \(text)")
+                .lineLimit(notice.detail == nil || expanded ? nil : 1)
+                .multilineTextAlignment(.leading)
+            if notice.detail != nil {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
+            }
+        }
+        #if os(iOS)
+        .frame(minHeight: notice.detail == nil ? nil : 44)
+        #endif
+        .accessibilityElement(children: .combine)
+    }
 }
 
 struct AgentChatUserMessage: View {
