@@ -77,6 +77,11 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
             runtime.onPanesChanged?()
         }
     }
+    func agentSessionEnded(paneSessionName: String) {
+        let before = runtime.agentLiveness.livenessBySession
+        runtime.agentLiveness.removePane(paneSessionName)
+        if runtime.agentLiveness.livenessBySession != before { runtime.onPanesChanged?() }
+    }
     func instructionsDefaultBranch(repoPath: String, hint: String?) -> String? {
         runtime.remoteBranchStore.resolvedDefaultBranch(forRepoAt: repoPath, hint: hint)
     }

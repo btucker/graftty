@@ -144,27 +144,34 @@ public extension WorktreeEntry {
 
     /// Mutate the outcome and binding in the same transaction that removes a
     /// pane. Hosts persist this together with the new tree/session inventory.
-    mutating func recordManagedSessionEnd(slot: PaneSlotID, reason: String, preserveView: Bool = false, hostStopped: Bool = false) {
+    mutating func recordManagedSessionEnd(slot: PaneSlotID, reason: String, preserveView: Bool = false,
+                                          ending: AgentSessionEnding = .stopped) {
         for index in agents.indices where agents[index].paneSlotID == slot && agents[index].status != .closed {
             let previous = agents[index]
             agents[index].retainedPaneSlotID = slot
-            agents[index].sessionEnded(reason: reason, failedLaunch: agents[index].status == .starting, hostStopped: hostStopped)
+            agents[index].sessionEnded(reason: reason, ending: agents[index].status == .starting ? .launchFailed : ending)
             if !preserveView { agents[index].paneSlotID = nil }
-            updateLaunchFailureNotice(previous: previous, current: agents[index])
+            updateEndNotice(previous: previous, current: agents[index])
         }
     }
 
-    /// Raise a notice when a launch fails, so the worktree appears in Needs you,
-    /// and withdraw it once no failed agent with the same notice is left to retry.
-    mutating func updateLaunchFailureNotice(previous: ManagedAgent, current: ManagedAgent) {
-        let text = WorktreeCreationProgress.launchFailureNotice(provider: current.provider.displayName)
-        if current.status == .failed, previous.status != .failed {
-            guard exitRecovery(for: current) == .retryTask, attention?.awaitsAnswer != true else { return }
-            setAttention(Attention(text: text, timestamp: Date()), pane: nil)
-        } else if previous.status == .failed, current.status != .failed, attention?.text == text,
-                  !agents.contains(where: {
-                      $0.id != current.id && $0.provider == current.provider && exitRecovery(for: $0) == .retryTask
-                  }) {
+    /// Raise a notice when a launch fails or an ongoing agent ends unexpectedly, so the worktree
+    /// appears in Needs you, and withdraw it once no other agent has the same notice.
+    mutating func updateEndNotice(previous: ManagedAgent, current: ManagedAgent) {
+        func notice(_ agent: ManagedAgent) -> String? {
+            let provider = agent.provider.displayName
+            if agent.status == .failed { return WorktreeCreationProgress.launchFailureNotice(provider: provider) }
+            return agent.endedUnexpectedly ? AgentSessionEnding.unexpectedEndNotice(provider: provider) : nil
+        }
+        /// A failed launch that another agent replaced has nothing left to retry.
+        func needsUser(_ agent: ManagedAgent) -> Bool { agent.status != .failed || exitRecovery(for: agent) == .retryTask }
+        let before = notice(previous), after = notice(current)
+        guard before != after else { return }
+        if let after, needsUser(current) {
+            guard attention?.awaitsAnswer != true else { return }
+            setAttention(Attention(text: after, timestamp: Date()), pane: nil)
+        } else if let before, attention?.text == before,
+                  !agents.contains(where: { $0.id != current.id && notice($0) == before && needsUser($0) }) {
             dismissShownAttention(pane: nil)
         }
     }

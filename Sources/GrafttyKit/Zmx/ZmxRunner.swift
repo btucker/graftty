@@ -124,9 +124,11 @@ public enum ZmxRunner {
             stderrFD: captureStderr ? stderrRead : nil,
             timeout: timeout
         )
+        // zmx cuts long directories by bytes. One split character must not
+        // empty the output, which would report every session as gone.
         return (
-            stdout: String(data: result.stdout, encoding: .utf8) ?? "",
-            stderr: String(data: result.stderr, encoding: .utf8) ?? "",
+            stdout: String(decoding: result.stdout, as: UTF8.self),
+            stderr: String(decoding: result.stderr, as: UTF8.self),
             exitCode: result.exitCode
         )
     }

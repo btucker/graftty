@@ -231,20 +231,20 @@ struct WorkspaceLayoutTests {
     @Test("@spec AGENT-6.340: When an agent's launch fails before its tab was ever shown, the application shall add its Launch failed page to the workspace once, keep it hidden after the user dismisses it, and show it again only if a retried launch fails.")
     func failedLaunchIsShownOnce() throws {
         var layout = WorkspaceLayout<String>()
-        func update(failed: [String]) {
+        func update(ended failed: [String]) {
             layout.reconcile(live: [], agents: [], retained: ["agent"], completed: failed.isEmpty ? [] : ["agent"],
-                             failed: failed, preservingSelection: true)
+                             ended: failed, preservingSelection: true)
         }
-        update(failed: ["agent"])
+        update(ended: ["agent"])
         #expect(layout.canvasSessions == ["agent"])
         #expect(layout.lastAgent == "agent")
         layout = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: JSONEncoder().encode(layout))
         layout.remove("agent")
-        update(failed: ["agent"])
+        update(ended: ["agent"])
         #expect(layout.sessions.isEmpty)
         // A retry reuses the session's place, so its next failure is new.
-        update(failed: [])
-        update(failed: ["agent"])
+        update(ended: [])
+        update(ended: ["agent"])
         #expect(layout.canvasSessions == ["agent"])
     }
 
@@ -252,13 +252,13 @@ struct WorkspaceLayoutTests {
     func dismissedFailureStaysHiddenAfterItsReplacementEnds() {
         var layout = WorkspaceLayout<String>()
         // A running replacement suppresses the retry offer, so the host stops listing the failure.
-        func update(failed: [String]) {
-            layout.reconcile(live: [], agents: [], retained: ["agent"], completed: ["agent"], failed: failed, preservingSelection: true)
+        func update(ended failed: [String]) {
+            layout.reconcile(live: [], agents: [], retained: ["agent"], completed: ["agent"], ended: failed, preservingSelection: true)
         }
-        update(failed: ["agent"])
+        update(ended: ["agent"])
         layout.remove("agent")
-        update(failed: [])
-        update(failed: ["agent"])
+        update(ended: [])
+        update(ended: ["agent"])
         #expect(layout.sessions.isEmpty)
     }
 
@@ -267,9 +267,9 @@ struct WorkspaceLayoutTests {
         var layout = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: Data("""
         {"version":1,"groups":[],"terminals":[],"drawerVisible":false,"drawerHeight":240}
         """.utf8))
-        layout.reconcile(live: [], agents: [], retained: ["old"], completed: ["old"], failed: ["old"], preservingSelection: true)
+        layout.reconcile(live: [], agents: [], retained: ["old"], completed: ["old"], ended: ["old"], preservingSelection: true)
         #expect(layout.sessions.isEmpty)
-        layout.reconcile(live: [], agents: [], retained: ["old", "new"], completed: ["old", "new"], failed: ["old", "new"],
+        layout.reconcile(live: [], agents: [], retained: ["old", "new"], completed: ["old", "new"], ended: ["old", "new"],
                          preservingSelection: true)
         #expect(layout.sessions == ["new"])
     }
@@ -279,10 +279,20 @@ struct WorkspaceLayoutTests {
         var layout = WorkspaceLayout<String>()
         layout.addAgent("lead"); layout.select("lead")
         layout.reconcile(live: ["lead"], agents: ["lead"], retained: ["lead", "failed"], completed: ["failed"],
-                         failed: ["failed"], preservingSelection: true)
+                         ended: ["failed"], preservingSelection: true)
         #expect(layout.gallerySessions == ["lead", "failed"])
         #expect(layout.isOnStage("lead"))
         #expect(layout.focusedSession == "lead")
+    }
+
+    @Test("A viewer that opens the worktree for the first time sees its running agent on stage, not one that ended.", arguments: [true, false])
+    func firstViewKeepsTheRunningAgentOnStage(preservingSelection: Bool) {
+        var layout = WorkspaceLayout<String>()
+        layout.reconcile(live: ["lead"], agents: ["lead"], retained: ["lead", "ended"], completed: ["ended"],
+                         ended: ["ended"], preservingSelection: preservingSelection)
+        #expect(layout.gallerySessions == ["lead", "ended"])
+        #expect(layout.isOnStage("lead"))
+        #expect(layout.lastAgent == "lead")
     }
 
     @Test("A viewer that opens the worktree for the first time sees the failed launch.")

@@ -547,16 +547,20 @@ public enum AgentControl {
     }
 
     /// Called only for confirmed session destruction, not renderer eviction or disconnect.
+    /// `ending` is what the caller observed; a missing terminal is refined from the agent's own state.
     public static func sessionEnded(path: String, slot: PaneSlotID, reason: String, preserveView: Bool = false,
-                                    hostStopped: Bool = false, platform: any ControlPlatform) throws {
+                                    ending: AgentSessionEnding = .stopped, platform: any ControlPlatform) throws {
         guard var agent = platform.state.worktree(forPath: path)?.agents.first(where: {
             $0.paneSlotID == slot && $0.status != .closed
         }) else { return }
         // A host stop can only have ended a terminal that this process never saw alive.
         let seenLive = platform.state.worktree(forPath: path)?.paneSessions[slot]
             .map { sessionsSeenLive.contains(ZmxLauncher.sessionName(for: $0)) } ?? false
-        agent.sessionEnded(reason: reason, failedLaunch: agent.status == .starting && !hostStopped,
-            hostStopped: hostStopped && !seenLive && agent.launchedBefore(platform.hostStart))
+        var ending = ending
+        if ending == .hostStopped {
+            if seenLive || !agent.launchedBefore(platform.hostStart) { ending = .sessionMissing }
+        } else if agent.status == .starting { ending = .launchFailed }
+        agent.sessionEnded(reason: reason, ending: ending)
         if !preserveView { agent.paneSlotID = nil }
         try save(agent, path: path, platform: platform)
     }
@@ -573,7 +577,8 @@ public enum AgentControl {
         // Reading suspends. A retry in the same slot must not inherit this exit.
         guard let current = bound(), current.id == agent.id, current.assignmentID == agent.assignmentID,
               current.paneSessionID == agent.paneSessionID else { return }
-        try sessionEnded(path: path, slot: slot, reason: "Terminal process exited", preserveView: preserveView, platform: platform)
+        try sessionEnded(path: path, slot: slot, reason: ManagedAgent.missingTerminalReason, preserveView: preserveView,
+                         ending: .sessionMissing, platform: platform)
     }
 
     /// Ordinary destructive close retains an interrupted result for parent acknowledgment.
@@ -902,11 +907,10 @@ public enum AgentControl {
         } else {
             initialRecords = await OffMainIO.run { (try? presence.listAll()) ?? [] }
         }
-        var reachable = await OffMainIO.run {
-            Set(initialRecords.filter {
-                $0.isSubagent != true && TeamAgentReachability.isReachable($0)
-            }.map { TeamAgentDirectory.identity(for: $0).rawValue })
+        let reachableRecords = await OffMainIO.run {
+            initialRecords.filter { $0.isSubagent != true && TeamAgentReachability.isReachable($0) }
         }
+        var reachable = Set(reachableRecords.map { TeamAgentDirectory.identity(for: $0).rawValue })
         var refreshedFromDisk = !suppliedRecords
         for worktree in platform.state.repos.flatMap(\.worktrees) {
             for candidate in worktree.agents {
@@ -918,6 +922,7 @@ public enum AgentControl {
                       let session = current.paneSessions[slot] else { continue }
                 let sessionName = ZmxLauncher.sessionName(for: session)
                 if !live.contains(sessionName) {
+                    if !agent.isBoundedAssignment, agent.processObservation == .exited { continue }
                     do {
                         guard try await !platform.agentSessionIsAlive(worktree: worktree.path, slot: slot),
                               !closingAgents.contains(agent.id),
@@ -928,17 +933,30 @@ public enum AgentControl {
                         agent = currentAgent
                         if agent.isBoundedAssignment {
                             try await platform.closeAgentSession(worktree: worktree.path, slot: slot)
-                            try sessionEnded(path: worktree.path, slot: slot, reason: "Terminal process exited", platform: platform)
+                            try sessionEnded(path: worktree.path, slot: slot, reason: ManagedAgent.missingTerminalReason,
+                                             ending: .sessionMissing, platform: platform)
                         } else if agent.processObservation != .exited {
                             // No exit report means the provider's wrapper was killed with its terminal. Only a
                             // terminal this process never saw alive can have ended with an earlier host stop.
-                            try sessionEnded(path: worktree.path, slot: slot, reason: "Terminal process exited",
-                                preserveView: true, hostStopped: true, platform: platform)
+                            try sessionEnded(path: worktree.path, slot: slot, reason: ManagedAgent.missingTerminalReason,
+                                preserveView: true, ending: .hostStopped, platform: platform)
                         }
                     } catch { /* Inventory/teardown failure is retried on the next maintenance pass. */ }
                 } else {
                     sessionsSeenLive.insert(sessionName)
-                    if agent.processObservation != .exited, let native = agent.nativeAgentID {
+                    if agent.canRestoreMissingSession, agent.paneSessionID == session,
+                       let native = agent.nativeAgentID, reachableRecords.contains(where: {
+                           $0.paneSessionName == sessionName && TeamAgentDirectory.identity(for: $0).rawValue == native
+                       }) {
+                        // The provider runs in the terminal that was reported missing. The list may predate
+                        // a real exit, so confirm it before undoing the record.
+                        guard (try? await platform.agentSessionIsAlive(worktree: worktree.path, slot: slot)) == true,
+                              !closingAgents.contains(agent.id),
+                              platform.state.worktree(forPath: worktree.path)?.agents.first(where: { $0.id == agent.id }) == agent
+                        else { continue }
+                        agent.restoreMissingSession()
+                        try? save(agent, path: worktree.path, platform: platform)
+                    } else if agent.processObservation != .exited, let native = agent.nativeAgentID {
                         var isReachable = reachable.contains(native)
                         if !isReachable, !refreshedFromDisk {
                             refreshedFromDisk = true
@@ -982,9 +1000,15 @@ public enum AgentControl {
         var reason = "\(agent.provider.displayName) exited with status \(event.exitCode)."
         if event.exitCode == 127 { reason += " Check that \(agent.provider.executable) is on the execution host’s PATH." }
         if event.exitCode == 126 { reason += " Check execute permission for \(agent.provider.executable) on the execution host." }
-        agent.sessionEnded(reason: reason,
-                           failedLaunch: event.exitCode == 126 || event.exitCode == 127 || agent.status == .starting,
-                           hostStopped: event.recordedAt.map { $0 < platform.hostStart } ?? false)
+        let ending: AgentSessionEnding
+        if event.exitCode == 126 || event.exitCode == 127 || agent.status == .starting { ending = .launchFailed }
+        else if let exited = event.recordedAt, exited < platform.hostStart { ending = .hostStopped }
+        // 129, 130 and 143 are hangup, interrupt and termination signals: something asked the provider to
+        // stop. An unbound pane means its worktree was stopped, whatever status that left behind.
+        else if [0, 129, 130, 143].contains(event.exitCode)
+            || agent.paneSlotID.flatMap({ worktree.paneSessions[$0] }) != agent.paneSessionID { ending = .exited }
+        else { ending = .crashed }
+        agent.sessionEnded(reason: reason, ending: ending)
         try save(agent, path: worktree.path, platform: platform)
         return true
     }
@@ -1071,12 +1095,15 @@ public enum AgentControl {
         let previous = platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex]
         let attention = platform.state.repos[index.repo].worktrees[index.worktree].attention
         platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = agent
-        platform.state.repos[index.repo].worktrees[index.worktree].updateLaunchFailureNotice(previous: previous, current: agent)
+        platform.state.repos[index.repo].worktrees[index.worktree].updateEndNotice(previous: previous, current: agent)
         do { try platform.worktreeCreation.saveStateNow() }
         catch {
             platform.state.repos[index.repo].worktrees[index.worktree].agents[agentIndex] = previous
             platform.state.repos[index.repo].worktrees[index.worktree].attention = attention
             throw error
+        }
+        if agent.processObservation == .exited, previous.processObservation != .exited, let session = agent.paneSessionID {
+            platform.agentSessionEnded(paneSessionName: ZmxLauncher.sessionName(for: session))
         }
         dispatchTransition(from: previous, to: agent, path: path, platform: platform)
     }
