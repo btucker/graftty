@@ -143,6 +143,25 @@ struct MobileAttentionPaneTests {
         #expect(bounds.width >= 60)
     }
 
+    /// Draws a view straight into the kind of bitmap these tests inspect.
+    /// `ImageRenderer.cgImage` draws on the GPU instead. On a slow machine,
+    /// building the GPU's pipelines outlasts the renderer's wait and the picture
+    /// comes out wrong.
+    private func bitmap(of content: some View) -> CGContext? {
+        var bitmap: CGContext?
+        ImageRenderer(content: content).render(rasterizationScale: 1) { size, draw in
+            let width = Int(size.width.rounded(.up))
+            let height = Int(size.height.rounded(.up))
+            guard let context = CGContext(data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            draw(context)
+            context.flush()
+            bitmap = context
+        }
+        return bitmap
+    }
+
     private static var hasDrawnACard = false
 
     // A saturated marker distinguishes the drawing from its translucent wash.
@@ -159,24 +178,10 @@ struct MobileAttentionPaneTests {
             prBadge: merged ? waitingRow(failed: false, merged: true).prBadge : nil, stats: nil,
             attentionText: nil, layout: nil, sidebar: metadata)
         func render() -> CGContext? {
-            let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, projectIconData: marker,
+            bitmap(of: WorktreeBlock(worktree: row, projectIconData: marker,
                 theme: nil, isActive: false, isOpening: false, isSidebar: sidebar,
                 context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
                 .frame(width: width).background(.black).environment(\.colorScheme, .dark).dynamicTypeSize(.large))
-            // Draw into the same kind of bitmap we inspect. Discarding a lazy
-            // CGImage can defer the first pixel read until the measured pass.
-            var bitmap: CGContext?
-            renderer.render(rasterizationScale: 1) { size, draw in
-                let width = Int(size.width.rounded(.up))
-                let height = Int(size.height.rounded(.up))
-                guard let context = CGContext(data: nil, width: width, height: height,
-                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-                draw(context)
-                context.flush()
-                bitmap = context
-            }
-            return bitmap
         }
         // The first card a process draws also builds the graphics pipeline. On a
         // slow machine its picture then times out and is left blank, so draw
@@ -363,11 +368,10 @@ struct MobileAttentionPaneTests {
                 url: URL(string: "https://github.com/btucker/graftty/pull/833")!),
             stats: nil, attentionText: nil, layout: nil)
         let width = 390
-        let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
+        let card = WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
             inNeedsYou: onCard, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
-            .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
-        renderer.scale = 1
-        let image = try #require(renderer.cgImage)
+            .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light)
+        let image = try #require(bitmap(of: card)?.makeImage())
         let inset = onCard ? 0 : Int(SidebarWorktreeListStyle.contentInset)
         let button = try #require(image.cropping(to: CGRect(x: width - 44 - inset, y: onCard ? 8 : 0,
                                                             width: 44, height: onCard ? 24 : image.height)))

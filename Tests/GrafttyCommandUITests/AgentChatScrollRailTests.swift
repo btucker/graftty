@@ -238,6 +238,39 @@ struct AgentChatScrollRailNavigationTests {
     }
 }
 
+/// The scroll view settles after a resize with an upward move that no reader made (AGENT-6.425).
+struct AgentChatScrollSettlingTests {
+    private func shrunk() -> AgentChatScrollState {
+        var state = AgentChatScrollState()
+        state.updateGeometry(contentHeight: 798, bottomInset: 0, visibleMaxY: 798, containerHeight: 738)
+        state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 757, containerHeight: 647)
+        return state
+    }
+
+    @Test func settlingAfterAShrinkKeepsFollowing() {
+        var state = shrunk()
+        state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 666, containerHeight: 647)
+        #expect(state.isPinnedToBottom)
+        #expect(state.wasMovedByLayout)
+    }
+
+    @Test func aReaderStillUnpins() {
+        var further = shrunk()
+        further.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 600, containerHeight: 647)
+        #expect(!further.isPinnedToBottom)
+
+        var later = shrunk()
+        later.layoutSettled()
+        later.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 666, containerHeight: 647)
+        #expect(!later.isPinnedToBottom)
+
+        var dragging = shrunk()
+        dragging.scrollPhaseChanged(interacting: true)
+        dragging.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 666, containerHeight: 647)
+        #expect(!dragging.isPinnedToBottom)
+    }
+}
+
 #if os(macOS)
 @MainActor
 @Suite("@spec AGENT-6.372: While Agent Chat shows the scroll rail on Mac, the application shall place it in a fixed trailing gutter beside the transcript so clicks, drags, wheel events, and text selection outside the rail and preview cards continue to reach the transcript, while rail hover, wheel stepping, preview card clicks, and scrubbing navigate chat history.")

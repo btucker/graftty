@@ -159,11 +159,13 @@ public enum AgentStopNotification {
 
     public static func attentionText(
         runtime: TeamHookRuntime,
-        reason: AgentHookAttentionReason
+        reason: AgentHookAttentionReason,
+        action: String? = nil
     ) -> String {
         let runtimeName = runtime.displayName
         switch reason {
         case .permission:
+            if let action = action.flatMap(PermissionAction.line) { return "\(runtimeName) wants to \(action)" }
             return "\(runtimeName) needs permission"
         case .question:
             return "\(runtimeName) has a question"
