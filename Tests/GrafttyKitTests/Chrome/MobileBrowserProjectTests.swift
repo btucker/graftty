@@ -2,8 +2,14 @@ import Foundation
 import Testing
 
 #if os(macOS)
-@Suite("Mobile browser project generation")
+@Suite("Mobile project generation")
 struct MobileBrowserProjectTests {
+    private var repository: URL {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        return root
+    }
+
     private static var generator: String? {
         ["/opt/homebrew/bin/xcodegen", "/usr/local/bin/xcodegen"].first {
             FileManager.default.isExecutableFile(atPath: $0)
@@ -49,9 +55,31 @@ struct MobileBrowserProjectTests {
         #expect(metadata["UILaunchScreen"] as? [String: Any] != nil)
     }
 
+    @Test("@spec IOS-1.5: When the mobile project is regenerated, XcodeGen shall reproduce the shared Watch scheme in Xcode’s saved form and stop before overwriting custom Watch scheme edits.", .enabled(if: generator != nil))
+    func sharedWatchSchemeSurvivesRegeneration() throws {
+        let fixture = try generateFixture()
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let path = "Apps/GrafttyMobile/GrafttyMobile.xcodeproj/xcshareddata/xcschemes/GrafttyWatch.xcscheme"
+        let scheme = fixture.appendingPathComponent(path)
+        let checkedIn = try String(contentsOf: repository.appendingPathComponent(path), encoding: .utf8)
+        #expect(checkedIn.contains(#"version = "1.3""#))
+        #expect(try String(contentsOf: scheme, encoding: .utf8) == checkedIn)
+        try regenerate(fixture)
+        #expect(try String(contentsOf: scheme, encoding: .utf8) == checkedIn)
+
+        let edited = checkedIn.replacingOccurrences(of: "launchStyle = \"0\"", with: "launchStyle = \"1\"")
+        try #require(edited != checkedIn)
+        try edited.write(to: scheme, atomically: true, encoding: .utf8)
+        try regenerate(fixture, expectedError: "Refusing to overwrite GrafttyWatch.xcscheme")
+        #expect(try String(contentsOf: scheme, encoding: .utf8) == edited)
+    }
+
+    private func regenerate(_ fixture: URL, expectedError: String? = nil) throws {
+        let spec = fixture.appendingPathComponent("Apps/GrafttyMobile/project.yml")
+        _ = try run(try #require(Self.generator), ["generate", "--spec", spec.path], expectedError: expectedError)
+    }
+
     private func generateFixture() throws -> URL {
-        var repository = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { repository.deleteLastPathComponent() }
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-browser-project-\(UUID())")
         do {
             for path in ["Apps/GrafttyMobile/project.yml", "Apps/GrafttyMobile/GrafttyNotificationService",
@@ -86,7 +114,7 @@ struct MobileBrowserProjectTests {
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try "// Project-generation fixture\n".write(to: destination, atomically: true, encoding: .utf8)
             }
-            _ = try run(try #require(Self.generator), ["generate", "--spec", fixture.appendingPathComponent("Apps/GrafttyMobile/project.yml").path])
+            try regenerate(fixture)
             return fixture
         } catch {
             try? FileManager.default.removeItem(at: fixture)
@@ -108,7 +136,7 @@ struct MobileBrowserProjectTests {
         }
     }
 
-    private func run(_ command: String, _ arguments: [String]) throws -> Data {
+    private func run(_ command: String, _ arguments: [String], expectedError: String? = nil) throws -> Data {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: command)
         process.arguments = arguments
@@ -117,7 +145,13 @@ struct MobileBrowserProjectTests {
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        try #require(process.terminationStatus == 0, "\(String(decoding: data, as: UTF8.self))")
+        try #require(process.terminationReason == .exit)
+        if let expectedError {
+            #expect(process.terminationStatus != 0)
+            #expect(String(decoding: data, as: UTF8.self).contains(expectedError))
+        } else {
+            try #require(process.terminationStatus == 0, "\(String(decoding: data, as: UTF8.self))")
+        }
         return data
     }
 }

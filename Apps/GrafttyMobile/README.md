@@ -16,6 +16,19 @@ xcodegen generate
 The generated `GrafttyMobile.xcodeproj` is committed so teammates
 without xcodegen can still `xcodebuild` or open it in Xcode.
 
+Xcode saves the shared Watch scheme on open. The generation hooks in
+`project.yml` emit that same XML and refuse to replace an unfamiliar Watch
+scheme. If generation stops, save a copy of your edits and compare them
+with the Watch scheme definition in `project.yml`.
+
+For intentional changes, update the definition, move any custom scheme
+aside, and run `xcodegen generate`. Review the result and check that opening
+the project in Xcode leaves the scheme unchanged. Run
+`git hash-object --no-filters GrafttyMobile.xcodeproj/xcshareddata/xcschemes/GrafttyWatch.xcscheme`
+to get the new `saved` hash for the pre-generation hook. The `generated`
+hash recognizes the original unmodified XcodeGen output. Regenerate again
+to verify the new hash and commit the scheme and spec together.
+
 ## Building
 
 ```sh

@@ -3048,6 +3048,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-1.4** While the iOS application is installed, it shall appear on the home screen and in the app switcher as "Graftty" (via `CFBundleDisplayName`) and shall use the same app icon as the macOS application, sourced from the shared master `Resources/AppIcon.png`. The Xcode target, `.xcodeproj`, on-disk sources directory, and bundle identifier keep the `GrafttyMobile` name internally so `Bundle.main.bundleIdentifier` checks, keychain service strings, and the `GrafttyMobileKit` SPM target continue to work unchanged — "GrafttyMobile" is the codebase's internal handle, "Graftty" is the user-facing brand on both platforms.
 
+**IOS-1.5** When the mobile project is regenerated, XcodeGen shall reproduce the shared Watch scheme in Xcode’s saved form and stop before overwriting custom Watch scheme edits.
+
 ### IOS-2.x — Discovery and host storage
 
 **IOS-2.3** The application shall persist the saved-host list to a JSON file in `~/Library/Application Support/<bundleID>/hosts.json`, written atomically on each mutation. Each paired host record shall carry its stable device ID, protocol version, advertised routes, and last-known routing hint in addition to its UI identity and timestamps. The full pinned host public key shall remain in `PinnedHostStore`.
