@@ -363,11 +363,19 @@ struct MobileAttentionPaneTests {
                 url: URL(string: "https://github.com/btucker/graftty/pull/833")!),
             stats: nil, attentionText: nil, layout: nil)
         let width = 390
-        let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
-            inNeedsYou: onCard, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
-            .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
-        renderer.scale = 1
-        let image = try #require(renderer.cgImage)
+        func render() -> CGImage? {
+            let renderer = ImageRenderer(content: WorktreeBlock(worktree: row, theme: nil, isActive: false, isOpening: false,
+                inNeedsYou: onCard, context: SidebarWorktreeContext(worktree: row), onSelect: {}, onReport: {}, onRemove: {})
+                .frame(width: CGFloat(width)).background(Color.white).environment(\.colorScheme, .light))
+            renderer.scale = 1
+            return renderer.cgImage
+        }
+        // This card needs graphics pipelines that the artwork cards never build.
+        // On a slow machine, building them outlasts the renderer's wait and the
+        // picture comes out wrong. Draw this same card once, reading its pixels
+        // so the drawing isn't deferred, before measuring it.
+        _ = render()?.dataProvider?.data
+        let image = try #require(render())
         let inset = onCard ? 0 : Int(SidebarWorktreeListStyle.contentInset)
         let button = try #require(image.cropping(to: CGRect(x: width - 44 - inset, y: onCard ? 8 : 0,
                                                             width: 44, height: onCard ? 24 : image.height)))
