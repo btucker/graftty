@@ -428,14 +428,22 @@ public struct AgentHookInstaller: Sendable {
     /// Install from .zshenv so a user's custom ZDOTDIR cannot bypass startup.
     /// zsh runs scheduled commands after all first-prompt environment hooks,
     /// including when the user disables line editing.
+    ///
+    /// Ghostty's precmd hook may already have marked a prompt, and a scheduled
+    /// command gets no preexec. Without the OSC 133 C mark the terminal takes the
+    /// command's output for prompt text and clears it on the next resize (ZMX-6.11).
     private static func zshInitialCommandSnippet() -> String {
         """
         if [[ -o interactive && -n ${_graftty_initial_command-} ]]; then
             \(initialCommandFunction())
+            _graftty_start_initial_command() {
+                builtin printf '\\e]133;C\\a'
+                _graftty_run_initial_command
+            }
             _graftty_prepare_initial_command() {
                 precmd_functions=(${precmd_functions:#_graftty_prepare_initial_command})
                 zmodload zsh/sched
-                sched +0 _graftty_run_initial_command
+                sched +0 _graftty_start_initial_command
             }
             typeset -ga precmd_functions
             precmd_functions+=(_graftty_prepare_initial_command)
