@@ -447,6 +447,23 @@ struct CodexChatSessionTests {
         #expect(cleared.requests.isEmpty)
     }
 
+    @Test("@spec AGENT-6.379: When Codex asks for approval, Chat shall name the step that cannot run until it is answered, unless Codex asks about input to a running command or a command inside a running script.")
+    func anApprovalNamesTheStepThatWaits() async throws {
+        let server = FakeCodexServer()
+        let session = try await started(server)
+        func ask(_ id: Int, _ command: String, _ extra: String = "") {
+            server.push(#"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t","itemId":"exec-1","startedAtMs":1,"command":"\#(command)"\#(extra)}}"#)
+        }
+        server.push(#"{"method":"item/started","params":{"threadId":"thread-1","turnId":"t","item":{"type":"commandExecution","id":"exec-1","command":"make","status":"inProgress"}}}"#)
+        ask(1, "make", #","kind":"command""#)
+        ask(2, "make", #","approvalId":"retry""#)
+        ask(3, "rm f", #","approvalId":"inner""#)
+        ask(4, "make", #","kind":"writeStdin","approvalId":"input""#)
+        server.push(#"{"id":5,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"t","itemId":"p1","startedAtMs":1}}"#)
+        let requests = await eventually(session) { $0.requests.count == 5 }.requests
+        #expect(requests.map(\.itemID) == ["exec-1", "exec-1", nil, nil, "p1"])
+    }
+
     @Test func aRequestAnsweredInTheTerminalCannotBeAnsweredFromChat() async throws {
         let server = FakeCodexServer()
         let session = try await started(server)

@@ -19,6 +19,16 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
         case user, agent, reasoning, command, fileChange, tool, notice
     }
 
+    /// Why a step did not succeed. Nil while it has no result, after a success,
+    /// and from hosts that do not report it.
+    public enum Outcome: String, Codable, Sendable {
+        /// Permission was refused, so the step never ran.
+        case declined
+        case failed
+        /// It was stopped. It may have run in part.
+        case interrupted
+    }
+
     /// The provider's item ID. One ID is one row, whichever view produced it.
     public let id: String
     public let turnID: String?
@@ -30,12 +40,13 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
     /// The submission ID of a message sent from Chat.
     public let submissionID: String?
     public var isComplete: Bool
+    public var outcome: Outcome?
     public var isSteer: Bool?
     public var cloudPreviews: [CloudPreviewReference]?
 
     public init(
         id: String, turnID: String?, kind: Kind, text: String, detail: String? = nil,
-        submissionID: String? = nil, isComplete: Bool, isSteer: Bool? = nil
+        submissionID: String? = nil, isComplete: Bool, outcome: Outcome? = nil, isSteer: Bool? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -44,6 +55,7 @@ public struct AgentChatItem: Codable, Sendable, Equatable, Identifiable {
         self.detail = detail
         self.submissionID = submissionID
         self.isComplete = isComplete
+        self.outcome = outcome
         self.isSteer = isSteer
     }
 }
@@ -110,11 +122,14 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
     /// False when only the provider's own terminal interface can answer it.
     public var canAnswerInChat: Bool { acceptsApproval || questions != nil }
     public let questions: [AgentChatQuestion]?
+    /// The transcript item that cannot run until this is answered. Nil when the
+    /// host cannot tell, or when the request is about something else.
+    public var itemID: String?
     // An older viewer only understands approvals. It must offer the terminal
     // for a question, even when a newer viewer can answer it here.
     private let acceptsApproval: Bool
     private enum CodingKeys: String, CodingKey {
-        case id, kind, summary, detail, questions, decisions
+        case id, kind, summary, detail, questions, decisions, itemID
         case acceptsApproval = "canAnswerInChat"
     }
     /// The answers this request accepts. Nil means every decision.
@@ -122,7 +137,7 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
 
     public init(
         id: String, kind: Kind, summary: String, detail: String? = nil, canAnswerInChat: Bool,
-        decisions: [AgentChatDecision]? = nil
+        decisions: [AgentChatDecision]? = nil, itemID: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -131,6 +146,7 @@ public struct AgentChatPendingRequest: Codable, Sendable, Equatable, Identifiabl
         self.acceptsApproval = canAnswerInChat
         self.questions = nil
         self.decisions = decisions
+        self.itemID = itemID
     }
 
     public init(id: String, questions: [AgentChatQuestion]) {
