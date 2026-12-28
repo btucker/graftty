@@ -44,7 +44,7 @@ struct AgentEndingTests {
         await AgentControl.reconcileOutbox(platform: platform)
     }
 
-    @Test("@spec AGENT-6.376: When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.")
+    @Test("@spec AGENT-6.381: When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.")
     func registrationDuringACachedListingKeepsTheAgentRunning() async throws {
         let (platform, _, _) = try Self.platform(status: .starting)
         let sessions = Sessions()

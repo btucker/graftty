@@ -1676,6 +1676,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-3.9** When the application saves its state, it shall include each pane's current title and directory, so a crash or forced quit does not lose terminal tab names.
 
+**PERSIST-3.10** When a saved split tree lists a pane slot more than once, the application shall load the worktree with the first occurrence of that slot and drop the others, preserving the rest of the layout.
+
 ### PERSIST-4.x — Non-Persisted State
 
 **PERSIST-4.1** The application shall not persist shell scrollback, terminal screen buffer content, or the specific processes that were running.
@@ -7338,7 +7340,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
 
-**AGENT-6.376** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
+**AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
 **AGENT-6.377** When an ongoing agent exits unexpectedly, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, and shall withdraw the notice when the user resumes or closes that agent.
 
@@ -7347,6 +7349,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.379** While an ongoing agent is recorded as ended only because its terminal was missing from a session list, when its provider proves to be running in that terminal, the application shall restore the agent as running, and shall not restore one that the user stopped or whose provider reported its exit.
 
 **AGENT-6.380** When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.
+
+**AGENT-6.381** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
 
 ## CLI — CLI
 
