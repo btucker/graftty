@@ -98,6 +98,9 @@ extension WorktreeQueueTests {
         #expect(check.to.agentID == id)
         #expect(TeamPeerMessageFormatter.context(messages: [check]).hasPrefix("<graftty-system-message>"))
         #expect(check.body.contains("PR #1 merges"))
+        // The host rejects a stale ID when the agent reports, so a check needs no separate status request.
+        #expect(check.body.contains("Report with --id"))
+        #expect(!check.body.contains("--status"))
         // An unread request must not be duplicated when the next interval elapses.
         let next = due.addingTimeInterval(60)
         let tasks = state.enqueueChecks(state.dueChecks(at: next), inbox: inbox, records: [record])

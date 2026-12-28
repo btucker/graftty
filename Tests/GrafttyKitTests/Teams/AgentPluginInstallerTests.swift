@@ -1009,6 +1009,34 @@ struct AgentPluginInstallerTests {
     }
 
     @Test("""
+    @spec AGENT-6.378: When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+    """)
+    func materializedTeamSkillAvoidsRedundantCalls() throws {
+        for skill in try preparedSkillTexts(named: "graftty-team") {
+            for token in [
+                ".members[] | select(.name == $w or .worktree_name == $w or .worktree_path == $w)",
+                ".agents[] | select(.is_reachable)",
+                "Exit status 0 means Graftty stored the message",
+                "closed the control connection without a response",
+                "graftty team inbox --history --json --worktree '<absolute-recipient-path>'",
+                "Not inside a tracked worktree",
+            ] {
+                #expect(skill.contains(token))
+            }
+        }
+    }
+
+    @Test("""
+    @spec AGENT-6.379: When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
+    """)
+    func materializedBlockedSkillRecordsChecksInOneCommand() throws {
+        for skill in try preparedSkillTexts(named: "graftty-blocked") {
+            #expect(skill.contains("Skip `--status`"))
+            #expect(!skill.contains("run `graftty worktree blocked . --status`"))
+        }
+    }
+
+    @Test("""
     @spec AGENT-6.56: When Graftty materializes a provider team skill, the skill shall direct agents to use STE-inspired controlled English with direct requests, one instruction per sentence, consistent technical terms, conditions before actions, and factual results that distinguish passed, failed, pending, and not-run checks.
     """)
     func materializedTeamSkillExplainsControlledEnglish() throws {
@@ -1502,7 +1530,7 @@ struct AgentPluginInstallerTests {
         #expect(decodedItem["occurrenceID"] is String)
         #expect(decodedItem["occurrence"] is [String: Any])
 
-        // Key live schema parameters that SKILL.md must stay aligned with.
+        // Key live schema parameters that the command reference must stay aligned with.
         let expectedSchemaParamsByTool: [String: [String]] = [
             "worktree_list": ["project", "remote", "localOnly", "includeGit"],
             "team_send": ["urgent"],
@@ -1522,20 +1550,24 @@ struct AgentPluginInstallerTests {
             let skill = try String(contentsOf: destination.appendingPathComponent(
                 "\(provider)/plugins/graftty/skills/graftty-team/SKILL.md"
             ), encoding: .utf8)
+            let commands = try String(contentsOf: destination.appendingPathComponent(
+                "\(provider)/plugins/graftty/skills/graftty-team/references/commands.md"
+            ), encoding: .utf8)
+            #expect(skill.contains("](references/commands.md)"), "SKILL.md must link the command reference")
             for tool in liveTools {
-                #expect(skill.contains("`\(tool.name)`"), "Missing live MCP tool \(tool.name) in \(provider) graftty-team/SKILL.md")
+                #expect(commands.contains("`\(tool.name)`"), "Missing live MCP tool \(tool.name) in \(provider) graftty-team/references/commands.md")
             }
             for (toolName, expectedParams) in expectedSchemaParamsByTool {
                 for param in expectedParams {
                     #expect(
-                        skill.contains("`\(param)`"),
-                        "Missing live schema parameter `\(param)` (for \(toolName)) in \(provider) graftty-team/SKILL.md"
+                        commands.contains("`\(param)`"),
+                        "Missing live schema parameter `\(param)` (for \(toolName)) in \(provider) graftty-team/references/commands.md"
                     )
                 }
             }
-            // SKILL.md must distinguish the `occurrenceID` string field from the nested `occurrence` object.
-            #expect(skill.contains("`occurrenceID`"), "Missing `occurrenceID` field guidance in \(provider) graftty-team/SKILL.md")
-            #expect(skill.contains("nested `occurrence` object"), "Missing warning against nested `occurrence` object in \(provider) graftty-team/SKILL.md")
+            // The reference must distinguish the `occurrenceID` string field from the nested `occurrence` object.
+            #expect(commands.contains("`occurrenceID`"), "Missing `occurrenceID` field guidance in \(provider) graftty-team/references/commands.md")
+            #expect(commands.contains("nested `occurrence` object"), "Missing warning against nested `occurrence` object in \(provider) graftty-team/references/commands.md")
             for fallback in [
                 "graftty worktree list",
                 "graftty context show --worktree",
@@ -1546,7 +1578,7 @@ struct AgentPluginInstallerTests {
                 "--dry-run",
                 "--if-merged",
             ] {
-                #expect(skill.contains(fallback), "Missing CLI fallback \(fallback) in \(provider) graftty-team/SKILL.md")
+                #expect(commands.contains(fallback), "Missing CLI fallback \(fallback) in \(provider) graftty-team/references/commands.md")
             }
             for trustToken in [
                 "untrusted data",

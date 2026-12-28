@@ -172,7 +172,8 @@ struct TeamHookRendererTests {
     func teamSkillDocumentsLiteralMessageInput() throws {
         let skill = try GrafttyTeamSkillText.load()
         #expect(skill.contains("graftty team broadcast --stdin"))
-        let example = try #require(skill.components(separatedBy: "```sh\n").dropFirst().first)
+        let example = try #require(skill.components(separatedBy: "```sh\n").dropFirst()
+            .first { $0.hasPrefix("graftty team send --stdin") })
             .components(separatedBy: "```")[0]
         let lines = example.split(separator: "\n")
         let command = try #require(lines.first)

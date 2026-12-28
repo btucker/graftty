@@ -7340,6 +7340,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
+**AGENT-6.377** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+
+**AGENT-6.378** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+
+**AGENT-6.379** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
+
 ## CLI — CLI
 
 ### CLI-1.x
