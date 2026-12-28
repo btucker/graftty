@@ -26,7 +26,7 @@ public final class ZmxLauncher: Sendable {
     }
 
     /// Short TTL for `liveSessionNames()` results so back-to-back probes share
-    /// a single `zmx list --short` invocation while still reflecting external
+    /// a single `zmx list` invocation while still reflecting external
     /// session changes promptly.
     public static let defaultLiveSessionCacheTTL: Duration = .milliseconds(500)
 
@@ -304,7 +304,7 @@ public final class ZmxLauncher: Sendable {
         }
     }
 
-    /// `zmx list --short`. Returns the set of session names known to
+    /// `zmx list`. Returns the set of session names known to
     /// the zmx daemon set in our `ZMX_DIR`. Throws on launch failure;
     /// returns an empty set on parse failure or unavailability.
     public func listSessions() throws -> Set<String> {
@@ -319,24 +319,35 @@ public final class ZmxLauncher: Sendable {
         if let customSessionQuery {
             return try customSessionQuery()
         }
-        let output = try ZmxRunner.run(
-            executable: executable,
-            args: ["list", "--short"],
-            env: subprocessEnv(from: ProcessInfo.processInfo.environment),
-            timeout: 2.0
-        )
-        return Set(parseListOutput(output))
+        // `--short` leaves out a session whose daemon was too busy to answer the probe.
+        return parseSessionInventory(try runList()).sessions
     }
 
     /// A coalesced, short-TTL cached listing for callers on the main actor or
     /// serving control requests. Concurrent callers share one in-flight
-    /// `zmx list --short` subprocess, and local create/kill invalidations drop
+    /// `zmx list` subprocess, and local create/kill invalidations drop
     /// the cache immediately.
     public func liveSessionNames() async throws -> Set<String> {
         try await liveSessionCache.resolve(
             now: monotonicNow,
             ttl: liveSessionCacheTTL,
             fetch: { try self.querySessionNames() }
+        )
+    }
+
+    /// A listing that starts after this call. A cached or in-flight one can predate
+    /// a session's creation, so it cannot show that the session ended.
+    public func confirmedSessionNames() async throws -> Set<String> {
+        guard isAvailable else { throw SendError.unavailable }
+        return try await ZmxRunner.offload { try self.listSessions() }
+    }
+
+    private func runList() throws -> String {
+        try ZmxRunner.run(
+            executable: executable,
+            args: ["list"],
+            env: subprocessEnv(from: ProcessInfo.processInfo.environment),
+            timeout: 2.0
         )
     }
 
@@ -353,13 +364,7 @@ public final class ZmxLauncher: Sendable {
     public func listSessionInventory() throws -> SessionInventory {
         guard isAvailable else { return SessionInventory(sessions: [], pids: [:]) }
         let generation = liveSessionCache.currentGeneration()
-        let output = try ZmxRunner.run(
-            executable: executable,
-            args: ["list"],
-            env: subprocessEnv(from: ProcessInfo.processInfo.environment),
-            timeout: 2.0
-        )
-        let inventory = parseSessionInventory(output)
+        let inventory = parseSessionInventory(try runList())
         liveSessionCache.recordFresh(inventory.sessions, ifGenerationMatches: generation, at: monotonicNow())
         return inventory
     }
@@ -377,7 +382,9 @@ public final class ZmxLauncher: Sendable {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard let nameField = fields.first(where: { $0.hasPrefix("name=") }) else { continue }
             let name = String(nameField.dropFirst(5))
-            guard !name.isEmpty else { continue }
+            // A refused connection is a dead daemon's leftover socket. Any other probe
+            // error, such as a timeout, comes from a daemon that is still there.
+            guard !name.isEmpty, !fields.contains("err=ConnectionRefused") else { continue }
             sessions.insert(name)
             if let pidField = fields.first(where: { $0.hasPrefix("pid=") }),
                let pid = Int32(pidField.dropFirst(4)), pid > 0 {
@@ -403,15 +410,6 @@ public final class ZmxLauncher: Sendable {
         guard isAvailable else { return false }
         guard let sessions = try? listSessions() else { return false }
         return !sessions.contains(sessionName)
-    }
-
-    /// Parser exposed for unit testing. Splits on newlines, trims, drops
-    /// empties. Each remaining line is treated as a session name.
-    func parseListOutput(_ output: String) -> [String] {
-        output
-            .split(separator: Character("\n"), omittingEmptySubsequences: true)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
     }
 
     /// Single-quote a string for use as a single shell token. Closes

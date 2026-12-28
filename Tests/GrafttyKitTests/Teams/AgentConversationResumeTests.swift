@@ -36,12 +36,12 @@ struct AgentConversationResumeTests {
         let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
         let creator = TeamInboxEndpoint(member: "lead", worktree: "/repo", runtime: "codex")
         func ended(_ name: String, origin: ManagedAgent.LaunchOrigin, primary: Bool, slot: PaneSlotID?,
-                   hostStopped: Bool = true) -> ManagedAgent {
+                   ending: AgentSessionEnding = .hostStopped) -> ManagedAgent {
             var agent = ManagedAgent(name: name, provider: .codex, parent: creator, launchOrigin: origin, isPrimary: primary)
             agent.paneSlotID = slot
             agent.paneSessionID = slot.flatMap { platform.state.repos[0].worktrees[0].paneSessions[$0] }
             agent.providerSessionID = "conversation-\(name)"
-            agent.sessionEnded(reason: "Terminal process exited", hostStopped: hostStopped)
+            agent.sessionEnded(reason: "Terminal process exited", ending: ending)
             return agent
         }
         let ongoing = ended("ongoing", origin: .userInterface, primary: true, slot: slot)
@@ -50,7 +50,7 @@ struct AgentConversationResumeTests {
         bounded.parentManagedAgentID = ongoing.id
         // Closing a tab clears its pane slot, so the user's choice survives the next start.
         let closedTab = ended("closed-tab", origin: .userInterface, primary: false, slot: nil)
-        let quitByUser = ended("quit", origin: .userInterface, primary: false, slot: PaneSlotID(), hostStopped: false)
+        let quitByUser = ended("quit", origin: .userInterface, primary: false, slot: PaneSlotID(), ending: .exited)
         platform.state.repos[0].worktrees[0].agents = [ongoing, bounded, closedTab, quitByUser]
 
         await AgentControl.resumeHostStoppedConversations(platform: platform)

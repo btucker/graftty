@@ -469,10 +469,17 @@ test('keeps every file added while others are still being read', async () => {
   await waitFor(() => expect(posted[0]?.agent.promptFiles?.map(({ name }) => name).sort()).toEqual(['first.txt', 'second.txt']));
 });
 
-test('Escape leaves the form', async () => {
+test('Escape leaves the form as soon as it appears', async () => {
   installFetch({ repos: [{ path: '/repo', displayName: 'orchard' }] });
+  const heading = () => screen.queryByRole('heading', { name: 'Add Worktree to orchard' });
+  // Runs right after the commit that shows the form, before React's passive effects.
+  const observer = new MutationObserver(() => {
+    if (!heading()) return;
+    observer.disconnect();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   render(<NewWorktreePage />);
-  await screen.findByRole('heading', { name: 'Add Worktree to orchard' });
-  fireEvent.keyDown(window, { key: 'Escape' });
+  await waitFor(() => expect(heading()).not.toBeNull());
   expect(navigateMock).toHaveBeenCalledWith({ to: '/' });
 });
