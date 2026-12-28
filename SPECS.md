@@ -1676,6 +1676,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PERSIST-3.9** When the application saves its state, it shall include each pane's current title and directory, so a crash or forced quit does not lose terminal tab names.
 
+**PERSIST-3.10** When a saved split tree lists a pane slot more than once, the application shall load the worktree with the first occurrence of that slot and drop the others, preserving the rest of the layout.
+
 ### PERSIST-4.x — Non-Persisted State
 
 **PERSIST-4.1** The application shall not persist shell scrollback, terminal screen buffer content, or the specific processes that were running.
@@ -7338,7 +7340,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
 
-**AGENT-6.376** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
+**AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
 **AGENT-6.377** When a Claude tool result is an error, the application shall mark the call declined if Claude did not allow it to start, interrupted if the user stopped it, and failed otherwise.
 
@@ -7347,6 +7349,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.379** When Codex asks for approval, Chat shall name the step that cannot run until it is answered, unless Codex asks about input to a running command or a command inside a running script.
 
 **AGENT-6.380** When an Antigravity step settles, the application shall mark it declined if its permission was refused, failed if it reports an error or a nonzero exit code, and interrupted if it was stopped, and shall keep a queued step open.
+
+**AGENT-6.381** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
 
 ## CLI — CLI
 

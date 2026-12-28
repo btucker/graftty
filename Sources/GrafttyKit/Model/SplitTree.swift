@@ -26,12 +26,25 @@ public struct SplitTree: Codable, Sendable, Equatable {
     /// - `removing(target:)` returns with `zoomed = (zoomed == target) ? nil : zoomed`.
     ///   Closing the zoomed pane auto-unzooms; closing a sibling preserves zoom.
     /// - `resizing(...)` always returns with `zoomed: nil`.
+    ///
+    /// A slot names one pane, so it appears in the tree at most once.
+    /// Insertion and decoding both preserve that.
     public let zoomed: PaneSlotID?
 
     public init(root: Node?, zoomed: PaneSlotID? = nil) {
         self.root = root
         self.zoomed = zoomed
     }
+
+    /// Earlier versions could save a resumed agent's slot twice (PERSIST-3.10).
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var seen: Set<PaneSlotID> = []
+        root = try container.decodeIfPresent(Node.self, forKey: .root)?.removingRepeatedLeaves(seen: &seen)
+        zoomed = try container.decodeIfPresent(PaneSlotID.self, forKey: .zoomed)
+    }
+
+    private enum CodingKeys: String, CodingKey { case root, zoomed }
 
     public indirect enum Node: Codable, Sendable, Equatable {
         case leaf(PaneSlotID)
@@ -103,8 +116,9 @@ public struct SplitTree: Codable, Sendable, Equatable {
 
     // MARK: - Mutations (return new trees)
 
+    /// A leaf that is already in the tree stays where it is.
     public func inserting(_ newLeaf: PaneSlotID, at target: PaneSlotID, direction: SplitDirection) -> SplitTree {
-        guard let root else { return self }
+        guard let root, !containsLeaf(newLeaf) else { return self }
         return SplitTree(root: root.inserting(newLeaf, at: target, direction: direction), zoomed: nil)
     }
 
@@ -112,7 +126,7 @@ public struct SplitTree: Codable, Sendable, Equatable {
     /// than the *right/bottom*. Used by "Split Left" / "Split Up" from the
     /// context menu — same split, opposite placement.
     public func insertingBefore(_ newLeaf: PaneSlotID, at target: PaneSlotID, direction: SplitDirection) -> SplitTree {
-        guard let root else { return self }
+        guard let root, !containsLeaf(newLeaf) else { return self }
         return SplitTree(root: root.insertingBefore(newLeaf, at: target, direction: direction), zoomed: nil)
     }
 
@@ -474,6 +488,19 @@ extension SplitTree.Node {
                 left: newLeft!,
                 right: newRight!
             ))
+        }
+    }
+
+    /// Keeps the first occurrence of each slot. A split left with one side becomes that side.
+    func removingRepeatedLeaves(seen: inout Set<PaneSlotID>) -> SplitTree.Node? {
+        switch self {
+        case .leaf(let id):
+            return seen.insert(id).inserted ? self : nil
+        case .split(let split):
+            let left = split.left.removingRepeatedLeaves(seen: &seen)
+            let right = split.right.removingRepeatedLeaves(seen: &seen)
+            guard let left, let right else { return left ?? right }
+            return .split(split.withLeft(left).withRight(right))
         }
     }
 

@@ -440,6 +440,10 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
             forKey: .paneTitleMetadata
         ) ?? [:]
         self.splitTree = try container.decode(SplitTree.self, forKey: .splitTree)
+        // A layout derived from a split tree with a repeated slot repeats it too. Derive it again.
+        if let sessions = workspaceLayout?.sessions, Set(sessions).count != sessions.count {
+            workspaceLayoutSnapshot = nil
+        }
         self.focusedPaneSlotID = try container.decodeIfPresent(
             PaneSlotID.self,
             forKey: .focusedPaneSlotID

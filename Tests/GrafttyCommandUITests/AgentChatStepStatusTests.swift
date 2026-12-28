@@ -4,7 +4,7 @@ import GrafttyProtocol
 @testable import GrafttyCommandUI
 
 /// The rules live in `chat-activity-rows.json`, which `web-client/src/chat/status.test.ts` reads too.
-@Suite("@spec AGENT-6.376: When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.")
+@Suite("@spec AGENT-6.381: When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.")
 struct AgentChatStepStatusTests {
     private struct Fixture: Decodable {
         struct Case: Decodable {

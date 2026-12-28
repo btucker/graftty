@@ -72,6 +72,133 @@ struct GrafttyAppPaneLifecycleTests {
         #expect(state.selectedWorktreePath == "/repo/other")
     }
 
+    /// A worktree whose agents were stopped with it, plus the harness that stands in for their terminals.
+    @MainActor
+    private struct StoppedWorktree {
+        var state: AppState
+        let manager = TerminalManager(socketPath: "/tmp/graftty-resume-test.sock")
+        var worktree: WorktreeEntry { state.repos[0].worktrees[0] }
+    }
+
+    private static func agent(_ name: String, in slot: PaneSlotID, ended: Bool = true) -> ManagedAgent {
+        var agent = ManagedAgent(name: name, provider: .claude, parent: nil, launchOrigin: .userInterface)
+        agent.paneSlotID = slot
+        agent.paneSessionID = PaneSessionID()
+        agent.providerSessionID = "conversation-\(name)"
+        if ended { agent.sessionEnded(reason: "Terminal process exited") }
+        return agent
+    }
+
+    private static func stopped(_ root: SplitTree.Node, agents: [ManagedAgent]) throws -> StoppedWorktree {
+        var worktree = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .running,
+                                     splitTree: SplitTree(root: root))
+        worktree.agents = agents
+        for slot in worktree.splitTree.allLeaves { worktree.ensurePaneSession(for: slot) }
+        worktree.focusedPaneSlotID = agents.first?.paneSlotID
+        worktree.primaryPaneSlotID = agents.first?.paneSlotID
+        worktree.ensureWorkspaceLayout()
+        worktree.prepareForStop()
+        let fixture = StoppedWorktree(state: AppState(repos: [
+            RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree]),
+        ]))
+        for slot in worktree.splitTree.allLeaves {
+            let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+            let handle = try #require(SurfaceHandle(terminalID: slot, app: fakeApp(), worktreePath: worktree.path,
+                socketPath: "/tmp/graftty-resume-test.sock", zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(),
+                surfaceFactory: harness.factory, zmxBackendFactory: { _, _, _, _ in FakeSurfaceHandleZmxBackend() }))
+            fixture.manager.insertSurfaceForTesting(handle, for: slot)
+        }
+        return fixture
+    }
+
+    /// Restarts a stopped agent and hands it to the pane launch, as Resume does.
+    private static func resume(_ id: String, in fixture: inout StoppedWorktree) async throws -> ManagedAgent {
+        let index = try #require(fixture.worktree.agents.firstIndex { $0.id == id })
+        var agent = fixture.worktree.agents[index]
+        try agent.beginClose(completion: #require(agent.completion?.id))
+        agent.didClose()
+        try agent.restartConversation()
+        fixture.state.repos[0].worktrees[0].agents[index] = agent
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var state = fixture.state
+        let binding = Binding<AppState>(get: { state }, set: { state = $0 })
+        let persister = AppStatePersister(write: { _ in }, schedule: { _, _ in {} })
+        let response = await GrafttyApp.$appStatePersisterOverride.withValue(persister) {
+            await SocketRequestRouter.addPane(path: "/repo/feature", direction: .right, command: nil,
+                agentRuntime: .claude, agentPrompt: nil, managedAgent: agent, selectTab: false,
+                teamInbox: TeamInbox(rootDirectory: directory), appState: binding, terminalManager: fixture.manager)
+        }
+        #expect(response == .ok)
+        fixture.state = state
+        return agent
+    }
+
+    @Test("@spec AGENT-6.376: When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.")
+    func resumeAfterStopReusesTheKeptSlot() async throws {
+        let slot = PaneSlotID()
+        let agent = Self.agent("lead", in: slot)
+        var fixture = try Self.stopped(.leaf(slot), agents: [agent])
+
+        let resumed = try await Self.resume(agent.id, in: &fixture)
+
+        try #require(fixture.worktree.splitTree.allLeaves == [slot])
+        #expect(fixture.worktree.state == .running)
+        #expect(fixture.worktree.paneSessions == [slot: resumed.paneSessionID])
+        #expect(fixture.worktree.agents.first?.paneSlotID == slot)
+        // The save after Resume is where the duplicate slot trapped.
+        fixture.state.capturePaneTitleMetadata([slot: PaneTitleMetadata(title: "agent", pwd: nil)])
+        #expect(fixture.worktree.paneTitleMetadata.count == 1)
+    }
+
+    @Test func resumeAfterStopKeepsTheSplitLayout() async throws {
+        let slot = PaneSlotID(), shell = PaneSlotID()
+        let agent = Self.agent("lead", in: slot)
+        let root = SplitTree.Node.split(.init(direction: .vertical, ratio: 0.3, left: .leaf(shell), right: .leaf(slot)))
+        var fixture = try Self.stopped(root, agents: [agent])
+
+        let resumed = try await Self.resume(agent.id, in: &fixture)
+
+        #expect(fixture.worktree.splitTree.root == root)
+        #expect(fixture.worktree.paneSessions[slot] == resumed.paneSessionID)
+        #expect(fixture.worktree.paneSessions[shell] != nil)
+        #expect(fixture.worktree.primaryPane == slot)
+    }
+
+    /// Stop ends every terminal at once, but each agent's exit report can arrive later.
+    @Test(arguments: [true, false])
+    func resumingEachStoppedAgentUsesOneSlotEach(helperExitRecorded: Bool) async throws {
+        let first = PaneSlotID(), second = PaneSlotID()
+        let agents = [Self.agent("lead", in: first), Self.agent("helper", in: second, ended: helperExitRecorded)]
+        var fixture = try Self.stopped(.split(.init(direction: .horizontal, ratio: 0.5,
+            left: .leaf(first), right: .leaf(second))), agents: agents)
+
+        let lead = try await Self.resume(agents[0].id, in: &fixture)
+        // No shell takes the slot of the agent that is still stopped.
+        #expect(fixture.worktree.paneSessions == [first: lead.paneSessionID])
+        if !helperExitRecorded {
+            fixture.state.repos[0].worktrees[0].agents[1].sessionEnded(reason: "Terminal process exited")
+        }
+        let helper = try await Self.resume(agents[1].id, in: &fixture)
+
+        #expect(fixture.worktree.splitTree.allLeaves.count == 2)
+        #expect(fixture.worktree.paneSessions == [first: lead.paneSessionID, second: helper.paneSessionID])
+    }
+
+    @Test func splitRefusesAReservedSlotAlreadyInTheLayout() throws {
+        let slot = PaneSlotID()
+        var worktree = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .running,
+                                     splitTree: SplitTree(root: .leaf(slot)))
+        let session = worktree.ensurePaneSession(for: slot)
+        var state = AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])])
+        let result = PaneCommands.splitPane(appState: Binding(get: { state }, set: { state = $0 }),
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-resume-test.sock"),
+            targetID: slot, split: .right, reservedSlot: slot, reservedSession: PaneSessionID())
+        #expect(result == nil)
+        #expect(state.repos[0].worktrees[0].splitTree.allLeaves == [slot])
+        #expect(state.repos[0].worktrees[0].paneSessions == [slot: session])
+    }
+
     @Test("""
     @spec REMOTE-13.13: When a user selects a closed remote worktree or a \
     relayed client opens one, the owning Mac shall start the worktree \

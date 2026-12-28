@@ -208,4 +208,47 @@ struct SplitTreeTests {
         #expect(decoded.allLeaves.contains(a))
         #expect(decoded.allLeaves.contains(b))
     }
+
+    private static func damaged(_ slot: PaneSlotID, beside other: PaneSlotID) -> SplitTree {
+        SplitTree(root: .split(.init(direction: .vertical, ratio: 0.3, left: .leaf(other), right: .split(.init(
+            direction: .horizontal, ratio: 0.5, left: .leaf(slot), right: .leaf(slot))))), zoomed: slot)
+    }
+
+    @Test func insertingASlotThatIsAlreadyPresentKeepsItOnce() {
+        let a = PaneSlotID(), b = PaneSlotID()
+        let tree = SplitTree(root: .leaf(a)).inserting(b, at: a, direction: .horizontal)
+        #expect(tree.inserting(b, at: a, direction: .vertical) == tree)
+        #expect(tree.insertingBefore(a, at: a, direction: .vertical) == tree)
+    }
+
+    @Test("@spec PERSIST-3.10: When a saved split tree lists a pane slot more than once, the application shall load the worktree with the first occurrence of that slot and drop the others, preserving the rest of the layout.")
+    func savedDuplicateSlotsAreRepaired() throws {
+        let slot = PaneSlotID(), other = PaneSlotID()
+        let saved = try JSONEncoder().encode(Self.damaged(slot, beside: other))
+        let loaded = try JSONDecoder().decode(SplitTree.self, from: saved)
+        #expect(loaded.root == .split(.init(direction: .vertical, ratio: 0.3, left: .leaf(other), right: .leaf(slot))))
+        #expect(loaded.zoomed == slot)
+    }
+
+    @Test func damagedStateFileLoadsRepairedAndSavesClean() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let slot = PaneSlotID(), other = PaneSlotID(), session = PaneSessionID()
+        var worktree = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .running,
+                                     splitTree: Self.damaged(slot, beside: other))
+        worktree.workspaceLayout = .preserving(worktree.splitTree)
+        worktree.recordPaneSession(session, for: slot)
+        worktree.focusedPaneSlotID = slot
+        try AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])]).save(to: directory)
+
+        var state = try AppState.load(from: directory)
+        try #require(state.repos[0].worktrees[0].splitTree.allLeaves == [other, slot])
+        state.repos[0].worktrees[0].ensureWorkspaceLayout()
+        #expect(state.repos[0].worktrees[0].workspaceLayout?.sessions == [other, slot])
+        #expect(state.repos[0].worktrees[0].paneSessions == [slot: session])
+        #expect(state.repos[0].worktrees[0].focusedPaneSlotID == slot)
+        state.capturePaneTitleMetadata([slot: PaneTitleMetadata(title: "agent", pwd: nil)])
+        try state.save(to: directory)
+        #expect(try AppState.load(from: directory).repos[0].worktrees[0].splitTree.allLeaves == [other, slot])
+    }
 }
