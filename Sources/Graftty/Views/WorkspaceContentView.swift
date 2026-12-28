@@ -90,7 +90,6 @@ struct WorkspaceContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             stage
-                .worktreeHeaderWatermarkOverflow()
             WorkspaceRightColumn(showsGallery: showsGallery) { commands.reportingErrors(gallery) }
         }
         .background(theme.background)
@@ -266,11 +265,13 @@ struct WorkspaceContentView: View {
                         },
                         paneDropTarget: { slot, content in AnyView(dropDestination(slot, content: content)) },
                         leadingContentInset: Self.leadingContentInset)
+                        .worktreeHeaderWatermarkOverflow()
                 } else if !drawerFillsStage {
                     VStack(spacing: 12) {
                         Text("No active agents").font(.headline)
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .worktreeHeaderWatermarkOverflow()
                 }
                 if layout.drawerVisible, !drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
@@ -292,6 +293,7 @@ struct WorkspaceContentView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }.frame(height: drawerFillsStage ? nil : WorkspaceLayout<PaneSlotID>.clampedDrawerHeight(layout.drawerHeight, available: geometry.size.height))
+                        .worktreeHeaderWatermarkOverflow()
                 }
             }
             .background(theme.background)
