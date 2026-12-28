@@ -355,8 +355,13 @@ actor CodexChatSession: AgentChatBackend {
 
     private func receiveRequest(id: Any, method: String, params: [String: Any]) {
         guard let key = CodexChatDecoder.requestID(id),
-              let request = CodexChatDecoder.request(id: key, method: method, params: params, threadID: threadID)
+              var request = CodexChatDecoder.request(id: key, method: method, params: params, threadID: threadID)
         else { return }
+        // A shell script can ask about a command inside it while the script itself runs.
+        if params["approvalId"] is String,
+           feed.snapshot.items.last(where: { $0.id == request.itemID })?.text != request.summary {
+            request.itemID = nil
+        }
         guard questionIDs[key] == nil else { return }
         if let questions = request.questions {
             let occurrence = UUID().uuidString

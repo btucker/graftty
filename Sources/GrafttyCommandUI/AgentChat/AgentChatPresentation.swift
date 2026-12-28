@@ -110,7 +110,7 @@ enum AgentChatPresentation {
                 } else if let first = paths.first {
                     label = first
                 } else {
-                    label = "Edited files"
+                    label = "File changes"
                 }
                 diffs.append(FileDiffSummary(id: step.id, title: label, diff: parsed, rawDiff: raw))
             }
@@ -148,7 +148,7 @@ enum AgentChatPresentation {
                         source.hasPrefix("/") || source.contains("://") ? nil : (root as NSString).appendingPathComponent(source)
                     } ?? source
                     item.text = "Read " + AgentChatPresentation.displayPath(source, root: worktreePath)
-                    if item.isComplete {
+                    if item.isComplete, item.outcome == nil {
                         if var read = reads[key] {
                             read.count += 1
                             result[read.index].text = item.text + " ×" + String(read.count)
@@ -182,7 +182,37 @@ enum AgentChatPresentation {
         func currentStep(in snapshot: AgentChatSnapshot) -> AgentChatItem? {
             guard isActivity, snapshot.turnState == .active, snapshot.endedReason == nil,
                   items.last?.id == snapshot.items.last?.id else { return nil }
-            return items.last { !$0.isComplete }
+            return items.last { item in
+                !item.isComplete && item.outcome == nil && !snapshot.requests.contains { $0.itemID == item.id }
+            }
+        }
+
+        /// What the row says now. `isCurrentTurn` tells work that can still
+        /// be running from work that an earlier turn left without a result.
+        func progress(in snapshot: AgentChatSnapshot, isCurrentTurn: Bool) -> Progress {
+            var statuses: [String: StepStatus] = [:]
+            let isRunning = isCurrentTurn && snapshot.turnState == .active && snapshot.endedReason == nil
+            for step in steps {
+                let status: StepStatus
+                if snapshot.requests.contains(where: { $0.itemID == step.id }) {
+                    status = .waiting
+                } else if isRunning, StepStatus(step) == .unfinished {
+                    status = .running
+                } else {
+                    status = StepStatus(step)
+                }
+                if status != .done { statuses[step.id] = status }
+            }
+            // The decision the user has to make comes before the work around it.
+            let waiting = steps.filter { statuses[$0.id] == .waiting }
+            if !waiting.isEmpty {
+                return Progress(headline: Self.makeSummary(for: waiting) { _ in .waiting }, statuses: statuses)
+            }
+            guard statuses.values.contains(.running) else { return Progress(headline: summary, statuses: statuses) }
+            if let current = currentStep(in: snapshot) {
+                return Progress(headline: steps.first { $0.id == current.id }?.text ?? "Working…", statuses: statuses)
+            }
+            return Progress(headline: Self.makeSummary(for: steps) { statuses[$0.id] ?? .done }, statuses: statuses)
         }
 
         func liveLabel(in snapshot: AgentChatSnapshot) -> String? {
@@ -197,83 +227,102 @@ enum AgentChatPresentation {
 
         /// Factual one-line summary of the actual edits, commands, and tools in
         /// this group, without inventing status or counts that the provider did not report.
-        static func makeSummary(for items: [AgentChatItem]) -> String {
-            var seenFiles = Set<String>()
-            var fileNames: [String] = []
-            var sawGenericFileChange = false
-            var commands: [String] = []
-            var tools: [String] = []
-            var reads: [String] = []
+        static func makeSummary(
+            for items: [AgentChatItem], status: (AgentChatItem) -> StepStatus = { StepStatus($0) }
+        ) -> String {
+            var work: [StepStatus: Work] = [:]
             for item in items {
+                let status = status(item)
+                work[status, default: Work()].add(item, status: status)
+            }
+            work = work.filter { !$0.value.isEmpty }
+            let parts = StepStatus.allCases.flatMap { status in
+                work[status]?.parts(status, isOnlyStatus: work.count == 1) ?? []
+            }
+            guard let first = parts.first, let initial = first.first else { return "Work details" }
+            // A tool names itself, so its text is not a sentence to capitalize.
+            if work.count == 1, let title = work.first?.value.loneToolTitle(work.first!.key) { return title }
+            return initial.uppercased() + parts.joined(separator: ", ").dropFirst()
+        }
+
+        /// The steps of a group that share one status.
+        private struct Work {
+            private var seenFiles = Set<String>()
+            private var files: [String] = []
+            private var hasUnnamedFiles = false
+            private var commands: [String] = []
+            private var tools: [String] = []
+            private var reads: [String] = []
+
+            var isEmpty: Bool { files.isEmpty && !hasUnnamedFiles && commands.isEmpty && tools.isEmpty && reads.isEmpty }
+
+            mutating func add(_ item: AgentChatItem, status: StepStatus) {
+                // Routine work is left out unless something about it needs to be said.
+                let skipsRoutine = status == .done
                 switch item.kind {
                 case .fileChange:
                     var foundNamedFile = false
                     for raw in item.text.split(whereSeparator: \.isNewline) {
                         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty, trimmed != "Changed files" else { continue }
-                        let normalized = normalizedPath(trimmed)
+                        let normalized = Row.normalizedPath(trimmed)
                         guard !normalized.isEmpty, normalized != "/", normalized != ".", normalized != ".." else { continue }
                         let name = (normalized as NSString).lastPathComponent
                         guard !name.isEmpty, name != "/", name != ".", name != ".." else { continue }
                         foundNamedFile = true
-                        if seenFiles.insert(normalized).inserted {
-                            fileNames.append(name)
-                        }
+                        if seenFiles.insert(normalized).inserted { files.append(name) }
                     }
-                    if !foundNamedFile { sawGenericFileChange = true }
+                    if !foundNamedFile { hasUnnamedFiles = true }
                 case .command:
-                    let command = firstNonEmptyLine(item.text)
+                    let command = Row.firstNonEmptyLine(item.text)
                     let words = command.split(whereSeparator: \.isWhitespace)
-                    if words.prefix(3) == ["graftty", "context", "show"] ||
-                        words.prefix(3) == ["graftty", "context", "update"] { continue }
+                    if skipsRoutine, words.prefix(3) == ["graftty", "context", "show"] ||
+                        words.prefix(3) == ["graftty", "context", "update"] { return }
                     commands.append(command)
                 case .tool:
                     if item.text.hasPrefix("Read ") {
                         let name = String(item.text.dropFirst(5))
-                        if (name.components(separatedBy: " ×")[0] as NSString).lastPathComponent != "SKILL.md" {
+                        if !skipsRoutine || (name.components(separatedBy: " ×")[0] as NSString).lastPathComponent != "SKILL.md" {
                             reads.append(name)
                         }
                     } else {
-                        tools.append(firstNonEmptyLine(item.text))
+                        tools.append(Row.firstNonEmptyLine(item.text))
                     }
                 case .reasoning, .user, .agent, .notice:
                     break
                 }
             }
-            var parts: [String] = []
-            if fileNames.count == 1 && !sawGenericFileChange {
-                parts.append("edited \(fileNames[0])")
-            } else if fileNames.count > 1 && !sawGenericFileChange {
-                parts.append("edited \(fileNames.count) files")
-            } else if !fileNames.isEmpty || sawGenericFileChange {
-                parts.append("edited files")
+
+            /// A single tool with nothing else to report is shown as it is. That
+            /// makes no claim, so it also suits a tool with no result.
+            func loneToolTitle(_ status: StepStatus) -> String? {
+                guard status == .done || status == .unfinished, tools.count == 1, !tools[0].isEmpty,
+                      files.isEmpty, !hasUnnamedFiles, commands.isEmpty, reads.isEmpty else { return nil }
+                return tools[0]
             }
-            if reads.count == 1 {
-                parts.append("read \(reads[0])")
-            } else if reads.count > 1 {
-                parts.append("read \(reads.count) files")
-            }
-            if commands.count == 1 {
-                if parts.isEmpty, tools.isEmpty, !commands[0].isEmpty {
-                    parts.append("ran \(commands[0])")
-                } else {
-                    parts.append("ran 1 command")
+
+            func parts(_ status: StepStatus, isOnlyStatus: Bool) -> [String] {
+                var parts: [String] = []
+                if hasUnnamedFiles {
+                    parts.append(status.phrase(.edit, nil))
+                } else if !files.isEmpty {
+                    parts.append(status.phrase(.edit, files.count == 1 ? files[0] : nil, count: files.count))
                 }
-            } else if commands.count > 1 {
-                parts.append("ran \(commands.count) commands")
-            }
-            if tools.count == 1 {
-                if parts.isEmpty, !tools[0].isEmpty {
-                    return tools[0]
+                if !reads.isEmpty {
+                    parts.append(status.phrase(.read, reads.count == 1 ? reads[0] : nil, count: reads.count))
                 }
-                parts.append("used 1 tool")
-            } else if tools.count > 1 {
-                parts.append("used \(tools.count) tools")
+                // Name a command that did not simply run even when other work surrounds it.
+                let isNamed = parts.isEmpty && tools.isEmpty && (isOnlyStatus || status != .done)
+                if !commands.isEmpty {
+                    let name = commands.count == 1 && isNamed && !commands[0].isEmpty ? commands[0] : nil
+                    parts.append(status.phrase(.command, name, count: commands.count))
+                }
+                if !tools.isEmpty {
+                    let name = tools.count == 1 && parts.isEmpty && status != .done && !tools[0].isEmpty ? tools[0] : nil
+                    parts.append(status.phrase(.tool, name, count: tools.count))
+                }
+                return parts
             }
-            guard let first = parts.first else { return "Work details" }
-            let joined = parts.joined(separator: ", ")
-            guard let initial = first.first else { return joined }
-            return initial.uppercased() + joined.dropFirst()
         }
 
         private static func normalizedPath(_ raw: String) -> String {
@@ -378,7 +427,8 @@ enum AgentChatPresentation {
             if group.last?.turnID != item.turnID { flush() }
             if item.kind == .user {
                 flush()
-                turn = item.turnID ?? item.id
+                // A steer joins the running turn, also on providers with no turn IDs.
+                turn = item.turnID ?? (item.isSteer == true ? turn : nil) ?? item.id
                 isWhy = AgentChatWhy.requestID(in: item.text) != nil
             } else if let explicit = item.turnID {
                 if turn != explicit { isWhy = false }

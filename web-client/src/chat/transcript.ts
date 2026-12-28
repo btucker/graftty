@@ -10,6 +10,8 @@ export interface ChatItem {
   detail?: string;
   submissionID?: string;
   isComplete: boolean;
+  /** Why a step did not succeed. Missing while it has no result, and after a success. */
+  outcome?: 'declined' | 'failed' | 'interrupted';
   isSteer?: boolean;
   /** Files a cloud agent shared with this message. */
   cloudPreviews?: object[];
@@ -32,6 +34,8 @@ export interface ChatRequest {
   canAnswerInChat: boolean;
   questions?: ChatQuestion[];
   decisions?: Decision[];
+  /** The item that cannot run until this is answered. */
+  itemID?: string;
 }
 export interface ChatCommand { name: string; description: string; argumentHint?: string; invocation: string }
 export interface QueuedMessage { submissionID: string; text: string; createdAt: number }
