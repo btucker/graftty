@@ -610,17 +610,21 @@ private struct WorktreeHeaderWatermarkOverflowBody: View {
             .overlay(alignment: .topLeading) {
                 if let placement, placement.width > 0 {
                     let origin = placement.origin
-                    // Skip any top tab row inside this surface that already drew its own slice.
-                    let cutY = max(0, band.size.height - band.topExtension - origin.y)
-                    WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
-                                                  columnLeadingX: band.columnLeadingX)
-                        .equatable()
-                        .offset(x: -origin.x, y: -band.size.height)
-                        .frame(width: placement.width, height: overflowHeight, alignment: .topLeading)
-                        .clipped()
-                        .offset(y: cutY)
+                    // Below any top tab row inside this surface that already drew its own slice, and
+                    // above the top of a surface that starts under another row, such as the terminal bar.
+                    let cutY = band.size.height - band.topExtension - origin.y
+                    if cutY + overflowHeight > 0 {
+                        WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
+                                                      columnLeadingX: band.columnLeadingX)
+                            .equatable()
+                            .offset(x: -origin.x, y: -band.size.height)
+                            .frame(width: placement.width, height: overflowHeight, alignment: .topLeading)
+                            .clipped()
+                            .offset(y: cutY)
+                    }
                 }
             }
+            .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -947,7 +951,8 @@ extension View {
     }
 
     /// Overlays the unclipped lower portion of the header watermark that extends
-    /// past the bottom of the header band into the content below.
+    /// past the bottom of the header band into the content below. It draws over
+    /// this surface, so apply it to content and never to a row of controls.
     public func worktreeHeaderWatermarkOverflow() -> some View {
         overlay(alignment: .top) { WorktreeHeaderWatermarkOverflow() }
     }

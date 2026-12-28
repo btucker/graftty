@@ -145,6 +145,7 @@ public struct DeletedWorktreeNotice: View {
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .worktreeHeaderWatermarkOverflow()
             }
         }
         .foregroundStyle(foreground)

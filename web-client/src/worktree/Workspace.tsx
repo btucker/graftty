@@ -1,7 +1,6 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { Dialog } from '../components/Dialog';
+import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { MenuItem } from '../components/Menu';
-import { HostError, newID, paneCommand, worktreeCommand } from '../host';
+import { newID, paneCommand, worktreeCommand } from '../host';
 import { SplitLayout } from '../panes/SplitLayout';
 import { Icon, type IconName } from '../theme/Icon';
 import { paneLeaves, type WorktreePanes } from '../paneTypes';
@@ -16,7 +15,8 @@ import { Stage } from './Stage';
 import { StartWorktree } from './StartWorktree';
 import { useArrangement } from './useArrangement';
 import { useColumn, useLastLeft } from './useColumn';
-import { gallerySessions, hideDrawer, moveToDrawer, openDrawer, select, stagePanes } from './workspaceLayout';
+import { usePaneClose } from './usePaneClose';
+import { hideDrawer, isOnStage, moveToDrawer, openDrawer, select, stagePanes } from './workspaceLayout';
 import { HeaderWash, useWash, Watermark } from './Wash';
 import { WorktreeIcon } from './WorktreeIcon';
 import { useWorktreeActions } from './useWorktreeActions';
@@ -35,7 +35,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
   const { arrangement, view, setView, running } = useArrangement(worktree, focusedSession, onFocus);
   const { layout, change } = arrangement;
   const [problem, setProblem] = useState<string | null>(null);
-  const [closing, setClosing] = useState<string | null>(null);
+  const { closePane, dialog } = usePaneClose(setProblem);
   const actions = useWorktreeActions();
   const wash = useWash(worktree);
   const main = useRef<HTMLDivElement>(null);
@@ -51,39 +51,37 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
     try { await work(); } catch (error) { setProblem(error instanceof Error ? error.message : String(error)); }
   };
   // A new pane arrives with a later snapshot; the workspace shows it then.
+  const splitRequest = useRef(0);
   const newTerminal = () => attempt(async () => {
     const target = layout.selectedTerminal ?? stagePanes(layout)[0]?.selected;
     if (!target) return;
+    const request = ++splitRequest.current;
     const { createdSessionName } = await paneCommand({ type: 'split', target, direction: 'vertical' });
-    if (createdSessionName) onFocus(createdSessionName);
+    if (createdSessionName && request === splitRequest.current) onFocus(createdSessionName);
   });
   const newAgent = (provider: string) => attempt(async () => {
     const { paneID } = await worktreeCommand({ type: 'add_agent', worktreeID: worktree.path, provider, operationID: newID() });
     if (paneID) onFocus(paneID);
   });
-  const closePane = (session: string, confirmed = false) => attempt(async () => {
-    try {
-      await paneCommand({ type: 'close', target: session, ...(confirmed ? {} : { confirmIfRunning: true }) });
-      setClosing(null);
-    } catch (error) {
-      if (error instanceof HostError && error.code === 'running-process' && !confirmed) setClosing(session);
-      else { setClosing(null); throw error; }
-    }
-  });
   const toggleDrawer = () => {
-    if (layout.drawerVisible) { change(hideDrawer); return; }
+    if (layout.drawerVisible) {
+      // A split may still be awaiting its reply or the poll that first lists its session.
+      splitRequest.current++;
+      change(hideDrawer);
+      if (layout.lastAgent && arrangement.focused === layout.lastAgent) onFocus(layout.lastAgent);
+      return;
+    }
     change((draft) => { openDrawer(draft); if (draft.selectedTerminal) select(draft, draft.selectedTerminal); });
     if (layout.terminals.length === 0) void newTerminal();
   };
   const setChat = (session: string, on: boolean) =>
     setView({ chat: [...chats.filter((name) => name !== session), ...(on ? [session] : [])] });
 
-  // A shell without a pane header or a drawer tab has no other place for its commands.
-  const alone = !running ? undefined : staged ? (stagePanes(layout).length === 1 ? stagePanes(layout)[0].selected : undefined)
-    : arrangement.focused ?? shells[0]?.sessionName;
-  const shellItems: MenuItem[] = alone && !arrangement.agentOf(alone) ? [
-    ...(staged && gallerySessions(layout).length > 0 ? [{ title: 'Move to terminal drawer', run: () => change((draft) => moveToDrawer(draft, alone)) }] : []),
-    { title: 'Close terminal', run: () => void closePane(alone) },
+  // Keep the focused shell's commands reachable even in a very short split.
+  const focused = arrangement.focused ?? shells[0]?.sessionName;
+  const shellItems: MenuItem[] = running && focused && !arrangement.agentOf(focused) ? [
+    ...(isOnStage(layout, focused) ? [{ title: 'Move to terminal drawer', run: () => change((draft) => moveToDrawer(draft, focused)) }] : []),
+    { title: 'Close terminal', danger: true, run: () => closePane(focused) },
   ] : [];
 
   const lanPorts = (worktree.ports ?? []).filter((port) => port.scope === 'lan');
@@ -116,21 +114,22 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
           {isRemote(worktree) ? null : <Toggle label="Files" icon="document" on={view.files === true} onClick={() => setView({ files: !view.files })} />}
           <Toggle label="Agents" icon="sidebar" on={column.shown} onClick={() => setColumn({ shown: !column.shown })} />
         </div>
-        {actions.menu(worktree, shellItems)}
+        {/* Dismiss an open menu if a host update changes the close target. */}
+        <Fragment key={focused}>{actions.menu(worktree, shellItems)}</Fragment>
       </header>
       {actions.dialog}
       {problem ? <div className="form-problem" role="alert">{problem}</div> : null}
       <div className="workspace-body" style={{ '--column': `${column.shown ? column.width : 0}px` } as CSSProperties}>
         {!running ? <StartWorktree worktree={worktree} /> : staged ? (
           <div className="workspace-main" ref={main}>
-            <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} />
+            <Stage worktree={worktree} arrangement={arrangement} chats={chats} onChat={setChat} onClose={closePane} />
             {layout.drawerVisible
-              ? <Drawer arrangement={arrangement} available={available} onNew={() => void newTerminal()} onClose={closePane} />
+              ? <Drawer arrangement={arrangement} available={available} onNew={() => void newTerminal()} onClose={closePane} onHide={toggleDrawer} />
               : null}
           </div>
         ) : (
           <SplitLayout node={worktree.layout!} renderLeaf={(leaf) => (
-            <PaneTile session={leaf.sessionName} focused={(arrangement.focused ?? shells[0]?.sessionName) === leaf.sessionName} onFocus={arrangement.focus} />
+            <PaneTile session={leaf.sessionName} focused={focused === leaf.sessionName} onFocus={arrangement.focus} />
           )} />
         )}
         {view.files && !isRemote(worktree) ? <PreviewPanel worktreeID={worktree.path} /> : null}
@@ -141,11 +140,7 @@ function HostWorkspace({ worktree, focusedSession, onFocus }: WorkspaceProps) {
                         width={column.width} onWidth={(width) => setColumn({ width })} />
         ) : null}
       </div>
-      {closing ? (
-        <Dialog title="Close this pane?" action="Close pane" danger onClose={() => setClosing(null)} onSubmit={() => void closePane(closing, true)}>
-          <p>Something is still running in it and will be stopped.</p>
-        </Dialog>
-      ) : null}
+      {dialog}
     </div>
   );
 }
