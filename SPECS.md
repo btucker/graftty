@@ -2172,6 +2172,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-6.10** When Graftty spawns an interactive terminal for Mac or GrafttyMobile, the application shall remove NO_COLOR inherited from the host process before starting the user's shell, while allowing the shell's startup files to set their own color preference.
 
+**ZMX-6.11** When a fresh zsh session runs its initial command from the first prompt, the application shall mark the start of the command's output for the terminal, so that a later resize keeps the text already drawn, including when a background agent's terminal is first opened on Mac or mobile.
+
+**ZMX-6.12** When the initial command of a fresh zsh session ends and Ghostty's shell integration is loaded, the application shall mark the command's end with its exit status and mark the prompt that follows for the terminal, so that the idle shell is not taken for a running command.
+
 ### ZMX-7.x — Session-Loss Recovery
 
 **ZMX-7.1** When the application restores a worktree's split tree on launch (per `PERSIST-3.x` and `ZMX-4.2`), it shall, before creating each pane's surface, query the live zmx session set and clear the pane's rehydration label if the expected session name is absent. This ensures a freshly-created daemon is not mistaken for a surviving session during startup.
