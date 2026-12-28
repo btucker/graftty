@@ -216,9 +216,16 @@ enum CodexChatDecoder {
     private static func outcome(_ raw: [String: Any]) -> AgentChatItem.Outcome? {
         switch raw["status"] as? String {
         case "declined": .declined
-        case "failed": .failed
+        case "failed": isRefusedConnectorTool(raw) ? .declined : .failed
         default: nil
         }
+    }
+
+    /// Codex has no declined status for a connector's tool. It reports a failure with one of these messages.
+    private static func isRefusedConnectorTool(_ raw: [String: Any]) -> Bool {
+        guard raw["type"] as? String == "mcpToolCall",
+              let message = (raw["error"] as? [String: Any])?["message"] as? String else { return false }
+        return ["user rejected MCP tool call", "user cancelled MCP tool call"].contains(message)
     }
 
     static func userMessageText(_ parts: [[String: Any]]) -> String {

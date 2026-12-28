@@ -274,7 +274,7 @@ struct ClaudeChatSessionTests {
             payload: payload, paneSessionName: "graftty-abc", hookPID: 9, requestID: id, secret: "s")))
     }
 
-    @Test("@spec AGENT-6.378: While a Claude permission request is open, Chat shall name the transcript call that it is about, and when a viewer declines it, Chat shall show that call as declined at once.")
+    @Test("@spec AGENT-6.378: While a Claude permission request is open, Chat shall name the transcript call that it is about if the host can tell which one that is, and when a viewer declines it, Chat shall show that call as declined at once.")
     func aDeclinedCallIsMarkedBeforeClaudeRecordsIt() async throws {
         let edit = #"{"file_path":"/repo/a.swift","old_string":"a","new_string":"b"}"#
         try append(Self.toolRow("t1", "Bash", #"{"command":"make","timeout":5}"#))
@@ -301,6 +301,23 @@ struct ClaudeChatSessionTests {
         let requests = await session.snapshot.requests
         #expect(requests.map(\.id) == ["child"])
         #expect(requests.map(\.itemID) == [nil])
+    }
+
+    /// With no hook, Claude does not say which call its dialog is about.
+    @Test func aTerminalRequestNamesACallOnlyWhenNoOtherCanBeMeant() async throws {
+        func named(_ rows: [String]) async throws -> [String?] {
+            try Data().write(to: transcript)
+            for row in rows { try append(row) }
+            let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: Replay([status(.waiting)]))
+            return await session.snapshot.requests.map(\.itemID)
+        }
+        let make = Self.toolRow("t1", "Bash", #"{"command":"make"}"#)
+        #expect(try await named([make]) == ["row-t1:0"])
+        #expect(try await named([make, Self.toolRow("t2", "Bash", #"{"command":"ls /etc"}"#)]) == [nil])
+        // A subagent's calls are not in this transcript, only the call that runs it.
+        for tool in ["Agent", "Task"] {
+            #expect(try await named([Self.toolRow("t1", tool, #"{"description":"Look"}"#)]) == [nil])
+        }
     }
 
     @Test(arguments: [true, false])

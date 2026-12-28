@@ -85,18 +85,20 @@ struct ClaudeTranscriptDecoder {
         for block in blocks where block["type"] as? String == "tool_result" {
             guard let id = block["tool_use_id"] as? String, var row = toolRows.removeValue(forKey: id) else { continue }
             openToolUses.removeAll { $0.id == id }
-            let result = Self.resultText(block["content"]).map { String($0.suffix(CodexChatDecoder.outputLimit)) }
+            let text = Self.resultText(block["content"])
+            let result = text.map { String($0.suffix(CodexChatDecoder.outputLimit)) }
             let isError = block["is_error"] as? Bool == true
             // Keep synthesized file-change diffs unless the edit failed or produced no diff.
             if row.kind != .fileChange || row.detail == nil || isError {
                 row.detail = result
             }
             row.isComplete = true
-            if isError {
-                row.outcome = Self.outcome(denial: line["toolDenialKind"] as? String,
-                                           beforeRun: line["toolDenialBeforeRun"] as? Bool == true, result: result)
-            } else if (line["toolUseResult"] as? [String: Any])?["interrupted"] as? Bool == true {
+            if (line["toolUseResult"] as? [String: Any])?["interrupted"] as? Bool == true {
+                // Claude can report a stopped shell command as an error too.
                 row.outcome = .interrupted
+            } else if isError {
+                row.outcome = Self.outcome(denial: line["toolDenialKind"] as? String,
+                                           beforeRun: line["toolDenialBeforeRun"] as? Bool == true, result: text)
             }
             events.append(.item(row))
         }
@@ -208,11 +210,13 @@ struct ClaudeTranscriptDecoder {
     private static func outcome(denial: String?, beforeRun: Bool, result: String?) -> AgentChatItem.Outcome {
         switch denial {
         case "user-rejected": return beforeRun ? .declined : .interrupted
+        case "cancelled", "interrupted": return .interrupted
         case .some: return .declined
         case nil:
             let result = result ?? ""
             if result.hasPrefix("The user doesn't want to proceed with this tool use") { return .interrupted }
-            let denied = result == ClaudeChatPermissionRegistry.declineMessage || result.hasPrefix("Permission for this ")
+            let denied = result == ClaudeChatPermissionRegistry.declineMessage
+                || result.hasPrefix("Permission for this ") || result.hasPrefix("Permission to use ")
             return denied ? .declined : .failed
         }
     }

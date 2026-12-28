@@ -427,7 +427,8 @@ enum AgentChatPresentation {
             if group.last?.turnID != item.turnID { flush() }
             if item.kind == .user {
                 flush()
-                turn = item.turnID ?? item.id
+                // A steer joins the running turn, also on providers with no turn IDs.
+                turn = item.turnID ?? (item.isSteer == true ? turn : nil) ?? item.id
                 isWhy = AgentChatWhy.requestID(in: item.text) != nil
             } else if let explicit = item.turnID {
                 if turn != explicit { isWhy = false }

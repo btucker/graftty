@@ -132,6 +132,16 @@ struct ClaudeTranscriptTests {
         #expect(try outcome("Blocked.", ["toolDenialKind": "permission-rule"]) == .declined)
         #expect(try outcome(ClaudeChatPermissionRegistry.declineMessage) == .declined)
         #expect(try outcome("", isError: false, ["toolUseResult": ["interrupted": true]]) == .interrupted)
+        // Claude reports a stopped shell command as an error too.
+        #expect(try outcome("<error>Command was aborted before completion</error>",
+                            ["toolUseResult": ["interrupted": true]]) == .interrupted)
+        // These say that the call was cut short, not that it was refused.
+        #expect(try outcome("Stopped.", ["toolDenialKind": "cancelled"]) == .interrupted)
+        #expect(try outcome("Stopped.", ["toolDenialKind": "interrupted"]) == .interrupted)
+        // Before 2.1.337 only the text tells.
+        #expect(try outcome("Permission to use Bash with command make has been denied.") == .declined)
+        let reason = String(repeating: "x", count: CodexChatDecoder.outputLimit)
+        #expect(try outcome(rejected + " The user said: " + reason) == .interrupted)
     }
 
     @Test func openToolUsesTrackUnansweredCallsUntilTheNextPrompt() throws {

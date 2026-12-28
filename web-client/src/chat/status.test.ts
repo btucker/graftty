@@ -30,6 +30,14 @@ describe('step status shared with native Chat', () => {
     expect(liveLabel(last, { ...chat, requests: [{ id: 'r', itemID: 'b' } as ChatRequest] })).toBe('Working…');
   });
 
+  // Antigravity reports no turn IDs, so only the message says that it joined the running turn.
+  it.each([[true, 'Running make'], [undefined, 'Command unfinished: make']])('keeps a command running when a message is a steer: %s', (isSteer, headline) => {
+    const bare = (id: string, row: string[]) => ({ ...item(id, row), turnID: undefined });
+    const items = [bare('u', ['user', 'Go', 'done']), bare('c', ['command', 'make', 'open']), { ...bare('s', ['user', 'Lint too', 'done']), isSteer }];
+    const chat = { items, requests: [], turnState: 'active' } as unknown as ChatSnapshot;
+    expect(progressOf(rowsOf(items)[1] as ActivityRow, chat).headline).toBe(headline);
+  });
+
   it('labels a step with its status', () => {
     expect(stepLabel(item('a', ['command', 'ls', 'done']), 'waiting')).toBe('Wants to run ls');
     expect(stepLabel(item('a', ['fileChange', 'A.swift\nB.swift', 'done']), 'declined')).toBe('Edit declined: A.swift, B.swift');

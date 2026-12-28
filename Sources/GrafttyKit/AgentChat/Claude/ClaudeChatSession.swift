@@ -535,9 +535,10 @@ actor ClaudeChatSession: AgentChatBackend {
                 return request
             }
             // Claude keeps its dialog open until the hook collects Chat's answer.
-            if desired.isEmpty, let open = decoder.openToolUses.last,
+            let unanswered = decoder.openToolUses
+            if desired.isEmpty, let last = unanswered.last,
                await registry.answered(sessionID: target.sessionID).filter(isFromThisPane).isEmpty {
-                desired = [Self.terminalRequest(for: open)]
+                desired = [Self.terminalRequest(for: last, isOnlyCall: unanswered.count == 1)]
             }
         }
         guard !feed.isEnded else { return }
@@ -588,16 +589,19 @@ actor ClaudeChatSession: AgentChatBackend {
 
     /// Something only the terminal can answer: an older hookless session,
     /// a question, or a plan review.
-    static func terminalRequest(for open: ClaudeTranscriptDecoder.ToolUse) -> AgentChatPendingRequest {
+    static func terminalRequest(
+        for open: ClaudeTranscriptDecoder.ToolUse, isOnlyCall: Bool
+    ) -> AgentChatPendingRequest {
         let kind: AgentChatPendingRequest.Kind = switch open.name {
         case "Bash": .commandApproval
         case "Edit", "Write", "NotebookEdit", "MultiEdit": .fileChangeApproval
         default: .other
         }
-        // A question or a plan waits for an answer, not for permission to run.
-        let asksPermission = !["AskUserQuestion", "ExitPlanMode"].contains(open.name)
+        // A question or a plan waits for an answer, not for permission to run. While a
+        // subagent works, the dialog can be about its call, which is not in this transcript.
+        let isAsked = isOnlyCall && !["AskUserQuestion", "ExitPlanMode", "Agent", "Task"].contains(open.name)
         return AgentChatPendingRequest(id: open.id, kind: kind, summary: open.summary, canAnswerInChat: false,
-                                       itemID: asksPermission ? open.itemID : nil)
+                                       itemID: isAsked ? open.itemID : nil)
     }
 
     private static func describe(name: String, input: [String: String]) -> (AgentChatPendingRequest.Kind, String) {

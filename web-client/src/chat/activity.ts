@@ -270,7 +270,8 @@ const awaitsPermission = (id: string, chat: ChatSnapshot) => chat.requests?.some
 function isInCurrentTurn(row: ActivityRow, { items }: ChatSnapshot): boolean {
   const { id, turnID } = row.items[0];
   if (turnID !== undefined) return turnID === items.at(-1)?.turnID;
-  return items.findLastIndex((item) => item.id === id) > items.findLastIndex(({ kind }) => kind === 'user');
+  // A steer joins the running turn.
+  return items.findLastIndex((item) => item.id === id) > items.findLastIndex(({ kind, isSteer }) => kind === 'user' && !isSteer);
 }
 
 /** What a row says now, and the status of each of its steps. */

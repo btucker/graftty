@@ -208,14 +208,27 @@ struct AntigravityChatDecoderTests {
         #expect(try item("CANCELED").outcome == .interrupted)
         #expect(try item("QUEUED").isComplete == false)
 
-        // Protobuf JSON leaves out a false `allow`.
-        for (answer, expected) in [([:], AgentChatItem.Outcome.declined), (["allow": true], nil)] as [([String: Any], AgentChatItem.Outcome?)] {
+        // Protobuf JSON leaves out a false `allow` or `confirm`.
+        let none: [String: Any] = [:]
+        for (answer, expected) in [
+            (["permission": none], .declined), (["permission": ["allow": true]], nil),
+            // Only the terminal can answer these two.
+            (["runCommand": ["proposedCommandLine": "make"]], .declined), (["runCommand": ["confirm": true]], nil),
+            (["filePermission": none], .declined), (["filePermission": ["allow": true]], nil),
+            (["mcp": none], .declined), (["readUrlContent": none], .declined), (["approvalInteraction": ["confirm": true]], nil),
+        ] as [([String: Any], AgentChatItem.Outcome?)] {
             let step: [String: Any] = [
                 "type": "CORTEX_STEP_TYPE_CODE_ACTION", "status": "CORTEX_STEP_STATUS_DONE",
                 "codeAction": ["targetFile": "/repo/a.swift"],
-                "completedInteractions": [["response": ["permission": answer]]],
+                "completedInteractions": [["response": answer]],
             ]
             #expect(AntigravityChatDecoder.row(step: step, index: 1, trajectoryID: trajectory)?.outcome == expected)
+        }
+
+        // These steps can record a refusal without an answer.
+        for (type, field) in [("RUN_COMMAND", "runCommand"), ("MCP_TOOL", "mcpTool"), ("READ_URL_CONTENT", "readUrlContent")] {
+            let step: [String: Any] = ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_DONE", field: ["userRejected": true]]
+            #expect(AntigravityChatDecoder.row(step: step, index: 1, trajectoryID: trajectory)?.outcome == .declined)
         }
 
         let waiting = try AntigravityFixtures.stream("stream-permission.jsonl")

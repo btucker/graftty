@@ -71,6 +71,19 @@ struct AgentChatStepStatusTests {
         #expect(try #require(AgentChatPresentation.rows([command]).first).currentStep(in: snapshot([command])) == nil)
     }
 
+    /// Antigravity reports no turn IDs, so only the message says that it joined the running turn.
+    @Test(arguments: [true, nil])
+    func aMessageSentMidTurnDoesNotEndTheTurn(isSteer: Bool?) throws {
+        let items = [
+            AgentChatItem(id: "u", turnID: nil, kind: .user, text: "Go", isComplete: true),
+            AgentChatItem(id: "c", turnID: nil, kind: .command, text: "make", isComplete: false),
+            AgentChatItem(id: "s", turnID: nil, kind: .user, text: "Lint too", isComplete: true, isSteer: isSteer),
+        ]
+        let rows = AgentChatPresentation.rows(items)
+        let progress = rows[1].progress(in: snapshot(items), isCurrentTurn: rows[1].turn == rows[2].turn)
+        #expect(progress.headline == (isSteer == true ? "Running make" : "Command unfinished: make"))
+    }
+
     @Test func assistiveTechnologiesHearTheStatusOfAStep() {
         func label(_ status: AgentChatPresentation.StepStatus, _ kind: AgentChatItem.Kind, _ text: String) -> String {
             status.label(for: AgentChatItem(id: "i", turnID: nil, kind: kind, text: text, isComplete: true))

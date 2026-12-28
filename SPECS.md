@@ -7342,7 +7342,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.377** When a Claude tool result is an error, the application shall mark the call declined if Claude did not allow it to start, interrupted if the user stopped it, and failed otherwise.
 
-**AGENT-6.378** While a Claude permission request is open, Chat shall name the transcript call that it is about, and when a viewer declines it, Chat shall show that call as declined at once.
+**AGENT-6.378** While a Claude permission request is open, Chat shall name the transcript call that it is about if the host can tell which one that is, and when a viewer declines it, Chat shall show that call as declined at once.
 
 **AGENT-6.379** When Codex asks for approval, Chat shall name the step that cannot run until it is answered, unless Codex asks about input to a running command or a command inside a running script.
 

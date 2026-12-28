@@ -239,10 +239,20 @@ enum AntigravityChatDecoder {
 
     private static func outcome(_ step: Step) -> AgentChatItem.Outcome? {
         // The answer stays on the step whatever status it ends with. JSON from
-        // protobuf leaves out a false `allow`.
-        let answers = (step["completedInteractions"] as? [Step] ?? [])
-            .compactMap { ($0["response"] as? Step)?["permission"] as? Step }
-        if let last = answers.last, last["allow"] as? Bool != true, !isWaiting(step) { return .declined }
+        // protobuf leaves out a false `allow` or `confirm`.
+        let isAllowed = (step["completedInteractions"] as? [Step] ?? []).compactMap { interaction -> Bool? in
+            guard let response = interaction["response"] as? Step else { return nil }
+            for (kinds, key) in [(["permission", "filePermission"], "allow"),
+                                 (["runCommand", "mcp", "readUrlContent", "approvalInteraction"], "confirm")] {
+                if let answer = kinds.lazy.compactMap({ response[$0] as? Step }).first { return answer[key] as? Bool == true }
+            }
+            return nil
+        }.last
+        // These steps can also record a refusal themselves, with no answer.
+        let isRejected = ["runCommand", "mcpTool", "readUrlContent"].contains {
+            (step[$0] as? Step)?["userRejected"] as? Bool == true
+        }
+        if isAllowed == false || isRejected, !isWaiting(step) { return .declined }
         switch step["status"] as? String {
         case "CORTEX_STEP_STATUS_ERROR", "CORTEX_STEP_STATUS_INVALID":
             return .failed

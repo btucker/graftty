@@ -69,6 +69,21 @@ struct CodexChatDecoderTests {
         }
     }
 
+    /// Codex has no declined status for a connector's tool. It reports a failure with a fixed message.
+    @Test(arguments: [
+        ("user rejected MCP tool call", AgentChatItem.Outcome.declined),
+        ("user cancelled MCP tool call", .declined), ("connection closed", .failed),
+    ])
+    func aRefusedConnectorToolIsNotAFailure(message: String, outcome: AgentChatItem.Outcome) {
+        let events = CodexChatDecoder.events(notification: "item/completed", params: [
+            "threadId": "thread-1", "turnId": "t",
+            "item": ["type": "mcpToolCall", "id": "m1", "server": "github", "tool": "list_issues", "status": "failed",
+                     "error": ["message": message]] as [String: Any],
+        ], threadID: thread)
+        guard case .item(let item)? = events.first else { Issue.record("no item"); return }
+        #expect(item.outcome == outcome)
+    }
+
     @Test func reasoningWithNoSummaryLeavesNoRow() throws {
         let started = try json("""
         {"threadId":"thread-1","turnId":"t","startedAtMs":1,
