@@ -169,6 +169,8 @@ struct ClaudeTranscriptDecoder {
             return (.command, input["command"] as? String ?? "")
         case "Edit", "Write", "NotebookEdit", "MultiEdit":
             return (.fileChange, input["file_path"] as? String ?? input["notebook_path"] as? String ?? name)
+        case "AskUserQuestion":
+            return (.tool, "Asked a question")
         default:
             let detail = ["file_path", "path", "pattern", "url", "query", "description", "command"]
                 .lazy.compactMap { input[$0] as? String }.first { !$0.isEmpty }

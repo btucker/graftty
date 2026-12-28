@@ -96,18 +96,24 @@ struct AgentChatQuestionsView: View {
     let model: AgentChatModel
     let snapshot: AgentChatSnapshot
     let request: AgentChatPendingRequest
+    /// Chat keeps Send on screen while the choices scroll (AGENT-6.422).
+    var pinsSend = false
     @Environment(WorktreeDecisionStore.self) private var store: WorktreeDecisionStore?
     @Environment(\.worktreeContextActions) private var actions
     @State private var localStore = WorktreeDecisionStore()
 
     var body: some View {
         let form = (store ?? localStore).form(for: request, in: snapshot)
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-            ForEach(request.questions ?? []) { question in
-                prompt(question, form: form)
-                    .disabled(!form.editable)
+        AgentQuestionFormLayout(pinsFooter: pinsSend) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                ForEach(request.questions ?? []) { question in
+                    prompt(question, form: form)
+                        .disabled(!form.editable)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } footer: {
             HStack {
                 Group {
                     switch form.state {

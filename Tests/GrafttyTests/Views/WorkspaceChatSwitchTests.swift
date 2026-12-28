@@ -3,6 +3,7 @@ import GrafttyKit
 import GrafttyProtocol
 import GrafttyCommandUI
 import SwiftUI
+import AppKit
 @testable import Graftty
 
 @MainActor
@@ -64,6 +65,61 @@ struct WorkspaceChatSwitchTests {
         #expect(models.model(for: slot).draft.isEmpty)
     }
 
+    @Test("@spec AGENT-6.423: When the user switches between worktrees on Mac, the application shall keep each agent's unsent Chat message with that agent alone until it is sent or cleared.")
+    func draftsSurviveAWorktreeSwitch() async throws {
+        func entry(_ path: String) -> WorktreeEntry {
+            let source = worktree()
+            var entry = WorktreeEntry(path: path, branch: "chat", state: .running, splitTree: source.0.splitTree)
+            entry.agents = source.0.agents
+            entry.paneSessions = source.0.paneSessions
+            entry.workspaceLayout = source.0.workspaceLayout
+            WorkspaceChatSwitch.setView(chat: true, slot: source.1, in: &entry)
+            return entry
+        }
+        let store = WorkspaceChatTab.makeStore()
+        let service = AgentChatService(storage: CodexAppServerSessionStorage(rootDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-draft-switch-\(UUID())")), state: { AppState() })
+        let manager = TerminalManager(socketPath: "/tmp/graftty-draft-switch-test.sock")
+        // MainWindow builds a new workspace view for each worktree.
+        func show(_ shown: WorktreeEntry) async throws {
+            var shown = shown
+            let host = NSHostingView(rootView: WorkspaceContentView(
+                terminalManager: manager, worktree: Binding(get: { shown }, set: { shown = $0 }),
+                onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in }
+            )
+            .environment(\.agentChatService, service)
+            .environment(\.workspaceChatModels, store))
+            let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 600),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close() }
+            // The view attached the window's model, so it is the one the user types in.
+            let model = store.model(for: .init(host: nil, worktreePath: shown.path, agentID: shown.agents[0].id))
+            for _ in 0..<100 where model.unavailable == nil {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(model.unavailable != nil, "The workspace does not use the window's Chat models")
+        }
+        let first = entry("/repo/first"), second = entry("/repo/second")
+        func draft(_ entry: WorktreeEntry) -> AgentChatModel {
+            store.model(for: .init(host: nil, worktreePath: entry.path, agentID: entry.agents[0].id))
+        }
+        try await show(first)
+        draft(first).draft = "Half a thought"
+        try await show(second)
+        #expect(draft(second).draft.isEmpty)
+        try await show(first)
+        #expect(draft(first).draft == "Half a thought")
+
+        let peer = WorkspaceChatTab(host: nil, worktreePath: first.path, agentID: "another-agent")
+        #expect(store.model(for: peer).draft.isEmpty)
+        for index in 0..<60 { _ = store.model(for: .init(host: nil, worktreePath: "/repo/busy", agentID: "a\(index)")) }
+        #expect(draft(first).draft == "Half a thought", "Unsent work outlives the store's limit")
+    }
+
     @Test func aTabShowingChatDoesNotTakeTheTerminalKeyboard() {
         var (entry, slot) = worktree()
         #expect(entry.showsNonTerminalContent(in: slot) == false)
@@ -93,6 +149,33 @@ struct WorkspaceChatSwitchTests {
         view.stageAgent(slot)
         #expect(clears == 1)
         #expect(focused == [slot])
+    }
+
+    @Test func aChatBehindAZoomedPaneIsNotOnStage() {
+        let chat = PaneSlotID(), other = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(chat)).inserting(other, at: chat, direction: .horizontal))
+        entry.agents = [chat, other].map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+        entry.paneSessions = [chat: PaneSessionID(), other: PaneSessionID()]
+        let left = WorkspaceLayout<PaneSlotID>.Group(sessions: [chat], selected: chat)
+        let right = WorkspaceLayout<PaneSlotID>.Group(sessions: [other], selected: other)
+        entry.workspaceLayout = WorkspaceLayout(
+            root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)), groups: [left, right])
+        WorkspaceChatSwitch.setView(chat: true, slot: chat, in: &entry)
+        func onStage(zoomed: PaneSlotID?) -> Set<PaneSlotID> {
+            var shown = entry
+            shown.splitTree = shown.splitTree.withZoom(zoomed)
+            shown.focusedPaneSlotID = zoomed
+            return shown.chatSlotsOnStage
+        }
+        #expect(onStage(zoomed: nil) == [chat])
+        #expect(onStage(zoomed: chat) == [chat])
+        #expect(onStage(zoomed: other).isEmpty)
     }
 
     @Test("@spec LAYOUT-2.278: When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.")

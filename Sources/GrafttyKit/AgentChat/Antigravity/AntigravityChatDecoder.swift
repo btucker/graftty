@@ -222,6 +222,23 @@ enum AntigravityChatDecoder {
         return .permission
     }
 
+    /// What a waiting step asks permission for (AGENT-3.65). A free-form
+    /// description is not one: it need not complete "Antigravity wants to".
+    static func permissionAction(step: Step) -> String? {
+        guard let interaction = step["requestedInteraction"] as? Step else { return nil }
+        if let command = (interaction["runCommand"] as? Step)?["commandLine"] as? String {
+            return PermissionAction.line("run \(command)")
+        }
+        if let path = (interaction["filePermission"] as? Step)?["path"] as? String {
+            return PermissionAction.line("access \(PermissionAction.fileName(path))")
+        }
+        if let resource = (interaction["permission"] as? Step)?["resource"] as? Step,
+           resource["action"] as? String == "command", let command = resource["target"] as? String {
+            return PermissionAction.line("run \(command)")
+        }
+        return nil
+    }
+
     private static func stepType(_ step: Step) -> String? {
         (step["type"] as? String).map { $0.replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "") }
     }
