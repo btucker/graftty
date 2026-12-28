@@ -614,6 +614,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
 
+**LAYOUT-2.373** While the terminal drawer's bar is at the top of the page, the application shall keep the header watermark behind the bar, so that its tabs and buttons stay visible.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
