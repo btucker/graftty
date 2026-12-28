@@ -852,13 +852,24 @@ extension SocketRequestRouter {
         ) {
             return .error(error)
         }
-        if managedAgent != nil, let worktree = appState.wrappedValue.worktree(forPath: path),
+        if let managedAgent, let index = appState.wrappedValue.indices(forWorktreePath: path) {
+            appState.wrappedValue.repos[index.repo].worktrees[index.worktree]
+                .releaseStoppedAgentSlots(startingAgent: managedAgent)
+        }
+        // A stopped layout still holds the slot of an agent that resumes in it.
+        func reopensAgentSlot() -> Bool {
+            guard let slot = managedAgent?.paneSlotID,
+                  let worktree = appState.wrappedValue.worktree(forPath: path) else { return false }
+            return worktree.state == .closed && worktree.splitTree.containsLeaf(slot)
+        }
+        if managedAgent != nil, !reopensAgentSlot(), let worktree = appState.wrappedValue.worktree(forPath: path),
            worktree.state == .closed, worktree.firstPane != nil {
             _ = PaneCommands.startWorktree(path: path, appState: appState, terminalManager: terminalManager,
                 inheritingGridFrom: sourcePaneID)
         }
         func splitTargetError() -> String? {
             guard let wt = appState.wrappedValue.worktree(forPath: path) else { return "not tracked" }
+            if reopensAgentSlot() { return nil }
             if managedAgent != nil, wt.firstPane == nil, [.running, .closed].contains(wt.state) { return nil }
             guard wt.state == .running else { return "worktree not running" }
             return wt.firstPane == nil ? "no panes to split" : nil
@@ -920,12 +931,12 @@ extension SocketRequestRouter {
         // once the shell is ready; typing after the split could arrive first.
         let newPaneID: PaneSlotID
         if let managedAgent, let reserved = managedAgent.paneSlotID,
-           appState.wrappedValue.worktree(forPath: path)?.firstPane == nil {
+           reopensAgentSlot() || appState.wrappedValue.worktree(forPath: path)?.firstPane == nil {
             guard PaneCommands.startWorktree(path: path, appState: appState, terminalManager: terminalManager,
                 extraInitialInput: PaneAgentLaunch.initialInput(launch.command), initialAgent: managedAgent,
                 inheritingGridFrom: sourcePaneID) == .started else {
                 await abandonLaunch()
-                return .error("Could not start the agent's first pane.")
+                return .error("Could not start the agent's pane.")
             }
             newPaneID = reserved
             guard terminalManager.handle(for: newPaneID) != nil else {

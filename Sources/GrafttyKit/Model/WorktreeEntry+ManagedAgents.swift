@@ -97,6 +97,21 @@ public extension WorktreeEntry {
         return bound != session
     }
 
+    /// Stop keeps every slot in the layout. Drop those of the other agents before
+    /// `agent` starts there, so no shell opens in a slot that its owner can still resume.
+    /// Stop ended their terminals too, even if an agent's exit is not recorded yet.
+    package mutating func releaseStoppedAgentSlots(startingAgent agent: ManagedAgent) {
+        guard state == .closed else { return }
+        let stopped = splitTree.allLeaves.filter { slot in
+            slot != agent.paneSlotID && paneSessions[slot] == nil && agents.contains { $0.presentationSlotID == slot }
+        }
+        guard !stopped.isEmpty else { return }
+        // The workspace layout keeps showing the conversations.
+        ensureWorkspaceLayout()
+        for slot in stopped { splitTree = splitTree.removing(slot) }
+        if primaryPane == nil, let slot = agent.paneSlotID, splitTree.containsLeaf(slot) { primaryPaneSlotID = slot }
+    }
+
     /// A manual replacement may already be doing the failed primary's task.
     func hasReplacement(for agent: ManagedAgent) -> Bool {
         agent.canRetryLaunch && (agent.wasPrimary == true || isRecordedPrimaryAgent(agent)) && !isLeadAgent(agent)
