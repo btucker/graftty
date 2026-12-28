@@ -614,6 +614,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
 
+**LAYOUT-2.364** While the selected worktree's folder is missing on Mac, the application shall not show a terminal area or loading indicator for a terminal it no longer has open, shall show that terminal's agent as finished with the folder's deletion as the reason, and shall show the agent's saved output in place of its terminal.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.

@@ -149,14 +149,16 @@ struct WorkspaceContentView: View {
 
     func tileModel(_ slot: PaneSlotID) -> WorkspaceGalleryTileModel {
         let agent = agent(slot)
-        let asking = needsInput(slot)
+        let isLost = lostItsTerminal(slot)
+        let asking = needsInput(slot) && !isLost
         let question = asking ? (worktree.paneSessions[slot].flatMap { attentionContext?.question(session: ZmxLauncher.sessionName(for: $0)) }
             ?? worktree.paneAttention[slot]?.text) : nil
         let parent = agent?.parentManagedAgentID.flatMap { id in worktree.agents.first { $0.id == id } }
         let session = worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:))
         let tileStatus = AgentTileStatus(needsInput: asking, isBusy: isBusy(slot) ?? (agent?.status == .running),
-            isCompleted: hasCompletedContentOrClosed(agent), isCached: false, question: question,
-            result: agent?.completion?.result, statusLabel: agent.map(Self.statusLabel) ?? "Terminal",
+            isCompleted: hasCompletedContentOrClosed(agent) || isLost, isCached: false, question: question,
+            result: agent?.completion?.result,
+            statusLabel: isLost && !hasCompletedContentOrClosed(agent) ? "Folder deleted" : agent.map(Self.statusLabel) ?? "Terminal",
             finishedAt: agent?.completion?.date)
         let isPrimary = agent.map(worktree.isLeadAgent) ?? false
         let scrollback = agentScrollbackMaps[slot]
@@ -193,6 +195,24 @@ struct WorkspaceContentView: View {
         }
         return model
     }
+
+    /// The worktree's folder is gone, and nothing opens its terminals again.
+    /// One that was open when the folder went stays usable (GIT-3.4).
+    private func lostItsTerminal(_ slot: PaneSlotID) -> Bool {
+        worktree.state == .stale && terminalManager.handle(for: slot) == nil
+    }
+
+    private func lostTerminalContent(_ slot: PaneSlotID) -> AnyView? {
+        guard lostItsTerminal(slot) else { return nil }
+        let session = worktree.paneSessions[slot]
+        return AnyView(LostTerminalContent(agentName: agent(slot)?.name, session: session) {
+            guard let session else { return nil }
+            return await terminalManager.recentAgentOutput(session: session)
+        })
+    }
+
+    /// Hidden when it would hold only lost shells.
+    private var showsDrawer: Bool { worktree.state != .stale || !layout.terminals.allSatisfy(lostItsTerminal) }
 
     private func hasCompletedContentOrClosed(_ agent: ManagedAgent?) -> Bool {
         agent?.completion != nil || agent?.status == .closed
@@ -231,7 +251,7 @@ struct WorkspaceContentView: View {
                         },
                         paneContent: { slot in
                             if let chat = chatContent(slot) { return chat }
-                            guard let agent = agent(slot), agent.completion != nil || agent.status == .closed else { return nil }
+                            guard let agent = agent(slot), hasCompletedContentOrClosed(agent) else { return lostTerminalContent(slot) }
                             return AnyView(CompletedAgentContent(agent: agent, launching: launching,
                                 onResume: { perform(.init(action: .resume, callerWorktree: worktree.path, agentID: agent.id,
                                     completionID: agent.exitRecovery == nil ? nil : agent.completion?.id)) },
@@ -266,20 +286,21 @@ struct WorkspaceContentView: View {
                         newAgentMenu().controlSize(.large)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if layout.drawerVisible, !drawerFillsStage {
+                if showsDrawer, layout.drawerVisible, !drawerFillsStage {
                     HorizontalResizeDivider(label: "Terminal drawer height", onResize: { translation in
                         if resizeStart == nil { resizeStart = WorkspaceLayout<PaneSlotID>.clampedDrawerHeight(layout.drawerHeight, available: geometry.size.height) }
                         mutate { $0.drawerHeight = WorkspaceLayout<PaneSlotID>.resizedDrawerHeight(resizeStart ?? 240,
                             by: -translation, available: geometry.size.height) }
                     }, onResizeEnd: { resizeStart = nil })
                 }
-                drawerHeader
-                if layout.drawerVisible {
+                if showsDrawer { drawerHeader }
+                if showsDrawer, layout.drawerVisible {
                     Group {
                         if let slot = layout.selectedTerminal {
                             TerminalContentView(terminalManager: terminalManager, splitTree: .constant(SplitTree(root: .leaf(slot))),
                                 focusedPaneSlotID: worktree.focusedPaneSlotID, theme: theme,
                                 onFocusTerminal: focus, previewWorktreePath: worktree.path,
+                                paneContent: lostTerminalContent,
                                 leadingContentInset: Self.leadingContentInset)
                         } else {
                             Button("New terminal", action: onNewTerminal)
@@ -566,6 +587,33 @@ struct WorkspaceContentView: View {
         if initial && !hadLayout, let focused = worktree.focusedPaneSlotID { mutate { $0.select(focused) } }
         if let slot = worktree.presentationPane, worktree.showsNonTerminalContent(in: slot) { clearFocus() }
         chatModels.prune(keeping: Set(worktree.agents.compactMap(\.presentationSlotID)))
+    }
+}
+
+/// Stands in for a terminal that went away with its worktree's folder.
+private struct LostTerminalContent: View {
+    let agentName: String?
+    let session: PaneSessionID?
+    let loadOutput: @MainActor () async -> String?
+    @State private var output: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            AgentConversationHeader(agentName.map { "\($0) is gone" } ?? "This terminal is gone", systemImage: "folder.badge.questionmark",
+                                    detail: output == nil ? "Its folder was deleted." : "Its folder was deleted. This is its last output.") { EmptyView() }
+            Divider()
+            ScrollView {
+                Text(output ?? "").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: session) {
+            output = nil
+            let text = await loadOutput()
+            guard !Task.isCancelled else { return }
+            output = text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? text : nil
+        }
     }
 }
 
