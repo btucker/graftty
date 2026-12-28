@@ -251,16 +251,31 @@ struct AgentChatScrollSettlingTests {
         var state = shrunk()
         state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 666, containerHeight: 647)
         #expect(state.isPinnedToBottom)
-        #expect(state.wasMovedByLayout)
+        // The question and the banner follow, and the scroll view moves further than either shrink.
+        state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 575, containerHeight: 647)
+        state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 418, containerHeight: 490)
+        state.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 300, containerHeight: 490)
+        #expect(state.isPinnedToBottom)
+        #expect(state.containerChanges == 2)
+        // The end of the wait returns to the latest message once.
+        let returnsToLatest = state.layoutSettled(), repeats = state.layoutSettled()
+        #expect(returnsToLatest)
+        #expect(!repeats)
+    }
+
+    /// SwiftUI ignores a repeated position, so Chat stayed where a resize had left it.
+    @Test func requestsForTheLatestMessageNeverRepeatAPosition() {
+        var state = AgentChatScrollState()
+        let offsets = (0..<8).map { _ in state.nextBottomOffset(maxScrollOffset: 6000) }
+        #expect(Set(offsets).count == 8)
+        #expect(offsets.allSatisfy { $0 <= 6000 && $0 > 5999.5 })
+        #expect(state.nextBottomOffset(maxScrollOffset: 0) == 0)
     }
 
     @Test func aReaderStillUnpins() {
-        var further = shrunk()
-        further.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 600, containerHeight: 647)
-        #expect(!further.isPinnedToBottom)
-
         var later = shrunk()
-        later.layoutSettled()
+        let wasLeftBehind = later.layoutSettled()
+        #expect(!wasLeftBehind)
         later.updateGeometry(contentHeight: 757, bottomInset: 0, visibleMaxY: 666, containerHeight: 647)
         #expect(!later.isPinnedToBottom)
 

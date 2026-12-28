@@ -165,8 +165,7 @@ public enum AgentStopNotification {
         let runtimeName = runtime.displayName
         switch reason {
         case .permission:
-            if let action = action.flatMap(PermissionAction.line) { return "\(runtimeName) wants to \(action)" }
-            return "\(runtimeName) needs permission"
+            return AgentPermissionText.text(agent: runtimeName, action: action.flatMap(PermissionAction.line))
         case .question:
             return "\(runtimeName) has a question"
         case .planReview:
