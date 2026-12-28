@@ -2604,6 +2604,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-10.13** While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 
+**WEB-10.14** When a person opens a shell at phone width, the web client shall offer a way back to the worktree list and a separate command to close the terminal and return to that list on success.
+
 ### WEB-11.x
 
 **WEB-11.1** When a browser lists a worktree's files, the application shall return only the unexpired files offered in that worktree that name no recipient, and shall omit links and files addressed to a paired device.
@@ -2666,7 +2668,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-13.2** When a person drops an agent or a shell on a stage pane, or chooses the same place from its menu, the web client shall show it beside that pane on the dropped side, or in that pane when dropped on its centre, with each stage pane as its own live terminal or chat.
 
-**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has no header or drawer tab, the worktree's menu shall offer to close it, and to move it to the terminal drawer if the worktree has agents.
+**WEB-13.3** While one pane is on the stage, the web client shall show it without a header or tabs; while several are, it shall name each in a slim header that removes its pane from the stage without closing its agent. Agents that no pane shows shall be chosen from their cards. While a shell has a stage header, its menu shall offer to close the terminal. While a shell has focus, the worktree menu shall offer to close it and, if it is on stage, to move it to the terminal drawer.
 
 **WEB-13.4** When a person drags a stage divider or presses an arrow key on it, the web client shall resize the panes on its two sides once the drag ends, leaving each at least a tenth of the split.
 
@@ -2681,6 +2683,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **WEB-13.9** When a person removes a pane from a split stage in the web client, the application shall keep its agents running behind a neighbouring pane and return its shell to the terminal drawer.
 
 **WEB-13.10** While the browser is at phone width, the web client shall show one agent at a time and shall leave the arrangement saved for wider windows unchanged.
+
+**WEB-13.11** While the terminal drawer is open, the web client shall let the person hide it without stopping a shell and shall hide it automatically when its last terminal closes.
 
 ### WEB-14.x
 

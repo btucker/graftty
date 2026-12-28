@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { WorktreePanesState } from '../hooks/useWorktreePanes';
 import type { WorktreePanes } from '../paneTypes';
 import { agent, leaf, row } from '../testRows';
 
 const params = { name: 's-one', path: '' };
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => {}, useParams: () => params, Link: (p: { children: React.ReactNode }) => <a>{p.children}</a> }));
+vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => () => {}, useParams: () => params,
+  Link: ({ to, ...props }: { to: string }) => <a href={to} {...props} />,
+  Navigate: ({ to }: { to: string }) => <div>navigate to {to}</div>,
+}));
 const attached: string[] = [];
 vi.mock('../components/TerminalPane', async () => {
   const { useEffect } = await import('react');
@@ -50,6 +54,29 @@ const withAgent = (name: string, id: string, stopped?: { timestamp: number; need
     recap: { title: '', completed: 'Done', next: '', need: stopped.need } } } : {},
 });
 const ready = (...worktrees: WorktreePanes[]): WorktreePanesState => ({ kind: 'ready', groups: [], worktrees });
+
+// @spec WEB-10.14: When a person opens a shell at phone width, the web client shall offer a way back to the worktree list and a separate command to close the terminal and return to that list on success.
+it('keeps a busy terminal open until confirmed, then returns to worktrees', async () => {
+  state = ready(row('one'));
+  const sent: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const command = JSON.parse(init.body);
+    sent.push(command);
+    return Response.json(command.confirmIfRunning ? { ok: false, code: 'running-process', message: 'vim is still running.' } : { ok: true });
+  }));
+  render(<SessionPage />);
+  expect(screen.getByRole('link', { name: 'Back to worktrees' }).getAttribute('href')).toBe('/');
+  fireEvent.click(screen.getByRole('button', { name: 'Close terminal' }));
+  expect(await screen.findByText('vim is still running.')).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(screen.getByText('terminal s-one')).toBeTruthy();
+  const guarded = { type: 'close', target: 's-one', confirmIfRunning: true };
+  expect(sent).toEqual([guarded]);
+  fireEvent.click(screen.getByRole('button', { name: 'Close terminal' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Close pane' }));
+  expect(await screen.findByText('navigate to /')).toBeTruthy();
+  expect(sent).toEqual([guarded, guarded, { type: 'close', target: 's-one' }]);
+});
 
 // @spec WEB-10.13: While the software keyboard covers part of a phone's screen, the web client shall keep an agent's page, with its terminal or its Chat composer, inside the part that remains visible.
 it('keeps the agent page above the software keyboard', () => {

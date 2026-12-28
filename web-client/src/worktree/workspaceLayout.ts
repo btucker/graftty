@@ -386,6 +386,8 @@ export function arrange(saved: WorkspaceLayout | undefined, worktree: WorktreePa
     });
     fillEmptyStage(draft, isAgent);
     fileHiddenShells(draft, isAgent);
+    // Collapse only on the transition to empty. Opening the drawer can start a new shell asynchronously.
+    if (draft.root && saved?.terminals.length && draft.terminals.length === 0) draft.drawerVisible = false;
     if (!saved) {
       const open = agents.filter((agent) => agent.sessionName && live.includes(agent.sessionName));
       const unfinished = open.filter((agent) => !isCompleted(agent));
