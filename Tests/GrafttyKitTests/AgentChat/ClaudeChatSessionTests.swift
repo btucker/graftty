@@ -262,6 +262,75 @@ struct ClaudeChatSessionTests {
         #expect(await session.snapshot.requests.isEmpty)
     }
 
+    private static func toolRow(_ id: String, _ name: String, _ input: String) -> String {
+        #"{"type":"assistant","uuid":"row-\#(id)","message":{"content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}]}}"#
+    }
+
+    /// What the `PermissionRequest` hook registers for a call.
+    private func ask(_ id: String, _ name: String, _ input: String, subagent: String? = nil) async throws {
+        var payload: [String: Any] = ["session_id": "session-1", "tool_name": name, "tool_input": FakeCodexServer.object(input)]
+        payload["agent_id"] = subagent
+        _ = await registry.register(try #require(ClaudeChatPermissionHook.request(
+            payload: payload, paneSessionName: "graftty-abc", hookPID: 9, requestID: id, secret: "s")))
+    }
+
+    @Test("@spec AGENT-6.378: While a Claude permission request is open, Chat shall name the transcript call that it is about if the host can tell which one that is, and when a viewer declines it, Chat shall show that call as declined at once.")
+    func aDeclinedCallIsMarkedBeforeClaudeRecordsIt() async throws {
+        let edit = #"{"file_path":"/repo/a.swift","old_string":"a","new_string":"b"}"#
+        try append(Self.toolRow("t1", "Bash", #"{"command":"make","timeout":5}"#))
+        try append(Self.toolRow("t2", "Bash", #"{"command":"psql -f drop.sql"}"#))
+        try append(Self.toolRow("t3", "Edit", edit))
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: Replay([status(.waiting)]))
+        try await ask("edit", "Edit", edit)
+        try await ask("drop", "Bash", #"{"command":"psql -f drop.sql"}"#)
+        await session.tick()
+        #expect(await session.snapshot.requests.map(\.itemID) == ["row-t3:0", "row-t2:0"])
+
+        #expect(await session.answer(requestID: "drop", decision: .decline))
+        #expect(await session.answer(requestID: "edit", decision: .accept))
+        let items = await session.snapshot.items.suffix(3)
+        #expect(items.map(\.outcome) == [nil, .declined, nil])
+        #expect(items.allSatisfy { !$0.isComplete })
+    }
+
+    @Test func aSubagentsRequestNamesNoCallOfTheMainConversation() async throws {
+        try append(Self.toolRow("t1", "Bash", #"{"command":"make"}"#))
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: Replay([status(.waiting)]))
+        try await ask("child", "Bash", #"{"command":"make"}"#, subagent: "child-1")
+        await session.tick()
+        let requests = await session.snapshot.requests
+        #expect(requests.map(\.id) == ["child"])
+        #expect(requests.map(\.itemID) == [nil])
+    }
+
+    /// With no hook, Claude does not say which call its dialog is about.
+    @Test func aTerminalRequestNamesACallOnlyWhenNoOtherCanBeMeant() async throws {
+        func named(_ rows: [String]) async throws -> [String?] {
+            try Data().write(to: transcript)
+            for row in rows { try append(row) }
+            let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: Replay([status(.waiting)]))
+            return await session.snapshot.requests.map(\.itemID)
+        }
+        let make = Self.toolRow("t1", "Bash", #"{"command":"make"}"#)
+        #expect(try await named([make]) == ["row-t1:0"])
+        #expect(try await named([make, Self.toolRow("t2", "Bash", #"{"command":"ls /etc"}"#)]) == [nil])
+        // A subagent's calls are not in this transcript, only the call that runs it.
+        for tool in ["Agent", "Task"] {
+            #expect(try await named([Self.toolRow("t1", tool, #"{"description":"Look"}"#)]) == [nil])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aDeclineInTheTerminalIsNotAnInterruption(wasAsked: Bool) async throws {
+        try append(Self.toolRow("t1", "Bash", #"{"command":"make"}"#))
+        let statuses = Replay<ClaudeSessionStatus?>([status(wasAsked ? .waiting : .busy)])
+        let session = try await started(pane: FakePane([try screen("permission-dialog")]), statuses: statuses)
+        try append(#"{"type":"user","uuid":"r","toolDenialKind":"user-rejected","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]}}"#)
+        statuses.set([status(.idle)])
+        await session.tick()
+        #expect(await session.snapshot.items.last?.outcome == (wasAsked ? .declined : .interrupted))
+    }
+
     @Test func requestsRegisteredFromAnotherPaneAreNotShown() async throws {
         try append(readRow)
         let session = try await started(

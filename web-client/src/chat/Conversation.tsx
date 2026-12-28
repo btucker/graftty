@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DocumentDialog } from '../preview/QuestionFiles';
 import '../preview/preview.css';
-import { currentStep, isDiff, liveLabel, messageContent, parseDiff, rowsOf, type ActivityRow, type Diff, type FileDiff, type PreviewFileName, type Row } from './activity';
+import { currentStep, isDiff, liveLabel, messageContent, parseDiff, progressOf, rowsOf, stepLabel, type ActivityRow, type Diff, type FileDiff, type PreviewFileName, type Row, type StepStatus } from './activity';
 import { CopyButton } from './CopyButton';
 import { promptParts, visibleItems } from './prompt';
 import { Reply } from './Reply';
@@ -49,9 +49,12 @@ export function Conversation({ chat, name, worktreePath, canPreview, jump }: {
       }}>
         <div ref={content}>
           {chat.items.length === 0 ? <div className="chat-empty">Send {name} a message to begin.</div> : null}
-          {rows.map((row) => (row.isActivity
-            ? <Activity key={row.id} row={row} current={row === last ? currentStep(row, chat) : null} onPreview={canPreview ? setPreview : undefined} />
-            : <Message key={row.id} item={row.items[0]} />))}
+          {rows.map((row) => {
+            if (!row.isActivity) return <Message key={row.id} item={row.items[0]} />;
+            const { headline, statuses } = progressOf(row, chat);
+            return <Activity key={row.id} row={row} headline={headline} statuses={statuses.join(' ')} isRunning={row === last && currentStep(row, chat) !== null}
+                             onPreview={canPreview ? setPreview : undefined} />;
+          })}
           {working ? <div className="chat-working" role="status"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span>{liveLabel(last, chat)}</div> : null}
         </div>
       </div>
@@ -104,20 +107,22 @@ function UserMessage({ message }: { message: string }) {
   );
 }
 
-const Activity = memo(function Activity({ row, current, onPreview }: {
-  row: ActivityRow; current: ChatItem | null; onPreview?: (file: PreviewFileName) => void;
+// `statuses` holds one word for each step, so that an unchanged row still compares equal.
+const Activity = memo(function Activity({ row, headline, statuses, isRunning, onPreview }: {
+  row: ActivityRow; headline: string; statuses: string; isRunning: boolean; onPreview?: (file: PreviewFileName) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const statusOf = statuses.split(' ') as StepStatus[];
   return (
     <div className="chat-activity">
-      <button type="button" className="chat-summary" aria-expanded={open} data-running={current !== null} onClick={() => setOpen(!open)}>
-        {current?.text || row.summary}
+      <button type="button" className="chat-summary" aria-expanded={open} data-running={isRunning} onClick={() => setOpen(!open)}>
+        {headline}
       </button>
       {row.diffs.map((file) => <DiffCard key={file.id} file={file} />)}
       {row.previews.map((file) => <PreviewCard key={file.id} file={file} onOpen={onPreview} />)}
       {open ? (
         <div className="chat-steps">
-          {row.steps.map((step) => <Step key={step.id} step={step} original={row.items.find(({ id }) => id === step.id)?.text ?? step.text} />)}
+          {row.steps.map((step, index) => <Step key={step.id} step={step} status={statusOf[index]} original={row.items.find(({ id }) => id === step.id)?.text ?? step.text} />)}
         </div>
       ) : null}
     </div>
@@ -166,12 +171,12 @@ function DiffLines({ diff, raw }: { diff: Diff; raw: string }) {
 const SHOWN_OUTPUT_LINES = 8;
 
 /** One step: the start of it in a row, and all of it with its output once opened. */
-function Step({ step, original }: { step: ChatItem; original: string }) {
+function Step({ step, status, original }: { step: ChatItem; status: StepStatus; original: string }) {
   const [open, setOpen] = useState(false);
   const diff = useMemo(() => (step.kind === 'fileChange' && step.detail ? parseDiff(step.detail) : null), [step]);
   return (
     <div className="chat-step">
-      <button type="button" aria-expanded={open} data-kind={step.kind} title={original} onClick={() => setOpen(!open)}>{step.text}</button>
+      <button type="button" aria-expanded={open} aria-label={status === 'done' ? undefined : stepLabel(step, status)} data-kind={step.kind} title={original} onClick={() => setOpen(!open)}>{step.text}</button>
       {open ? (
         <div>
           <p>{original}</p>

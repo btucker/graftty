@@ -193,6 +193,50 @@ struct AntigravityChatDecoderTests {
         #expect(notice?.text == "Quota exceeded.")
     }
 
+    @Test("@spec AGENT-6.380: When an Antigravity step settles, the application shall mark it declined if its permission was refused, failed if it reports an error or a nonzero exit code, and interrupted if it was stopped, and shall keep a queued step open.")
+    func settledStepsKeepTheirOutcome() throws {
+        func item(_ status: String, exitCode: Int? = nil) throws -> AgentChatItem {
+            var command: [String: Any] = ["commandLine": "make"]
+            command["exitCode"] = exitCode
+            return try #require(AntigravityChatDecoder.row(step: [
+                "type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_" + status, "runCommand": command,
+            ], index: 1, trajectoryID: trajectory))
+        }
+        #expect(try item("DONE", exitCode: 0).outcome == nil)
+        #expect(try item("DONE", exitCode: 6).outcome == .failed)
+        #expect(try item("ERROR").outcome == .failed)
+        #expect(try item("CANCELED").outcome == .interrupted)
+        #expect(try item("QUEUED").isComplete == false)
+
+        // Protobuf JSON leaves out a false `allow` or `confirm`.
+        let none: [String: Any] = [:]
+        for (answer, expected) in [
+            (["permission": none], .declined), (["permission": ["allow": true]], nil),
+            // Only the terminal can answer these two.
+            (["runCommand": ["proposedCommandLine": "make"]], .declined), (["runCommand": ["confirm": true]], nil),
+            (["filePermission": none], .declined), (["filePermission": ["allow": true]], nil),
+            (["mcp": none], .declined), (["readUrlContent": none], .declined), (["approvalInteraction": ["confirm": true]], nil),
+        ] as [([String: Any], AgentChatItem.Outcome?)] {
+            let step: [String: Any] = [
+                "type": "CORTEX_STEP_TYPE_CODE_ACTION", "status": "CORTEX_STEP_STATUS_DONE",
+                "codeAction": ["targetFile": "/repo/a.swift"],
+                "completedInteractions": [["response": answer]],
+            ]
+            #expect(AntigravityChatDecoder.row(step: step, index: 1, trajectoryID: trajectory)?.outcome == expected)
+        }
+
+        // These steps can record a refusal without an answer.
+        for (type, field) in [("RUN_COMMAND", "runCommand"), ("MCP_TOOL", "mcpTool"), ("READ_URL_CONTENT", "readUrlContent")] {
+            let step: [String: Any] = ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_DONE", field: ["userRejected": true]]
+            #expect(AntigravityChatDecoder.row(step: step, index: 1, trajectoryID: trajectory)?.outcome == .declined)
+        }
+
+        let waiting = try AntigravityFixtures.stream("stream-permission.jsonl")
+            .flatMap { AntigravityChatDecoder.streamUpdate($0).steps }
+            .compactMap { AntigravityChatDecoder.request(step: $0.step, index: $0.index, trajectoryID: trajectory) }
+        #expect(waiting.first?.itemID == "\(trajectory):12")
+    }
+
     @Test func decisionsMapToPermissionAnswers() throws {
         func permission(_ decision: AgentChatDecision) -> [String: Any]? {
             AntigravityChatDecoder.interaction(stepIndex: 12, trajectoryID: trajectory, decision: decision, step: [:])?["permission"]

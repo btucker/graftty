@@ -2714,6 +2714,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-15.10** If Claude cannot take a message from web chat, then the application shall keep the message in the composer and say whether it is a terminal command or whether the terminal holds text that Chat cannot read.
 
+**WEB-15.11** While showing an agent's conversation, the web client shall word each step's status as the Mac does, and shall say that a step happened only when the agent reported its result.
+
 ### WEB-16.x
 
 **WEB-16.1** When the web client asks for the theme, the application shall send the colours and fonts resolved from the host's Ghostty configuration, with the contrast rules native Chat uses already applied.
@@ -7340,11 +7342,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
-**AGENT-6.377** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+**AGENT-6.377** When a Claude tool result is an error, the application shall mark the call declined if Claude did not allow it to start, interrupted if the user stopped it, and failed otherwise.
 
-**AGENT-6.378** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+**AGENT-6.378** While a Claude permission request is open, Chat shall name the transcript call that it is about if the host can tell which one that is, and when a viewer declines it, Chat shall show that call as declined at once.
 
-**AGENT-6.379** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
+**AGENT-6.379** When Codex asks for approval, Chat shall name the step that cannot run until it is answered, unless Codex asks about input to a running command or a command inside a running script.
+
+**AGENT-6.380** When an Antigravity step settles, the application shall mark it declined if its permission was refused, failed if it reports an error or a nonzero exit code, and interrupted if it was stopped, and shall keep a queued step open.
+
+**AGENT-6.381** When Agent Chat shows a command, file edit or other tool call, the application shall say that it happened only when its provider reported a result, shall say that the agent wants to do it while its approval is pending, and shall otherwise say that it is running, failed, was declined, was interrupted or is unfinished.
+
+**AGENT-6.382** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+
+**AGENT-6.383** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+
+**AGENT-6.384** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
 
 ## CLI — CLI
 

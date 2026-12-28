@@ -16,6 +16,39 @@ export type Row = ActivityRow | { id: string; isActivity: false; items: [ChatIte
 const isWork = ({ kind }: ChatItem) => kind === 'command' || kind === 'tool' || kind === 'fileChange' || kind === 'reasoning';
 const basename = (path: string) => path.replace(/\/+$/, '').split('/').at(-1) ?? '';
 const lines = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+
+/** What is known about a step, in the order a summary lists them. Only `done` says that it happened. */
+const STATUSES = ['waiting', 'running', 'done', 'failed', 'declined', 'interrupted', 'unfinished'] as const;
+export type StepStatus = typeof STATUSES[number];
+type Work = 'edit' | 'read' | 'command' | 'tool';
+const VERBS = { edit: ['edit', 'editing', 'edited'], read: ['read', 'reading', 'read'], command: ['run', 'running', 'ran'], tool: ['use', 'using', 'used'] };
+
+const provenStatus = ({ outcome, isComplete }: ChatItem): StepStatus => outcome ?? (isComplete ? 'done' : 'unfinished');
+const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function phrase(status: StepStatus, work: Work, name?: string, count?: number): string {
+  const noun = work === 'edit' || work === 'read' ? 'file' : work;
+  const object = name ?? (count === undefined ? `${noun}s` : counted(count, noun));
+  const [base, current, past] = VERBS[work];
+  if (status === 'waiting') return `wants to ${base} ${object}`;
+  if (status === 'running') return `${current} ${object}`;
+  if (status === 'done') return `${past} ${object}`;
+  if (name !== undefined) return `${work} ${status}: ${name}`;
+  return `${count === undefined ? `${work}s` : counted(count, work)} ${status}`;
+}
+
+/** One step on its own, for assistive technologies. */
+export function stepLabel(step: ChatItem, status: StepStatus = 'done'): string {
+  const text = lines(step.text).join(', ');
+  if (status === 'done' || !isWork(step) || step.kind === 'reasoning') return step.text;
+  if (step.kind === 'command') return capitalized(phrase(status, 'command', text));
+  if (step.kind === 'fileChange') return capitalized(phrase(status, 'edit', text === 'Changed files' ? undefined : text));
+  if (text.startsWith('Read ')) return capitalized(phrase(status, 'read', text.slice(5)));
+  // Such as a question, which waits for an answer and not for permission.
+  return status === 'unfinished' ? step.text : capitalized(phrase(status, 'tool', text));
+}
+
 const MAX_NARRATION_BYTES = 180;
 
 /** `previous` lets unchanged groups keep their identity, so streaming renders only the last one again. */
@@ -81,13 +114,13 @@ function displaySteps(items: ChatItem[], root?: string): ChatItem[] {
       text = `Read ${displayPath(source, root)}`;
       const key = root && !source.startsWith('/') && !source.includes('://') ? `${root.replace(/\/$/, '')}/${source}` : source;
       const read = reads.get(key);
-      if (item.isComplete && read) {
+      if (item.isComplete && !item.outcome && read) {
         read.count += 1;
         const step = steps[read.index];
         steps[read.index] = { ...step, text: `${text} ×${read.count}`, detail: [step.detail, item.detail].filter(Boolean).join('\n\n') || undefined };
         continue;
       }
-      if (item.isComplete) reads.set(key, { index: steps.length, count: 1 });
+      if (item.isComplete && !item.outcome) reads.set(key, { index: steps.length, count: 1 });
     } else if (item.kind === 'fileChange') {
       text = text.split('\n').map((line) => displayPath(line, root)).join('\n');
     }
@@ -99,40 +132,52 @@ function displaySteps(items: ChatItem[], root?: string): ChatItem[] {
 const changedFiles = (text: string) => lines(text).filter((line) => line !== 'Changed files');
 
 /** One line that states only what the agent reported. */
-function summaryOf(steps: ChatItem[]): string {
+function summaryOf(steps: ChatItem[], statusOf: (step: ChatItem) => StepStatus = provenStatus): string {
+  const groups = STATUSES.map((status) => ({ status, work: workOf(steps.filter((step) => statusOf(step) === status), status) }))
+    .filter(({ work }) => work.unnamedFiles || work.files.length + work.commands.length + work.tools.length + work.reads.length > 0);
+  if (groups.length === 0) return 'Work details';
+  const [{ status, work }] = groups;
+  // A single tool is shown as it is. That makes no claim, so it also suits a tool with no result.
+  if (groups.length === 1 && (status === 'done' || status === 'unfinished') && work.tools.length === 1 && work.tools[0]
+    && !work.unnamedFiles && work.files.length + work.commands.length + work.reads.length === 0) return work.tools[0];
+  return capitalized(groups.flatMap((group) => partsOf(group.status, group.work, groups.length === 1)).join(', '));
+}
+
+interface GroupedWork { files: string[]; unnamedFiles: boolean; commands: string[]; tools: string[]; reads: string[] }
+
+function workOf(steps: ChatItem[], status: StepStatus): GroupedWork {
   const files = new Map<string, string>();
-  let unnamedFiles = false;
-  const commands: string[] = [];
-  const tools: string[] = [];
-  const reads: string[] = [];
+  const work: GroupedWork = { files: [], unnamedFiles: false, commands: [], tools: [], reads: [] };
+  // Routine work is left out unless something about it needs to be said.
+  const skipsRoutine = status === 'done';
   for (const { kind, text } of steps) {
     const first = lines(text)[0] ?? '';
     if (kind === 'fileChange') {
       const paths = changedFiles(text).map((path) => path.replace(/^(?:\.\/)+/, '').replace(/(?<=.)\/+$/, ''))
         .filter((path) => path && !['/', '.', '..'].includes(path) && !['.', '..'].includes(basename(path)));
-      if (paths.length === 0) unnamedFiles = true;
+      if (paths.length === 0) work.unnamedFiles = true;
       for (const path of paths) if (!files.has(path)) files.set(path, basename(path));
     } else if (kind === 'command') {
-      if (!/^graftty\s+context\s+(?:show|update)(?:\s|$)/.test(first)) commands.push(first);
+      if (!skipsRoutine || !/^graftty\s+context\s+(?:show|update)(?:\s|$)/.test(first)) work.commands.push(first);
     } else if (kind === 'tool') {
-      if (!text.startsWith('Read ')) tools.push(first);
-      else if (basename(text.slice(5).split(' ×')[0]) !== 'SKILL.md') reads.push(text.slice(5));
+      if (!text.startsWith('Read ')) work.tools.push(first);
+      else if (!skipsRoutine || basename(text.slice(5).split(' ×')[0]) !== 'SKILL.md') work.reads.push(text.slice(5));
     }
   }
+  return { ...work, files: [...files.values()] };
+}
+
+function partsOf(status: StepStatus, { files, unnamedFiles, commands, tools, reads }: GroupedWork, isOnlyStatus: boolean): string[] {
   const parts: string[] = [];
-  if (unnamedFiles) parts.push('edited files');
-  else if (files.size === 1) parts.push(`edited ${[...files.values()][0]}`);
-  else if (files.size > 1) parts.push(`edited ${files.size} files`);
-  if (reads.length > 0) parts.push(reads.length === 1 ? `read ${reads[0]}` : `read ${reads.length} files`);
-  if (commands.length === 1) parts.push(parts.length === 0 && tools.length === 0 && commands[0] ? `ran ${commands[0]}` : 'ran 1 command');
-  else if (commands.length > 1) parts.push(`ran ${commands.length} commands`);
-  if (tools.length === 1) {
-    if (parts.length === 0 && tools[0]) return tools[0];
-    parts.push('used 1 tool');
-  } else if (tools.length > 1) parts.push(`used ${tools.length} tools`);
-  if (parts.length === 0) return 'Work details';
-  const joined = parts.join(', ');
-  return joined[0].toUpperCase() + joined.slice(1);
+  const only = (names: string[]) => (names.length === 1 && names[0] ? names[0] : undefined);
+  if (unnamedFiles) parts.push(phrase(status, 'edit'));
+  else if (files.length > 0) parts.push(phrase(status, 'edit', only(files), files.length));
+  if (reads.length > 0) parts.push(phrase(status, 'read', only(reads), reads.length));
+  // Name a command that did not simply run even when other work surrounds it.
+  const isNamed = parts.length === 0 && tools.length === 0 && (isOnlyStatus || status !== 'done');
+  if (commands.length > 0) parts.push(phrase(status, 'command', isNamed ? only(commands) : undefined, commands.length));
+  if (tools.length > 0) parts.push(phrase(status, 'tool', parts.length === 0 && status !== 'done' ? only(tools) : undefined, tools.length));
+  return parts;
 }
 
 export function parseDiff(source: string): Diff {
@@ -162,7 +207,7 @@ function diffsOf(steps: ChatItem[]): FileDiff[] {
     const diff = parseDiff(step.detail);
     if (!isDiff(diff)) return [];
     const paths = changedFiles(step.text);
-    const title = paths.length > 1 ? `${paths[0]} +${paths.length - 1} more` : paths[0] ?? 'Edited files';
+    const title = paths.length > 1 ? `${paths[0]} +${paths.length - 1} more` : paths[0] ?? 'File changes';
     return [{ id: step.id, title, diff, raw: step.detail }];
   });
 }
@@ -219,10 +264,34 @@ function shellTokens(text: string): string[] {
   return tokens;
 }
 
+const awaitsPermission = (id: string, chat: ChatSnapshot) => chat.requests?.some(({ itemID }) => itemID === id) ?? false;
+
+/** Work that an earlier turn left without a result is not running, even while a later turn is. */
+function isInCurrentTurn(row: ActivityRow, { items }: ChatSnapshot): boolean {
+  const { id, turnID } = row.items[0];
+  if (turnID !== undefined) return turnID === items.at(-1)?.turnID;
+  // A steer joins the running turn.
+  return items.findLastIndex((item) => item.id === id) > items.findLastIndex(({ kind, isSteer }) => kind === 'user' && !isSteer);
+}
+
+/** What a row says now, and the status of each of its steps. */
+export function progressOf(row: ActivityRow, chat: ChatSnapshot): { headline: string; statuses: StepStatus[] } {
+  const isRunning = chat.turnState === 'active' && !chat.endedReason && isInCurrentTurn(row, chat);
+  const statuses = row.steps.map((step): StepStatus => {
+    const proven = provenStatus(step);
+    if (awaitsPermission(step.id, chat)) return 'waiting';
+    return isRunning && proven === 'unfinished' ? 'running' : proven;
+  });
+  // The decision the person has to make comes before the work around it.
+  if (statuses.includes('waiting')) return { headline: summaryOf(row.steps.filter((_, index) => statuses[index] === 'waiting'), () => 'waiting'), statuses };
+  if (!statuses.includes('running')) return { headline: row.summary, statuses };
+  return { headline: currentStep(row, chat)?.text || summaryOf(row.steps, (step) => statuses[row.steps.indexOf(step)]), statuses };
+}
+
 /** A cancelled turn can leave unfinished steps in history, so only the newest work of a running turn counts as current. */
 export function currentStep(row: Row | undefined, chat: ChatSnapshot): ChatItem | null {
   if (!row?.isActivity || chat.turnState !== 'active' || chat.endedReason || row.items.at(-1)?.id !== chat.items.at(-1)?.id) return null;
-  const item = row.items.findLast(({ isComplete }) => !isComplete);
+  const item = row.items.findLast(({ id, isComplete, outcome }) => !isComplete && !outcome && !awaitsPermission(id, chat));
   return item ? row.steps.find(({ id }) => id === item.id) ?? item : null;
 }
 
