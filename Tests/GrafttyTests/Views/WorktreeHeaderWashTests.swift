@@ -206,6 +206,32 @@ struct WorktreeHeaderWashTests {
         #expect(Self.changedPixels(plain, washed, rows: 72..<100) > 0)
     }
 
+    @Test("A deleted worktree's page continues the watermark below the header, and its banner does not")
+    func deletedPageContinuesTheWatermark() throws {
+        let icon = try png { rect in NSColor.white.setFill(); rect.fill() }
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Harbor API", accentHex: "22cc44")
+        let wash = try #require(WorktreeHeaderWash(identity: .project, project: project, iconData: icon,
+                                                   background: Self.background, isDark: true))
+        func red(isBanner: Bool) throws -> Double {
+            let page = MainWindowDetailLayout(headerWash: wash) {
+                Color.clear.frame(height: 40).background { Self.background.worktreeHeaderWash() }
+            } content: {
+                VStack(spacing: 0) {
+                    DeletedWorktreeNotice(actions: DeletedWorktreeActions(branch: "feature", removesContent: false,
+                        canRecreate: { false }, dismiss: { nil }, recreate: { nil }),
+                        isBanner: isBanner, foreground: .white, background: Self.background)
+                    if isBanner { Self.background }
+                }
+            }
+            let renderer = ImageRenderer(content: page.frame(width: 900, height: 300))
+            renderer.scale = 1
+            let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            return try #require(rep.colorAt(x: 700, y: 52)?.usingColorSpace(.sRGB)).redComponent
+        }
+        #expect(try red(isBanner: false) > 0.95, "Watermark was clipped at the header bottom")
+        #expect(try red(isBanner: true) < 0.35, "Watermark covers the banner")
+    }
+
     /// The whole Mac page for a main checkout whose only pane is a shell.
     private func drawerPage(wash: WorktreeHeaderWash?) async throws -> NSBitmapImageRep {
         _ = NSApplication.shared
