@@ -383,7 +383,11 @@ struct MobileAttentionPaneTests {
         if onCard {
             let first = try #require(ink.first)
             #expect(abs((first + last) / 2 - 22) <= 2)
-            #expect(last - first < 26)
+            // The rendering differs between simulator runtimes, so a failure has to show the pixels it saw.
+            let reds = stride(from: 0, to: button.height, by: 4).map { row in
+                (0..<button.width).map { Int(bytes[row * pixels.bytesPerRow + $0 * 4]) }
+            }
+            #expect(last - first < 26, "red by row: \(reds)")
         } else {
             #expect(last >= button.width - 4)
         }
