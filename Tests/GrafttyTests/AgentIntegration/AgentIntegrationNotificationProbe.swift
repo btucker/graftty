@@ -56,6 +56,10 @@ final class AgentIntegrationNotificationProbe {
         }
         try handoff.consumeActivities(acceptingWorktree: { self.runtime.state.worktree(forPath: $0) != nil }) { activity in
             switch activity {
+            case .subagent(let event):
+                if let (notification, _) = self.runtime.state.applySubagentHook(event.request, at: event.occurredAt) {
+                    self.pending.append(notification)
+                }
             case .recap(let event):
                 self.runtime.state.recordAgentRecap(event.recap, callerPath: event.worktree, reportedAt: event.reportedAt)
             case .response(let event):

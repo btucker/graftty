@@ -51,9 +51,7 @@ struct NativeFilePreviewTests {
         """
         try Data(html.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url))
-        let web = try #require(controller.view as? WKWebView)
-        try await waitForValues(in: web, expression: """
+        try await checkPreview(url: url, expression: """
             document.querySelector('button')?.click();
             [document.querySelector('button')?.textContent, self.origin]
             """, expected: ["Clicked", "null"])
@@ -82,9 +80,6 @@ struct NativeFilePreviewTests {
             palette = 5=#772266
             """)
         #expect(MobilePreviewCollection.canPreview(url))
-        let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
-                                                          collectionTheme: theme)
-        let web = try #require(controller.view as? WKWebView)
         let expression = """
         [document.querySelector('h1')?.textContent,
          getComputedStyle(document.documentElement).backgroundColor,
@@ -97,18 +92,31 @@ struct NativeFilePreviewTests {
         """
         let expected = ["Mobile notes", "rgb(251, 241, 199)", "rgb(60, 56, 54)", "text",
                         "15.5px", "true", "def", "rgb(119, 34, 102)"]
-        try await waitForValues(in: web, expression: expression, expected: expected)
+        try await checkPreview(url: url, theme: theme, expression: expression, expected: expected)
     }
 
-    private func waitForValues(in web: WKWebView, expression: String, expected: [String]) async throws {
-        let deadline = ContinuousClock.now + .seconds(45)
-        var result: [String]?
-        repeat {
-            result = try await web.evaluateJavaScript(expression) as? [String]
-            if result == expected { break }
-            try await Task.sleep(for: .milliseconds(20))
-        } while ContinuousClock.now < deadline
-        #expect(result == expected)
+    private func checkPreview(url: URL, theme: GhosttyThemeColors? = nil,
+                              expression: String, expected: [String]) async throws {
+        // A cold simulator can leave the first WebContent process unresponsive.
+        // Recreate only a stalled view. Evaluate the loaded document exactly once.
+        // Leave room for setup and evaluation within the runner's 120-second limit.
+        for timeout in [30, 75] {
+            let controller = NativeFilePreview.makeController(url: url, dataSource: NativeFilePreview.Coordinator(url: url),
+                                                              collectionTheme: theme)
+            let web = try #require(controller.view as? WKWebView)
+            let deadline = ContinuousClock.now + .seconds(timeout)
+            while (web.isLoading || web.url == nil) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if web.isLoading || web.url == nil {
+                web.stopLoading()
+                continue
+            }
+            let result = try await web.evaluateJavaScript(expression) as? [String]
+            #expect(result == expected)
+            return
+        }
+        Issue.record("WebKit did not load the preview document")
     }
 
     @Test("@spec PREVIEW-2.4: When a mobile preview collection uses Quick Look for every file, the application shall provide all files to one native Quick Look controller in request order with a Done action.")

@@ -229,6 +229,7 @@ public struct SidebarWorktreeContext: Equatable {
 
     /// The sidebar and workspace tabs derive input state from the same live requests.
     public func needsInput(session: String) -> Bool {
+        worktree.sidebar?.hasCoveredPrompt(session: session) == true ||
         (question != nil && questionPaneID == session) || pending.contains {
             $0.paneID == session && $0.agentStop == nil && $0.occurrence?.source == .agentStop
         }

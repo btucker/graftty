@@ -5,6 +5,7 @@ import GrafttyProtocol
 import GrafttyRemoteClient
 import SwiftUI
 
+@MainActor
 public struct RootView: View {
 
     @State private var hostStore = HostStore()
@@ -46,9 +47,10 @@ public struct RootView: View {
         let reopen: @MainActor (Host, String) async throws -> Void
     }
     private var notificationIO: NotificationIO?
-    private var notificationConnectionProvider: RemoteConnectionProvider?
+    nonisolated private let notificationConnectionProvider: RemoteConnectionProvider?
 
     public init() {
+        notificationConnectionProvider = nil
         let coordinator = MobileWatchCompanion.shared.coordinator
         _coordinator = State(initialValue: coordinator)
         _feed = State(initialValue: MultiHostFeed(coordinator: coordinator, onStateChange: { feed in

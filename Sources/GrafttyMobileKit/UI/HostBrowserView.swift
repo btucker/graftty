@@ -5,6 +5,7 @@ import Network
 import SwiftUI
 import WebKit
 
+@MainActor
 struct HostBrowserView: View {
     let url: URL
     let host: Host

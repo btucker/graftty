@@ -465,7 +465,7 @@ struct WorkspaceContentView: View {
     }
     private func needsInput(_ slot: PaneSlotID) -> Bool {
         if let attentionContext, let session = worktree.paneSessions[slot] { return attentionContext.needsInput(session: ZmxLauncher.sessionName(for: session)) }
-        return worktree.paneAttention[slot]?.source == .agentStop
+        return worktree.paneAttention[slot]?.awaitsAnswer == true
     }
     func isBusy(_ slot: PaneSlotID) -> Bool? {
         guard let agentLiveness, let session = worktree.paneSessions[slot] else { return nil }

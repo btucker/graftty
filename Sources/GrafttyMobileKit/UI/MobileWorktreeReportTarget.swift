@@ -3,13 +3,14 @@ import SwiftUI
 import GrafttyCommandUI
 import GrafttyProtocol
 
+@MainActor
 struct MobileWorktreeReportContent: View {
     let context: SidebarWorktreeContext
     let onOpen: () async -> Bool
     let onDismiss: () -> Void
     let onClose: () -> Void
     var host: Host? = nil
-    var remoteConnectionProvider: RemoteConnectionProvider? = nil
+    nonisolated let remoteConnectionProvider: RemoteConnectionProvider?
     @Environment(\.multiHostFeed) private var feed
     @State private var browserURL: PortPreview?
     @State private var openingPort = false
@@ -40,7 +41,7 @@ struct MobileWorktreeReportContent: View {
 
     var body: some View {
         SidebarWorktreeReport(context: hydratedContext, onOpen: onOpen, onDismiss: onDismiss, onClose: onClose,
-            onOpenPort: host != nil && remoteConnectionProvider != nil ? openPort : nil)
+            onOpenPort: host != nil && remoteConnectionProvider != nil ? { openPort($0) } : nil)
             .mobileAgentLinks(host: host, worktree: hydratedContext.worktree)
             .frame(idealWidth: 380, idealHeight: 440)
             .frame(maxHeight: 600)

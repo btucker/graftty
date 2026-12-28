@@ -96,7 +96,7 @@ final class AttentionHandoffDrain {
             do {
                 let (events, handled) = try await OffMainIO.run { [handoff] in
                     var events: [AttentionFileActivityEvent] = []
-                    let files = try handoff.takeActivities { events.append($0) }
+                    let files = try handoff.takeActivities(drainAll: urgent) { events.append($0) }
                     return (events, files)
                 }
                 if !handled.isEmpty {

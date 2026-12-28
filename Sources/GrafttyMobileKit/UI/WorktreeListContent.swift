@@ -631,6 +631,7 @@ public struct WorktreeListContent: View {
 
     /// Keeps saved reports, cards and icons in step with what hosts report.
     private func syncNavigation() {
+        let feed = self.feed
         let rows = feed.state.rows
         let merged = merged
         let liveHosts = Set(feed.state.hostIDs.filter(feed.state.isLive))
@@ -652,7 +653,6 @@ public struct WorktreeListContent: View {
         worktreeDrawingCache.retain(rows)
         // Each image comes from the host that reported it, and only a host
         // that's answering now: a fetch must not wake a sleeping one.
-        let feed = feed
         Self.loadProjectIcons(members.filter { merged.availability(ofMember: $0.id) == .reachable },
                               into: projectIconCache) { member, revision in
             guard let host = feed.host(for: member) else { return nil }

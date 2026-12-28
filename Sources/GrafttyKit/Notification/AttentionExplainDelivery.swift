@@ -10,7 +10,8 @@ public enum AttentionExplainDelivery {
     @MainActor
     public static func deliver(worktreeID: String, paneID: String,
                                platform: any ControlPlatform) async -> WorktreeManagementResponse {
-        await AttentionPaneInput.submit(AttentionExplainPrompt.text, worktreeID: worktreeID, paneID: paneID, platform: platform)
+        guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
+        return await AttentionPaneInput.submit(AttentionExplainPrompt.text, worktreeID: worktreeID, paneID: paneID, platform: platform)
     }
 }
 
@@ -117,6 +118,7 @@ public enum AttentionAnswerDelivery {
         allowIdempotentRepeat: Bool = false,
         platform: any ControlPlatform
     ) async -> WorktreeManagementResponse {
+        guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
         let worktree = platform.state.worktree(forPath: worktreeID)
         guard let stop = worktree?.unseenAgentStop, stop.question != nil, stop.occurrence == occurrence else {
             return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
@@ -129,7 +131,7 @@ public enum AttentionAnswerDelivery {
         guard let slot = worktree?.paneSlot(forSessionName: paneID), slot.id.uuidString == asker else {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
         }
-        guard worktree?.paneAttention[slot]?.source != .agentStop else {
+        guard worktree?.promptOwnsInput(in: slot) != true else {
             return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
         guard let payload = formatAnswer(text, sender: sender) else {
@@ -170,6 +172,7 @@ public enum AttentionAnswerDelivery {
                         break
                     }
                     // Re-verify live state after the async native-channel probe before falling back to PTY.
+                    guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
                     guard let liveWorktree = platform.state.worktree(forPath: worktreeID),
                           let liveStop = liveWorktree.unseenAgentStop,
                           liveStop.question != nil,
@@ -282,6 +285,11 @@ public enum AttentionAnswerDelivery {
 
 /// Typing into a stopped agent goes through the same send-pane request as `graftty pane send`.
 enum AttentionPaneInput {
+    static var drainFailure: WorktreeManagementResponse {
+        .error(code: "agent-prompting", message: "Could not check pending prompts. Open the terminal to answer.",
+               forceAllowed: false, shortStatus: nil)
+    }
+
     @MainActor
     static func submit(_ text: String, worktreeID: String, paneID: String,
                        platform: any ControlPlatform) async -> WorktreeManagementResponse {
@@ -291,7 +299,7 @@ enum AttentionPaneInput {
             return .error(code: "not-found", message: "This agent's pane is no longer open.", forceAllowed: false, shortStatus: nil)
         }
         // A permission or question prompt owns the input: Enter would answer it.
-        guard worktree.paneAttention[slot]?.source != .agentStop else {
+        guard !worktree.promptOwnsInput(in: slot) else {
             return .error(code: "agent-prompting", message: "This agent is waiting at a prompt. Open it to answer.", forceAllowed: false, shortStatus: nil)
         }
         // Claude and Codex classify a fast text + Return as a multiline paste, which

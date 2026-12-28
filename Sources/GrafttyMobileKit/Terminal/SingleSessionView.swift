@@ -21,6 +21,7 @@ private struct SessionLayer<Content: View>: View {
 /// both, while `.background` closes transport but keeps the mounted terminal
 /// session alive. Once `.active` and unlocked, the same client re-dials without
 /// freeing and remounting Ghostty's renderer during a QuartzCore transaction.
+@MainActor
 struct SingleSessionView: View {
     static let sessionRole: SessionClient.Role = .fullscreen
     static let autocorrectionDefaultsKey = "GrafttyMobile.terminalAutocorrectionEnabled"
@@ -145,7 +146,7 @@ struct SingleSessionView: View {
         return client.isOwner || client.canTakeControl
     }
     private let retainedPanes: RetainedPaneClientPool<RetainedMobilePane>?
-    private let remoteConnectionProvider: RemoteConnectionProvider?
+    nonisolated private let remoteConnectionProvider: RemoteConnectionProvider?
     private let previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)?
     @State private var attentionWorktrees: [WorktreePanes] = []
     @State private var hostReportedLive = false
@@ -1207,8 +1208,6 @@ struct SingleSessionView: View {
             connection = .live
             return
         }
-        let baseProvider = remoteConnectionProvider ?? makeRemoteConnectionProvider(coordinator: coordinator,
-            host: step.host, sessionName: step.sessionName)
         let makeClient = { () -> SessionClient in
             let sessionClient = SessionClient.live(
                 sessionName: step.sessionName,
@@ -1221,7 +1220,9 @@ struct SingleSessionView: View {
                 // there is no separate pre-resolve here), so a
                 // degraded/evicted connection heals via a real
                 // re-negotiation instead of redialing the same dead actor forever.
-                remoteConnectionProvider: baseProvider
+                remoteConnectionProvider: makeRemoteConnectionProvider(
+                    coordinator: coordinator, host: step.host, sessionName: step.sessionName, supplied: remoteConnectionProvider
+                )
             )
             sessionClient.isLinuxHost = coordinator?.pairedKind(for: step.host) == .linux
             let initialViewport = seededInitialViewport()
@@ -1371,7 +1372,8 @@ struct SingleSessionView: View {
     }
 
     var terminalBackSwipeAction: (() -> Void)? {
-        isFullScreen ? popToParent : nil
+        guard isFullScreen else { return nil }
+        return { popToParent() }
     }
 
     @ViewBuilder
@@ -1682,9 +1684,10 @@ struct SingleSessionView: View {
             },
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
-                view.terminalView.localTextDrop = (MobileWorktreeDrag.referenceType.identifier, { data in
+                let decode: @MainActor @Sendable (Data) -> String? = { data in
                     MobileWorktreeDrag.address(data, for: terminalHost)
-                })
+                }
+                view.terminalView.localTextDrop = (MobileWorktreeDrag.referenceType.identifier, decode)
                 if paneContainerBox.view !== view || paneContainerBox.controlAttachmentID != view.controlAttachmentID {
                     paneContainerBox.view = view
                     paneContainerBox.controlAttachmentID = view.controlAttachmentID
