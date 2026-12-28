@@ -17,6 +17,7 @@ const percent = (fraction: number) => `${Number((fraction * 100).toFixed(4))}%`;
 interface PaneProps {
   worktree: WorktreePanes; arrangement: Arrangement;
   chats: string[]; onChat: (session: string, on: boolean) => void;
+  onClose: (session: string) => void;
 }
 
 /** The agents on show, side by side. */
@@ -46,7 +47,7 @@ function Divider({ divider, extent, onRatio }: { divider: StageDivider; extent: 
   );
 }
 
-function StagePane({ worktree, arrangement, group, rect, split, chats, onChat }: PaneProps & { group: StageGroup; rect: Rect; split: boolean }) {
+function StagePane({ worktree, arrangement, group, rect, split, chats, onChat, onClose }: PaneProps & { group: StageGroup; rect: Rect; split: boolean }) {
   const session = group.selected;
   const agent = arrangement.agentOf(session);
   const title = arrangement.titleOf(session);
@@ -63,7 +64,8 @@ function StagePane({ worktree, arrangement, group, rect, split, chats, onChat }:
         <div className="pane-header">
           {agent && status ? <span className="dot" data-kind={status} /> : null}
           <strong {...arrangement.dragSource(session)}>{title}</strong>
-          <ArrangeMenu key={session} arrangement={arrangement} session={session} />
+          <ArrangeMenu key={session} arrangement={arrangement} session={session}
+                       items={agent ? [] : [{ title: 'Close terminal', danger: true, run: () => onClose(session) }]} />
           <button type="button" className="icon-button" aria-label={`Remove ${title} from stage`} title="Remove from stage"
                   onClick={() => arrangement.change((draft) => removePane(draft, group.id))}><Icon name="close" size={12} /></button>
         </div>
