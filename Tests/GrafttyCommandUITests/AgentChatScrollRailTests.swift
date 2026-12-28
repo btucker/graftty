@@ -263,6 +263,15 @@ struct AgentChatScrollSettlingTests {
         #expect(!repeats)
     }
 
+    /// SwiftUI ignores a repeated position, so Chat stayed where a resize had left it.
+    @Test func requestsForTheLatestMessageNeverRepeatAPosition() {
+        var state = AgentChatScrollState()
+        let offsets = (0..<8).map { _ in state.nextBottomOffset(maxScrollOffset: 6000) }
+        #expect(Set(offsets).count == 8)
+        #expect(offsets.allSatisfy { $0 <= 6000 && $0 > 5999.5 })
+        #expect(state.nextBottomOffset(maxScrollOffset: 0) == 0)
+    }
+
     @Test func aReaderStillUnpins() {
         var later = shrunk()
         let wasLeftBehind = later.layoutSettled()

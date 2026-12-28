@@ -21,6 +21,8 @@ struct AgentChatScrollState: Equatable {
     private var lastVisibleMaxY: CGFloat = 0
     private var hasObservedGeometry = false
 
+    private var bottomRequests = 0
+
     static let pinThreshold: CGFloat = 32
     static let unpinThreshold: CGFloat = 48
     static let jumpButtonThreshold: CGFloat = 140
@@ -119,6 +121,14 @@ struct AgentChatScrollState: Equatable {
         guard isSettling else { return false }
         isSettling = false
         return isPinnedToBottom && !isUserInteracting && lastDistanceFromBottom > 1
+    }
+
+    /// Where to scroll for the latest message. SwiftUI ignores a request for the position it
+    /// last applied, even when a layout pass has moved the view since. So each request differs
+    /// from the ones before it by less than a visible amount (AGENT-6.425).
+    mutating func nextBottomOffset(maxScrollOffset: CGFloat) -> CGFloat {
+        bottomRequests = (bottomRequests + 1) % 8
+        return max(0, maxScrollOffset - CGFloat(bottomRequests) / 32)
     }
 
     mutating func pinToBottom() {

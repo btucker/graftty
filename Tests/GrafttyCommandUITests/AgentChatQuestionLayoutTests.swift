@@ -107,7 +107,8 @@ struct AgentChatQuestionLayoutTests {
     }
 
     private func withChat(
-        _ snapshot: AgentChatSnapshot, size: CGSize, onAnswer: @escaping @MainActor (AgentChatDecision) -> Void = { _ in },
+        _ snapshot: AgentChatSnapshot, size: CGSize, showTerminal: (() -> Void)? = {},
+        onAnswer: @escaping @MainActor (AgentChatDecision) -> Void = { _ in },
         _ body: @MainActor (Chat) async throws -> Void
     ) async throws {
         _ = NSApplication.shared
@@ -117,7 +118,8 @@ struct AgentChatQuestionLayoutTests {
         let connection = AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted },
                                              answer: { _, _, decision in await onAnswer(decision); return true })
         let host = NSHostingView(rootView: AgentChatView(
-            model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: {}
+            model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback,
+            showTerminal: showTerminal
         )
         .environment(store)
         .environment(\.accessibilityEnabled, true)
@@ -306,6 +308,65 @@ struct AgentChatQuestionLayoutTests {
             let composer = try #require(chat.views(AgentChatPasteTextView.Editor.self).first)
             #expect(send.minY >= composer.convert(composer.bounds, to: nil).maxY)
             #expect(composer.convert(composer.bounds, to: nil).minY >= 0)
+        }
+    }
+
+    /// A cloud agent has no terminal, so its approval is in a scroll view that fills what it is offered.
+    @Test func aShortPaneKeepsTheConversationAboveASmallApproval() async throws {
+        try await withChat(Self.conversation(), size: CGSize(width: 480, height: 380), showTerminal: nil) { chat in
+            chat.updates.yield(.init(sequence: 1, event: .requestOpened(.init(
+                id: "approve", kind: .commandApproval, summary: "git status", canAnswerInChat: true))))
+            chat.updates.yield(.init(sequence: 2, event: .turnState(.waitingOnRequest)))
+            await chat.wait { chat.model.snapshot?.requests.isEmpty == false }
+            try #require(chat.model.snapshot?.requests.isEmpty == false)
+            try await chat.settle()
+            let height = try #require(chat.transcript).documentVisibleRect.height
+            #expect(height >= 90, "The conversation has \(height) points")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aQuestionInAShortPaneLeavesTheDraftItsSpace(expanded: Bool) async throws {
+        try await withChat(Self.conversation(), size: CGSize(width: 480, height: 380)) { chat in
+            chat.model.draft = "one\ntwo\nthree\nfour"
+            chat.model.isDraftExpanded = expanded
+            try await chat.settle()
+            @MainActor func editorHeight() throws -> CGFloat {
+                try #require(chat.views(AgentChatPasteTextView.Editor.self).first?.enclosingScrollView).bounds.height
+            }
+            let before = try editorHeight()
+            chat.updates.yield(.init(sequence: 1, event: .requestOpened(Self.request)))
+            chat.updates.yield(.init(sequence: 2, event: .turnState(.waitingOnRequest)))
+            await chat.wait { chat.showsQuestion }
+            try #require(chat.showsQuestion)
+            try await chat.settle()
+            let after = try editorHeight()
+            #expect(after >= 60, "The draft went from \(before) to \(after) points")
+        }
+    }
+
+    @Test func theJumpButtonStaysInsideAHiddenConversation() async throws {
+        try await withChat(Self.conversation(), size: CGSize(width: 480, height: 280)) { chat in
+            let rail = chat.window.convertFromScreen(try #require(accessibilityFrame("agent.chat.scrollbackMap", in: chat.host)))
+            try chat.click(NSPoint(x: rail.midX, y: rail.minY + rail.height * 0.6))
+            await chat.wait { accessibilityContainsText("Jump to latest", in: chat.host) }
+            try #require(accessibilityContainsText("Jump to latest", in: chat.host))
+            let place = try #require(chat.transcript).documentVisibleRect.minY
+            chat.updates.yield(.init(sequence: 1, event: .requestOpened(Self.request)))
+            chat.updates.yield(.init(sequence: 2, event: .turnState(.waitingOnRequest)))
+            await chat.wait { chat.showsQuestion }
+            try #require(chat.showsQuestion)
+            try await chat.settle()
+            // The button was drawn above the pane, over the controls there.
+            #expect(try #require(chat.transcript).documentVisibleRect.height < 40)
+            #expect(!accessibilityContainsText("Jump to latest", in: chat.host))
+
+            chat.updates.yield(.init(sequence: 3, event: .requestResolved(id: "q")))
+            chat.updates.yield(.init(sequence: 4, event: .turnState(.active)))
+            await chat.wait { !chat.showsQuestion }
+            try await chat.settle()
+            #expect(accessibilityContainsText("Jump to latest", in: chat.host))
+            #expect(abs(try #require(chat.transcript).documentVisibleRect.minY - place) < 2)
         }
     }
 }

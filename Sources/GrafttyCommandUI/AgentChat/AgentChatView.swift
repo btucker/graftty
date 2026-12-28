@@ -68,10 +68,11 @@ public struct AgentChatView: View {
                         if let showTerminal { Button("Show Terminal", action: showTerminal) }
                     }.font(.callout).padding(8)
                 }
-                pendingRequests(snapshot)
+                let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+                // A short pane has no room for both, and the agent waits for the answer (AGENT-6.426).
+                let requestPriority: Double = isShort && (ask != nil || !snapshot.requests.isEmpty) ? 1 : 0
+                pendingRequests(snapshot, ask: ask, priority: requestPriority)
                     .disabled(model.isReconnecting || model.unavailable != nil)
-                    // A short pane has no room for both, and the agent waits for the answer (AGENT-6.426).
-                    .layoutPriority(isShort ? 1 : 0)
                 if let ended = snapshot.endedReason {
                     Text(ended).font(.callout).foregroundStyle(.secondary).padding(12)
                 } else {
@@ -84,6 +85,8 @@ public struct AgentChatView: View {
                         snapshot: snapshot,
                         composerFocused: $composerFocused
                     )
+                    // The request takes the conversation's space, not the draft's.
+                    .layoutPriority(requestPriority)
                 }
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,20 +161,24 @@ public struct AgentChatView: View {
         }
     }
 
-    @ViewBuilder private func pendingRequests(_ snapshot: AgentChatSnapshot) -> some View {
-        let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+    @ViewBuilder private func pendingRequests(
+        _ snapshot: AgentChatSnapshot, ask: SidebarWorktreeContext?, priority: Double
+    ) -> some View {
         let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
         if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
             // One question scrolls inside its own form, so its Send stays on screen (AGENT-6.422).
             if hasQuestions, snapshot.requests.count + (ask == nil ? 0 : 1) == 1 {
                 requestForms(snapshot, ask: ask, pinsSend: true)
+                    .layoutPriority(priority)
             } else {
+                // This fills any height it is offered, so it shares a short pane with the conversation.
                 ScrollView { requestForms(snapshot, ask: ask, pinsSend: false) }
                     .scrollDismissesKeyboard(.interactively)
                     .frame(maxHeight: 440)
             }
         } else {
             ForEach(snapshot.requests) { request in requestCard(request) }
+                .layoutPriority(priority)
             if showTerminal != nil, snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                 // Asked before Chat attached, so only the terminal has it.
                 requestCard(AgentChatPendingRequest(
@@ -841,6 +848,7 @@ private struct AgentChatModernScrollView: View {
     #else
     private static let jumpHitSize: CGFloat = 44
     #endif
+    private static let jumpBottomPadding: CGFloat = 6
 
     var body: some View {
         let railMessages = presentation.railMessages
@@ -919,7 +927,8 @@ private struct AgentChatModernScrollView: View {
             scrollToBottom(animated: true)
         }
         .overlay(alignment: .bottom) {
-            if scrollState.isScrolledUp {
+            // Without room for the button, it would cover what is above the conversation.
+            if scrollState.isScrolledUp, scrollMetrics.containerHeight >= Self.jumpHitSize + Self.jumpBottomPadding {
                 Button {
                     scrollState.pinToBottom()
                     scrollToBottom(animated: true)
@@ -935,7 +944,7 @@ private struct AgentChatModernScrollView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Jump to latest")
-                .padding(.bottom, 6)
+                .padding(.bottom, Self.jumpBottomPadding)
             }
         }
         .agentChatScrollRail(
@@ -953,19 +962,16 @@ private struct AgentChatModernScrollView: View {
         scrollState.didRequestRailScroll(distanceFromBottom: command.distanceFromBottom, scrollable: command.scrollable)
         guard command.scrollable else { return }
         if command.distanceFromBottom <= 1 {
-            scrollPosition.scrollTo(edge: .bottom)
+            scrollToBottom(animated: false)
         } else {
             scrollPosition.scrollTo(y: command.targetY)
         }
     }
 
     private func scrollToBottom(animated: Bool) {
-        if animated {
-            withAnimation(.easeOut(duration: 0.2)) {
-                scrollPosition.scrollTo(edge: .bottom)
-            }
-        } else {
-            scrollPosition.scrollTo(edge: .bottom)
+        let offset = scrollState.nextBottomOffset(maxScrollOffset: scrollMetrics.maxScrollOffset)
+        withAnimation(animated ? .easeOut(duration: 0.2) : nil) {
+            scrollPosition.scrollTo(y: offset)
         }
     }
 }
