@@ -48,17 +48,20 @@ enum CodexChatDecoder {
             return AgentChatPendingRequest(id: id, questions: questions)
         }
         let reason = params["reason"] as? String
+        // Codex also asks before it types into a command that is already running.
+        let kind = params["kind"] as? String
+        let itemID = kind == nil || kind == "command" ? params["itemId"] as? String : nil
         switch method {
         case "item/commandExecution/requestApproval":
             return AgentChatPendingRequest(
                 id: id, kind: .commandApproval,
                 summary: params["command"] as? String ?? "Run a command",
-                detail: reason, canAnswerInChat: true
+                detail: reason, canAnswerInChat: true, itemID: itemID
             )
         case "item/fileChange/requestApproval":
             return AgentChatPendingRequest(
                 id: id, kind: .fileChangeApproval, summary: "Apply file changes",
-                detail: reason, canAnswerInChat: true
+                detail: reason, canAnswerInChat: true, itemID: itemID
             )
         default:
             return AgentChatPendingRequest(
@@ -153,7 +156,7 @@ enum CodexChatDecoder {
             submissionID: String? = nil, complete: Bool = turnComplete
         ) -> AgentChatItem {
             AgentChatItem(id: id, turnID: turnID, kind: kind, text: text, detail: detail,
-                          submissionID: submissionID, isComplete: complete)
+                          submissionID: submissionID, isComplete: complete, outcome: outcome(raw))
         }
         let running = raw["status"] as? String == "inProgress"
         switch type {
@@ -208,6 +211,21 @@ enum CodexChatDecoder {
         default:
             return nil
         }
+    }
+
+    private static func outcome(_ raw: [String: Any]) -> AgentChatItem.Outcome? {
+        switch raw["status"] as? String {
+        case "declined": .declined
+        case "failed": isRefusedConnectorTool(raw) ? .declined : .failed
+        default: nil
+        }
+    }
+
+    /// Codex has no declined status for a connector's tool. It reports a failure with one of these messages.
+    private static func isRefusedConnectorTool(_ raw: [String: Any]) -> Bool {
+        guard raw["type"] as? String == "mcpToolCall",
+              let message = (raw["error"] as? [String: Any])?["message"] as? String else { return false }
+        return ["user rejected MCP tool call", "user cancelled MCP tool call"].contains(message)
     }
 
     static func userMessageText(_ parts: [[String: Any]]) -> String {

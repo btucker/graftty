@@ -44,7 +44,7 @@ enum AntigravityChatDecoder {
         let complete = isSettled(step)
         func make(_ kind: AgentChatItem.Kind, _ text: String, detail: String? = nil, submissionID: String? = nil) -> AgentChatItem {
             AgentChatItem(id: id, turnID: nil, kind: kind, text: text, detail: detail,
-                          submissionID: submissionID, isComplete: complete)
+                          submissionID: submissionID, isComplete: complete, outcome: outcome(step))
         }
         switch stepType(step) {
         case "USER_INPUT":
@@ -66,12 +66,12 @@ enum AntigravityChatDecoder {
         case "GENERIC":
             let args = (step["generic"] as? [String: Any])?["args"] as? [String: Any] ?? [:]
             if let line = args["CommandLine"] as? String { return make(.command, line) }
-            return make(.tool, args["toolSummary"] as? String ?? "Used a tool")
+            return make(.tool, args["toolSummary"] as? String ?? "Tool")
         case "CODE_ACTION":
             let action = step["codeAction"] as? [String: Any] ?? [:]
             let target = action["targetFile"] as? String
                 ?? (action["actionSpec"] as? [String: Any])?["targetFile"] as? String
-            let text = target ?? action["description"] as? String ?? "Edited files"
+            let text = target ?? action["description"] as? String ?? "Changed files"
             return make(.fileChange, text, detail: Self.codeActionDiff(action))
         case "MCP_TOOL":
             let tool = step["mcpTool"] as? [String: Any] ?? [:]
@@ -79,11 +79,11 @@ enum AntigravityChatDecoder {
             let server = tool["serverName"] as? String
             return make(.tool, server.map { "\($0): \(name)" } ?? name)
         case "SEARCH_WEB":
-            return make(.tool, labeled("Searched the web", (step["searchWeb"] as? [String: Any])?["query"]))
+            return make(.tool, labeled("Web search", (step["searchWeb"] as? [String: Any])?["query"]))
         case "GREP_SEARCH":
-            return make(.tool, labeled("Searched", (step["grepSearch"] as? [String: Any])?["query"]))
+            return make(.tool, labeled("Search", (step["grepSearch"] as? [String: Any])?["query"]))
         case "FIND":
-            return make(.tool, labeled("Found files", (step["find"] as? [String: Any])?["pattern"]))
+            return make(.tool, labeled("Find files", (step["find"] as? [String: Any])?["pattern"]))
         case "READ_URL_CONTENT":
             return make(.tool, labeled("Read", (step["readUrlContent"] as? [String: Any])?["url"]))
         case "VIEW_FILE":
@@ -162,19 +162,19 @@ enum AntigravityChatDecoder {
                 id: id,
                 kind: resource["action"] as? String == "command" ? .commandApproval : .fileChangeApproval,
                 summary: permission["actionDescription"] as? String ?? target ?? "Approve an action",
-                detail: target, canAnswerInChat: true
+                detail: target, canAnswerInChat: true, itemID: id
             )
         }
         if let command = interaction["runCommand"] as? [String: Any] {
             return AgentChatPendingRequest(
                 id: id, kind: .commandApproval, summary: command["commandLine"] as? String ?? "Run a command",
-                detail: nil, canAnswerInChat: false
+                detail: nil, canAnswerInChat: false, itemID: id
             )
         }
         if let file = interaction["filePermission"] as? [String: Any] {
             return AgentChatPendingRequest(
                 id: id, kind: .fileChangeApproval, summary: file["path"] as? String ?? "Change a file",
-                detail: nil, canAnswerInChat: false
+                detail: nil, canAnswerInChat: false, itemID: id
             )
         }
         return AgentChatPendingRequest(
@@ -230,10 +230,38 @@ enum AntigravityChatDecoder {
     private static func isSettled(_ step: Step) -> Bool {
         switch step["status"] as? String {
         case "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING",
-             "CORTEX_STEP_STATUS_GENERATING":
+             "CORTEX_STEP_STATUS_GENERATING", "CORTEX_STEP_STATUS_QUEUED":
             false
         default:
             true
+        }
+    }
+
+    private static func outcome(_ step: Step) -> AgentChatItem.Outcome? {
+        // The answer stays on the step whatever status it ends with. JSON from
+        // protobuf leaves out a false `allow` or `confirm`.
+        let isAllowed = (step["completedInteractions"] as? [Step] ?? []).compactMap { interaction -> Bool? in
+            guard let response = interaction["response"] as? Step else { return nil }
+            for (kinds, key) in [(["permission", "filePermission"], "allow"),
+                                 (["runCommand", "mcp", "readUrlContent", "approvalInteraction"], "confirm")] {
+                if let answer = kinds.lazy.compactMap({ response[$0] as? Step }).first { return answer[key] as? Bool == true }
+            }
+            return nil
+        }.last
+        // These steps can also record a refusal themselves, with no answer.
+        let isRejected = ["runCommand", "mcpTool", "readUrlContent"].contains {
+            (step[$0] as? Step)?["userRejected"] as? Bool == true
+        }
+        if isAllowed == false || isRejected, !isWaiting(step) { return .declined }
+        switch step["status"] as? String {
+        case "CORTEX_STEP_STATUS_ERROR", "CORTEX_STEP_STATUS_INVALID":
+            return .failed
+        case "CORTEX_STEP_STATUS_CANCELED", "CORTEX_STEP_STATUS_INTERRUPTED", "CORTEX_STEP_STATUS_HALTED",
+             "CORTEX_STEP_STATUS_CLEARED":
+            return .interrupted
+        default:
+            guard isSettled(step), let code = (step["runCommand"] as? Step)?["exitCode"] as? Int else { return nil }
+            return code == 0 ? nil : .failed
         }
     }
 

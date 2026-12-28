@@ -262,7 +262,8 @@ actor AntigravityChatSession: AgentChatBackend {
                 if let previous,
                    !previous.isComplete, !row.isComplete,
                    row.id == previous.id, row.turnID == previous.turnID, row.kind == previous.kind,
-                   row.detail == previous.detail, row.submissionID == previous.submissionID,
+                   row.detail == previous.detail, row.outcome == previous.outcome,
+                   row.submissionID == previous.submissionID,
                    row.text.hasPrefix(previous.text), row.text.count > previous.text.count {
                     feed.emit(.textDelta(
                         itemID: row.id, turnID: row.turnID, kind: row.kind,

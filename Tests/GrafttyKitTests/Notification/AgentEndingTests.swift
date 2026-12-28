@@ -44,7 +44,7 @@ struct AgentEndingTests {
         await AgentControl.reconcileOutbox(platform: platform)
     }
 
-    @Test("@spec AGENT-6.381: When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.")
+    @Test("@spec AGENT-6.386: When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.")
     func registrationDuringACachedListingKeepsTheAgentRunning() async throws {
         let (platform, _, _) = try Self.platform(status: .starting)
         let sessions = Sessions()
@@ -121,7 +121,7 @@ struct AgentEndingTests {
         #expect(worktree.workspaceLayout?.sessions.isEmpty == true)
     }
 
-    @Test("@spec AGENT-6.377: When an ongoing agent exits unexpectedly, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, and shall withdraw the notice when the user resumes or closes that agent.")
+    @Test("@spec AGENT-6.382: When an ongoing agent exits unexpectedly, the application shall mark its worktree with a notice that names the provider, so that it appears in Needs you, and shall withdraw the notice when the user resumes or closes that agent.")
     func unexpectedExitRaisesNotice() async throws {
         let (platform, agent, _) = try Self.platform()
         try await Self.reportExit(1, of: agent, on: platform)
@@ -193,7 +193,7 @@ struct AgentEndingTests {
         #expect(worktree.workspaceLayout == before)
     }
 
-    @Test("@spec AGENT-6.378: When an agent's provider exits, the application shall stop showing its pane as working, even if the provider never reported the end of its turn.")
+    @Test("@spec AGENT-6.383: When an agent's provider exits, the application shall stop showing its pane as working, even if the provider never reported the end of its turn.")
     func endedAgentStopsWorking() async throws {
         let (platform, agent, _) = try Self.platform()
         try await Self.reportExit(1, of: agent, on: platform)
@@ -214,7 +214,7 @@ struct AgentEndingTests {
         return agent
     }
 
-    @Test("@spec AGENT-6.379: While an ongoing agent is recorded as ended only because its terminal was missing from a session list, when its provider proves to be running in that terminal, the application shall restore the agent as running, and shall not restore one that the user stopped or whose provider reported its exit.",
+    @Test("@spec AGENT-6.384: While an ongoing agent is recorded as ended only because its terminal was missing from a session list, when its provider proves to be running in that terminal, the application shall restore the agent as running, and shall not restore one that the user stopped or whose provider reported its exit.",
           arguments: [true, false])
     func mistakenEndIsRestored(savedByEarlierVersion: Bool) async throws {
         let (platform, original, _) = try Self.platform()
@@ -266,7 +266,7 @@ struct AgentEndingTests {
         #expect(platform.state.repos[0].worktrees[0].agents[0].status == .interrupted)
     }
 
-    @Test("@spec AGENT-6.380: When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.",
+    @Test("@spec AGENT-6.385: When an ongoing agent's session ends before a Mac, a paired Mac or a mobile device ever showed its tab, the application shall show its Session ended page there once, and shall not show it for an agent that the user stopped.",
           arguments: [true, false])
     func remoteViewerShowsUnseenEnd(stopped: Bool) async throws {
         let (platform, agent, _) = try Self.platform()

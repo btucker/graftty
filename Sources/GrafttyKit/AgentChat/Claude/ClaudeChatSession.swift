@@ -347,8 +347,14 @@ actor ClaudeChatSession: AgentChatBackend {
 
     func answer(requestID: String, decision: AgentChatDecision) async -> Bool {
         guard !feed.isEnded,
-              feed.snapshot.requests.first(where: { $0.id == requestID })?.canAnswerInChat == true,
+              let request = feed.snapshot.requests.first(where: { $0.id == requestID }), request.canAnswerInChat,
               await registry.decide(requestID: requestID, decision: decision) else { return false }
+        // Claude records the decline only after the hook collects it.
+        if decision == .decline || decision == .cancel,
+           var item = feed.snapshot.items.last(where: { $0.id == request.itemID }), !item.isComplete {
+            item.outcome = .declined
+            feed.emit(.item(item))
+        }
         if feed.snapshot.requests.contains(where: { $0.id == requestID }) { feed.emit(.requestResolved(id: requestID)) }
         return true
     }
@@ -506,6 +512,13 @@ actor ClaudeChatSession: AgentChatBackend {
             )))
             return
         }
+        if case .item(var item) = event, item.outcome == .interrupted,
+           feed.snapshot.requests.contains(where: { $0.itemID == item.id }) {
+            // Claude records a decline in its terminal as an interruption.
+            // The call was still waiting for permission, so it never ran.
+            item.outcome = .declined
+            return feed.emit(.item(item))
+        }
         feed.emit(event)
     }
 
@@ -513,12 +526,19 @@ actor ClaudeChatSession: AgentChatBackend {
         status = current.status
         var desired: [AgentChatPendingRequest] = []
         if current.status == .waiting {
-            desired = await registry.pending(sessionID: target.sessionID).filter(isFromThisPane)
-                .map(Self.request(for:))
+            var open = decoder.openToolUses
+            desired = await registry.pending(sessionID: target.sessionID).filter(isFromThisPane).map { registered in
+                var request = Self.request(for: registered)
+                if let index = Self.toolUse(askedBy: registered, in: open) {
+                    request.itemID = open.remove(at: index).itemID
+                }
+                return request
+            }
             // Claude keeps its dialog open until the hook collects Chat's answer.
-            if desired.isEmpty, let open = decoder.openToolUses.last,
+            let unanswered = decoder.openToolUses
+            if desired.isEmpty, let last = unanswered.last,
                await registry.answered(sessionID: target.sessionID).filter(isFromThisPane).isEmpty {
-                desired = [Self.terminalRequest(for: open)]
+                desired = [Self.terminalRequest(for: last, isOnlyCall: unanswered.count == 1)]
             }
         }
         guard !feed.isEnded else { return }
@@ -546,6 +566,18 @@ actor ClaudeChatSession: AgentChatBackend {
         request.paneSessionName.map { $0 == target.paneSessionName } ?? true
     }
 
+    /// The transcript call a permission request is about. Concurrent calls with
+    /// the same input are asked in order, so each request takes the oldest one left.
+    private static func toolUse(
+        askedBy request: ChatPermissionRequest, in open: [ClaudeTranscriptDecoder.ToolUse]
+    ) -> Int? {
+        guard request.questions == nil, request.subagentID == nil else { return nil }
+        if let key = request.toolCallKey, let index = open.firstIndex(where: { $0.callKey == key }) { return index }
+        // Claude can adjust the input before it asks. Only one candidate is certain.
+        let named = open.indices.filter { open[$0].name == request.toolName }
+        return named.count == 1 ? named[0] : nil
+    }
+
     static func request(for registered: ChatPermissionRequest) -> AgentChatPendingRequest {
         if registered.toolName == "AskUserQuestion", let questions = registered.questions {
             return AgentChatPendingRequest(id: registered.requestID, questions: questions)
@@ -557,13 +589,19 @@ actor ClaudeChatSession: AgentChatBackend {
 
     /// Something only the terminal can answer: an older hookless session,
     /// a question, or a plan review.
-    static func terminalRequest(for open: ClaudeTranscriptDecoder.ToolUse) -> AgentChatPendingRequest {
+    static func terminalRequest(
+        for open: ClaudeTranscriptDecoder.ToolUse, isOnlyCall: Bool
+    ) -> AgentChatPendingRequest {
         let kind: AgentChatPendingRequest.Kind = switch open.name {
         case "Bash": .commandApproval
         case "Edit", "Write", "NotebookEdit", "MultiEdit": .fileChangeApproval
         default: .other
         }
-        return AgentChatPendingRequest(id: open.id, kind: kind, summary: open.summary, canAnswerInChat: false)
+        // A question or a plan waits for an answer, not for permission to run. While a
+        // subagent works, the dialog can be about its call, which is not in this transcript.
+        let isAsked = isOnlyCall && !["AskUserQuestion", "ExitPlanMode", "Agent", "Task"].contains(open.name)
+        return AgentChatPendingRequest(id: open.id, kind: kind, summary: open.summary, canAnswerInChat: false,
+                                       itemID: isAsked ? open.itemID : nil)
     }
 
     private static func describe(name: String, input: [String: String]) -> (AgentChatPendingRequest.Kind, String) {

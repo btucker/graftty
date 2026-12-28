@@ -15,6 +15,10 @@ public struct ChatPermissionRequest: Codable, Sendable, Equatable {
     public let toolInput: [String: String]
     public let questions: [AgentChatQuestion]?
     public let hookPID: Int32
+    /// Identifies the tool call, which Claude does not name in the request.
+    public var toolCallKey: String?
+    /// Set when a subagent asks. Its calls are not in the session's transcript.
+    public var subagentID: String?
 
     public init(requestID: String, secret: String, sessionID: String, paneSessionName: String?,
                 toolName: String, toolInput: [String: String], hookPID: Int32, questions: [AgentChatQuestion]? = nil) {

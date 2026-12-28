@@ -31,7 +31,6 @@ struct AgentChatTranscriptView: View {
 
     var body: some View {
         let rows = presentation.rows
-        let currentStep = rows.last?.currentStep(in: snapshot)
         let liveLabel = rows.last?.liveLabel(in: snapshot)
         // Use VStack instead of LazyVStack so SwiftUI never mis-estimates offscreen
         // variable-height Markdown/diff rows and causes scroll jumps during streaming.
@@ -44,7 +43,7 @@ struct AgentChatTranscriptView: View {
                         disclosureForeground: theme.chatDisclosureForeground,
                         theme: theme,
                         worktreePath: worktreePath,
-                        currentStep: row.id == rows.last?.id ? currentStep : nil
+                        progress: row.progress(in: snapshot, isCurrentTurn: row.turn == rows.last?.turn)
                     )
                     .equatable()
                     .environment(\.chatExplainActivity, snapshot.canAskWhy ? explain : nil)
@@ -484,9 +483,12 @@ struct AgentChatActivityRow: View, Equatable {
     let disclosureForeground: Color
     var theme: GhosttyThemeColors = .fallback
     var worktreePath: String? = nil
-    var currentStep: AgentChatItem? = nil
+    /// Nil shows what the row's items prove on their own.
+    var progress: AgentChatPresentation.Progress? = nil
     @State private var expanded = false
     @Environment(\.chatExplainActivity) private var explainActivity
+
+    private var headline: String { progress?.headline ?? row.summary }
 
     private func action(for item: AgentChatItem?) -> ((String?) -> Void)? {
         guard let item, item.isComplete, let explainActivity else { return nil }
@@ -498,7 +500,7 @@ struct AgentChatActivityRow: View, Equatable {
             && lhs.disclosureForeground == rhs.disclosureForeground
             && lhs.theme == rhs.theme
             && lhs.worktreePath == rhs.worktreePath
-            && lhs.currentStep == rhs.currentStep
+            && lhs.progress == rhs.progress
     }
 
     #if os(macOS)
@@ -516,7 +518,7 @@ struct AgentChatActivityRow: View, Equatable {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    Text(currentStep.map { step in row.steps.first { $0.id == step.id }?.text ?? "Working…" } ?? row.summary)
+                    Text(headline)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -527,7 +529,7 @@ struct AgentChatActivityRow: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("agent.chat.activity.\(row.id)")
-            .modifier(PassageMenu(explain: action(for: row.items.last), text: { row.summary }))
+            .modifier(PassageMenu(explain: action(for: row.items.last), text: { headline }))
 
             if !row.fileDiffs.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -548,7 +550,7 @@ struct AgentChatActivityRow: View, Equatable {
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(row.steps) { item in
-                        AgentChatActivityItem(item: item, theme: theme, explain: action(for: item)) {
+                        AgentChatActivityItem(item: item, status: progress?.statuses[item.id] ?? .init(item), theme: theme, explain: action(for: item)) {
                             row.items.first { $0.id == item.id }?.text ?? item.text
                         }
                     }
@@ -780,6 +782,7 @@ private struct AgentChatPreviewCard: View {
 
 private struct AgentChatActivityItem: View {
     let item: AgentChatItem
+    let status: AgentChatPresentation.StepStatus
     let theme: GhosttyThemeColors
     let explain: ((String?) -> Void)?
     let original: () -> String
@@ -787,7 +790,8 @@ private struct AgentChatActivityItem: View {
     @State private var showStep = false
 
     private var symbol: String {
-        switch item.kind {
+        if item.kind != .reasoning, let symbol = status.symbol { return symbol }
+        return switch item.kind {
         case .command: "terminal"
         case .fileChange: "doc.badge.plus"
         case .reasoning: "text.alignleft"
@@ -813,6 +817,7 @@ private struct AgentChatActivityItem: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(status.label(for: item))
                 .accessibilityHint("Show step details")
                 .popover(isPresented: $showStep) {
                     ScrollView { Text(agentText: original()).textSelection(.enabled).padding() }

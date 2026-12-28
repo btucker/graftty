@@ -73,9 +73,12 @@ public struct ClaudeChatPermissionHook {
         }
         let input = toolInput
             .compactMapValues { ($0 as? String).map { String($0.prefix(inputValueLimit)) } }
-        return ChatPermissionRequest(requestID: requestID, secret: secret, sessionID: sessionID,
+        var request = ChatPermissionRequest(requestID: requestID, secret: secret, sessionID: sessionID,
                                      paneSessionName: paneSessionName, toolName: toolName,
                                      toolInput: input, hookPID: hookPID, questions: questions)
+        request.toolCallKey = AgentStopHookFilter.toolCallKey(stdinJSON: payload)
+        request.subagentID = payload["agent_id"] as? String
+        return request
     }
 
     /// 32 random bytes as hex.
