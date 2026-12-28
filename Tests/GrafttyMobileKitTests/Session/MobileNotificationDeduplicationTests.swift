@@ -107,5 +107,9 @@ struct MobileNotificationDeduplicationTests {
         // The host can name a newer request in place, and one route can show it first (AGENT-3.7).
         #expect(ledger.receive([prompt(30)], hostID: direct).count == 1)
         #expect(ledger.receive([prompt(30, relayed: true, text: "Codex wants to run ls")], hostID: relay).isEmpty)
+        // A lock screen can show the notification, and a command can hold a secret (NOTIF-1.38).
+        let named = try #require(ledger.receive([prompt(40, text: "Codex wants to run deploy --token abc")], hostID: direct).first)
+        #expect(named.body == "Codex needs permission")
+        #expect(named.title.contains("token") == false)
     }
 }

@@ -193,6 +193,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
     var setSize: (ghostty_surface_t, UInt32, UInt32) -> Void
     var setOcclusion: (ghostty_surface_t, Bool) -> Void
     var refresh: (ghostty_surface_t) -> Void
+    var setFocus: (ghostty_surface_t, Bool) -> Void
     var noteUserInput: ((ghostty_surface_t) -> Void)? = nil
     var requestClose: (ghostty_surface_t) -> Void
 
@@ -208,6 +209,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
         setSize: { surface, w, h in ghostty_surface_set_size(surface, w, h) },
         setOcclusion: { surface, visible in ghostty_surface_set_occlusion(surface, visible) },
         refresh: { surface in ghostty_surface_refresh(surface) },
+        setFocus: { surface, focused in ghostty_surface_set_focus(surface, focused) },
         noteUserInput: { surface in ghostty_surface_note_user_input(surface) },
         requestClose: { surface in ghostty_surface_request_close(surface) }
     )
@@ -747,31 +749,17 @@ final class SurfaceHandle {
         userdata.release()
     }
 
-    private var focusRequestGeneration: UInt64 = 0
-
     func setFocus(_ focused: Bool) {
-        focusRequestGeneration &+= 1
-        let generation = focusRequestGeneration
-        ghostty_surface_set_focus(surface, focused)
+        surfaceFactory.setFocus(surface, focused)
         // `setFocus(true)` is an authoritative "claim AppKit first
-        // responder now" — claim even if another SurfaceNSView already
+        // responder" — claim even if another SurfaceNSView already
         // holds it, which is exactly the case a split produces. Fresh
-        // surfaces sit outside the view hierarchy until SwiftUI's next
-        // render pass; `SurfaceNSView.viewDidMoveToWindow` can't cover
-        // that case because it deliberately yields to an existing
-        // SurfaceNSView first responder, and the previous pane still
-        // holds it at mount time. Retry on the next main-queue turn
-        // when the view isn't in a window yet. TERM-7.7.
-        guard focused, let surfaceView = view as? SurfaceNSView else { return }
-        if let window = surfaceView.window {
-            window.makeFirstResponder(surfaceView)
-        } else {
-            DispatchQueue.main.async { [weak self, weak surfaceView] in
-                guard let self, self.focusRequestGeneration == generation,
-                      let surfaceView, let window = surfaceView.window else { return }
-                window.makeFirstResponder(surfaceView)
-            }
-        }
+        // and restored surfaces sit outside the view hierarchy until
+        // SwiftUI mounts them, which can take many run-loop turns, so
+        // the view keeps the claim and makes it on mount. TERM-7.7.
+        guard let surfaceView = view as? SurfaceNSView else { return }
+        surfaceView.isFocusTarget = focused
+        if focused { surfaceView.window?.makeFirstResponder(surfaceView) }
     }
 
     func setSize(width: UInt32, height: UInt32) {
@@ -1100,12 +1088,12 @@ final class SurfaceHandle {
     }
 
     func disconnectAttachment() {
-        focusRequestGeneration &+= 1
+        (view as? SurfaceNSView)?.isFocusTarget = false
         zmxBackend?.close()
     }
 
     func requestClose() {
-        focusRequestGeneration &+= 1
+        (view as? SurfaceNSView)?.isFocusTarget = false
         surfaceFactory.requestClose(surface)
     }
 }
@@ -1133,6 +1121,12 @@ struct SurfaceNSViewGhosttySurfaceOperations {
     }
     var key: (ghostty_surface_t, ghostty_input_key_s) -> Bool = { surface, event in
         GhosttyClipboardRead.withUserInput { ghostty_surface_key(surface, event) }
+    }
+    var mousePosition: (ghostty_surface_t, Double, Double, ghostty_input_mods_e) -> Void = { surface, x, y, mods in
+        ghostty_surface_mouse_pos(surface, x, y, mods)
+    }
+    var mouseButton: (ghostty_surface_t, ghostty_input_mouse_state_e, ghostty_input_mouse_button_e, ghostty_input_mods_e) -> Void = { surface, state, button, mods in
+        _ = ghostty_surface_mouse_button(surface, state, button, mods)
     }
     var bindingAction: (ghostty_surface_t, String) -> Bool = { surface, action in
         GhosttyClipboardRead.withUserInput {
@@ -1186,6 +1180,9 @@ final class SurfaceNSView: NSView {
             if surface == nil { agentCompletion.cancel(preserveLiteral: false); voiceInputInterrupted?(); showVoicePreview(""); cancelTextComposition() }
         }
     }
+    /// Whether this is the terminal the app last focused. It takes the keyboard
+    /// from another terminal when it mounts; any other terminal yields.
+    var isFocusTarget = false
     let agentCompletion = AgentCompletionModel()
     var agentCompletionPresentation: MacAgentCompletionPresentation?
     var agentCompletionKeyCodes = Set<UInt16>()
@@ -1355,7 +1352,7 @@ final class SurfaceNSView: NSView {
         }
         guard let window, surface != nil else { return }
         markVisibleForLayout()
-        if !(window.firstResponder is SurfaceNSView) {
+        if isFocusTarget || !(window.firstResponder is SurfaceNSView) {
             window.makeFirstResponder(self)
         }
     }
@@ -1512,7 +1509,7 @@ final class SurfaceNSView: NSView {
         // Tell libghostty where the cursor is (so selection anchor is
         // correct) before the press event — same order as Ghostty upstream.
         sendMousePos(event, to: surface)
-        _ = ghostty_surface_mouse_button(
+        surfaceOperations.mouseButton(
             surface,
             GHOSTTY_MOUSE_PRESS,
             GHOSTTY_MOUSE_LEFT,
@@ -1549,7 +1546,7 @@ final class SurfaceNSView: NSView {
             return
         }
         sendMousePos(event, to: surface)
-        _ = ghostty_surface_mouse_button(
+        surfaceOperations.mouseButton(
             surface,
             GHOSTTY_MOUSE_RELEASE,
             GHOSTTY_MOUSE_LEFT,
@@ -1621,7 +1618,7 @@ final class SurfaceNSView: NSView {
     /// top-left-origin coords with `frame.height - pos.y`.
     private func sendMousePos(_ event: NSEvent, to surface: ghostty_surface_t) {
         let pos = convert(event.locationInWindow, from: nil)
-        ghostty_surface_mouse_pos(
+        surfaceOperations.mousePosition(
             surface,
             pos.x,
             frame.height - pos.y,

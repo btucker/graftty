@@ -152,6 +152,7 @@ struct RemoteWorkspaceContentView: View {
             showNewAgent()
             viewer.setWorkspaceCommandHandler(for: worktreeKey, handleCommand)
         }
+        .onChange(of: viewer.pendingDrawerSplits) { _, _ in reconcile() }
         .onChange(of: focused) { _, _ in revealFocused() }
         .onChange(of: layout.drawerVisible) { _, visible in
             if !visible { drawerResize = WorkspaceDrawerResize() }
@@ -286,7 +287,7 @@ struct RemoteWorkspaceContentView: View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 if let visible = layout.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
-                    surface(visible, headers: true)
+                    surface(availableNode(visible), headers: true)
                         .worktreeHeaderWatermarkOverflow()
                 } else if !layout.drawerFillsStage {
                     VStack(spacing: 12) {
@@ -306,9 +307,9 @@ struct RemoteWorkspaceContentView: View {
                     Button(action: toggleDrawer) { Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly) }
                         .help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
                     if layout.drawerVisible {
-                        WorkspaceTabStrip(selected: layout.selectedTerminal) {
+                        WorkspaceTabStrip(selected: layout.selectedDrawerTab.map(layout.activeTerminal(in:))) {
                             HStack(spacing: 4) {
-                                ForEach(layout.terminals, id: \.self) { session in
+                                ForEach(layout.drawerTabs.map(layout.activeTerminal(in:)), id: \.self) { session in
                                     Button { select(session) } label: {
                                         Text(title(session)).workspaceTabLabel().padding(.horizontal, 8).frame(height: 30)
                                             .workspaceTabUnderline(selected: layout.selectedTerminal == session, color: terminalManager.theme.foreground)
@@ -326,10 +327,8 @@ struct RemoteWorkspaceContentView: View {
                     Button(action: newTerminal) { Image(systemName: "plus") }.help("New terminal")
                 }.buttonStyle(.plain).font(.caption).padding(.horizontal, 12).frame(height: 30)
                     .terminalDrawerHitArea(onToggle: toggleDrawer)
-                if layout.drawerVisible, let session = layout.selectedTerminal,
-                   let leaf = worktree.layout?.leaves.first(where: { $0.sessionName == session }) {
-                    surface(.leaf(sessionName: session, title: leaf.title, attentionText: leaf.attentionText,
-                        isBusy: leaf.isBusy, attentionSource: leaf.attentionSource, attentionTimestamp: leaf.attentionTimestamp), headers: false)
+                if layout.drawerVisible, let tab = layout.selectedDrawerTab {
+                    surface(SplitTree.Node(tab, slot: slot), headers: false)
                         .frame(height: layout.drawerFillsStage ? nil : drawerResize.previewHeight ?? drawerHeight(layout.drawerHeight, available: geometry.size.height))
                         .worktreeHeaderWatermarkOverflow()
                 }
@@ -398,7 +397,7 @@ struct RemoteWorkspaceContentView: View {
 
     private func publishVisibility() {
         var sessions = canvasSessions
-        if layout.drawerVisible, let terminal = layout.selectedTerminal { sessions.insert(terminal) }
+        if layout.drawerVisible, let tab = layout.selectedDrawerTab { sessions.formUnion(tab.sessions) }
         viewer.setWorkspaceVisibleSessions(sessions.filter { !showsNonTerminalContent($0) }, identity: identity, worktreePath: worktree.path)
     }
 
@@ -412,14 +411,13 @@ struct RemoteWorkspaceContentView: View {
         }
     }
 
-    private func surface(_ node: PaneLayoutNode, headers: Bool) -> some View {
+    private func surface(_ root: SplitTree.Node?, headers: Bool) -> some View {
         TerminalContentView(terminalManager: terminalManager,
             splitTree: Binding(get: {
-                let tree = SplitTree(root: availableNode(node))
+                let tree = SplitTree(root: root)
                 return tree.withZoom(headers ? canvasZoom.flatMap { tree.containsLeaf($0) ? $0 : nil } : nil)
             }, set: { tree in
-                guard headers else { return }
-                updateGeometry(tree)
+                headers ? updateGeometry(tree) : updateDrawerGeometry(tree)
             }), focusedPaneSlotID: focused, theme: terminalManager.theme,
             onFocusTerminal: { id in
                 if let session = layout.sessions.first(where: { slot($0) == id }) { select(session) }
@@ -461,6 +459,10 @@ struct RemoteWorkspaceContentView: View {
             leadingContentInset: WorkspaceContentView.leadingContentInset)
     }
 
+    private func updateDrawerGeometry(_ tree: SplitTree) {
+        workspace?.updateDrawerGeometry(from: tree) { id in layout.terminals.first { slot($0) == id } }
+    }
+
     private func updateGeometry(_ tree: SplitTree) {
         guard let old = workspace?.root, let new = tree.root else { return }
         let slots = Dictionary(uniqueKeysWithValues: layout.groups.compactMap { group in
@@ -486,10 +488,9 @@ struct RemoteWorkspaceContentView: View {
 
     private func handleCommand(_ command: HostManagedPaneCommand, _ source: PaneSlotID) -> Bool {
         let canvas = SplitTree(root: layout.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []).flatMap(availableNode))
-        var navigation = canvas
-        if layout.drawerVisible, let terminal = layout.selectedTerminal.flatMap(slot) {
-            navigation = SplitTree(root: canvas.root.map { .split(.init(direction: .vertical, ratio: 0.7, left: $0, right: .leaf(terminal))) } ?? .leaf(terminal))
-        }
+        let drawer = SplitTree(root: layout.drawerVisible ? layout.selectedDrawerTab.flatMap { SplitTree.Node($0, slot: slot) } : nil)
+        let navigation = canvas.above(drawer: drawer)
+        let inSplitDrawer = drawer.leafCount > 1 && drawer.containsLeaf(source)
         func focus(_ id: PaneSlotID?) {
             guard let id, let session = layout.sessions.first(where: { slot($0) == id }) else { return }
             let preserve = zoomed != nil && terminalManager.splitPreserveZoomOnNavigation
@@ -504,10 +505,13 @@ struct RemoteWorkspaceContentView: View {
                 focus(slot(sessions[(index + (forward ? 1 : sessions.count - 1)) % sessions.count]))
             }
         case .toggleZoom: zoomed = canvas.containsLeaf(source) && zoomed != source ? source : nil
+        case .equalize where inSplitDrawer: updateDrawerGeometry(drawer.equalizing())
         case .equalize: updateGeometry(canvas.equalizing()); zoomed = nil
         case .resize(let direction, let amount):
-            if let tree = try? canvas.resizing(target: source, direction: direction, pixels: amount,
-                ancestorBounds: NSApp.keyWindow?.contentView?.bounds ?? CGRect(x: 0, y: 0, width: 1200, height: 800)) { updateGeometry(tree); zoomed = nil }
+            if let tree = try? (inSplitDrawer ? drawer : canvas).resizing(target: source, direction: direction, pixels: amount,
+                ancestorBounds: NSApp.keyWindow?.contentView?.bounds ?? CGRect(x: 0, y: 0, width: 1200, height: 800)) {
+                if inSplitDrawer { updateDrawerGeometry(tree) } else { updateGeometry(tree); zoomed = nil }
+            }
         case .split, .close, .surfaceClosed: return false
         }
         return true
@@ -573,6 +577,7 @@ struct RemoteWorkspaceContentView: View {
 
     private func reconcile() {
         workspace?.reconcile(with: worktree, preservingSelection: true)
+        if let current = workspace { workspace = viewer.applyingDrawerSplits(to: current, for: worktreeKey) }
         // A row without details has no agent list yet. Its drafts stay.
         if let agents = worktree.agents.map({ Set($0.map(\.id)) }) {
             chatModels.prune { $0.host != identity || $0.worktreePath != worktree.path || agents.contains($0.agentID) }

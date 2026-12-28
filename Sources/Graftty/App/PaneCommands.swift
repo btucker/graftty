@@ -113,6 +113,8 @@ enum PaneCommands {
 
     /// Shared split implementation used by local commands and authenticated
     /// pane-control requests. Remote callers can suppress host focus changes.
+    /// `splitsDrawer` keeps a split of a drawer shell in that shell's tab; other
+    /// callers only need a new pane, which the drawer shows as its own tab.
     @discardableResult
     static func splitPane(
         appState: Binding<AppState>,
@@ -121,6 +123,7 @@ enum PaneCommands {
         split: PaneSplit,
         extraInitialInput: String? = nil,
         activateNewPane: Bool = true,
+        splitsDrawer: Bool = false,
         preserveZoom: Bool = false,
         reservedSlot: PaneSlotID? = nil,
         reservedSession: PaneSessionID? = nil,
@@ -183,6 +186,11 @@ enum PaneCommands {
                     appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].clearPaneSession(for: newID)
                     terminalManager.discardPaneSessionMetadata(for: newID)
                     return nil
+                }
+                if splitsDrawer, var layout = wt.workspaceLayout, layout.terminals.contains(targetID) {
+                    layout.splitTerminal(targetID, adding: newID, edge: .init(split))
+                    if activateNewPane { layout.select(newID) }
+                    appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].workspaceLayout = layout
                 }
                 if activateNewPane {
                     appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
@@ -503,6 +511,10 @@ enum PaneCommands {
         let before = appState.wrappedValue.persistenceRevision
         defer { GrafttyApp.persistAppStateIfChanged(appState, from: before) }
         appState.wrappedValue.mutateWorktree(containing: terminalID) { wt in
+            if let layout = wt.workspaceLayout, layout.selectedDrawerTab?.sessions.contains(terminalID) == true, layout.drawerSplitTree.leafCount > 1 {
+                wt.workspaceLayout?.updateDrawerGeometry(from: layout.drawerSplitTree.equalizing()) { $0 }
+                return
+            }
             let zoomed = wt.splitTree.zoomed
             wt.splitTree = wt.splitTree.equalizing()
             if let layout = wt.workspaceLayout { wt.workspaceLayout?.updateGeometry(from: layout.visibleSplitTree.equalizing()) }
@@ -535,6 +547,12 @@ enum PaneCommands {
         appState.wrappedValue.mutateWorktree(containing: target) { wt in
             do {
                 let zoomed = wt.splitTree.zoomed
+                if let layout = wt.workspaceLayout, layout.selectedDrawerTab?.sessions.contains(target) == true, layout.drawerSplitTree.leafCount > 1 {
+                    let resized = try layout.drawerSplitTree.resizing(target: target, direction: direction, pixels: pixels, ancestorBounds: bounds)
+                    wt.workspaceLayout?.updateDrawerGeometry(from: resized) { $0 }
+                    didResize = true
+                    return
+                }
                 if let layout = wt.workspaceLayout, layout.group(containing: target) != nil {
                     let resized = try layout.visibleSplitTree.resizing(target: target, direction: direction, pixels: pixels, ancestorBounds: bounds)
                     wt.workspaceLayout?.updateGeometry(from: resized)
@@ -687,7 +705,10 @@ enum PaneCommands {
                     // silently jumping focus away from whatever pane the
                     // user was typing in if they closed a different pane.
                     let previousFocus = wt.focusedPaneSlotID
-                    let newFocus = SplitTree.focusAfterRemoving(
+                    // LAYOUT-2.375: the tree's first pane may be in another drawer
+                    // tab, which would hide the shells split from this one.
+                    let neighbor = previousFocus == targetID ? wt.workspaceLayout?.drawerNeighbor(of: targetID, where: newTree.containsLeaf) : nil
+                    let newFocus = neighbor ?? SplitTree.focusAfterRemoving(
                         currentFocus: previousFocus,
                         removed: targetID,
                         remainingTree: newTree

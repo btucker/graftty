@@ -179,7 +179,7 @@ struct MobileStopNotificationLedger: Codable, Equatable {
                 let paneID = SidebarProjection.attentionPaneRoute(for: item, in: row)
                 if let stop, time <= stop.timestamp, paneID == stopPane { continue }
                 guard rememberInput(item, time: time, row: row) else { continue }
-                notifications.append(notification(title: nil, body: item.title, paneID: paneID,
+                notifications.append(notification(title: nil, body: AgentPermissionText.withoutAction(item.title), paneID: paneID,
                     paneSlotID: item.paneID.flatMap { row.sidebar?.paneIDs?[$0] }, timestamp: timestamp))
             }
         }

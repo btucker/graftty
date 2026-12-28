@@ -114,6 +114,20 @@ struct SplitTreeTests {
         #expect(leaves.contains(c))
     }
 
+    /// Splitting one pane right twice nests two horizontal splits that both start with it.
+    @Test func draggingANestedDividerMovesOnlyThatDivider() {
+        let a = PaneSlotID(), b = PaneSlotID(), c = PaneSlotID()
+        let tree = SplitTree(root: .leaf(a))
+            .inserting(c, at: a, direction: .horizontal)
+            .inserting(b, at: a, direction: .horizontal)
+        let inner = tree.updatingRatio(leftAnchor: a, rightAnchor: b, ratio: 0.2)
+        #expect(inner.ratioOfOutermostSplit() == 0.5)
+        #expect(inner.ratioOfSplit(containing: b) == 0.2)
+        let outer = tree.updatingRatio(leftAnchor: a, rightAnchor: c, ratio: 0.2)
+        #expect(outer.ratioOfOutermostSplit() == 0.2)
+        #expect(outer.ratioOfSplit(containing: b) == 0.5)
+    }
+
     @Test func positionOfSoleLeafIsNil() {
         let id = PaneSlotID()
         let tree = SplitTree(root: .leaf(id))

@@ -355,6 +355,72 @@ struct WorkspaceLayoutTests {
         #expect(afterClose)
     }
 
+    private func splitDrawerLayout() -> WorkspaceLayout<String> {
+        var layout = WorkspaceLayout<String>()
+        layout.addAgent("agent")
+        for shell in ["one", "two", "three"] { layout.addTerminal(shell) }
+        layout.select("two")
+        layout.splitTerminal("two", adding: "right", edge: .right)
+        layout.splitTerminal("right", adding: "above", edge: .top)
+        return layout
+    }
+
+    @Test func drawerSplitsShareOneTab() throws {
+        var layout = splitDrawerLayout()
+        #expect(layout.terminals == ["one", "two", "above", "right", "three"])
+        #expect(layout.drawerTabs.map(\.sessions) == [["one"], ["two", "above", "right"], ["three"]])
+        #expect(layout.selectedDrawerTab == .split(vertical: false, ratio: 0.5, first: .terminal("two"),
+            second: .split(vertical: true, ratio: 0.5, first: .terminal("above"), second: .terminal("right"))))
+        #expect(layout.selectedTerminal == "two" && layout.focusedSession == "two")
+        // A shell is in one place: repeating a split or naming a missing shell changes nothing.
+        let before = layout
+        layout.splitTerminal("two", adding: "right", edge: .left)
+        layout.splitTerminal("two", adding: "two", edge: .left)
+        layout.splitTerminal("agent", adding: "new", edge: .left)
+        #expect(layout == before)
+        // A shell that first arrived as a tab moves into the split.
+        layout.splitTerminal("one", adding: "three", edge: .left)
+        #expect(layout.drawerTabs.map(\.sessions) == [["three", "one"], ["two", "above", "right"]])
+        #expect(layout.focusedSession == "two")
+    }
+
+    @Test func drawerNeighborSkipsEndedShells() {
+        let layout = splitDrawerLayout()
+        #expect(layout.drawerNeighbor(of: "right") == "above")
+        #expect(layout.drawerNeighbor(of: "right") { $0 != "above" } == "two")
+        #expect(layout.drawerNeighbor(of: "two") { $0 != "above" } == "right")
+        #expect(layout.drawerNeighbor(of: "two") { _ in false } == nil)
+        #expect(layout.drawerNeighbor(of: "one") == nil && layout.drawerNeighbor(of: "agent") == nil)
+    }
+
+    @Test func shellsLeavingASplitKeepTheRest() {
+        var closed = splitDrawerLayout()
+        closed.select("right")
+        closed.remove("right")
+        #expect(closed.selectedTerminal == "above" && closed.focusedSession == "above")
+        #expect(closed.selectedDrawerTab?.sessions == ["two", "above"])
+        closed.remove("two")
+        #expect(closed.selectedDrawerTab == .terminal("above"))
+        var staged = splitDrawerLayout()
+        staged.split("above", beside: staged.groups[0].id, edge: .right)
+        #expect(staged.drawerTabs.map(\.sessions) == [["one"], ["two", "right"], ["three"]])
+        staged.moveToDrawer("above")
+        #expect(staged.drawerTabs.last == .terminal("above"))
+    }
+
+    @Test("@spec LAYOUT-2.376: When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.")
+    func olderVersionsReadDrawerSplitsAsTabs() throws {
+        let layout = splitDrawerLayout()
+        let data = try JSONEncoder().encode(layout)
+        #expect(try JSONDecoder().decode(WorkspaceLayout<String>.self, from: data) == layout)
+        // An older version drops the field it does not know.
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json.removeValue(forKey: "drawerSplits") != nil)
+        #expect(json["version"] as? Int == 1)
+        let older = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(older.drawerTabs.map(\.sessions) == [["one"], ["two"], ["above"], ["right"], ["three"]])
+    }
+
     @Test("@spec LAYOUT-2.175: When resizing a terminal drawer after its viewport shrinks, the application shall begin the adjustment at its rendered height and use the same viewport bounds for rendering and resizing.")
     func drawerResizeStartsAtVisibleHeight() {
         typealias Layout = WorkspaceLayout<String>

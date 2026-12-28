@@ -2137,15 +2137,16 @@ final class RemoteMacsModel: ObservableObject {
         let worktreeName = worktree.displayName.isEmpty
             ? worktree.displayBranch
             : worktree.displayName
-        let title = kind == .agentStop ? (worktree.sidebar?.brief?.title ?? recapTitle ?? text) : "Notification from \(remoteMac.label)"
+        let shown = kind == .agentStop && recapTitle == nil ? AgentPermissionText.withoutAction(text) : text
+        let title = kind == .agentStop ? (worktree.sidebar?.brief?.title ?? recapTitle ?? shown) : "Notification from \(remoteMac.label)"
         let body: String
         if recapTitle != nil {
             let identity = [worktree.effectiveEmoji, worktreeName].compactMap { $0 }.joined(separator: " ")
-            body = "\(identity) on \(remoteMac.label)\n\(text)"
+            body = "\(identity) on \(remoteMac.label)\n\(shown)"
         } else {
             body = kind == .agentStop
-                ? "\(worktreeName) on \(remoteMac.label): \(text)"
-                : "\(worktreeName): \(text)"
+                ? "\(worktreeName) on \(remoteMac.label): \(shown)"
+                : "\(worktreeName): \(shown)"
         }
         return (key, RemoteNotificationEvent(
             id: UUID(),
