@@ -79,6 +79,59 @@ struct TeamInboxParseCacheTests {
         #expect(try fixture.inbox.messages(teamID: "/repo").map(\.body) == ["first", "second"])
     }
 
+    @Test("@spec TEAM-11.17: When rows are appended to a team message log whose earlier rows are already decoded, the application shall decode only the appended rows, so message bursts in a long log do not delay other control requests.")
+    func appendedRowsAreDecodedWithoutTheEarlierOnes() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        try fixture.send("first", priority: .normal)
+        try fixture.send("second", priority: .normal)
+        _ = try fixture.inbox.messages(teamID: "/repo")
+        let before = fixture.inbox.messageLogDecodedRowCountForTesting
+
+        try fixture.send("third", priority: .normal)
+
+        #expect(try fixture.inbox.messages(teamID: "/repo").map(\.body) == ["first", "second", "third"])
+        #expect(fixture.inbox.messageLogDecodedRowCountForTesting - before == 1)
+    }
+
+    @Test func rowReadBeforeItsNewlineArrivesAppearsOnce() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        try fixture.send("first", priority: .normal)
+        try fixture.send("second", priority: .normal)
+        let url = TeamInbox.messagesURLFor(rootDirectory: fixture.root, teamID: "/repo")
+        let full = try Data(contentsOf: url)
+        let secondRow = try #require(full.dropLast().lastIndex(of: 0x0A)) + 1
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        func bodies() throws -> [String] { try fixture.inbox.messages(teamID: "/repo").map(\.body) }
+
+        // Each step leaves the log as a reader could catch it mid-append.
+        try handle.truncate(atOffset: UInt64(secondRow + 10))
+        #expect(try bodies() == ["first"])
+        try handle.seekToEnd()
+        try handle.write(contentsOf: full[(secondRow + 10)..<(full.count - 1)])
+        #expect(try bodies() == ["first", "second"])
+        try handle.write(contentsOf: Data([0x0A]))
+        #expect(try bodies() == ["first", "second"])
+    }
+
+    @Test func logRewrittenInPlaceIsDecodedFromTheStart() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        try fixture.send("first", priority: .normal)
+        _ = try fixture.inbox.messages(teamID: "/repo")
+        let url = TeamInbox.messagesURLFor(rootDirectory: fixture.root, teamID: "/repo")
+        let original = try String(contentsOf: url, encoding: .utf8)
+        let replacement = original.replacingOccurrences(of: "first", with: "other")
+            + original.replacingOccurrences(of: "first", with: "later")
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: Data(replacement.utf8))
+
+        #expect(try fixture.inbox.messages(teamID: "/repo").map(\.body) == ["other", "later"])
+    }
+
     @Test func replacedLogIsReadAgain() throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
