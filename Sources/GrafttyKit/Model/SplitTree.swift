@@ -218,18 +218,18 @@ public struct SplitTree: Codable, Sendable, Equatable {
         return SplitTree(root: root.updatingRatio(for: target, ratio: ratio), zoomed: zoomed)
     }
 
-    /// Update the ratio of the split whose *left subtree* has `leftAnchor`
-    /// as its first leaf and whose direction matches. Used to persist
-    /// user-dragged divider positions — a view can identify the split it
-    /// owns by `(left.allLeaves.first, direction)`, which stays stable
-    /// across the brief window of a drag even for nested splits.
+    /// Update the ratio of the split whose left and right subtrees start with
+    /// `leftAnchor` and `rightAnchor`. Used to persist user-dragged divider
+    /// positions — a view can identify the split it owns by the two leaves,
+    /// which stay stable across the brief window of a drag. Both are needed:
+    /// splitting one pane right twice nests two splits that start with it.
     public func updatingRatio(
         leftAnchor: PaneSlotID,
-        direction: SplitDirection,
+        rightAnchor: PaneSlotID,
         ratio: Double
     ) -> SplitTree {
         guard let root else { return self }
-        return SplitTree(root: root.updatingRatio(leftAnchor: leftAnchor, direction: direction, ratio: ratio), zoomed: zoomed)
+        return SplitTree(root: root.updatingRatio(leftAnchor: leftAnchor, rightAnchor: rightAnchor, ratio: ratio), zoomed: zoomed)
     }
 
     /// Returns a copy with `zoomed` set to `id` (pass nil to unzoom). Leaves
@@ -528,26 +528,22 @@ extension SplitTree.Node {
 
     func updatingRatio(
         leftAnchor: PaneSlotID,
-        direction targetDirection: SplitDirection,
+        rightAnchor: PaneSlotID,
         ratio: Double
     ) -> SplitTree.Node {
         switch self {
         case .leaf:
             return self
         case .split(let s):
-            // Match: direction matches AND left subtree's first leaf is the
-            // anchor. Every split rendered with the same anchor+direction
-            // collapses to the same node in practice — ambiguity would
-            // only arise from contrived nested left-chains, which the
-            // SplitTree construction in our app can't produce.
-            if s.direction == targetDirection, s.left.allLeaves.first == leftAnchor {
+            // Only one split has both anchors as its subtrees' first leaves.
+            if s.left.allLeaves.first == leftAnchor, s.right.allLeaves.first == rightAnchor {
                 return .split(s.withRatio(ratio))
             }
             return .split(.init(
                 direction: s.direction,
                 ratio: s.ratio,
-                left: s.left.updatingRatio(leftAnchor: leftAnchor, direction: targetDirection, ratio: ratio),
-                right: s.right.updatingRatio(leftAnchor: leftAnchor, direction: targetDirection, ratio: ratio)
+                left: s.left.updatingRatio(leftAnchor: leftAnchor, rightAnchor: rightAnchor, ratio: ratio),
+                right: s.right.updatingRatio(leftAnchor: leftAnchor, rightAnchor: rightAnchor, ratio: ratio)
             ))
         }
     }
@@ -584,18 +580,15 @@ extension SplitTree.Node {
                 throw SplitTree.SplitTreeError.noMatchingAncestor
             }
 
-            if split.direction == orientation {
-                let newRatio = min(0.9, max(0.1, split.ratio + delta))
-                return .split(split.withRatio(newRatio))
-            }
-
-            if leftContains {
-                let newLeft = try split.left.resizingAncestor(of: leaf, orientation: orientation, delta: delta)
+            // A matching split nearer the leaf wins, so look below this one first.
+            if leftContains, let newLeft = try? split.left.resizingAncestor(of: leaf, orientation: orientation, delta: delta) {
                 return .split(split.withLeft(newLeft))
-            } else {
-                let newRight = try split.right.resizingAncestor(of: leaf, orientation: orientation, delta: delta)
+            }
+            if rightContains, let newRight = try? split.right.resizingAncestor(of: leaf, orientation: orientation, delta: delta) {
                 return .split(split.withRight(newRight))
             }
+            guard split.direction == orientation else { throw SplitTree.SplitTreeError.noMatchingAncestor }
+            return .split(split.withRatio(min(0.9, max(0.1, split.ratio + delta))))
         }
     }
 

@@ -208,28 +208,33 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     /// A split of a drawer shell that this Mac asked for. The host sees only a new
-    /// pane, so the viewer remembers where it goes until the pane arrives.
+    /// pane, so the viewer remembers where it goes until the pane arrives. Waiting
+    /// changes nothing on screen, so it does not publish (REMOTE-24.13).
     struct DrawerSplit: Equatable {
         let key: WorktreeKey
         let session, target: String
         let edge: WorkspaceLayout<String>.Edge
     }
-    @Published private(set) var pendingDrawerSplits: [DrawerSplit] = []
+    private(set) var pendingDrawerSplits: [DrawerSplit] = []
 
-    /// Places the panes that have arrived. A split of a stage pane, or of a shell that has closed, is dropped.
+    /// Places the panes that have arrived. The rest wait, whatever they split: the target can be
+    /// a pane that has not arrived either. A split of a pane outside the drawer places nothing.
     func applyingDrawerSplits(to layout: WorkspaceLayout<String>, for key: WorktreeKey) -> WorkspaceLayout<String> {
         var layout = layout, waiting: [DrawerSplit] = []
         for split in pendingDrawerSplits {
-            if split.key == key, layout.sessions.contains(split.session) {
-                if layout.terminals.contains(split.session) {
-                    layout.splitTerminal(split.target, adding: split.session, edge: split.edge)
-                }
-            } else if split.key != key || layout.terminals.contains(split.target) || pendingDrawerSplits.contains(where: { $0.session == split.target }) {
-                waiting.append(split)
+            guard split.key == key, layout.sessions.contains(split.session) else { waiting.append(split); continue }
+            if layout.terminals.contains(split.session) {
+                layout.splitTerminal(split.target, adding: split.session, edge: split.edge)
             }
         }
-        if waiting != pendingDrawerSplits { pendingDrawerSplits = waiting }
+        pendingDrawerSplits = waiting
         return layout
+    }
+
+    /// LAYOUT-2.375: a closed drawer shell hands over to one in its own tab. The first
+    /// remaining pane may be in another.
+    private func closeReplacement(for session: String, in worktree: WorktreeKey, remaining: [String]) -> String? {
+        workspaceLayouts[worktree]?.drawerNeighbor(of: session, where: remaining.contains) ?? remaining.first
     }
 
     private var workspaceVisibility: (key: WorktreeKey, sessions: Set<String>)?
@@ -872,10 +877,16 @@ final class RemoteWorktreeViewerController: ObservableObject {
             session.flatMap { presentableSessions.contains($0) ? $0 : nil }
         }
         // REMOTE-24.16: returning to a worktree without a named pane restores
-        // its last selected tab. `??` reads the saved layout only when needed.
+        // its last selected tab. LAYOUT-2.375: a drawer shell that exited, which
+        // the host reports only by leaving it out, hands over to its neighbor.
+        func remembered() -> String? {
+            guard let layout = storedWorkspaceLayout(focusTarget), let session = layout.focusedSession else { return nil }
+            return presentable(session) ?? layout.drawerNeighbor(of: session, where: presentableSessions.contains)
+        }
+        // `??` reads the saved layout only when needed.
         let focusedSession = presentable(preferredSessionName)
             ?? presentable(selectedRemotePaneSessionName)
-            ?? presentable(storedWorkspaceLayout(focusTarget)?.focusedSession)
+            ?? remembered()
             ?? leaves.lazy.map(\.sessionName).first { visibleSessionNames.contains($0) }
         selectedRemotePaneSessionName = focusedSession
 
@@ -1146,7 +1157,8 @@ final class RemoteWorktreeViewerController: ObservableObject {
         let sessions = Self.receivedWorktree(worktree.worktreePath, in: model.worktreePanesByRemote[worktree.identity])?
             .layout?.leaves.map(\.sessionName) ?? []
         paneMutations.enqueue(mutation, for: worktree.mutationKey, target: target,
-                              sessions: sessions, followingFocus: followingFocus) { [model] request in
+                              sessions: sessions, followingFocus: followingFocus,
+                              replacement: { [weak self] in self?.closeReplacement(for: $0, in: worktree, remaining: $1) }) { [model] request in
             let operation = model.queuePaneControl(on: mac, request: request)
             return await withTaskCancellationHandler {
                 await operation.value
@@ -1166,6 +1178,10 @@ final class RemoteWorktreeViewerController: ObservableObject {
             case .timedOut:
                 presentError("The remote pane operation on \(mac.label) timed out. Queued commands for this worktree were cancelled.")
             case .splitCreated(let session, let target, let direction):
+                // A pane that is already shown moves now; any other moves with the snapshot that adds it.
+                let shown = Self.receivedWorktree(worktree.worktreePath, in: model.worktreePanesByRemote[worktree.identity])?
+                    .layout?.leaves.contains { $0.sessionName == session } == true
+                if shown { objectWillChange.send() }
                 pendingDrawerSplits.append(.init(key: worktree, session: session, target: target, edge: .init(direction)))
             case .focusCreatedPane(let session):
                 guard isSelected(worktree) else { return }
@@ -1176,13 +1192,14 @@ final class RemoteWorktreeViewerController: ObservableObject {
                 pendingRemoteFocusTarget = worktree
                 synchronizeRemoteWorktree(remoteMac: mac, worktreePath: worktree.worktreePath, preferredSessionName: session)
             case .closed(let session, let remaining):
+                // A pane that closes before a snapshot lists it never arrives.
+                pendingDrawerSplits.removeAll { $0.key == worktree && $0.session == session }
                 guard isSelected(worktree) else { return }
                 let needsReplacement = selectedRemotePaneSessionName == session
-                // LAYOUT-2.375: the first remaining pane may be in another drawer tab.
-                let neighbor = workspaceLayouts[worktree]?.drawerNeighbor(of: session)
+                let replacement = needsReplacement ? closeReplacement(for: session, in: worktree, remaining: remaining) : nil
                 if needsReplacement { pendingRemoteFocusTarget = worktree }
                 synchronizeRemoteWorktree(remoteMac: mac, worktreePath: worktree.worktreePath,
-                                          preferredSessionName: needsReplacement ? neighbor ?? remaining.first : nil,
+                                          preferredSessionName: replacement,
                                           focusSelection: needsReplacement)
             }
         }

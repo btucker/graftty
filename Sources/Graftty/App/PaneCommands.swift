@@ -693,7 +693,7 @@ enum PaneCommands {
                     let previousFocus = wt.focusedPaneSlotID
                     // LAYOUT-2.375: the tree's first pane may be in another drawer
                     // tab, which would hide the shells split from this one.
-                    let neighbor = previousFocus == targetID ? wt.workspaceLayout?.drawerNeighbor(of: targetID) : nil
+                    let neighbor = previousFocus == targetID ? wt.workspaceLayout?.drawerNeighbor(of: targetID, where: newTree.containsLeaf) : nil
                     let newFocus = neighbor ?? SplitTree.focusAfterRemoving(
                         currentFocus: previousFocus,
                         removed: targetID,

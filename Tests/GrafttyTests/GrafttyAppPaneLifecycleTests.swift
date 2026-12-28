@@ -249,6 +249,21 @@ struct GrafttyAppPaneLifecycleTests {
         #expect(worktree.workspaceLayout?.terminals == [result.other, result.shell])
     }
 
+    /// A worktree that is off screen keeps ended shells in its saved layout until it is shown.
+    @Test func closingBothHalvesFocusesALivePane() throws {
+        var result = try splitDrawerShell(.right)
+        result.state.repos[0].worktrees[0].focusedPaneSlotID = result.created
+        let binding = Binding(get: { result.state }, set: { result.state = $0 })
+        let persister = AppStatePersister(write: { _ in }, schedule: { _, _ in {} })
+        GrafttyApp.$appStatePersisterOverride.withValue(persister) {
+            for slot in [result.shell, result.created] {
+                PaneCommands.removeEndedPane(appState: binding, terminalManager: result.manager, targetID: slot)
+            }
+        }
+        #expect(result.state.repos[0].worktrees[0].splitTree.allLeaves == [result.other])
+        #expect(result.state.repos[0].worktrees[0].focusedPaneSlotID == result.other)
+    }
+
     @Test func splitRefusesAReservedSlotAlreadyInTheLayout() throws {
         let slot = PaneSlotID()
         var worktree = WorktreeEntry(path: "/repo/feature", branch: "feature", state: .running,

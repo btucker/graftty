@@ -557,6 +557,108 @@ struct RemoteWorktreeViewerControllerTests {
         #expect(viewer.controller.pendingDrawerSplits.isEmpty)
     }
 
+    /// The second split targets a pane that the host has not published yet.
+    @Test func remoteSplitOfAnUnpublishedPaneStaysBesideIt() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("agent"))
+        var layout = WorkspaceLayout<String>()
+        layout.addAgent("agent")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: ViewerHarness.path)
+        for (index, created) in ["b", "c"].enumerated() {
+            viewer.surfaces.send(.split(.right), from: try viewer.terminal("agent"))
+            try await viewer.answer(index, .splitCreated(sessionName: created))
+            #expect(try drawerTabs(viewer).isEmpty)
+        }
+        viewer.publish(.split(.leaf("agent"), .split(.leaf("b"), .leaf("c"))))
+        await viewer.settle()
+        #expect(try drawerTabs(viewer) == [["b", "c"]])
+        #expect(viewer.controller.pendingDrawerSplits.isEmpty)
+    }
+
+    /// Reconciles the layout, as the view does after a split reply or a snapshot.
+    private func drawerTabs(_ viewer: ViewerHarness) throws -> [[String]] {
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        return viewer.controller.workspaceLayout(identity: viewer.identity, worktree: row).drawerTabs.map(\.sessions)
+    }
+
+    /// New Terminal waits for nothing, so the split names a pane the viewer has not seen.
+    @Test func remoteSplitOfANewTerminalStaysBesideIt() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        var layout = WorkspaceLayout<String>()
+        layout.addTerminal("a"); layout.select("a")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: ViewerHarness.path)
+        viewer.controller.createDrawerTerminal()
+        try await viewer.answer(0, .splitCreated(sessionName: "b"))
+        viewer.surfaces.send(.split(.right), from: try viewer.terminal("a"))
+        try await viewer.answer(1, .splitCreated(sessionName: "c"))
+        #expect(try drawerTabs(viewer) == [["a"]])
+        viewer.publish(.split(.leaf("a"), .split(.leaf("b"), .leaf("c"))))
+        await viewer.settle()
+        #expect(try drawerTabs(viewer) == [["a"], ["b", "c"]])
+        #expect(viewer.controller.pendingDrawerSplits.isEmpty)
+    }
+
+    /// A split queued behind a close goes to the shell that takes the closed one's place.
+    @Test func remoteSplitQueuedBehindACloseGoesBesideTheNeighbor() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .split(.leaf("b"), .leaf("c"))))
+        var layout = WorkspaceLayout<String>()
+        layout.addTerminal("a"); layout.addTerminal("b")
+        layout.splitTerminal("b", adding: "c", edge: .right)
+        layout.select("c")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: ViewerHarness.path)
+        viewer.controller.selectRemotePane(viewer.mac, worktreePath: ViewerHarness.path, sessionName: "c", acknowledging: false)
+        await viewer.settle()
+        let c = try viewer.terminal("c")
+        viewer.surfaces.send(.close, from: c)
+        viewer.surfaces.send(.split(.right), from: c)
+        try await viewer.answer(0, .ok)
+        #expect(viewer.controller.selectedRemotePaneSessionName == "b")
+        try await viewer.answer(1, .splitCreated(sessionName: "d"))
+        viewer.publish(.split(.leaf("a"), .split(.leaf("b"), .leaf("d"))))
+        await viewer.settle()
+        #expect(try drawerTabs(viewer) == [["a"], ["b", "d"]])
+        #expect(viewer.controller.selectedRemotePaneSessionName == "d")
+    }
+
+    /// The view already lists the pane as its own tab, so the reply must refresh it.
+    @Test func splitReplyAfterItsSnapshotMovesTheShownPane() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        var layout = WorkspaceLayout<String>()
+        layout.addTerminal("a"); layout.select("a")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: ViewerHarness.path)
+        let a = try viewer.terminal("a")
+        viewer.surfaces.send(.split(.right), from: a)
+        await viewer.settle()
+        // A click on the first shell keeps focus there, so the reply changes no selection.
+        viewer.controller.focusTerminal(a)
+        viewer.publish(.split(.leaf("a"), .leaf("b")))
+        await viewer.settle()
+        var published = 0
+        let subscription = viewer.controller.objectWillChange.sink { published += 1 }
+        defer { subscription.cancel() }
+        try await viewer.answer(0, .splitCreated(sessionName: "b"))
+        #expect(published > 0)
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first)
+        let shown = viewer.controller.workspaceLayout(identity: viewer.identity, worktree: row)
+        #expect(shown.drawerTabs.map(\.sessions) == [["a", "b"]])
+        #expect(shown.focusedSession == "a")
+    }
+
+    /// `exit` reaches the viewer only as a snapshot without the pane.
+    @Test func remoteShellThatExitsFocusesItsDrawerNeighbor() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .split(.leaf("b"), .leaf("c"))))
+        var layout = WorkspaceLayout<String>()
+        layout.addTerminal("a"); layout.addTerminal("b")
+        layout.splitTerminal("b", adding: "c", edge: .right)
+        layout.select("c")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: ViewerHarness.path)
+        viewer.controller.selectRemotePane(viewer.mac, worktreePath: ViewerHarness.path, sessionName: "c", acknowledging: false)
+        await viewer.settle()
+        #expect(viewer.controller.selectedRemotePaneSessionName == "c")
+        viewer.publish(.split(.leaf("a"), .leaf("b")))
+        await viewer.settle()
+        #expect(viewer.controller.selectedRemotePaneSessionName == "b")
+    }
+
     @Test("@spec REMOTE-24.14: If a dispatched remote split or close has no reply after thirty seconds, then the Mac viewer shall report the timeout, cancel that worktree's queued mutations, and ignore the expired dispatch's late result.", arguments: [HostManagedPaneCommand.split(.right), .close])
     func hungMutationTimesOutAndIgnoresLateReply(command: HostManagedPaneCommand) async throws {
         let viewer = try await ViewerHarness.opened(layout: .leaf("a"))

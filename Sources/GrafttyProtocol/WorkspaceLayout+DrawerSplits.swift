@@ -53,10 +53,11 @@ public extension WorkspaceLayout {
         return selectedTerminal.flatMap { sessions.contains($0) ? $0 : nil } ?? sessions[0]
     }
 
-    /// The shell that takes over when one half of a split tab closes.
-    func drawerNeighbor(of session: Session) -> Session? {
+    /// The shell that takes over when one half of a split tab closes. A layout can
+    /// still list shells that have ended, so callers that know pass `isLive`.
+    func drawerNeighbor(of session: Session, where isLive: (Session) -> Bool = { _ in true }) -> Session? {
         guard let sessions = drawerTab(containing: session)?.sessions, let index = sessions.firstIndex(of: session) else { return nil }
-        return index > 0 ? sessions[index - 1] : sessions.dropFirst().first
+        return sessions[..<index].last(where: isLive) ?? sessions[(index + 1)...].first(where: isLive)
     }
 }
 

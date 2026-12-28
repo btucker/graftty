@@ -95,4 +95,21 @@ struct SplitTreeResizeTests {
         let rootRatio = next.ratioOfOutermostSplit()
         #expect(abs(rootRatio - 0.6) < 1e-6, "outer split should be 0.6, got \(rootRatio)")
     }
+
+    /// Splitting right twice nests two horizontal splits; the pane's own divider moves.
+    @Test func resizeMovesTheNearestOfTwoMatchingAncestors() throws {
+        let a = PaneSlotID(), b = PaneSlotID(), c = PaneSlotID()
+        let tree = SplitTree(root: .leaf(a))
+            .inserting(b, at: a, direction: .horizontal)
+            .inserting(c, at: b, direction: .horizontal)
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
+
+        let inner = try tree.resizing(target: c, direction: .left, pixels: 100, ancestorBounds: bounds)
+        #expect(inner.ratioOfOutermostSplit() == 0.5)
+        #expect(abs(inner.ratioOfSplit(containing: c) - 0.4) < 1e-6)
+
+        let outer = try tree.resizing(target: a, direction: .right, pixels: 100, ancestorBounds: bounds)
+        #expect(abs(outer.ratioOfOutermostSplit() - 0.6) < 1e-6)
+        #expect(outer.ratioOfSplit(containing: c) == 0.5)
+    }
 }

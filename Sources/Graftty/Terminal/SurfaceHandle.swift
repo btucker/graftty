@@ -193,6 +193,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
     var setSize: (ghostty_surface_t, UInt32, UInt32) -> Void
     var setOcclusion: (ghostty_surface_t, Bool) -> Void
     var refresh: (ghostty_surface_t) -> Void
+    var setFocus: (ghostty_surface_t, Bool) -> Void
     var noteUserInput: ((ghostty_surface_t) -> Void)? = nil
     var requestClose: (ghostty_surface_t) -> Void
 
@@ -208,6 +209,7 @@ struct SurfaceHandleGhosttySurfaceFactory {
         setSize: { surface, w, h in ghostty_surface_set_size(surface, w, h) },
         setOcclusion: { surface, visible in ghostty_surface_set_occlusion(surface, visible) },
         refresh: { surface in ghostty_surface_refresh(surface) },
+        setFocus: { surface, focused in ghostty_surface_set_focus(surface, focused) },
         noteUserInput: { surface in ghostty_surface_note_user_input(surface) },
         requestClose: { surface in ghostty_surface_request_close(surface) }
     )
@@ -752,7 +754,7 @@ final class SurfaceHandle {
     func setFocus(_ focused: Bool) {
         focusRequestGeneration &+= 1
         let generation = focusRequestGeneration
-        ghostty_surface_set_focus(surface, focused)
+        surfaceFactory.setFocus(surface, focused)
         // `setFocus(true)` is an authoritative "claim AppKit first
         // responder now" — claim even if another SurfaceNSView already
         // holds it, which is exactly the case a split produces. Fresh

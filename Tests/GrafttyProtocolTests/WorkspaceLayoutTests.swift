@@ -384,6 +384,15 @@ struct WorkspaceLayoutTests {
         #expect(layout.focusedSession == "two")
     }
 
+    @Test func drawerNeighborSkipsEndedShells() {
+        let layout = splitDrawerLayout()
+        #expect(layout.drawerNeighbor(of: "right") == "above")
+        #expect(layout.drawerNeighbor(of: "right") { $0 != "above" } == "two")
+        #expect(layout.drawerNeighbor(of: "two") { $0 != "above" } == "right")
+        #expect(layout.drawerNeighbor(of: "two") { _ in false } == nil)
+        #expect(layout.drawerNeighbor(of: "one") == nil && layout.drawerNeighbor(of: "agent") == nil)
+    }
+
     @Test func shellsLeavingASplitKeepTheRest() {
         var closed = splitDrawerLayout()
         closed.select("right")
