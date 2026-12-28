@@ -269,6 +269,12 @@ public final class TeamInbox {
         messageLogCacheLock.withLock { messageLogDecodedRowCount }
     }
 
+    private var pendingScanCount = 0
+    /// Test-only: number of passes over a whole log to find pending rows.
+    var pendingScanCountForTesting: Int {
+        messageLogCacheLock.withLock { pendingScanCount }
+    }
+
     private struct CachedMessageLog {
         let signature: TeamFileSignature
         let messages: [TeamInboxMessage]
@@ -678,6 +684,40 @@ public final class TeamInbox {
         )
     }
 
+    /// Unread rows that match, for every worktree, in one pass over the log
+    /// (TEAM-11.18). Leaves out a worktree whose watermark cannot be read.
+    func pendingMessages(
+        teamID: String,
+        where matches: (TeamInboxMessage) -> Bool
+    ) throws -> [TeamInboxMessage] {
+        let recipients = Set(try messages(teamID: teamID).filter(matches).map(\.to.worktree))
+        var watermarks: [String: TeamInboxWorktreeWatermark?] = [:]
+        for worktree in recipients {
+            do {
+                watermarks.updateValue(try worktreeWatermark(teamID: teamID, worktree: worktree), forKey: worktree)
+            } catch { continue }
+        }
+        // Read the log again after the watermarks. One that names a row newer
+        // than the log in hand would make rows already read look unread.
+        let allMessages = try messages(teamID: teamID)
+        messageLogCacheLock.withLock { pendingScanCount += 1 }
+        let watermarkIDs = Set(watermarks.values.compactMap { $0?.lastDeliveredToAnySessionID })
+        var watermarkIndices: [String: Int] = [:]
+        var candidates: [(index: Int, message: TeamInboxMessage)] = []
+        for (index, message) in allMessages.enumerated() {
+            if watermarkIDs.contains(message.id) { watermarkIndices[message.id] = index }
+            if watermarks.keys.contains(message.to.worktree), matches(message) {
+                candidates.append((index, message))
+            }
+        }
+        let retainedIDs = watermarks.mapValues { Set($0?.pendingBeforeWatermarkIDs ?? []) }
+        return candidates.compactMap { index, message in
+            let watermarkID = watermarks[message.to.worktree]??.lastDeliveredToAnySessionID
+            let floor = watermarkID.flatMap { watermarkIndices[$0] } ?? -1
+            return index > floor || retainedIDs[message.to.worktree]?.contains(message.id) == true ? message : nil
+        }
+    }
+
     public func advanceRead(
         teamID: String,
         recipientWorktree: String,
@@ -932,6 +972,7 @@ public final class TeamInbox {
         afterIndex: Int?,
         retainedPendingIDs: Set<String>
     ) -> [TeamInboxMessage] {
+        messageLogCacheLock.withLock { pendingScanCount += 1 }
         let floor = afterIndex ?? -1
         return allMessages.enumerated().compactMap { index, message in
             guard message.to.worktree == recipientWorktree,

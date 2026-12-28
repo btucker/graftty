@@ -1584,6 +1584,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.42** When a request that needs host-user confirmation is refused, the response shall say to run the command again and approve the prompt on this Mac, and shall say that a command run in a Graftty pane needs no approval for that pane's own worktree only when the refused command would have been exempt there.
 
+**ATTN-2.43** If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -4272,6 +4274,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-11.17** When rows are appended to a team message log whose earlier rows are already decoded, the application shall decode only the appended rows, so message bursts in a long log do not delay other control requests.
 
+**TEAM-11.18** When the application looks for unread messages to return, it shall search each team's log once however many worktrees have mail, so the check does not delay other control requests.
+
 ### TEAM-12.x
 
 **TEAM-12.1** When a direct `team send` message arrives for a live Codex agent whose running worktree is in the background with no mounted terminal surface, the application shall wake and deliver to the agent without selecting or foregrounding that worktree.
@@ -6381,6 +6385,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-2.13** While a Claude session's turn is over and only a background shell command is still running, the application shall report its pane as idle.
 
 **AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
+
+**AGENT-2.15** When the application polls Claude sessions, it shall parse the process list off the main thread, because every agent's environment and launch prompt appears in it.
 
 ### AGENT-3.x
 

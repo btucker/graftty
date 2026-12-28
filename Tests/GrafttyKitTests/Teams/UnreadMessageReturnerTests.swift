@@ -92,6 +92,33 @@ struct UnreadMessageReturnerTests {
         #expect(try inbox.messages(teamID: "/repo").count == 2)
     }
 
+    @Test("@spec TEAM-11.18: When the application looks for unread messages to return, it shall search each team's log once however many worktrees have mail, so the check does not delay other control requests.")
+    func searchesTheLogOnceForEveryWorktree() async throws {
+        let worktrees = (0..<10).map { "/repo/.worktrees/w\($0)" }
+        func send(to worktree: String) throws -> TeamInboxMessage {
+            try inbox.appendMessage(
+                teamID: "/repo", teamName: "repo", repoPath: "/repo",
+                from: .init(member: "main", worktree: "/repo", runtime: "claude", agentID: id("sender")),
+                to: .init(member: "w", worktree: worktree, runtime: "claude", agentID: id("gone")),
+                priority: .normal, body: "Rename the flag."
+            )
+        }
+        let read = try worktrees.map { try send(to: $0) }
+        for message in read {
+            try inbox.acknowledgeMessages(teamID: "/repo", worktree: message.to.worktree, messageIDs: [message.id])
+        }
+        let unread = try worktrees.map { try send(to: $0) }
+        let before = platform.teamInbox.pendingScanCountForTesting
+
+        await returner.poll(platform: platform, now: start)
+
+        #expect(platform.teamInbox.pendingScanCountForTesting - before == 1)
+        await returner.poll(platform: platform, now: start.addingTimeInterval(UnreadMessageReturner.wait + 1))
+        let returned = try pending("/repo").compactMap(\.batchID)
+        #expect(Set(returned) == Set(unread.map(\.id)))
+        #expect(returned.count == unread.count)
+    }
+
     @Test("""
     @spec AGENT-6.351: While an exact agent's process runs, or Graftty is starting or restoring its conversation, the application shall keep that agent's unread messages queued for it.
     """, arguments: ["running", "launch ID", "starting", "awaiting host restart"])
