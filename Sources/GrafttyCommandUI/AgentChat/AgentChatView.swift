@@ -156,41 +156,48 @@ public struct AgentChatView: View {
         let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
         let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
         if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
-            ScrollView {
-                VStack(spacing: 12) {
-                    if let ask {
-                        WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
-                                           files: ask.questionFiles)
-                            .padding(14)
-                    }
-                    ForEach(snapshot.requests) { request in
-                        if request.questions != nil {
-                            AgentChatQuestionsView(model: model, snapshot: snapshot, request: request)
-                                .padding(14)
-                        } else {
-                            requestCard(request)
-                        }
-                    }
-                }
-                .frame(maxWidth: 760)
-                .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                .padding(.horizontal, AgentChatComposerView.composerHorizontalPadding).padding(.bottom, 8)
+            // One question scrolls inside its own form, so its Send stays on screen (AGENT-6.422).
+            if hasQuestions, snapshot.requests.count + (ask == nil ? 0 : 1) == 1 {
+                requestForms(snapshot, ask: ask, pinsSend: true)
+            } else {
+                ScrollView { requestForms(snapshot, ask: ask, pinsSend: false) }
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(maxHeight: 440)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .frame(maxHeight: 440)
         } else {
             ForEach(snapshot.requests) { request in requestCard(request) }
             if showTerminal != nil, snapshot.requests.isEmpty, snapshot.turnState == .waitingOnRequest, snapshot.endedReason == nil {
                 // Asked before Chat attached, so only the terminal has it.
                 requestCard(AgentChatPendingRequest(
-                    id: "unlisted", kind: .other, summary: title(for: .other), canAnswerInChat: false
+                    id: "unlisted", kind: .other, summary: Self.title(for: .other), canAnswerInChat: false
                 ))
             }
         }
     }
 
+    private func requestForms(_ snapshot: AgentChatSnapshot, ask: SidebarWorktreeContext?, pinsSend: Bool) -> some View {
+        VStack(spacing: 12) {
+            if let ask {
+                WorktreeContextAsk(context: ask, secondary: theme.chatDisclosureForeground,
+                                   files: ask.questionFiles, pinsSend: pinsSend)
+                    .padding(14)
+            }
+            ForEach(snapshot.requests) { request in
+                if request.questions != nil {
+                    AgentChatQuestionsView(model: model, snapshot: snapshot, request: request, pinsSend: pinsSend)
+                        .padding(14)
+                } else {
+                    requestCard(request)
+                }
+            }
+        }
+        .frame(maxWidth: 760)
+        .background(AgentStatusDot.asking.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, AgentChatComposerView.composerHorizontalPadding).padding(.bottom, 8)
+    }
+
     private func requestCard(_ request: AgentChatPendingRequest) -> some View {
-        let heading = title(for: request.kind)
+        let heading = Self.title(for: request.kind)
         return VStack(alignment: .leading, spacing: 10) {
             Text(heading).font(.callout.weight(.semibold))
             // A request Chat cannot describe has only its heading to show.
@@ -217,7 +224,7 @@ public struct AgentChatView: View {
     }
 
     /// Suppress generic provider fallback summaries that duplicate the card heading.
-    private static func showsSummary(_ summary: String, heading: String) -> Bool {
+    static func showsSummary(_ summary: String, heading: String) -> Bool {
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != heading else { return false }
         switch trimmed {
@@ -289,7 +296,7 @@ public struct AgentChatView: View {
         .buttonStyle(.plain)
     }
 
-    private func title(for kind: AgentChatPendingRequest.Kind) -> String {
+    static func title(for kind: AgentChatPendingRequest.Kind) -> String {
         switch kind {
         case .commandApproval: "Run command?"
         case .fileChangeApproval: "Apply file changes?"
@@ -888,9 +895,14 @@ private struct AgentChatModernScrollView: View {
             // or when streaming text grows while pinned to the bottom.
             let containerResized = abs(new.containerHeight - old.containerHeight) > 1
             let contentGrew = new.contentHeight > old.contentHeight + 1
-            if scrollState.isPinnedToBottom, !scrollState.isUserInteracting, (containerResized || contentGrew) {
+            if scrollState.isPinnedToBottom, !scrollState.isUserInteracting,
+               containerResized || contentGrew || scrollState.wasMovedByLayout {
                 scrollToBottom(animated: false)
             }
+        }
+        .task(id: scrollMetrics.containerHeight) {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            scrollState.layoutSettled()
         }
         .onChange(of: contentSignature) { _, _ in
             guard scrollState.isPinnedToBottom, !scrollState.isUserInteracting else { return }
