@@ -32,7 +32,10 @@ Items 1 to 4 share one root cause: a touch takes effect on contact, before the a
 | Tap the strip | Opens the cards. The page does not move |
 | Hold the strip about 0.2 s, then drag | Haptic tick, then scrubs through the conversation. Closes on release |
 | Tap a card | Jumps there and closes |
+| Tap a mark on the open rail | Jumps to its message and closes |
 | Tap elsewhere on the open rail | Shows the cards there. The page does not move |
+| Scroll starting on a card or beside the cards | Closes the rail and scrolls the page |
+| Keyboard leaves and returns while scrolled back | The same lines are showing afterwards |
 | Drag along the open rail | Scrubs through the conversation. Closes on release |
 | Tap off the open rail | Closes it and does nothing else |
 | Swipe right on or beside the open rail | Closes it. Never moves the page, picks a card or goes Back |
@@ -83,7 +86,8 @@ Each task starts with failing tests, updates the named specs in place, and regen
 - [x] Restore the keyboard after the panel closes if it was up, unless the user chose another agent.
 
 ### 7. Check it with people's habits again
-- [ ] Rerun the same three testers on the fixed build and compare hit rates with the table above.
+- [x] Rerun the same three testers on the fixed build and compare hit rates with the table above.
+- [x] Fix what the rerun found: the place lost when the keyboard returns, scrolls that start on a card, and taps on a mark.
 - [ ] Try it on a real iPhone. Simulated swipes are straight and constant-speed, so the hold delay and settle speed need a real thumb.
 - [ ] Check iPad split panes, Reduce Motion and VoiceOver.
 

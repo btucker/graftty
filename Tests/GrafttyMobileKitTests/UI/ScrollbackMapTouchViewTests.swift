@@ -14,7 +14,7 @@ import UIKit
         view.frame = CGRect(x: 0, y: 0, width: 44, height: 400)
         view.isOpen = isOpen
         view.isRightToLeft = rightToLeft
-        view.cards = [CGRect(x: rightToLeft ? 48 : -158, y: 100, width: 154, height: 60)]
+        view.cards = ["message": CGRect(x: rightToLeft ? 48 : -158, y: 100, width: 154, height: 60)]
         return view
     }
 
@@ -31,8 +31,8 @@ import UIKit
         (30.0, 0.0, 40.0, Intent.scrub),
         (30, 12, 3, .dismiss),
         (30, -12, 3, .leaveToPage),
-        (-100, 0, 12, .ignore),
-        (-100, -12, 0, .ignore),
+        (-100, 0, 12, .leaveToPage),
+        (-100, -12, 0, .leaveToPage),
         (-100, 12, 0, .dismiss),
         (-200, 0, 12, .leaveToPage),
         (-200, 12, 3, .dismiss),

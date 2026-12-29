@@ -24,7 +24,7 @@ enum ScrollbackRailInteraction: Equatable {
         }
     }
 
-    /// Returns the height the page should scroll to. Only a drag moves the page.
+    /// Returns the height the page should scroll to. Only a drag scrolls to a height.
     mutating func handle(_ event: Event) -> CGFloat? {
         switch (self, event) {
         case (.closed, .tap(let y)), (.browsing, .tap(let y)):

@@ -81,11 +81,13 @@ enum FocusedRowBounds: PreferenceKey {
 }
 
 #if !os(macOS)
-/// Visible preview cards, so touches on them are told apart from touches on the page.
+/// Visible preview cards by the message each goes to, so touches on them are told apart from touches on the page.
 enum ScrollbackPreviewCards: PreferenceKey {
-    static let defaultValue: [CGRect] = []
+    static let defaultValue: [String: CGRect] = [:]
 
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
 }
 #endif
 
@@ -143,7 +145,12 @@ struct ScrollbackMapPreviews: View {
                         withTransaction(transaction) { heights[group.id] = cardHeight }
                     }
                     .opacity(slot.visible ? 1 : 0)
+                    #if os(macOS)
                     .allowsHitTesting(slot.visible)
+                    #else
+                    // The map's own recognizers read taps, so a scroll that starts here reaches the page.
+                    .allowsHitTesting(false)
+                    #endif
                     .accessibilityIdentifier("scrollbackMap.card")
                     .accessibilityHidden(!slot.visible)
                     .anchorPreference(key: PreviewBounds.self, value: .bounds) { slot.visible ? [group.id: $0] : [:] }
@@ -170,8 +177,11 @@ struct ScrollbackMapPreviews: View {
                 GeometryReader { geometry in
                     // In the rail's coordinates: its origin is the touch strip's leading edge.
                     let shift = layoutDirection == .leftToRight ? ScrollbackMapLayout.mobileTouchWidth - geometry.size.width : 0
+                    let frames = groups.compactMap { group in
+                        cards[group.id].map { (target(in: group), geometry[$0].offsetBy(dx: shift, dy: 0)) }
+                    }
                     Color.clear.preference(key: ScrollbackPreviewCards.self,
-                                           value: cards.values.map { geometry[$0].offsetBy(dx: shift, dy: 0) })
+                                           value: Dictionary(frames, uniquingKeysWith: { first, _ in first }))
                 }
             }
             #endif

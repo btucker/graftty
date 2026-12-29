@@ -6,9 +6,10 @@ import UIKit
 /// The map itself takes no touches: a view that claims one cannot give a scroll back to the page.
 struct ScrollbackMapTouchInput: UIViewRepresentable {
     let isOpen: Bool
-    /// Visible preview cards, in this view's coordinates.
-    let cards: [CGRect]
+    /// Visible preview cards by message, in this view's coordinates.
+    let cards: [String: CGRect]
     let onEvent: (ScrollbackRailInteraction.Event) -> Void
+    let onChoose: (String) -> Void
     let onHover: (CGFloat?) -> Void
 
     func makeUIView(context: Context) -> ScrollbackMapTouchView { ScrollbackMapTouchView() }
@@ -19,6 +20,7 @@ struct ScrollbackMapTouchInput: UIViewRepresentable {
         view.isRightToLeft = context.environment.layoutDirection == .rightToLeft
         view.acceptsTouches = context.environment.scrollbackRailAcceptsTouches
         view.onEvent = onEvent
+        view.onChoose = onChoose
         view.onHover = onHover
     }
 
@@ -70,8 +72,6 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
     enum Zone { case rail, card, page }
     enum DragIntent: Equatable {
         case scrub, dismiss
-        /// A drag along a card does nothing, and keeps the card from being chosen.
-        case ignore
         /// The page scrolls, or the agents panel opens.
         case leaveToPage
     }
@@ -84,10 +84,11 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
     private static let longestTap: TimeInterval = 0.5
 
     var isOpen = false
-    var cards: [CGRect] = []
+    var cards: [String: CGRect] = [:]
     var isRightToLeft = false
     var acceptsTouches = true
     var onEvent: (ScrollbackRailInteraction.Event) -> Void = { _ in }
+    var onChoose: (String) -> Void = { _ in }
     var onHover: (CGFloat?) -> Void = { _ in }
 
     private(set) lazy var tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -96,7 +97,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
     private(set) lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
     private lazy var haptic = UIImpactFeedbackGenerator(style: .light)
     private var dragStart = CGPoint.zero
-    private var dragIntent = DragIntent.ignore
+    private var dragIntent = DragIntent.leaveToPage
     /// The height a hold began at, until the finger leaves it.
     private var restingY: CGFloat?
     /// The touch a hold is timing. Its own timestamps stay right while the main thread is busy.
@@ -131,8 +132,12 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
         for recognizer in recognizers { recognizer.view?.removeGestureRecognizer(recognizer) }
     }
 
+    private func card(at point: CGPoint) -> String? {
+        isOpen ? cards.first { $0.value.contains(point) }?.key : nil
+    }
+
     func zone(at point: CGPoint) -> Zone {
-        if isOpen, cards.contains(where: { $0.contains(point) }) { return .card }
+        if card(at: point) != nil { return .card }
         let width = isOpen ? bounds.width : min(bounds.width, Self.closedTouchWidth)
         let strip = CGRect(x: isRightToLeft ? 0 : bounds.width - width, y: 0, width: width, height: bounds.height)
         guard strip.contains(point) else { return .page }
@@ -143,11 +148,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
         let outward = (end.x - start.x) * (isRightToLeft ? -1 : 1)
         let isVertical = abs(end.y - start.y) >= abs(outward)
         if !isVertical, outward > 0 { return .dismiss }
-        switch zone(at: start) {
-        case .card: return .ignore
-        case .rail: return isVertical ? .scrub : .leaveToPage
-        case .page: return .leaveToPage
-        }
+        return isVertical && zone(at: start) == .rail ? .scrub : .leaveToPage
     }
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -157,7 +158,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
         recognizer.delaysTouchesBegan = touch.type == .indirectPointer
         let point = touch.location(in: self)
         switch recognizer {
-        case tap: return isOpen ? zone(at: point) != .card : zone(at: point) == .rail
+        case tap: return isOpen || zone(at: point) == .rail
         case hold:
             guard !isOpen, zone(at: point) == .rail else { return false }
             heldTouch = touch
@@ -206,7 +207,11 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: self)
-        onEvent(zone(at: point) == .rail ? .tap(point.y) : .dismiss)
+        if let id = card(at: point) {
+            onChoose(id)
+        } else {
+            onEvent(zone(at: point) == .rail ? .tap(point.y) : .dismiss)
+        }
     }
 
     @objc private func held(_ recognizer: UILongPressGestureRecognizer) {

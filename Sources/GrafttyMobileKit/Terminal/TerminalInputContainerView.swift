@@ -36,6 +36,7 @@ public final class TerminalInputContainerView: UIView,
             if onPhysicalViewportReady != nil, awaitingPhysicalViewport { setNeedsLayout() }
         }
     }
+    private var readingPlace = TerminalReadingPlace()
     private(set) var awaitingPhysicalViewport = true
     public var authoritativeGrid: SessionClient.GridSize? {
         didSet {
@@ -759,6 +760,7 @@ extension TerminalInputContainerView: TerminalSurfaceLifecycleDelegate {
         cancelActiveSelectionIfAny()
         longPressURL = nil
         terminalGridMetrics = nil
+        readingPlace = TerminalReadingPlace()
         longPressMenuGeneration &+= 1
         pendingPasteRefocusGeneration = nil
         completedLongPressMenuDismissalGeneration = nil
@@ -769,14 +771,28 @@ extension TerminalInputContainerView: TerminalSurfaceLifecycleDelegate {
 extension TerminalInputContainerView: TerminalSurfaceScrollbarDelegate {
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         snapshotScrollView.updateScrollbar(scrollbar)
+        keepReadingPlace()
         onHistoryViewportChange?(false)
         refreshFirstLineClearance()
+    }
+}
+
+private extension TerminalInputContainerView {
+    func keepReadingPlace() {
+        // A follower's grid does not change with this device's keyboard.
+        guard authoritativeGrid == nil, let bar = snapshotScrollView.scrollbar else {
+            readingPlace = TerminalReadingPlace()
+            return
+        }
+        if let row = readingPlace.follow(bar) { terminalView.surface?.scrollToRow(UInt(row)) }
     }
 }
 
 extension TerminalInputContainerView: TerminalSurfaceGridResizeDelegate {
     public func terminalDidResize(_ size: TerminalGridMetrics) {
         let gridChanged = terminalGridMetrics?.columns != size.columns || terminalGridMetrics?.rows != size.rows
+        // Another width wraps lines differently, so rows no longer name the same text.
+        if terminalGridMetrics?.columns != size.columns { readingPlace = TerminalReadingPlace() }
         terminalGridMetrics = size
         if gridChanged { scrollbackMapModel.terminalHistoryDidChange() }
         setNeedsLayout()

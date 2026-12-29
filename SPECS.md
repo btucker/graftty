@@ -3398,6 +3398,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.51** When committed keyboard text contains a carriage return within a larger edit, the application shall send the entire edit as one bracketed paste so that no partial line submits.
 
+**IOS-6.52** When the keyboard or another change of height briefly brings the end of a mobile terminal's scrollback into view, the application shall return to the row the user was reading once the terminal shrinks again, unless the user scrolled or that row left the screen in between.
+
 ### IOS-7.x — Lifecycle
 
 **IOS-7.1** When the application enters the background, it shall close every active authenticated terminal channel and invalidate each paired host connection while preserving each mounted `InMemoryTerminalSession` and Ghostty surface. The zmx daemon remains alive per `ZMX-4.4`, so reconnect picks up the same session without freeing a renderer that QuartzCore may still reference.
@@ -7762,13 +7764,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-49.4** While the mobile scrollback map is open, when the user taps outside it and its cards or swipes toward the screen edge from anywhere, including from a card, the application shall close it and do nothing else.
 
-**CONTEXT-49.5** While the mobile scrollback map is open, when the user scrolls the page beside it, the application shall close the map and scroll the page. When the user drags up or down on a card, the application shall not go to its message.
+**CONTEXT-49.5** While the mobile scrollback map is open, when the user scrolls the page, including from on top of a message card, the application shall close the map and scroll the page without going to a message.
 
 **CONTEXT-49.6** While the mobile scrollback map is closed, when the user touches a control that floats over it, the application shall leave the touch to that control.
 
 **CONTEXT-49.7** When the user clicks the mobile scrollback map with a mouse or trackpad, or clicks outside the open map, the application shall not send the click to the terminal.
 
 **CONTEXT-49.8** When the user goes to a message in a mobile agent terminal, the application shall place the message just below the floating header instead of behind it.
+
+**CONTEXT-49.9** While the mobile scrollback map is open, when the user taps the mark of a message, the application shall go to that message and close the map.
 
 ### CONTEXT-50.x
 

@@ -2508,6 +2508,47 @@ struct FirstLineClearanceRefreshTests {
         #expect(mounted.container.coveredTopRows == 4)
     }
 
+    @Test("@spec IOS-6.52: When the keyboard or another change of height briefly brings the end of a mobile terminal's scrollback into view, the application shall return to the row the user was reading once the terminal shrinks again, unless the user scrolled or that row left the screen in between.", arguments: [3, 60], [true, false])
+    func theReadingPlaceSurvivesTheKeyboardLeavingAndReturning(rowsBack: Int, outputLeavesItBehind: Bool) async throws {
+        let mounted = try await mountedContainer()
+        defer { mounted.tearDown() }
+        let container = mounted.container
+        let surface = try #require(container.terminalView.surface)
+        /// In steps, as the keyboard's animation does.
+        func resize(_ height: CGFloat) async throws {
+            let start = container.frame.height
+            for step in 1...6 {
+                let old = try #require(surface.currentScrollbar).len
+                container.frame.size.height = start + (height - start) * CGFloat(step) / 6
+                container.layoutIfNeeded()
+                try await waitUntil("step \(step) to a height of \(height)") { surface.currentScrollbar?.len != old }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        try await resize(400)
+        mounted.session.receive(Data((1...200).map { "line \($0)" }.joined(separator: "\r\n").utf8))
+        try await waitUntil("scrollback") { (surface.currentScrollbar?.total ?? 0) >= 200 && mounted.topInset() == 0 }
+        // The terminal takes the room it kept clear above the first line.
+        try await Task.sleep(for: .milliseconds(300))
+        let bar = try #require(surface.currentScrollbar)
+        let reading = bar.total - bar.len - UInt64(rowsBack)
+        container.scroll(toRow: Int(reading))
+        try await waitUntil("scrolled back") { surface.currentScrollbar?.offset == reading }
+        try await Task.sleep(for: .milliseconds(200))
+
+        try await resize(700)
+        if outputLeavesItBehind {
+            mounted.session.receive(Data(String(repeating: "\r\nmore", count: 100).utf8))
+            try await waitUntil("more output") { (surface.currentScrollbar?.total ?? 0) >= 300 }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        try await resize(400)
+        let end = try #require(surface.currentScrollbar)
+        // A little way back, the taller terminal shows the end and then follows new output.
+        let followed = rowsBack == 3 && outputLeavesItBehind
+        #expect(end.offset == (followed ? end.total - end.len : reading))
+    }
+
     @MainActor
     private struct MountedContainer {
         let window: UIWindow

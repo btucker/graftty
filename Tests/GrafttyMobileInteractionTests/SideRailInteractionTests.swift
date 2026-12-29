@@ -116,7 +116,8 @@ final class SideRailInteractionTests: XCTestCase {
         XCTAssertEqual(place, before, "Opening the rail must not move the page")
         Thread.sleep(forTimeInterval: 4)
         XCTAssertGreaterThan(cards.count, 0, "The cards stay until dismissed")
-        point(inset: 20, y: 0.15).tap()
+        // Between two marks.
+        point(inset: 20, y: 0.31).tap()
         expectCards(true, "Tapping elsewhere on the open rail keeps the cards")
         XCTAssertEqual(place, before, "Only a drag or a card moves the page")
 
@@ -164,23 +165,37 @@ final class SideRailInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec CONTEXT-49.5: While the mobile scrollback map is open, when the user scrolls the page beside it, the application shall close the map and scroll the page. When the user drags up or down on a card, the application shall not go to its message.
+    /// @spec CONTEXT-49.5: While the mobile scrollback map is open, when the user scrolls the page, including from on top of a message card, the application shall close the map and scroll the page without going to a message.
     func testScrollingThePageClosesTheRail() {
         launchTerminal()
-        goToLastPrompt()
-        openRail()
-        let before = place
-        let middle = card("Rename the helper").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        swipe(from: middle, to: middle.withOffset(CGVector(dx: 0, dy: 25)))
-        Thread.sleep(forTimeInterval: 0.5)
-        XCTAssertEqual(place, before, "Dragging on a card must not choose it")
+        for onCard in [true, false] {
+            goToLastPrompt()
+            let start = placeIndex
+            // The rail reads out only the nearest message, so drag far enough to pass the halfway point.
+            for _ in 0..<4 {
+                openRail()
+                let y = card("Rename the helper").frame.midY
+                let from = app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: app.frame.width - (onCard ? 150 : 320), dy: y))
+                swipe(from: from, to: from.withOffset(CGVector(dx: 0, dy: app.frame.height - y - 60)))
+                expectCards(false, "Scrolling closes the rail")
+            }
+            expectPlace("The page scrolls back, on a card: \(onCard)") { $0 < start && $0 > 4 }
+        }
+    }
 
-        if cards.count == 0 { openRail() }
-        let start = placeIndex
-        swipe(from: point(inset: 320, y: 0.2), to: point(inset: 320, y: 0.9))
-        expectCards(false, "Scrolling closes the rail")
-        scrollBack(inset: 320)
-        expectPlace("The page scrolls") { $0 < start }
+    /// @spec CONTEXT-49.9: While the mobile scrollback map is open, when the user taps the mark of a message, the application shall go to that message and close the map.
+    func testTappingAMarkGoesToItsMessage() {
+        launchTerminal()
+        let before = place
+        // The fourth of eight evenly spaced prompts.
+        point(inset: 8, y: 0.376).tap()
+        expectCards(true, "The first tap only opens the cards")
+        XCTAssertEqual(place, before)
+        point(inset: 20, y: 0.376).tap()
+        expectCards(false, "Going to a message closes the rail")
+        expectPlace("The mark goes to its message") { $0 == 4 }
+        XCTAssertTrue(place.contains("Rename the helper"), place)
     }
 
     func testTrackpadScrollingClosesTheRail() throws {
@@ -345,6 +360,15 @@ final class SideRailInteractionTests: XCTestCase {
         openRail()
         swipe(from: point(inset: 300, y: 0.7), to: point(inset: 300, y: 0.4))
         expectCards(false, "Scrolling closes the rail")
+        // Every drag here starts on a card.
+        let chatStart = placeIndex
+        for _ in 0..<4 {
+            openRail()
+            let first = cards.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            swipe(from: first, to: first.withOffset(CGVector(dx: 0, dy: 300)))
+            expectCards(false, "Scrolling from a card closes the rail")
+        }
+        expectPlace("The page scrolls from a card") { $0 < chatStart }
         point(inset: 8, y: 0.5).press(forDuration: 0.6, thenDragTo: point(inset: 8, y: 0.05))
         expectPlace("Hold and drag follows the finger") { $0 <= 3 }
         expectCards(false, "Letting go closes the rail")
