@@ -95,7 +95,8 @@ final class TerminalSnapshotScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         scrollViewDidScroll(self)
     }
 
-    private var rowHeight: CGFloat = 0
+    /// A canvas row's height on screen, or zero without a canvas.
+    private(set) var rowHeight: CGFloat = 0
     private(set) var scrollbar: TerminalScrollbar?
     private var nativeRow: UInt64 = 0
     private var adjusting = false

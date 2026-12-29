@@ -36,6 +36,7 @@ public final class TerminalInputContainerView: UIView,
             if onPhysicalViewportReady != nil, awaitingPhysicalViewport { setNeedsLayout() }
         }
     }
+    var readingPlace = TerminalReadingPlace()
     private(set) var awaitingPhysicalViewport = true
     public var authoritativeGrid: SessionClient.GridSize? {
         didSet {
@@ -61,6 +62,11 @@ public final class TerminalInputContainerView: UIView,
     }
     var topChromeClearance: CGFloat = 68 {
         didSet { if topChromeClearance != oldValue { setNeedsLayout() } }
+    }
+    /// How much of the top lies behind the header, where rows dissolve (IOS-4.56).
+    var topCoveredHeight: CGFloat = 0 {
+        // SwiftUI sets this as it updates. The map publishes, so its report waits for layout.
+        didSet { if topCoveredHeight != oldValue { setNeedsLayout() } }
     }
     private var needsFirstLineClearance = true
     private(set) var firstLineClearanceReadCountForTesting = 0
@@ -121,6 +127,12 @@ public final class TerminalInputContainerView: UIView,
             displayScale: terminalView.contentScaleFactor,
             container: bounds.size
         )
+    }
+
+    /// A row's height on screen. Only a follower's rows are scaled by a canvas.
+    var visibleRowHeight: CGFloat {
+        if authoritativeGrid != nil, snapshotScrollView.rowHeight > 0 { return snapshotScrollView.rowHeight }
+        return terminalGridMetrics.map { CGFloat($0.cellHeightPixels) / max(1, terminalView.contentScaleFactor) } ?? 0
     }
 
     override public func safeAreaInsetsDidChange() {
@@ -204,20 +216,17 @@ public final class TerminalInputContainerView: UIView,
             if let newValue {
                 storedCommittedSoftwareInput = .init(
                     insertText: { [weak self] text in
-                        self?.cancelPendingApplicationScroll()
-                        self?.terminalView.surface?.noteUserInput()
+                        self?.noteSoftwareInput()
                         newValue.insertText(text)
                     },
                     insertControlByte: newValue.insertControlByte.map { insert in
                         { [weak self] byte in
-                            self?.cancelPendingApplicationScroll()
-                            self?.terminalView.surface?.noteUserInput()
+                            self?.noteSoftwareInput()
                             insert(byte)
                         }
                     },
                     deleteBackward: { [weak self] in
-                        self?.cancelPendingApplicationScroll()
-                        self?.terminalView.surface?.noteUserInput()
+                        self?.noteSoftwareInput()
                         newValue.deleteBackward()
                     }
                 )
@@ -240,6 +249,12 @@ public final class TerminalInputContainerView: UIView,
             invalidateKeyCommands()
         }
     }
+    private func noteSoftwareInput() {
+        cancelPendingApplicationScroll()
+        readingPlace.forget()
+        terminalView.surface?.noteUserInput()
+    }
+
     var storedHardwareKeyboardCommands: [TerminalPaneView.HardwareKeyboardCommand] = []
     private(set) var keyCommandUpdateRequestCountForTesting = 0
 
@@ -510,8 +525,10 @@ public final class TerminalInputContainerView: UIView,
         terminalView.showsInputAccessory = false
         addSubview(snapshotScrollView)
         snapshotScrollView.onVisibleScrollbarChange = { [weak self] value in
-            self?.scrollbackMapModel.update(viewport: ScrollbackViewport(
-                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total)))
+            guard let self else { return }
+            scrollbackMapModel.update(viewport: ScrollbackViewport(
+                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total),
+                coveredRows: coveredTopRows))
         }
         #if !targetEnvironment(macCatalyst)
         terminalView.gestureRecognizers?
@@ -746,6 +763,7 @@ extension TerminalInputContainerView: TerminalSurfaceLifecycleDelegate {
         cancelActiveSelectionIfAny()
         longPressURL = nil
         terminalGridMetrics = nil
+        readingPlace = TerminalReadingPlace()
         longPressMenuGeneration &+= 1
         pendingPasteRefocusGeneration = nil
         completedLongPressMenuDismissalGeneration = nil
@@ -756,14 +774,28 @@ extension TerminalInputContainerView: TerminalSurfaceLifecycleDelegate {
 extension TerminalInputContainerView: TerminalSurfaceScrollbarDelegate {
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         snapshotScrollView.updateScrollbar(scrollbar)
+        keepReadingPlace()
         onHistoryViewportChange?(false)
         refreshFirstLineClearance()
+    }
+}
+
+private extension TerminalInputContainerView {
+    func keepReadingPlace() {
+        // A follower's grid does not change with this device's keyboard.
+        guard authoritativeGrid == nil, let bar = snapshotScrollView.scrollbar else {
+            readingPlace = TerminalReadingPlace()
+            return
+        }
+        if let row = readingPlace.follow(bar) { terminalView.surface?.scrollToRow(UInt(row)) }
     }
 }
 
 extension TerminalInputContainerView: TerminalSurfaceGridResizeDelegate {
     public func terminalDidResize(_ size: TerminalGridMetrics) {
         let gridChanged = terminalGridMetrics?.columns != size.columns || terminalGridMetrics?.rows != size.rows
+        // Another width wraps lines differently, so rows no longer name the same text.
+        if terminalGridMetrics?.columns != size.columns { readingPlace = TerminalReadingPlace() }
         terminalGridMetrics = size
         if gridChanged { scrollbackMapModel.terminalHistoryDidChange() }
         setNeedsLayout()

@@ -29,8 +29,10 @@ public struct ScrollbackViewport: Sendable, Equatable {
     public let offset: Int
     public let length: Int
     public let total: Int
-    public init(offset: Int, length: Int, total: Int) {
-        self.offset = offset; self.length = length; self.total = total
+    /// Rows at the top that lie behind floating controls, where a message would be hard to read.
+    public let coveredRows: Int
+    public init(offset: Int, length: Int, total: Int, coveredRows: Int = 0) {
+        self.offset = offset; self.length = length; self.total = total; self.coveredRows = coveredRows
     }
     public static let empty = ScrollbackViewport(offset: 0, length: 0, total: 0)
 }
@@ -105,6 +107,8 @@ public struct ScrollbackMapLayout: Equatable {
     public static let minimumViewportHeight: CGFloat = 4
     /// How close a click must land to a mark to jump to it rather than scrub.
     public static let tapTolerance: CGFloat = 6
+    /// A finger lands less exactly than a pointer.
+    static let touchTolerance: CGFloat = 10
 
     public static var stripHeight: CGFloat { cardSize.height - stripInset.top - stripInset.bottom }
 
@@ -249,9 +253,9 @@ public struct ScrollbackMapLayout: Equatable {
         target(in: map, atY: y, tolerance: .infinity, isIncoming: isIncoming)
     }
 
-    public func tapTarget(in map: ScrollbackMap, atY y: CGFloat, isIncoming: (String) -> Bool = { _ in false })
-        -> ScrollbackMap.Mark? {
-        target(in: map, atY: y, tolerance: Self.tapTolerance, isIncoming: isIncoming)
+    public func tapTarget(in map: ScrollbackMap, atY y: CGFloat, tolerance: CGFloat = tapTolerance,
+                          isIncoming: (String) -> Bool = { _ in false }) -> ScrollbackMap.Mark? {
+        target(in: map, atY: y, tolerance: tolerance, isIncoming: isIncoming)
     }
 
     private func target(in map: ScrollbackMap, atY y: CGFloat, tolerance: CGFloat, isIncoming: (String) -> Bool)
@@ -360,16 +364,16 @@ public struct ScrollbackMapOverlay: View {
     @State private var previewArea: CGRect?
     @State private var previewRows: [String: CGRect] = [:]
     #else
-    @State private var previewReleasedAt: Date?
+    @State private var previewCards: [String: CGRect] = [:]
     #endif
-    @State private var scrub: CGFloat?
-    // GestureState clears on cancellation, so an interrupted touch cannot leave the map expanded.
-    @GestureState private var touch: CGFloat?
+    @State private var rail = ScrollbackRailInteraction.closed
     @State private var accessibilityMark: String?
     @State private var responseGist: (entry: ScrollbackMapEntry, gist: PeerMessageGist)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.scrollbackRailAcceptsTouches) private var acceptsTouches
 
     public init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
                 gists: PeerMessageGistProvider = .shared, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
@@ -402,10 +406,10 @@ public struct ScrollbackMapOverlay: View {
         self.availableWidth = availableWidth
         self.accessibilityHintText = accessibilityHint
         self.accessibilityIdentifierText = accessibilityIdentifier
-        _scrub = State(initialValue: focusY.map { $0 + ScrollbackMapLayout.stripInset.top })
+        _rail = State(initialValue: focusY.map { .scrubbing($0 + ScrollbackMapLayout.stripInset.top) } ?? .closed)
     }
 
-    private var interactionY: CGFloat? { touch ?? scrub ?? hover }
+    private var interactionY: CGFloat? { rail.focusY ?? hover }
     private var isActive: Bool { interactionY != nil }
 
     /// The mark the rail position points at.
@@ -454,17 +458,29 @@ public struct ScrollbackMapOverlay: View {
                     let forward = direction == .increment
                     guard let mark = ScrollbackMapLayout.adjacentMark(in: map, from: accessibilityMark, forward: forward) else { return }
                     accessibilityMark = mark.eventID
-                    scroll(mark.row)
+                    reveal(mark.row)
                 }
                 .accessibilityIdentifier(accessibilityIdentifierText)
+                // On the map and its cards separately: around both, the map's element would cover the cards.
+                #if !os(macOS)
+                .accessibilityAction(.escape) { rail = .closed }
+                #endif
                 .overlay(alignment: .topTrailing) {
                     if let interactionY {
                         previews(layout: layout, focused: mark, focusY: interactionY)
+                            #if !os(macOS)
+                            .accessibilityAction(.escape) { rail = .closed }
+                            #endif
                     }
                 }
                 #if os(macOS)
                 .onPreferenceChange(ScrollbackPreviewArea.self) { previewArea = $0 }
                 .onPreferenceChange(ScrollbackPreviewRows.self) { previewRows = $0 }
+                #else
+                .onPreferenceChange(ScrollbackPreviewCards.self) { previewCards = $0 }
+                .onChange(of: scenePhase) { _, phase in if phase != .active { rail = .closed } }
+                .onChange(of: acceptsTouches) { _, accepts in if !accepts { rail = .closed } }
+                .onDisappear { rail = .closed }
                 #endif
                 .task(id: response) {
                     responseGist = nil
@@ -505,14 +521,15 @@ public struct ScrollbackMapOverlay: View {
                                   gap: gap, railCenter: railCenter, focusY: focusY, maximumShift: maximumShift,
                                   focusedID: focused?.eventID, windowID: wheelFocus ?? railMark(in: layout)?.eventID,
                                   onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
-                                  responseGist: responseGist) { id in
-                if let row = map.row(for: id) { scroll(row) }
-                #if !os(macOS)
-                scrub = nil
-                previewReleasedAt = nil
-                #endif
-            }
+                                  responseGist: responseGist, onSelect: choose)
         }
+    }
+
+    private func choose(_ id: String) {
+        if let row = map.row(for: id) { reveal(row) }
+        #if !os(macOS)
+        rail = .closed
+        #endif
     }
 
     private func inputCard(layout: ScrollbackMapLayout, previewedMark: ScrollbackMap.Mark?) -> some View {
@@ -526,7 +543,7 @@ public struct ScrollbackMapOverlay: View {
             onHover: { hover = $0; cardFocus = nil; wheelFocus = nil },
             onHoverRow: { if cardFocus != $0 { cardFocus = $0; wheelFocus = nil } },
             onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
-            onScrub: { scrub = $0 },
+            onScrub: { rail = $0.map { .scrubbing($0) } ?? .closed },
             onDrag: { drag(at: $0, layout: layout) },
             onDragEnd: { finishDrag(at: $0, layout: layout) },
             onClick: { click(at: $0, layout: layout) }
@@ -557,23 +574,29 @@ public struct ScrollbackMapOverlay: View {
                 .frame(width: ScrollbackMapLayout.mobileTouchWidth, height: frame.height, alignment: .topLeading)
         }
         .animation(ScrollbackMapLayout.interactionAnimation(reduceMotion: reduceMotion), value: isActive)
-        .contentShape(Rectangle())
-        .gesture(scrubGesture(layout: layout))
         #if !os(macOS)
-        .task(id: previewReleasedAt) {
-            guard previewReleasedAt != nil else { return }
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            scrub = nil
+        .allowsHitTesting(false)
+        .background {
+            ScrollbackMapTouchInput(isOpen: isActive, cards: previewCards, onEvent: { event in
+                // The first tap only opens the map, so a stray one never moves the page.
+                if case .tap(let y) = event, case .browsing = rail, let mark = touchedMark(at: y, layout: layout) {
+                    choose(mark.eventID)
+                } else if let y = rail.handle(event) {
+                    drag(at: y, layout: layout)
+                }
+            }, onChoose: choose, onHover: { hover = $0 })
         }
         #endif
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let point): hover = point.y
-            case .ended: hover = nil
-            }
+    }
+
+    #if !os(macOS)
+    private func touchedMark(at y: CGFloat, layout: ScrollbackMapLayout) -> ScrollbackMap.Mark? {
+        let stripY = ScrollbackMapLayout.stripY(forCardY: y, height: layout.height)
+        return layout.tapTarget(in: map, atY: stripY, tolerance: ScrollbackMapLayout.touchTolerance) {
+            entries[$0]?.isIncomingPeer == true
         }
     }
+    #endif
 
     private func strip(layout: ScrollbackMapLayout, width: CGFloat, maximumMarkWidth: CGFloat,
                        muted: Bool, growsInward: Bool = false, previewedMark: ScrollbackMap.Mark?) -> some View {
@@ -627,33 +650,8 @@ public struct ScrollbackMapOverlay: View {
         }
     }
 
-    private func scrubGesture(layout: ScrollbackMapLayout) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .simultaneously(with: SpatialTapGesture())
-            .updating($touch) { gestures, touch, _ in
-                touch = gestures.first?.location.y
-            }
-            .onChanged { gestures in
-                if let value = gestures.first, hasMoved(value) { drag(at: value.location.y, layout: layout) }
-            }
-            .onEnded { gestures in
-                #if !os(macOS)
-                if let y = gestures.first?.location.y ?? gestures.second?.location.y {
-                    scrub = y
-                    previewReleasedAt = .now
-                }
-                #endif
-                if let value = gestures.first, hasMoved(value) {
-                    finishDrag(at: value.location.y, layout: layout)
-                } else if let y = gestures.second?.location.y {
-                    click(at: y, layout: layout)
-                }
-            }
-    }
-
-    private func hasMoved(_ value: DragGesture.Value) -> Bool {
-        abs(value.translation.height) >= 2 || abs(value.translation.width) >= 2
-    }
+    /// Puts a message's row just below anything floating over the terminal.
+    func reveal(_ row: Int) { scroll(max(0, row - viewport.coveredRows)) }
 
     /// A live scrub scrolls the terminal.
     private func drag(at cardY: CGFloat, layout: ScrollbackMapLayout) {
@@ -676,7 +674,7 @@ public struct ScrollbackMapOverlay: View {
 
     private var accessibilityValue: String {
         let mark = accessibilityMark.flatMap { id in map.marks.first { $0.eventID == id } }
-            ?? map.nearestMark(toRow: viewport.offset)
+            ?? map.nearestMark(toRow: viewport.offset + viewport.coveredRows)
         guard let mark, let index = map.marks.firstIndex(of: mark), let entry = entries[mark.eventID] else {
             return "\(map.marks.count) messages"
         }
