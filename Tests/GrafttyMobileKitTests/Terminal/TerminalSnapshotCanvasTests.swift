@@ -634,6 +634,20 @@ struct MountedTerminalSnapshotCanvasTests {
         #expect(abs(scroll.bounds.maxY - terminal.frame.maxY) < 0.5)
     }
 
+    @Test("@spec CONTEXT-49.8: When the user goes to a message in a mobile agent terminal, the application shall place the message just below the floating header instead of behind it.")
+    func rowsBehindTheHeaderAreReportedAndSkipped() async throws {
+        let (window, container) = try await Self.mountedFollower()
+        defer { container.removeFromSuperview(); window.isHidden = true }
+        let rowHeight = try Self.followerRowHeight(container)
+        #expect(container.coveredTopRows == 0)
+        container.topCoveredHeight = rowHeight * 3.5
+        #expect(container.coveredTopRows == 4)
+        #expect(container.scrollbackMapModel.viewport.coveredRows == 4, "The map learns of a header that changed without a scroll")
+        container.scroll(toRow: 20 - container.coveredTopRows)
+        let message = 20 * rowHeight - container.snapshotScrollView.contentOffset.y
+        #expect(message >= container.topCoveredHeight && message < container.topCoveredHeight + rowHeight)
+    }
+
     @Test("@spec TERM-12.30: While a mobile follower scrolls older output, the application shall preserve its latest local row and fractional offset through delayed native scrollbar acknowledgements without repositioning the scroll view.")
     func delayedScrollbarAcknowledgementsPreserveLocalScrollPosition() async throws {
         let (window, container) = try await Self.mountedFollower()

@@ -7594,7 +7594,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-5.x
 
-**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall open the sidebar of the worktree and its agents only for a deliberate horizontal drag and shall preserve ordinary vertical scrolling.
+**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall slide the sidebar of the worktree and its agents in under the finger, only for a deliberate horizontal drag, and shall preserve ordinary vertical scrolling.
+
+**CONTEXT-5.1** While the mobile agents panel is open, when the user swipes toward its edge from anywhere on the screen, including from an agent card or the opposite screen edge, the application shall close the panel and do nothing else.
+
+**CONTEXT-5.2** When the user lets go of the mobile agents panel, the application shall settle it in the direction of a fast swipe, and otherwise open or closed by whether at least half of it shows.
+
+**CONTEXT-5.3** While the mobile agents panel is open, the application shall leave at least 64 points of the page beside it, where a tap closes the panel.
+
+**CONTEXT-5.4** When the user dismisses the mobile agents panel, the application shall return the keyboard if opening the panel put it away. If the user chooses another agent, then the application shall leave the keyboard to that agent's screen.
 
 ### CONTEXT-8.x
 
@@ -7759,6 +7767,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CONTEXT-49.6** While the mobile scrollback map is closed, when the user touches a control that floats over it, the application shall leave the touch to that control.
 
 **CONTEXT-49.7** When the user clicks the mobile scrollback map with a mouse or trackpad, or clicks outside the open map, the application shall not send the click to the terminal.
+
+**CONTEXT-49.8** When the user goes to a message in a mobile agent terminal, the application shall place the message just below the floating header instead of behind it.
 
 ### CONTEXT-50.x
 

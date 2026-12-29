@@ -291,12 +291,16 @@ struct MobileAgentSidebar: View {
                         .font(.caption2).foregroundStyle(theme.foreground.opacity(0.65)).lineLimit(1)
                 }
                 Spacer()
-                if let onOpenTerminal {
-                    Button(action: onOpenTerminal) { Image(systemName: "apple.terminal").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Terminal").accessibilityIdentifier("workspace.terminal.open")
+                Group {
+                    if let onOpenTerminal {
+                        Button(action: onOpenTerminal) { Image(systemName: "apple.terminal").frame(width: 44, height: 44) }
+                            .accessibilityLabel("Terminal").accessibilityIdentifier("workspace.terminal.open")
+                    }
+                    Button(action: onClose) { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Hide agents and context").accessibilityIdentifier("worktree.context.close")
                 }
-                Button(action: onClose) { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Hide agents and context").accessibilityIdentifier("worktree.context.close")
+                // Larger symbols would spill out of their fixed frames and overlap.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             .buttonStyle(.plain)
             .padding(.leading, 14).padding(.trailing, 4)

@@ -12,6 +12,7 @@ private final class FakeScrollback: TerminalScrollback {
     var reads = 0
     var readRanges: [Range<Int>] = []
     var scrolled: [Int] = []
+    var coveredTopRows = 0
     var firstRowReads = 0
     var oldestRowOnRead: ((Int) -> String)?
     var stateProvider: (() -> ScrollbackState?)?
@@ -434,6 +435,23 @@ struct ScrollbackMapScrubTests {
         let model = ScrollbackMapModel(terminal: terminal, debounce: .zero)
         model.scroll(toRow: 300)
         #expect(terminal.scrolled == [300])
+    }
+
+    @Test func aChosenMessageLandsBelowTheRowsBehindTheHeader() async throws {
+        let messages = ScrollbackMap.messages(in: sampleTimeline())
+        let map = ScrollbackMap.locate(messages, rows: sampleRows())
+        var scrolled: [Int] = []
+        let overlay = ScrollbackMapOverlay(map: map, viewport: ScrollbackViewport(offset: 270, length: 60, total: 600, coveredRows: 4),
+                                           entries: [:], scroll: { scrolled.append($0) })
+        overlay.reveal(40)
+        overlay.reveal(2)
+        #expect(scrolled == [36, 0])
+
+        let terminal = FakeScrollback(rows: sampleRows())
+        terminal.coveredTopRows = 4
+        let mark = try #require(map.marks.last)
+        #expect(await terminal.reveal(eventID: mark.eventID, messages: messages))
+        #expect(terminal.scrolled == [mark.row - 4])
     }
 
     @Test func rendersTheLiveLabel() throws {

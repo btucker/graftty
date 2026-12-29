@@ -234,6 +234,94 @@ final class SideRailInteractionTests: XCTestCase {
         XCTAssertEqual(cards.count, 0)
     }
 
+    private var scrim: XCUIElement { app.buttons["Close sidebar"] }
+    private var keyboard: XCUIElement { app.keyboards.firstMatch }
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    private func swipePanelIn(line: UInt = #line) {
+        swipe(from: point(inset: 4, y: 0.3), to: point(inset: 200, y: 0.3))
+        XCTAssertTrue(scrim.waitForExistence(timeout: 5), "The edge swipe opens the agents panel", line: line)
+    }
+
+    private func agentCard(_ session: String) -> XCUIElement {
+        app.descendants(matching: .any)["workspace.gallery.tile.\(session)"].firstMatch
+    }
+
+    /// @spec CONTEXT-5.1: While the mobile agents panel is open, when the user swipes toward its edge from anywhere on the screen, including from an agent card or the opposite screen edge, the application shall close the panel and do nothing else.
+    func testSwipingClosesThePanelFromAnywhere() {
+        launchTerminal()
+        let before = place
+        swipePanelIn()
+        let card = agentCard("tester").frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 300)).tap()
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5))
+        let starts: [(String, CGPoint)] = [
+            ("the empty part of the panel", CGPoint(x: app.frame.midX - 40, y: app.frame.maxY - 60)),
+            ("another agent's card", CGPoint(x: card.minX + 30, y: card.midY)),
+            ("the panel's header", CGPoint(x: app.frame.midX - 40, y: 80)),
+            ("the page beside it", CGPoint(x: 30, y: 400)),
+            ("the opposite screen edge", CGPoint(x: 1, y: 400)),
+        ]
+        for (name, start) in starts {
+            swipePanelIn()
+            swipe(from: at(start.x, start.y), to: at(start.x + 190, start.y))
+            XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "Swiping from \(name) closes the panel")
+            XCTAssertTrue(rail.waitForExistence(timeout: 5), "Swiping from \(name) stays with this agent")
+            XCTAssertEqual(place, before, "Swiping from \(name) must not move the page")
+        }
+    }
+
+    /// @spec CONTEXT-5.2: When the user lets go of the mobile agents panel, the application shall settle it in the direction of a fast swipe, and otherwise open or closed by whether at least half of it shows.
+    func testAShortSlowDragSettlesBack() {
+        launchTerminal()
+        point(inset: 4, y: 0.3).press(forDuration: 0, thenDragTo: point(inset: 90, y: 0.3), withVelocity: 150, thenHoldForDuration: 0.3)
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "A short slow drag does not open the panel")
+        XCTAssertTrue(keyboard.exists, "An abandoned drag leaves the keyboard alone")
+
+        swipePanelIn()
+        let y = app.frame.maxY - 60
+        at(150, y).press(forDuration: 0, thenDragTo: at(230, y), withVelocity: 150, thenHoldForDuration: 0.3)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(scrim.exists, "A short slow drag does not close the panel")
+        swipe(from: at(200, 500), to: at(210, 250))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(scrim.exists, "Scrolling the panel's list does not close it")
+        agentCard("lead").tap()
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "Cards still take taps")
+    }
+
+    /// @spec CONTEXT-5.3: While the mobile agents panel is open, the application shall leave at least 64 points of the page beside it, where a tap closes the panel.
+    func testTappingBesideThePanelClosesIt() {
+        launchTerminal()
+        swipePanelIn()
+        // Low down, where the panel is empty: a tap on this agent's own card would close it too.
+        at(58, app.frame.maxY - 60).tap()
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "There is room to tap beside the panel")
+        XCTAssertTrue(rail.waitForExistence(timeout: 5))
+    }
+
+    /// @spec CONTEXT-5.4: When the user dismisses the mobile agents panel, the application shall return the keyboard if opening the panel put it away. If the user chooses another agent, then the application shall leave the keyboard to that agent's screen.
+    func testTheKeyboardReturnsAfterThePanelCloses() {
+        launchTerminal()
+        swipePanelIn()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        at(12, 400).tap()
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "The keyboard returns")
+
+        let hide = app.buttons["keyboard.chevron.compact.down"]
+        for _ in 0..<4 where !hide.isHittable { app.buttons["Escape"].firstMatch.swipeLeft() }
+        hide.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        swipePanelIn()
+        at(12, 400).tap()
+        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(keyboard.exists, "A keyboard the user put away stays away")
+    }
+
     /// Chat scrolls a SwiftUI list rather than a UIKit terminal, so its gestures compete differently.
     func testChatRailFollowsTheSameRules() {
         launchChat()

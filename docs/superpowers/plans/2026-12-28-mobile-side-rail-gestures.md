@@ -2,7 +2,7 @@
 
 **Goal:** On iPhone and iPad, nothing at the right edge opens by accident, everything there closes with one obvious gesture, and none of it loses the reading position.
 
-**Status:** Tasks 1 to 4, the message rail, are built. Tasks 5 to 7 remain.
+**Status:** Tasks 1 to 6, the message rail and the agents panel, are built. Task 7 remains.
 
 ## What the testers hit
 
@@ -72,22 +72,22 @@ Each task starts with failing tests, updates the named specs in place, and regen
 - [x] Remove the 3 s timer. Browsing lasts until dismissed; scrubbing closes on release.
 
 ### 5. Make the agents panel follow the finger (items 5, 6 and 7)
-- [ ] Give `MobileWorktreeContextDrawer` one state: `closed`, `dragging(offset)`, `open`. Settle by distance and speed.
-- [ ] Use a UIKit pan that begins only for mostly horizontal movement and cancels card taps, so the panel's list still scrolls.
-- [ ] Leave at least 64 pt to tap: `min(420, width - 64)`. Check the agent cards at 326 pt and at the largest text sizes.
-- [ ] A swipe from the left screen edge closes the open panel.
-- [ ] Keep one arrival and one departure per visit (CONTEXT-113), and none for a cancelled drag. Update CONTEXT-5.
+- [x] Give `MobileWorktreeContextDrawer` one state: `closed`, `dragging(offset)`, `open`. Settle by distance and speed.
+- [x] Use a UIKit pan that begins only for mostly horizontal movement and cancels card taps, so the panel's list still scrolls.
+- [x] Leave at least 64 pt to tap: `min(420, width - 64)`. Check the agent cards at 326 pt and at the largest text sizes.
+- [x] A swipe from the left screen edge closes the open panel.
+- [x] Keep one arrival and one departure per visit (CONTEXT-113), and none for a cancelled drag. Update CONTEXT-5.
 
 ### 6. Finish the details (items 8 and 9)
-- [ ] Land jumped-to messages just below the floating header.
-- [ ] Restore the keyboard after the panel closes if it was up, unless the user chose another agent.
+- [x] Land jumped-to messages just below the floating header.
+- [x] Restore the keyboard after the panel closes if it was up, unless the user chose another agent.
 
 ### 7. Check it with people's habits again
 - [ ] Rerun the same three testers on the fixed build and compare hit rates with the table above.
 - [ ] Try it on a real iPhone. Simulated swipes are straight and constant-speed, so the hold delay and settle speed need a real thumb.
 - [ ] Check iPad split panes, Reduce Motion and VoiceOver.
 
-Tasks 1 to 4 make one pull request and tasks 5 and 6 a second. The first fixes the accidental opening and lost position; the second adds swipe-to-close for the panel.
+All of it ships in one pull request, #1243.
 
 ## Risks
 

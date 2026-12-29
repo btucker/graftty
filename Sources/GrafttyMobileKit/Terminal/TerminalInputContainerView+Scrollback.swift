@@ -138,6 +138,11 @@ extension TerminalInputContainerView: TerminalScrollback {
     public func scroll(toRow row: Int) {
         snapshotScrollView.reveal(row: UInt64(max(0, row)))
     }
+
+    public var coveredTopRows: Int {
+        let rowHeight = visibleRowHeight
+        return rowHeight > 0 ? Int((topCoveredHeight / rowHeight).rounded(.up)) : 0
+    }
 }
 
 /// Live terminal containers by host and session name, so Context can scroll

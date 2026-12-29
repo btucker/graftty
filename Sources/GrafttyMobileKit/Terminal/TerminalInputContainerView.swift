@@ -62,6 +62,11 @@ public final class TerminalInputContainerView: UIView,
     var topChromeClearance: CGFloat = 68 {
         didSet { if topChromeClearance != oldValue { setNeedsLayout() } }
     }
+    /// How much of the top lies behind the header, where rows dissolve (IOS-4.56).
+    var topCoveredHeight: CGFloat = 0 {
+        didSet { if topCoveredHeight != oldValue { reportScrollbackViewport() } }
+    }
+    private var visibleScrollbar: TerminalScrollbar?
     private var needsFirstLineClearance = true
     private(set) var firstLineClearanceReadCountForTesting = 0
     /// Retained panes keep receiving output offscreen. Their clearance is
@@ -121,6 +126,19 @@ public final class TerminalInputContainerView: UIView,
             displayScale: terminalView.contentScaleFactor,
             container: bounds.size
         )
+    }
+
+    /// A row's height on screen. Only a follower's rows are scaled by a canvas.
+    var visibleRowHeight: CGFloat {
+        if authoritativeGrid != nil, snapshotScrollView.rowHeight > 0 { return snapshotScrollView.rowHeight }
+        return terminalGridMetrics.map { CGFloat($0.cellHeightPixels) / max(1, terminalView.contentScaleFactor) } ?? 0
+    }
+
+    private func reportScrollbackViewport() {
+        guard let value = visibleScrollbar else { return }
+        scrollbackMapModel.update(viewport: ScrollbackViewport(
+            offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total),
+            coveredRows: coveredTopRows))
     }
 
     override public func safeAreaInsetsDidChange() {
@@ -510,8 +528,8 @@ public final class TerminalInputContainerView: UIView,
         terminalView.showsInputAccessory = false
         addSubview(snapshotScrollView)
         snapshotScrollView.onVisibleScrollbarChange = { [weak self] value in
-            self?.scrollbackMapModel.update(viewport: ScrollbackViewport(
-                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total)))
+            self?.visibleScrollbar = value
+            self?.reportScrollbackViewport()
         }
         #if !targetEnvironment(macCatalyst)
         terminalView.gestureRecognizers?

@@ -31,6 +31,18 @@ package extension View {
     func coversScrollbackRail() -> some View { background { ScrollbackRailCover() } }
 }
 
+package extension UIView {
+    /// The view of the enclosing screen, so a sheet over it keeps its own touches.
+    var enclosingScreen: UIView? {
+        let controller = sequence(first: self as UIResponder, next: \.next).first { $0 is UIViewController }
+        return (controller as? UIViewController)?.view ?? window
+    }
+}
+
+package extension UIGestureRecognizer {
+    var belongsToScrollbackRail: Bool { delegate is ScrollbackMapTouchView }
+}
+
 private struct ScrollbackRailCover: UIViewRepresentable {
     func makeUIView(context: Context) -> ScrollbackRailCoverView { ScrollbackRailCoverView() }
     func updateUIView(_ view: ScrollbackRailCoverView, context: Context) {}
@@ -111,9 +123,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
         super.didMoveToWindow()
         detach()
         guard window != nil else { return }
-        // The enclosing screen, so a sheet over it keeps its own touches.
-        let controller = sequence(first: self as UIResponder, next: \.next).first { $0 is UIViewController }
-        let screen = (controller as? UIViewController)?.view ?? window
+        let screen = enclosingScreen
         for recognizer in recognizers { screen?.addGestureRecognizer(recognizer) }
     }
 
@@ -178,7 +188,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        recognizer === hover || other.delegate is ScrollbackMapTouchView
+        recognizer === hover || other.belongsToScrollbackRail
     }
 
     /// The page's own gestures wait for the map's, so a tap here never also moves the keyboard
@@ -186,7 +196,7 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ recognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         // The window's own recognizers are the system's edge gestures.
-        guard !(other.delegate is ScrollbackMapTouchView), !(other.view is UIWindow) else { return false }
+        guard !other.belongsToScrollbackRail, !(other.view is UIWindow) else { return false }
         switch recognizer {
         case tap: return !(other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer)
         case drag: return true

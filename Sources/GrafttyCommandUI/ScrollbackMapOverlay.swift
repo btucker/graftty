@@ -29,8 +29,10 @@ public struct ScrollbackViewport: Sendable, Equatable {
     public let offset: Int
     public let length: Int
     public let total: Int
-    public init(offset: Int, length: Int, total: Int) {
-        self.offset = offset; self.length = length; self.total = total
+    /// Rows at the top that lie behind floating controls, where a message would be hard to read.
+    public let coveredRows: Int
+    public init(offset: Int, length: Int, total: Int, coveredRows: Int = 0) {
+        self.offset = offset; self.length = length; self.total = total; self.coveredRows = coveredRows
     }
     public static let empty = ScrollbackViewport(offset: 0, length: 0, total: 0)
 }
@@ -454,7 +456,7 @@ public struct ScrollbackMapOverlay: View {
                     let forward = direction == .increment
                     guard let mark = ScrollbackMapLayout.adjacentMark(in: map, from: accessibilityMark, forward: forward) else { return }
                     accessibilityMark = mark.eventID
-                    scroll(mark.row)
+                    reveal(mark.row)
                 }
                 .accessibilityIdentifier(accessibilityIdentifierText)
                 // On the map and its cards separately: around both, the map's element would cover the cards.
@@ -518,7 +520,7 @@ public struct ScrollbackMapOverlay: View {
                                   focusedID: focused?.eventID, windowID: wheelFocus ?? railMark(in: layout)?.eventID,
                                   onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
                                   responseGist: responseGist) { id in
-                if let row = map.row(for: id) { scroll(row) }
+                if let row = map.row(for: id) { reveal(row) }
                 #if !os(macOS)
                 rail = .closed
                 #endif
@@ -630,6 +632,9 @@ public struct ScrollbackMapOverlay: View {
         }
     }
 
+    /// Puts a message's row just below anything floating over the terminal.
+    func reveal(_ row: Int) { scroll(max(0, row - viewport.coveredRows)) }
+
     /// A live scrub scrolls the terminal.
     private func drag(at cardY: CGFloat, layout: ScrollbackMapLayout) {
         let y = ScrollbackMapLayout.stripY(forCardY: cardY, height: layout.height)
@@ -651,7 +656,7 @@ public struct ScrollbackMapOverlay: View {
 
     private var accessibilityValue: String {
         let mark = accessibilityMark.flatMap { id in map.marks.first { $0.eventID == id } }
-            ?? map.nearestMark(toRow: viewport.offset)
+            ?? map.nearestMark(toRow: viewport.offset + viewport.coveredRows)
         guard let mark, let index = map.marks.firstIndex(of: mark), let entry = entries[mark.eventID] else {
             return "\(map.marks.count) messages"
         }

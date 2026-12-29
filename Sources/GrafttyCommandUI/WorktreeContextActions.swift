@@ -158,9 +158,13 @@ public protocol TerminalScrollback: AnyObject {
     func firstRowText() -> String?
     /// Shows absolute row `row` at the top of the viewport, clamped to the scrollback.
     func scroll(toRow row: Int)
+    /// Rows at the top of the viewport that lie behind floating controls.
+    var coveredTopRows: Int { get }
 }
 
 extension TerminalScrollback {
+    public var coveredTopRows: Int { 0 }
+
     public func captureScrollback(limit: Int) -> ScrollbackRowDecoder {
         let snapshot = scrollbackRows(limit: limit)
         return { snapshot }
@@ -187,7 +191,7 @@ extension TerminalScrollback {
     /// Scrolls to the message's row; false when it is not in the loaded scrollback.
     public func reveal(eventID: String, messages: [ScrollbackMap.Message]) async -> Bool {
         guard let row = await scrollbackMap(for: messages)?.row(for: eventID) else { return false }
-        scroll(toRow: row)
+        scroll(toRow: max(0, row - coveredTopRows))
         return true
     }
 }

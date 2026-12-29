@@ -2498,6 +2498,16 @@ struct FirstLineClearanceRefreshTests {
         #expect(!repeats.isRepeating)
     }
 
+    /// The phone's own terminal, unlike a follower's, has no canvas to take a row height from (CONTEXT-49.8).
+    @Test func aTerminalThisDeviceControlsCountsTheRowsBehindTheHeader() async throws {
+        let mounted = try await mountedContainer()
+        defer { mounted.tearDown() }
+        let metrics = try #require(mounted.container.terminalGridMetrics)
+        let rowHeight = CGFloat(metrics.cellHeightPixels) / mounted.container.terminalView.contentScaleFactor
+        mounted.container.topCoveredHeight = rowHeight * 3.5
+        #expect(mounted.container.coveredTopRows == 4)
+    }
+
     @MainActor
     private struct MountedContainer {
         let window: UIWindow
