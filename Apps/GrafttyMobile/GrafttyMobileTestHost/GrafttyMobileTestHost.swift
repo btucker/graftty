@@ -40,6 +40,8 @@ struct GrafttyMobileTestHost: App {
                 WorktreeOverviewFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--scrollback-fixture") {
                 ScrollbackFixture().ignoresSafeArea(.keyboard)
+            } else if ProcessInfo.processInfo.arguments.contains("--side-rail-fixture") {
+                SideRailFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--transcript-map-fixture") {
                 TranscriptMapFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--image-controls-fixture") {
@@ -60,7 +62,7 @@ struct GrafttyMobileTestHost: App {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
-            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
+            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--transcript-map-fixture",
                 "--image-controls-fixture", "--worktree-delete-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
@@ -339,6 +341,85 @@ private final class ScrollbackFixtureController: UIViewController {
         status.accessibilityValue = value
     }
     deinit { timer?.invalidate() }
+}
+
+private final class SideRailSocket: WebSocketClient, @unchecked Sendable {
+    func send(_ frame: WebSocketFrame) async throws {}
+    func receive() async throws -> WebSocketFrame {
+        try await Task.sleep(for: .seconds(86_400))
+        throw CancellationError()
+    }
+    func close() {}
+}
+
+/// The production phone session screen, with a long agent conversation, its scrollback rail and the agents sidebar.
+@MainActor
+private struct SideRailFixture: View {
+    @State private var client = SessionClient(sessionName: "lead", webSocketFactory: { SideRailSocket() })
+    @State private var controller = MobileTerminalControllerFactory.make(configText: "font-size = 12\nscrollback-limit = 10000000\nbackground = #282c34\nforeground = #dddddd\n")
+    @State private var coordinator = RemoteConnectionCoordinator(
+        directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), connectionsAllowedInitially: false)
+    @State private var path = NavigationPath()
+    private static let prompts = ["Fix the login timeout on slow networks", "Can you also cover the retry path?",
+        "Why did the snapshot test change?", "Rename the helper and rerun the tests", "Split the settings screen into two files",
+        "Check the iPad layout too", "Write the release note", "Open a draft pull request"]
+    private let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
+    private let start = Date.now.addingTimeInterval(-7200)
+
+    private var row: WorktreePanes {
+        var history = WorktreeHistory()
+        for (index, prompt) in Self.prompts.enumerated() {
+            history.record(.init(text: prompt, at: start.addingTimeInterval(Double(index) * 800)))
+        }
+        func leaf(_ id: String, _ title: String) -> PaneLayoutNode {
+            .leaf(sessionName: id, title: title, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        return WorktreePanes(path: "/repo/login", displayName: "login-timeout", repoDisplayName: "Sample", displayBranch: "login-timeout",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("lead", "Lead"),
+                right: .split(direction: .vertical, ratio: 0.5, left: leaf("reviewer", "Reviewer"), right: leaf("tester", "Tester"))),
+            sidebar: .init(id: "login", projectID: "sample",
+                brief: WorktreeBrief(recap: AttentionRecap(title: "Fix login timeouts", context: "Slow networks sign people out",
+                    completed: "Retry path covered", next: "Open the pull request"), at: Date()), history: history, emoji: "🔑"),
+            agents: [.init(id: "lead", name: "Lead", provider: "claude", status: "running", sessionName: "lead"),
+                     .init(id: "reviewer", name: "Reviewer", provider: "codex", status: "running", sessionName: "reviewer"),
+                     .init(id: "tester", name: "Tester", provider: "claude", status: "running", sessionName: "tester")])
+    }
+
+    private var transcript: Data {
+        var lines: [String] = []
+        for (index, prompt) in Self.prompts.enumerated() {
+            lines.append("\u{1B}[1m> \(prompt)\u{1B}[0m")
+            lines.append("")
+            for line in 1...45 { lines.append("  \(index + 1).\(line)  edited Sources/Login/File\(line).swift +\(line)") }
+            lines.append("")
+        }
+        return Data((lines.joined(separator: "\r\n") + "\r\n> ").utf8)
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List { Button("login-timeout") { open() } }
+                .navigationTitle("Worktrees")
+                .navigationDestination(for: SessionStep.self) { step in
+                    SingleSessionView(step: step, navigationPath: $path, isFullScreen: true,
+                                      attentionWorktrees: [row], initialClient: client, initialController: controller)
+                }
+        }
+        .environment(\.remoteConnectionCoordinator, coordinator)
+        .preferredColorScheme(.dark)
+        .task {
+            client.start()
+            open()
+            // Wait for the first grid so the transcript wraps at the phone's width.
+            try? await Task.sleep(for: .seconds(2))
+            client.session.receive(transcript)
+        }
+    }
+
+    private func open() {
+        path.append(SessionStep(host: host, worktreePath: "/repo/login", sessionName: "lead", title: "Lead"))
+    }
 }
 
 private struct BrowserControlFixture: View {
