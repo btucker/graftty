@@ -2250,6 +2250,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ZMX-9.13** When the headless host starts a new pane from a session with an attached display owner, the application shall give the new zmx shell that owner's grid before startup.
 
+**ZMX-9.14** While the outer terminal reads slower than a session produces output, the bundled `zmx attach` client shall keep a bounded backlog, keep forwarding input, and deliver every output byte in order once the terminal catches up.
+
 ## DIST — Distribution
 
 ### DIST-1.x — Build Bundle

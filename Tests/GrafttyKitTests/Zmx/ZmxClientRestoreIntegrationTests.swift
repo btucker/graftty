@@ -76,6 +76,85 @@ struct ZmxClientRestoreIntegrationTests {
         }
     }
 
+    @Test("""
+    @spec ZMX-9.14: While the outer terminal reads slower than a session produces output, the bundled `zmx attach` client shall keep a bounded backlog, keep forwarding input, and deliver every output byte in order once the terminal catches up.
+    """, .timeLimit(.minutes(1)))
+    func slowTerminalKeepsClientBacklogBounded() throws {
+        try Native.withScopedZmxDir { launcher in
+            let session = launcher.sessionName(for: UUID())
+            let client = try Native.spawnHostManagedAttach(launcher: launcher, sessionName: session)
+            defer {
+                client.terminate()
+                launcher.kill(sessionName: session)
+            }
+            try Native.waitForAttachReady(client)
+            try Native.disableEcho(in: client)
+            _ = client.readAvailable()
+
+            let lineCount = 1_000_000
+            let burstDone = launcher.zmxDir.appendingPathComponent("burst-done")
+            let inputDone = launcher.zmxDir.appendingPathComponent("input-done")
+            let before = try #require(Self.footprint(of: client.pid))
+            // From here the test leaves the PTY unread, as a busy renderer would.
+            try client.write("seq -f '%015.0f' 1 \(lineCount); touch '\(burstDone.path)'\n")
+            try Self.waitForFile(burstDone)
+            // The old client took the whole burst from the daemon; give it time to.
+            var peak = before
+            let settle = Date().addingTimeInterval(1.5)
+            while Date() < settle {
+                peak = max(peak, Self.footprint(of: client.pid) ?? 0)
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            #expect(peak - before < 3_000_000, "client backlog grew by \(peak - before) bytes")
+
+            try client.write("touch '\(inputDone.path)'; printf '__BURST_%s__\\n' DONE\n")
+            try Self.waitForFile(inputDone)
+
+            let output = Self.drain(client, until: Data("__BURST_DONE__".utf8), timeout: 30)
+            var expected = 1
+            for line in output.split(whereSeparator: { $0 == 10 || $0 == 13 }) where line.count == 15 {
+                guard let value = Int(String(decoding: line, as: UTF8.self)) else { continue }
+                try #require(value == expected, "expected line \(expected), got \(value)")
+                expected += 1
+            }
+            #expect(expected - 1 == lineCount)
+        }
+    }
+
+    private static func footprint(of pid: pid_t) -> Int? {
+        var info = rusage_info_v2()
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        return status == 0 ? Int(info.ri_phys_footprint) : nil
+    }
+
+    private static func waitForFile(_ url: URL, timeout: TimeInterval = 15) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !FileManager.default.fileExists(atPath: url.path) {
+            try #require(Date() < deadline, "\(url.lastPathComponent) never appeared")
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+
+    private static func drain(_ client: Native.PtyAttach, until marker: Data, timeout: TimeInterval) -> Data {
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let count = buffer.withUnsafeMutableBytes { GrafttyPOSIX.read(client.masterFd, $0.baseAddress!, $0.count) }
+            guard count > 0 else {
+                // Poll, not sleep: each read returns only about 1 KiB.
+                var ready = pollfd(fd: client.masterFd, events: Int16(POLLIN), revents: 0)
+                _ = poll(&ready, 1, 100)
+                continue
+            }
+            output.append(contentsOf: buffer.prefix(count))
+            if output.suffix(count + marker.count).range(of: marker) != nil { break }
+        }
+        return output
+    }
+
     /// Runs one attach client on a PTY whose slave this test keeps open, so
     /// the client's final output and termios survive its exit.
     private static func signalClient(launcher: ZmxLauncher, session: String, signal sig: Int32) throws {

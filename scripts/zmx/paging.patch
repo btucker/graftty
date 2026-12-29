@@ -143,7 +143,7 @@ index 9f4845b..1f21bd3 100644
 +    try std.testing.expect(!(Capabilities{}).supportsPaging());
 +}
 diff --git a/src/loop.zig b/src/loop.zig
-index 08b7f49..cf9e08d 100644
+index 08b7f49..169438a 100644
 --- a/src/loop.zig
 +++ b/src/loop.zig
 @@ -1,3 +1,4 @@
@@ -151,7 +151,19 @@ index 08b7f49..cf9e08d 100644
  const std = @import("std");
  const ipc = @import("ipc.zig");
  const log = @import("log.zig");
-@@ -71,9 +72,12 @@ pub fn clientLoop(
+@@ -14,6 +15,11 @@ const builtin = @import("builtin");
+ const terminal = @import("terminal.zig");
+ const ghostty_vt = terminal.ghostty_vt;
+ const snapshot = @import("snapshot.zig");
++const OutputQueue = @import("output_queue.zig").OutputQueue;
++
++/// Stop reading the daemon while stdout is this far behind. The daemon holds
++/// the rest and writes it in larger pieces than a PTY accepts.
++const CLIENT_STDOUT_BACKLOG_MAX = 256 * 1024;
+ 
+ /// clientLoop sends ipc commands to its corresponding daemon.  It uses poll() as its non-blocking
+ /// mechanism. It will send stdin to the daemon and receive stdout from the daemon.
+@@ -71,9 +77,12 @@ pub fn clientLoop(
      // Advertise snapshot support before Init so a new daemon can select the
      // binary transport. Old daemons ignore the unknown tag and still receive
      // the frozen four-byte Init payload.
@@ -164,7 +176,85 @@ index 08b7f49..cf9e08d 100644
              (if (snapshot_mode) ipc.Capabilities.raw_snapshot_stream else 0),
      };
      try ipc.appendMessage(
-@@ -287,6 +291,10 @@ pub fn clientLoop(
+@@ -96,7 +105,7 @@ pub fn clientLoop(
+     var read_buf = try ipc.SocketBuffer.init(gpa);
+     defer read_buf.deinit();
+ 
+-    var stdout_buf = try std.ArrayList(u8).initCapacity(gpa, 4096);
++    var stdout_buf: OutputQueue = .{ .buf = try .initCapacity(gpa, 4096) };
+     defer stdout_buf.deinit(gpa);
+ 
+     const stdin_fd = lib_posix.STDIN_FILENO;
+@@ -119,20 +128,24 @@ pub fn clientLoop(
+             .revents = 0,
+         });
+ 
+-        // Poll socket for read, and also for write if we have pending data
+-        var sock_events: i16 = lib_posix.POLL.IN;
++        // Poll socket for read unless stdout is behind, and also for write if
++        // we have pending data, so input still flows during a backlog.
++        const stdout_behind = stdout_buf.pending().len > CLIENT_STDOUT_BACKLOG_MAX;
++        var sock_events: i16 = if (stdout_behind) 0 else lib_posix.POLL.IN;
+         if (sock_write_buf.items.len > 0) {
+             sock_events |= lib_posix.POLL.OUT;
+         }
+         try poll_fds.append(gpa, .{
+-            .fd = client_sock_fd,
++            // Hangup is reported even with no events requested. Ignore the
++            // socket then, or a closed daemon would spin this loop.
++            .fd = if (sock_events == 0) -1 else client_sock_fd,
+             .events = sock_events,
+             .revents = 0,
+         });
+ 
+         try poll_fds.append(gpa, .{ .fd = signal.sig_pipe[0], .events = lib_posix.POLL.IN, .revents = 0 });
+ 
+-        if (stdout_buf.items.len > 0) {
++        if (stdout_buf.pending().len > 0) {
+             try poll_fds.append(gpa, .{
+                 .fd = lib_posix.STDOUT_FILENO,
+                 .events = lib_posix.POLL.OUT,
+@@ -205,10 +218,10 @@ pub fn clientLoop(
+                             if (snapshot_mode and !received_snapshot) return error.SnapshotUnsupported;
+                             if (replay_grid and !sent_replay_grid) {
+                                 // Older daemons serialize VT without source dimensions.
+-                                try appendReplayGrid(gpa, &stdout_buf, 0, 0);
++                                try appendReplayGrid(gpa, &stdout_buf.buf, 0, 0);
+                                 sent_replay_grid = true;
+                             }
+-                            try stdout_buf.appendSlice(gpa, msg.payload);
++                            try stdout_buf.buf.appendSlice(gpa, msg.payload);
+                         }
+                     },
+                     .Snapshot => {
+@@ -225,7 +238,7 @@ pub fn clientLoop(
+                             }
+                             received_snapshot = true;
+                             if (snapshot_mode) {
+-                                try stdout_buf.appendSlice(gpa, msg.payload);
++                                try stdout_buf.buf.appendSlice(gpa, msg.payload);
+                             } else {
+                                 var reader: std.Io.Reader = .fixed(msg.payload);
+                                 if (snapshot.startImport(gpa, io, &reader, 1024 * 1024)) |import_res| {
+@@ -248,14 +261,14 @@ pub fn clientLoop(
+                                     if (terminal.serializeTerminalState(gpa, &restored_term)) |term_output| {
+                                         defer gpa.free(term_output);
+                                         if (replay_grid and !sent_replay_grid) {
+-                                            try appendReplayGrid(gpa, &stdout_buf, restored_term.cols, restored_term.rows);
++                                            try appendReplayGrid(gpa, &stdout_buf.buf, restored_term.cols, restored_term.rows);
+                                             sent_replay_grid = true;
+                                         }
+-                                        try stdout_buf.appendSlice(gpa, term_output);
++                                        try stdout_buf.buf.appendSlice(gpa, term_output);
+                                     }
+                                     switch (mut_res.continuation) {
+                                         .ground => {},
+-                                        .bytes => |bytes| try stdout_buf.appendSlice(gpa, bytes),
++                                        .bytes => |bytes| try stdout_buf.buf.appendSlice(gpa, bytes),
+                                     }
+                                 } else |err| {
+                                     std.log.warn("failed to import snapshot in client err={s}", .{@errorName(err)});
+@@ -287,6 +300,10 @@ pub fn clientLoop(
                              if (capabilities.supportsPixelSize()) pixel_protocol = .legacy;
                          }
                      },
@@ -175,7 +265,7 @@ index 08b7f49..cf9e08d 100644
                      .Switch => {
                          std.log.info("switch session", .{});
                          // Payload format: "session_name\ncwd" from the daemon
-@@ -306,7 +314,7 @@ pub fn clientLoop(
+@@ -306,7 +323,7 @@ pub fn clientLoop(
          }
  
          // Handle socket write (flush buffered messages to daemon)
@@ -184,28 +274,43 @@ index 08b7f49..cf9e08d 100644
              if (sock_write_buf.items.len > 0) {
                  const n = lib_posix.write(client_sock_fd, sock_write_buf.items) catch |err| blk: {
                      if (err == error.WouldBlock) break :blk 0;
-@@ -332,6 +340,20 @@ pub fn clientLoop(
+@@ -322,16 +339,32 @@ pub fn clientLoop(
+             }
+         }
+ 
+-        if (stdout_buf.items.len > 0) {
+-            const n = lib_posix.write(lib_posix.STDOUT_FILENO, stdout_buf.items) catch |err| blk: {
++        if (stdout_buf.pending().len > 0) {
++            const n = lib_posix.write(lib_posix.STDOUT_FILENO, stdout_buf.pending()) catch |err| blk: {
+                 if (err == error.WouldBlock) break :blk 0;
+                 return err;
+             };
+             if (n > 0) {
+-                try stdout_buf.replaceRange(gpa, 0, n, &[_]u8{});
++                stdout_buf.consume(n);
              }
          }
  
 +        if (shell_signaled) {
 +            // A short PTY write must not discard the last diagnostic.
 +            const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + 500;
-+            while (stdout_buf.items.len > 0 and std.Io.Timestamp.now(io, .awake).toMilliseconds() < deadline) {
++            while (stdout_buf.pending().len > 0 and std.Io.Timestamp.now(io, .awake).toMilliseconds() < deadline) {
 +                var output = [_]lib_posix.pollfd{.{ .fd = lib_posix.STDOUT_FILENO, .events = lib_posix.POLL.OUT, .revents = 0 }};
 +                _ = lib_posix.poll(&output, 20) catch break;
 +                if (output[0].revents & lib_posix.POLL.OUT == 0) continue;
-+                const n = lib_posix.write(lib_posix.STDOUT_FILENO, stdout_buf.items) catch break;
-+                try stdout_buf.replaceRange(gpa, 0, n, &.{});
++                const n = lib_posix.write(lib_posix.STDOUT_FILENO, stdout_buf.pending()) catch break;
++                stdout_buf.consume(n);
 +            }
 +            return error.ShellSignaled;
 +        }
++        // Deliver what the daemon already sent before acting on its hangup.
++        if (stdout_behind) continue;
 +        // POLLHUP can arrive with several reads of output and the exit frame pending.
 +        if (report_signal and poll_fds.items[1].revents & lib_posix.POLL.IN != 0) continue;
          if (poll_fds.items[1].revents & (lib_posix.POLL.HUP | lib_posix.POLL.ERR | lib_posix.POLL.NVAL) != 0) {
              std.log.info("poll hup|err|nval", .{});
              return ClientResult{ .kind = .detach, .session_name = null };
-@@ -441,6 +463,8 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -441,6 +474,8 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
      const init_size = ipc.getTerminalSize(pty_fd);
      var term = try initTerminal(gpa, io, init_size, daemon.cfg);
      defer term.deinit(gpa);
@@ -214,7 +319,7 @@ index 08b7f49..cf9e08d 100644
      var vt_stream = ghostty_vt.TerminalStream.init(.{
          .allocator = gpa,
          .handler = term.vtHandler(),
-@@ -455,6 +479,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -455,6 +490,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
      var marker_carry_len: usize = 0;
  
      var had_terminal_client = daemon.hasTerminalClient();
@@ -222,7 +327,7 @@ index 08b7f49..cf9e08d 100644
  
      daemon_loop: while (daemon.running) {
          // If the program asked for focus reports (DECSET 1004), send focus-out
-@@ -563,9 +588,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -563,9 +599,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              // buffer is userspace-only: it drains via POLLOUT to the client socket,
              // which has no corresponding kernel-imposed per-write limit.
              client.write_buf = try std.ArrayList(u8).initCapacity(client.alloc, 65536);
@@ -233,7 +338,7 @@ index 08b7f49..cf9e08d 100644
              try ipc.appendMessage(
                  gpa,
                  &client.write_buf,
-@@ -619,6 +642,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -619,6 +653,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                      // write buffers are flushed via the normal POLLOUT path.
                      // On the next iteration, daemon.running will be false.
                      daemon.running = false;
@@ -241,7 +346,7 @@ index 08b7f49..cf9e08d 100644
                  } else {
                      // Feed PTY output to terminal emulator for state tracking
                      vt_stream.nextSlice(buf[0..n]);
-@@ -734,10 +758,12 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -734,10 +769,12 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
                  while (client.read_buf.next()) |msg| {
                      switch (msg.header.tag) {
@@ -255,7 +360,7 @@ index 08b7f49..cf9e08d 100644
                          .Input => try daemon.handleInput(gpa, client, msg.payload),
                          .Send => daemon.handleSend(gpa, msg.payload),
                          .Output => try daemon.handleOutput(gpa, msg.payload, &term, &vt_stream),
-@@ -778,7 +804,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -778,7 +815,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
                          .History => try daemon.handleHistory(gpa, client, &term, msg.payload),
                          .Capture => try daemon.handleCapture(gpa, client, &term, msg.payload),
                          .Run => try daemon.handleRun(gpa, io, client, msg.payload),
@@ -264,7 +369,7 @@ index 08b7f49..cf9e08d 100644
                          .Write => try daemon.handleWrite(gpa, client, msg.payload),
                          _ => {
                              std.log.warn(
-@@ -794,7 +820,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -794,7 +831,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
  
              if (revents & lib_posix.POLL.OUT != 0) {
                  // Flush pending output buffers
@@ -273,7 +378,7 @@ index 08b7f49..cf9e08d 100644
                      if (err == error.WouldBlock) break :blk 0;
                      // Error on write, close client
                      const last = daemon.closeClient(gpa, client, i, false);
-@@ -823,6 +849,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
+@@ -823,6 +860,7 @@ fn daemonLoop(daemon: *Daemon, gpa: std.mem.Allocator, io: std.Io, server_sock_f
              }
          }
      }
@@ -281,7 +386,7 @@ index 08b7f49..cf9e08d 100644
  }
  
  const ClientResult = struct {
-@@ -859,7 +886,16 @@ pub const Client = struct {
+@@ -859,7 +897,16 @@ pub const Client = struct {
      write_buf: std.ArrayList(u8),
      env_str: ?[]u8 = null,
  
@@ -298,7 +403,7 @@ index 08b7f49..cf9e08d 100644
          lib_posix.close(self.socket_fd);
          self.read_buf.deinit();
          self.write_buf.deinit(self.alloc);
-@@ -1012,6 +1048,10 @@ pub const Daemon = struct {
+@@ -1012,6 +1059,10 @@ pub const Daemon = struct {
      shell: []const u8 = "/bin/sh",
      quiet: bool = false,
      has_had_client: bool = false,
@@ -309,7 +414,7 @@ index 08b7f49..cf9e08d 100644
  
      /// Create a Daemon. Caller is responsible for freeing all variables passed
      /// into the init fn.
-@@ -1021,6 +1061,7 @@ pub const Daemon = struct {
+@@ -1021,6 +1072,7 @@ pub const Daemon = struct {
              .session_name = sesh_name,
              .socket_path = socket_path,
              .created_at = @intCast(std.Io.Timestamp.now(io, .real).toSeconds()),
@@ -317,7 +422,7 @@ index 08b7f49..cf9e08d 100644
          };
      }
  
-@@ -1253,10 +1294,10 @@ pub const Daemon = struct {
+@@ -1253,10 +1305,10 @@ pub const Daemon = struct {
              dir.deleteFile(new_io, sesh_name) catch |err| {
                  std.log.warn("failed to delete socket file err={s}", .{@errorName(err)});
              };
@@ -330,7 +435,7 @@ index 08b7f49..cf9e08d 100644
          }
  
          try daemonLoop(self, gpa, new_io, server_sock_fd, pty_info.master_fd);
-@@ -1508,7 +1549,9 @@ pub const Daemon = struct {
+@@ -1508,7 +1560,9 @@ pub const Daemon = struct {
                  .cols = cols,
                  .rows = rows,
              };
@@ -340,7 +445,7 @@ index 08b7f49..cf9e08d 100644
  
              // Mark that we've had a client init, so subsequent clients get terminal state
              self.has_had_client = true;
-@@ -1521,6 +1564,164 @@ pub const Daemon = struct {
+@@ -1521,6 +1575,164 @@ pub const Daemon = struct {
          try client.startReceivingPtyOutput(gpa, false);
      }
  
@@ -505,7 +610,7 @@ index 08b7f49..cf9e08d 100644
      pub fn handleCapabilities(
          _: *Daemon,
          gpa: std.mem.Allocator,
-@@ -1529,7 +1730,7 @@ pub const Daemon = struct {
+@@ -1529,7 +1741,7 @@ pub const Daemon = struct {
      ) void {
          if (payload.len != @sizeOf(ipc.Capabilities)) return;
          client.capabilities = std.mem.bytesToValue(ipc.Capabilities, payload);
@@ -514,7 +619,7 @@ index 08b7f49..cf9e08d 100644
              client.discardDeferredPtyOutput(gpa, .snapshot_pending);
          }
      }
-@@ -1591,7 +1792,9 @@ pub const Daemon = struct {
+@@ -1591,7 +1803,9 @@ pub const Daemon = struct {
  
          const ws = clientWinsize(client, pty_fd, rows, cols);
          _ = cross.ioctl(pty_fd, cross.TIOCSWINSZ, &ws);
@@ -524,7 +629,7 @@ index 08b7f49..cf9e08d 100644
          std.log.debug(
              "resize rows={d} cols={d} xpixel={d} ypixel={d}",
              .{ rows, cols, ws.ws_xpixel, ws.ws_ypixel },
-@@ -2255,3 +2458,160 @@ test "queuePtyMessage gates TaskComplete by client output subscription state" {
+@@ -2255,3 +2469,160 @@ test "queuePtyMessage gates TaskComplete by client output subscription state" {
      try std.testing.expectEqual(@as(u32, 1), hdr.len);
      try std.testing.expectEqual(@as(u8, 0), client.write_buf.items[@sizeOf(ipc.Header)]);
  }
@@ -697,6 +802,81 @@ index 7177422..b8cb49d 100644
              error.Sighup, error.Sigint, error.Sigterm => return err,
              else => return printError(io, "cannot connect to session \"{s}\": {s}", .{ parsed.session_name, @errorName(err) }),
          };
+diff --git a/src/output_queue.zig b/src/output_queue.zig
+new file mode 100644
+index 0000000..22889c5
+--- /dev/null
++++ b/src/output_queue.zig
+@@ -0,0 +1,69 @@
++//! Pending output for a descriptor that accepts less than it is offered.
++const std = @import("std");
++const Allocator = std.mem.Allocator;
++
++pub const OutputQueue = struct {
++    /// Append through this list; bytes before `head` are already written.
++    buf: std.ArrayList(u8) = .empty,
++    head: usize = 0,
++
++    pub fn deinit(self: *OutputQueue, gpa: Allocator) void {
++        self.buf.deinit(gpa);
++        self.* = undefined;
++    }
++
++    pub fn pending(self: *const OutputQueue) []const u8 {
++        return self.buf.items[self.head..];
++    }
++
++    /// Drop `n` written bytes. The remainder moves only once the written
++    /// prefix is at least as long, so each byte moves a constant number of
++    /// times on average. Moving it on every short write (a macOS PTY takes
++    /// about 1 KiB) made a backlog cost quadratic time.
++    pub fn consume(self: *OutputQueue, n: usize) void {
++        std.debug.assert(n <= self.pending().len);
++        self.head += n;
++        const rest = self.pending();
++        if (rest.len > self.head) return;
++        std.mem.copyForwards(u8, self.buf.items[0..rest.len], rest);
++        self.buf.items.len = rest.len;
++        self.head = 0;
++    }
++};
++
++test "output queue preserves order across short writes and appends" {
++    const alloc = std.testing.allocator;
++    var queue: OutputQueue = .{};
++    defer queue.deinit(alloc);
++    var written: std.ArrayList(u8) = .empty;
++    defer written.deinit(alloc);
++
++    var next: u8 = 0;
++    for (0..200) |round| {
++        for (0..round % 7) |_| {
++            try queue.buf.append(alloc, next);
++            next +%= 1;
++        }
++        const n = @min(queue.pending().len, round % 4);
++        try written.appendSlice(alloc, queue.pending()[0..n]);
++        queue.consume(n);
++    }
++    try written.appendSlice(alloc, queue.pending());
++    queue.consume(queue.pending().len);
++
++    try std.testing.expectEqual(@as(usize, 0), queue.buf.items.len);
++    for (written.items, 0..) |byte, i| try std.testing.expectEqual(@as(u8, @truncate(i)), byte);
++}
++
++test "output queue keeps the backlog in place until half is written" {
++    const alloc = std.testing.allocator;
++    var queue: OutputQueue = .{};
++    defer queue.deinit(alloc);
++    try queue.buf.appendSlice(alloc, "abcdefgh");
++    queue.consume(3);
++    try std.testing.expectEqual(@as(usize, 3), queue.head);
++    try std.testing.expectEqualStrings("defgh", queue.pending());
++    queue.consume(1);
++    try std.testing.expectEqual(@as(usize, 0), queue.head);
++    try std.testing.expectEqualStrings("efgh", queue.buf.items);
++}
 diff --git a/src/paging.zig b/src/paging.zig
 new file mode 100644
 index 0000000..6da149c
@@ -1150,12 +1330,13 @@ index 0000000..6da149c
 +    try std.testing.expectEqualStrings(original, imported);
 +}
 diff --git a/src/test.zig b/src/test.zig
-index f7a330d..05c1197 100644
+index f7a330d..01c648e 100644
 --- a/src/test.zig
 +++ b/src/test.zig
-@@ -12,4 +12,5 @@ comptime {
+@@ -12,4 +12,6 @@ comptime {
      _ = @import("lib.zig");
      _ = @import("client.zig");
      _ = @import("snapshot.zig");
 +    _ = @import("paging.zig");
++    _ = @import("output_queue.zig");
  }
