@@ -8,6 +8,7 @@ from collections.abc import Callable
 import fcntl
 import os
 import re
+import resource
 import select
 import selectors
 import shlex
@@ -1357,6 +1358,59 @@ def shell_signal_status(candidate: Path) -> None:
             cleanup_case(directory, env, session, candidate, candidate, candidate, owner)
 
 
+def slow_terminal_keeps_shell_signal(candidate: Path) -> None:
+    """A shell killed while its terminal is behind still reports the signal, after its output."""
+    directory, env = make_scope()
+    env["GRAFTTY_REPORT_SHELL_SIGNAL"] = "1"
+    session = "slow-shell-exit"
+    owner = None
+    try:
+        owner = Attach(candidate, env, session, rows=24, cols=80, xpixel=0, ypixel=0)
+        prepare_shell(owner)
+        owner.write("printf 'SHELL_%s_\\n' $$\n")
+        shell = int(re.search(r"SHELL_(\d+)_\r", owner.wait_for("_\r"))[1])
+        owner.clear_output()
+        owner.write("echo; seq -f '%015.0f' 1 200000; kill -KILL $$\n")
+        # Read nothing until the daemon has reaped the shell.
+        reaped = time.monotonic() + 10
+        while subprocess.run(["ps", "-p", str(shell)], stdout=subprocess.DEVNULL).returncode == 0:
+            assert time.monotonic() < reaped, "shell never exited"
+            time.sleep(0.02)
+        deadline = time.monotonic() + 15
+        while owner.process.poll() is None and time.monotonic() < deadline:
+            owner.drain_for(0.05)
+        output = owner.drain_for(0.1)
+        assert owner.process.returncode == 200, owner.process.returncode
+        # The client allows 500 ms for the last 256 KiB, which a loaded machine can miss.
+        assert len(output) > 3_000_000, (len(output), output[-80:])
+    finally:
+        cleanup_case(directory, env, session, candidate, candidate, candidate, owner)
+
+
+def slow_terminal_outlives_daemon_quietly(candidate: Path) -> None:
+    """Input typed after the daemon is gone does not spin a client that is behind."""
+    directory, env = make_scope()
+    session = "slow-daemon-exit"
+    owner = None
+    try:
+        owner = Attach(candidate, env, session, rows=24, cols=80, xpixel=0, ypixel=0)
+        prepare_shell(owner)
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        owner.write("seq -f '%015.0f' 1 200000\n")
+        time.sleep(0.5)
+        kill_session(candidate, candidate, candidate, env, session)
+        owner.write("x")
+        time.sleep(1.5)
+        assert owner.process.poll() is None, owner.process.returncode
+        owner.drain_for(0.5)
+        owner.process.wait(timeout=5)
+        now = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = now.ru_utime + now.ru_stime - used.ru_utime - used.ru_stime
+        assert cpu < 0.7, cpu
+    finally:
+        cleanup_case(directory, env, session, candidate, candidate, candidate, owner)
+
+
 def client_signal_restores_terminal(daemon_binary: Path, candidate: Path) -> None:
     """A signaled client restores its terminal, dies by that signal, and detaches."""
     directory, env = make_scope()
@@ -1497,6 +1551,10 @@ def main() -> None:
     new_daemon_preserves_large_scrollback(legacy, candidate)
     print("  ✓ complete, non-duplicated large-history replay")
     shell_signal_status(candidate)
+    slow_terminal_keeps_shell_signal(candidate)
+    print("  ✓ shell signal and final output reach a slow terminal")
+    slow_terminal_outlives_daemon_quietly(candidate)
+    print("  ✓ slow client outlives its daemon without spinning")
     dense_history_pages_stay_bounded(candidate)
     print("  ✓ dense wide history stays bounded with stable page retries")
     client_signal_restores_terminal(candidate, candidate)

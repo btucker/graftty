@@ -195,3 +195,24 @@ For fresh Mac panes, `GRAFTTY_REPORT_SHELL_SIGNAL=1` opts the attach client
 into the same report. Only a negative status suppresses the final screen
 reset and returns attach code 200. The shell's own `exit 200` still returns
 attach code zero.
+
+### Slow terminals in graftty14
+
+A macOS PTY accepts about 1 KiB per write, so `zmx attach` can fall behind a
+busy session. Earlier clients then read the whole burst from the daemon and
+moved the remaining backlog after every short write, which took quadratic
+time: a 100 MB burst took over a minute against a 20 MB/s reader. The client
+now moves its backlog only once at least half is written (`output_queue.zig`).
+It also stops reading the daemon while more than 256 KiB waits for the
+terminal, and keeps sending input meanwhile (ZMX-9.14).
+
+The backlog now waits in the daemon, which is still unbounded. The daemon
+drops written bytes the same way, so one slow client does not hold up the
+shell and other clients. When the shell exits, the daemon first offers a slow
+client's whole backlog to its socket, which keeps up to 8 MB after the daemon
+is gone. It then flushes the rest for up to five seconds, or one second
+without progress, so the signal report still arrives after the output.
+
+New clients also help sessions started by older releases. Those daemons keep
+the quadratic backlog, and can lose the signal report when the shell dies
+while the terminal is behind.
