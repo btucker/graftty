@@ -296,7 +296,7 @@ public struct GrafttyMCPServer: Sendable {
         await server.withMethodHandler(CallTool.self) { params in
             try await self.callTool(name: params.name, arguments: params.arguments ?? [:])
         }
-        try await server.start(transport: transport)
+        try await server.start(transport: MCPInitializeCompatibilityTransport(transport))
         await withTaskCancellationHandler {
             await server.waitUntilCompleted()
         } onCancel: {

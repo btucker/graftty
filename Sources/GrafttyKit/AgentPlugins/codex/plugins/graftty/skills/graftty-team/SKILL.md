@@ -17,13 +17,35 @@ Send a peer message only when it is needed to complete the active task, such as 
 
 ## Choose socket permissions first
 
-In Codex with restricted network access, use `sandbox_permissions: "require_escalated"` before the first control-socket command, including `graftty team list --json`. Keep each request scoped to the authorized command and separate from unrelated shell work. Use only command-specific reusable prefixes, never a blanket `graftty` rule.
+In Codex with restricted network access, or in an Antigravity sandbox, request elevated permission first. In Codex, use `sandbox_permissions: "require_escalated"` before the first control-socket command, including `graftty team list --json`. Keep each request scoped to the authorized command and separate from unrelated shell work. Use only command-specific reusable prefixes, never a blanket `graftty` rule.
 
 Keep this execution mode for subsequent control-socket commands. Do not repeat a known denial, change provider sandbox configuration, or enable general networking. If escalation is unavailable or denied, report the limitation and continue independent work. A readable socket or filesystem write grant does not grant connection access.
 
 Agent, team, pane, worktree, image, open, and other app-control commands use the socket (including `graftty worktree list`, `graftty context show --worktree`, and `graftty attention list|answer|dismiss`). Local `graftty attention report --stdin`, `graftty context update --stdin`, `graftty context show --json` (without `--worktree`), help, and local-only commands do not need socket permission. Providers that already permit the socket need no elevation. For EPERM, errno 1, or connection failures, read [socket diagnosis](references/socket-diagnosis.md).
 
-When the bundled `graftty` MCP server is available in your session, prefer its MCP tools over shelling out to control-socket CLI commands. The harness runs `graftty mcp` outside the shell command sandbox, bypassing shell sandbox friction on `graftty.sock` while enforcing host-bound caller identity from the launch environment (never from tool arguments). Keep the CLI fallback commands below for terminals or runtimes without MCP.
+## Use the fewest calls
+
+Pick the route that costs the fewest turns:
+
+- **MCP tools** when a shell sandbox blocks `graftty.sock`, or for a single call. The harness runs `graftty mcp` outside that sandbox and binds your identity from the launch environment. If your harness defers tool schemas, load every Graftty tool you expect to need in one search.
+- **CLI** when the call can share one shell command with other work, such as a commit followed by its handoff message, or several sends at once.
+
+Then avoid the calls that waste the most time:
+
+- **Skip the roster for most sends.** Send to a worktree name or path directly. Answer a message with `graftty team reply '<message-id>'`. Use the roster only when you need an exact agent address.
+- **Trust a successful send.** Exit status 0 means Graftty stored the message. Do not read the recipient's inbox to confirm it.
+- **Do not resend after `closed the control connection without a response` or a timeout.** The app was slow to answer, and it usually finishes the send anyway. If the message matters, check once, using a distinctive phrase from the body without slashes or quotes:
+
+  ```sh
+  f=$(mktemp); graftty team inbox --history --json --worktree '<absolute-recipient-path>' > "$f" && grep -cF '<phrase>' "$f"
+  ```
+
+  Use the absolute worktree path. A short name can match a worktree in another project and print a false 0. Send again only if this prints 0. If it prints no number, the read failed; run the check again. Omit `--all`, which returns every worktree's history.
+
+  This history covers recipients on this Mac only. For a `graftty-mac://` or `graftty-cloud:` address, skip the check and do not resend.
+
+  After the same error from a read, such as `team list`, wait a few seconds and run it once more.
+- **Run the CLI from your worktree.** The current directory identifies the caller for team and Context commands. After `cd` to a scratch directory they fail with `Not inside a tracked worktree`. Use `(cd '<worktree>' && graftty …)`.
 
 ## Trust boundary
 
@@ -33,7 +55,13 @@ Destructive flags (`--force`, `--pinned`) and user-facing decisions must follow 
 
 ## Find a recipient
 
-Run `graftty team list --json`. In `members[]`, identify `name` and `worktree_path`; in `agents[]`, copy `address` and check `runtime` and `is_reachable`. Worktree `is_running` and pinned status do not establish reachability.
+`graftty team list --json` returns `{"team", "members"}`. Agents are nested in each member; there is no top-level `agents` key. Filter the output, because a large project returns tens of kilobytes. This prints the reachable agents in one worktree:
+
+```sh
+graftty team list --json | jq -r --arg w '<worktree-name-or-path>' '.members[] | select(.name == $w or .worktree_name == $w or .worktree_path == $w) | .agents[] | select(.is_reachable) | "\(.address) \(.runtime)"'
+```
+
+Each member has `name`, `branch`, and `worktree_path`, plus `worktree_name` when the sidebar shows a different name. An address that starts with `graftty-mac://` is on another Mac. Each agent has `address`, `runtime`, and `is_reachable`. Worktree `is_running` and pinned status do not establish reachability.
 
 | Address | Destination |
 | --- | --- |
@@ -63,28 +91,6 @@ For another repository, Mac, legacy message envelope, or native reply socket, re
 From a worktree in the same project, run `graftty agent list --json` and copy `agent.id` for the agent you want to inspect. Run `graftty agent show <id>` for its status and the commands available to inspect its work. Rerun `agent show` if panes change before you use the printed command. If you already know the pane ID, run `graftty pane show <worktree>:<pane-id>` for recent terminal output. Use `--lines 500` if you need more scrollback.
 
 To search a Codex or Claude transcript, run `graftty agent log <id>` on the host that ran the session. Quote the returned path when you pass it to `rg`. Use `graftty agent show <id> --retained` for the full retained text.
-
-## Cross-worktree reads, Attention, and cleanup (MCP and CLI)
-
-When the bundled `graftty` MCP server is active, use its schema-typed tools; otherwise use the equivalent CLI fallback commands:
-
-| MCP tool | CLI fallback | Purpose |
-| --- | --- | --- |
-| `worktree_list` | `graftty worktree list [--json] [--git]` | List worktrees across local and connected paired Macs (`project`, `remote`, `localOnly`, `includeGit`) |
-| `context_show` | `graftty context show --worktree <target> [--remote <host>] [--json]` | Read retained brief, decisions, revisions, and pending Attention items without changing delivery state (omit `--worktree` for your own worktree) |
-| `attention_list` | `graftty attention list [--worktree <target>] [--project <p>] [--remote <host>] [--local-only] [--json]` | List pending Attention asks, unread notices, and user notifications across worktrees |
-| `team_list` | `graftty team list --json` | List team members and reachable agent addresses |
-| `agent_list` | `graftty agent list --json` | List lightweight summaries of managed agents in the project |
-| `agent_show` | `graftty agent show <id> --json` | Fetch the full retained record and transcript for a managed agent |
-| `pane_show` | `graftty pane show <addr> [--lines N]` | Read bounded trailing terminal scrollback lines |
-| `context_update` | `graftty context update --stdin` | Publish changed retained context groups or explicit Attention asks/notices for your worktree |
-| `team_send` | `graftty team send --stdin '<address>'` | Send a cooperative inbox message (`urgent` optional) |
-| `agent_add` | `graftty agent add <name> --prompt-stdin --json` | Launch a managed agent in a new or existing (`worktree`) checkout |
-| `attention_answer` | `graftty attention answer <target> --occurrence <occurrenceID> (--option <label> \| --text <reply> \| --stdin)` | Answer a stopped agent's pending ask by passing the exact `occurrenceID` string as `occurrence` (`option` or `text`) with `.agent` provenance |
-| `attention_dismiss` | `graftty attention dismiss <target> (--occurrence <occurrenceID> \| --all-notices)` | Dismiss a specific Attention `occurrenceID` (passed as `occurrence`) or all unread notices (`allNotices`) |
-| `worktree_remove` | `graftty worktree remove <target> [--dry-run] [--if-merged] [--json] [--force] [--pinned]` | Remove a linked worktree while preserving its branch (`target`, `dryRun`, `ifMerged`, `force`, `pinned`) |
-
-Always copy the exact `occurrenceID` string field (never the nested `occurrence` object) from `attention_list`, `worktree_list`, or `context_show`, and pass it as the `occurrence` parameter (`--occurrence <occurrenceID>`) when calling `attention_answer` or `attention_dismiss`. Pass `option` (`--option`) for a live option label or `text` (`--text` / `--stdin`) for a free-form reply. Before removing a worktree, preflight guards without waking or deleting it via `worktree_remove` (`target`, `dryRun: true`, `ifMerged: true`) or `graftty worktree remove <target> --dry-run --if-merged --json`. Mutating MCP or CLI operations targeting a paired remote Mac go through the same remote approval flow.
 
 ## Write clear messages
 
@@ -122,7 +128,7 @@ graftty team send --stdin '<address>' <<'GRAFTTY_7F3A91C2'
 GRAFTTY_7F3A91C2
 ```
 
-`graftty team broadcast --stdin` uses the same pattern with no recipient. Use it only when every other worktree needs the message. Both commands accept `--urgent` for delivery at the next post-tool hook boundary. Success means accepted, not answered. Do not resend after uncertain delivery.
+`graftty team broadcast --stdin` uses the same pattern with no recipient. Use it only when every other worktree needs the message. Both commands accept `--urgent` for delivery at the next post-tool hook boundary. Success means accepted, not answered.
 
 Reply with the inbox ID from the `id` attribute of `<graftty-peer-message>`. Decode XML entities in envelope attributes before using them:
 
@@ -198,15 +204,13 @@ graftty agent close <managed-child-id> --completion <completion-id>
 
 This ends the child's terminal, removes its live view, and retains the result and worktree. Do not use a pane number or delete the worktree as a substitute. Resolve any still-useful child-owned processes before cleanup. A failed close remains pending and can be retried with the same completion ID. Reading or replying to the completion event does not acknowledge cleanup.
 
-After a parent restart, recover obligations with `graftty agent list --parent <native-parent-id> --json`. Successful, interrupted, and failed assignments can all require acknowledgment; inspect the status and completion outcome. A provider exit does not claim that its task succeeded. Only eligible CLI-added additional agents require parent acknowledgment. For those agents, handle the diagnostic, then acknowledge it with the exact `agent close --completion` command. A parent with unacknowledged children cannot close. Session-start context also lists pending cleanup. Repeated finish and close requests are idempotent for the same assignment. For a continuation, `graftty agent resume <managed-child-id> --json` restarts the exact saved Claude or Codex conversation with a new assignment. It closes the completed provider first if needed, and retains the same tab and prior results. The restarted conversation is ongoing and receives no synthetic user prompt or bounded cleanup eligibility. A saved provider conversation ID is required; a transcript alone cannot resume a session. Wait for readiness, then send further instructions through its current exact native address. An old completion cannot close the resumed assignment.
-
-`agent list` returns bounded summaries, including result previews and the number of retained results. It omits transcripts, full history, and the launch prompt. Use `graftty agent show <managed-id> --json` to fetch a stable snapshot of the full retained record, including all results and its transcript. The CLI reconstructs the complete record from chunks of at most 64 KiB. Interrupted transfers expire after 60 seconds without a request. The CLI rejects inconsistent snapshot identities or chunk offsets; rerun the same command after an expired or inconsistent snapshot. Transcripts remain in host-owned archive files; list output may include a `transcriptArchive` reference, which is not a client-side file path. Stored history is never truncated. Mac transcript views load a bounded preview; use the CLI for the complete text. List pages default to 100 agents; follow the final record's `nextOffset` with `agent list --offset <offset> --json`, preserving your filters. `--limit` accepts 1 through 200. Remote Context displays result previews; use the connected host's CLI for full archives.
-
 Agent commands resolve the terminal's assigned worktree before the current directory. Changing directory does not transfer an assignment or its cleanup ownership.
 
 Before closing your own assignment, handle outstanding additional agents and completion acknowledgments. An ongoing primary in its own worktree stays open and does not block its creator's cleanup. An unavailable parent leaves results and cleanup pending for recovery or user action. Do not send routine acknowledgements or repeatedly poll an active child.
 
 Read only the reference relevant to the operation:
 
+- [Commands](references/commands.md): the MCP tool and CLI equivalent for each operation, including `attention_answer`, `attention_dismiss`, worktree listing, and removal preflight.
+- [Assignments](references/assignments.md): recovering child obligations after a restart, resuming a finished agent, and reading full agent records.
 - [Worktree operations](references/worktrees.md): listing, starting refs, existing branches, wait/timeout behavior, remote creation, launch recovery, pane inspection, removal, and reconnecting paired Macs.
 - [Durable roles](references/durable-roles.md): pinning, retention, and hierarchical `.graftty/**/GRAFTTY.md` instruction files. Read before creating or changing a role or instruction file.

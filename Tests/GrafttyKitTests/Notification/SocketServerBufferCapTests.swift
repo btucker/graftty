@@ -46,4 +46,27 @@ struct SocketServerBufferCapTests {
         #expect(buffer.count == cap)
         #expect(buffer == payload.prefix(cap))
     }
+
+    @Test("@spec ATTN-2.43: If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.")
+    func missedEndOfRequestWakeupIsNoticed() throws {
+        var sockets: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, GrafttyPOSIX.streamSocket, 0, &sockets) == 0)
+        defer { sockets.forEach { close($0) } }
+        // Bounds the read if it blocks instead of checking again.
+        SocketServer.configureAcceptedSocket(sockets[0], receiveTimeoutSeconds: 1, sendTimeoutSeconds: 1)
+        let request = Data("{}\n".utf8)
+        try request.withUnsafeBytes {
+            try SocketIO.writeAll(fd: sockets[1], bytes: $0.bindMemory(to: UInt8.self).baseAddress!, count: $0.count)
+        }
+        var waits = 0
+
+        // The client finishes during the wait, and nothing reports it.
+        let payload = SocketServer.readClientPayload(fd: sockets[0], cap: 1024) { _ in
+            waits += 1
+            _ = GrafttyPOSIX.shutdown(sockets[1], Int32(SHUT_WR))
+        }
+
+        #expect(payload == request)
+        #expect(waits == 1)
+    }
 }

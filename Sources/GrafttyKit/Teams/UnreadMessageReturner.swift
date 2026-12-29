@@ -83,20 +83,19 @@ public final class UnreadMessageReturner {
         var scan = Scan()
         for repo in repos {
             let teamID = TeamLookup.id(forRepoPath: repo.path)
-            let recent = ((try? inbox.messagesIfFileExists(teamID: teamID)) ?? []).filter { $0.createdAt >= cutoff }
-            func pending(where matches: (TeamInboxMessage) -> Bool) -> [Candidate] {
-                Set(recent.filter(matches).map(\.to.worktree)).sorted().flatMap { worktree in
-                    ((try? inbox.worktreePendingMessages(teamID: teamID, recipientWorktree: worktree)) ?? [])
-                        .filter { $0.createdAt >= cutoff && matches($0) }
-                        .map { Candidate(teamID: teamID, message: $0) }
-                }
-            }
-            scan.outgoing += pending {
-                $0.kind == TeamInbox.returnedKind && RemoteTeamAddress(rawValue: $0.to.worktree) != nil
+            func isOutgoing(_ message: TeamInboxMessage) -> Bool {
+                message.kind == TeamInbox.returnedKind && RemoteTeamAddress(rawValue: message.to.worktree) != nil
             }
             // A return comes from Graftty, or from no exact agent once it has
             // crossed to another Mac, so it can never be returned again.
-            let exact = pending { $0.to.agentID != nil && $0.from.agentID != nil && !$0.from.isSystem }
+            func isExact(_ message: TeamInboxMessage) -> Bool {
+                message.to.agentID != nil && message.from.agentID != nil && !message.from.isSystem
+            }
+            let pending = ((try? inbox.pendingMessages(teamID: teamID) {
+                $0.createdAt >= cutoff && (isOutgoing($0) || isExact($0))
+            }) ?? []).map { Candidate(teamID: teamID, message: $0) }
+            scan.outgoing += pending.filter { isOutgoing($0.message) }
+            let exact = pending.filter { isExact($0.message) }
             guard !exact.isEmpty else { continue }
             guard let records = runningAgents(teamID: teamID, presence: presence) else {
                 scan.unreadableTeams.insert(teamID)

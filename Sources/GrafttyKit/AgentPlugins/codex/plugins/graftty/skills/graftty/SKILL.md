@@ -11,9 +11,11 @@ Send only what changed.
 
 Read `graftty context show --json` at session start or after losing context.
 The private file snapshot also verifies that the owning host supports updates.
-If unavailable, relaunch the updated app and start a turn. Do not submit the new
-shape to an older host. Legacy `graftty attention report --stdin` remains
-available for old integrations.
+Run it from your worktree, and combine it with your other startup reads.
+If it says the host has not published support, continue your task and try once
+more at the end of the turn. Do not submit the new shape, explore `--help`,
+or switch to the legacy `graftty attention report --stdin`, which is only for
+old integrations.
 
 Publish the first context as soon as you understand the task and why it
 matters, before starting long work. Include `purpose` and `now` on first use:
@@ -48,6 +50,11 @@ Reporting failures must never prevent completion.
 ## Retained context
 
 Omitted groups stay unchanged. A supplied group replaces that whole group.
+
+Graftty rejects the whole update if a field is too long. Limits in characters:
+`purpose.title` 100, `purpose.context` 200, `now.summary` and `now.next` 300,
+each decision 200, `historyEntry.detail` 300, `attention.question` and
+`attention.message` 300, `attention.background` 600.
 
 - `purpose`: `title` and `context`, stating the problem and why it matters.
   Keep the title stable until the task changes. Do not turn it into status.
@@ -121,22 +128,10 @@ four repository paths of at most 200 characters each).
 {"attention":{"kind":"ask","question":"Ship now or wait for CI?","background":"The regression test passed; the suite is running.","options":[{"label":"Wait","cost":"About 15 minutes","suggested":true},{"label":"Ship now","cost":"Full-suite result unknown"}],"files":["Sources/App/Parser.swift"]}}
 ```
 
-When a picture helps, include `illustration` in the ask. Show **why you need a decision**.
-Draw the relevant part of the task, the constraint you discovered and the consequence.
-For a comparison, keep the same landmarks and change just the disputed behavior.
-Cover the question and choices. Can someone returning to the work explain the pause
-from the drawing and background? If the image just repeats the choices, redraw it
-or leave it out. Distinguish known facts from proposed behavior and unknowns.
-
-Use `svg` with the wide canvas, size limit and paint tokens above. Give it a
-`description` of at most 300 characters explaining the visual result for people
-who cannot see it. Keep the background understandable on its own. Leave the
-worktree icon alone. Graftty always offers an answer in the user's own words
-below your choices, so omit “Other” from the options.
-
-```json
-{"attention":{"kind":"ask","question":"How should people control where a pin lands?","background":"A left drop inserts before A on Mac and after A on mobile. Matching Mac would halve the smallest phone target. We haven’t measured how often people would miss.","options":[{"label":"Keep one target","cost":"Order differs from Mac"},{"label":"Use both halves","cost":"More precise aiming","suggested":true}],"illustration":{"description":"The same left drop puts Task after A on a 72-point tile and before A with two 36-point zones.","svg":"<svg viewBox='0 0 96 64'><g stroke='ink' stroke-width='1'><rect x='3' y='10' width='42' height='13' rx='2' fill='primary-light'/><rect x='3' y='41' width='42' height='13' rx='2' fill='white'/><rect x='3' y='41' width='21' height='13' rx='2' fill='primary-light'/><circle cx='13' cy='16.5' r='4' fill='accent'/><circle cx='13' cy='47.5' r='4' fill='accent'/><path d='M49 16h7m-3-3 3 3-3 3M49 47h7m-3-3 3 3-3 3' fill='none'/></g><path d='M59 10h16v13H59zM77 41h16v13H77z' fill='primary-light'/><path d='M77 10h16v13H77zM59 41h16v13H59z' fill='primary-dark'/><g fill='ink' font-size='5' font-family='Helvetica' font-weight='bold'><text x='3' y='7'>Mobile today</text><text x='3' y='38'>If mobile matched Mac</text><text x='17' y='29'>72 pt</text><text x='7' y='61'>36 pt</text><text x='28' y='61'>36 pt</text><text x='65' y='18'>A</text><text x='83' y='49'>A</text><text x='79' y='18' fill='white'>Task</text><text x='61' y='49' fill='white'>Task</text></g></svg>"}}}
-```
+When a picture would explain why you need the decision, add an `illustration`.
+Read [ask illustrations](references/illustrations.md) first. Graftty always
+offers an answer in the user's own words below your choices, so omit “Other”
+from the options.
 
 An ask becomes actionable when its turn stops. It expires when that agent
 resumes or the user dismisses it. Ask again if the question still matters.
