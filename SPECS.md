@@ -3400,6 +3400,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.51** When committed keyboard text contains a carriage return within a larger edit, the application shall send the entire edit as one bracketed paste so that no partial line submits.
 
+**IOS-6.52** When the keyboard or another change of height briefly brings the end of a mobile terminal's scrollback into view, the application shall return to the row the user was reading once the terminal shrinks again, unless in between the user scrolled, typed or went to a message, or that row left the screen.
+
 ### IOS-7.x — Lifecycle
 
 **IOS-7.1** When the application enters the background, it shall close every active authenticated terminal channel and invalidate each paired host connection while preserving each mounted `InMemoryTerminalSession` and Ghostty surface. The zmx daemon remains alive per `ZMX-4.4`, so reconnect picks up the same session without freeing a renderer that QuartzCore may still reference.
@@ -7384,7 +7386,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.370** While Agent Chat contains human prompts, incoming peer notes, or agent responses, the application shall project them onto the shared scroll rail at their vertical transcript positions with orange rounded marks for human input, purple square-ended marks for incoming peer notes, and cyan square-ended marks for agent responses, outline the visible transcript region, omit collapsed work activity and hidden explanation rows, and hide the rail when no navigable messages are present.
 
-**AGENT-6.371** When the user clicks, taps, scrubs, or steps with the scroll wheel on the Agent Chat scroll rail, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
+**AGENT-6.371** When the user clicks the Agent Chat scroll rail on Mac, scrubs it, or steps along it with the scroll wheel, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
 
 **AGENT-6.372** While Agent Chat shows the scroll rail on Mac, the application shall place it in a fixed trailing gutter beside the transcript so clicks, drags, wheel events, and text selection outside the rail and preview cards continue to reach the transcript, while rail hover, wheel stepping, preview card clicks, and scrubbing navigate chat history.
 
@@ -7596,7 +7598,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-5.x
 
-**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall open the sidebar of the worktree and its agents only for a deliberate horizontal drag and shall preserve ordinary vertical scrolling.
+**CONTEXT-5** When the user drags inward from the right edge on mobile, the application shall slide the sidebar of the worktree and its agents in under the finger, only for a deliberate horizontal drag, and shall preserve ordinary vertical scrolling.
+
+**CONTEXT-5.1** While the mobile agents panel is open, when the user swipes toward its edge from anywhere on the screen, including from an agent card or the opposite screen edge, the application shall close the panel and do nothing else.
+
+**CONTEXT-5.2** When the user lets go of the mobile agents panel, the application shall settle it in the direction of a fast swipe, and otherwise open or closed by whether at least half of it shows.
+
+**CONTEXT-5.3** While the mobile agents panel is open, the application shall leave at least 64 points of the page beside it, where a tap closes the panel.
+
+**CONTEXT-5.4** When the user dismisses the mobile agents panel, the application shall return the keyboard if opening the panel put it away. If the user chooses another agent, then the application shall leave the keyboard to that agent's screen.
 
 ### CONTEXT-8.x
 
@@ -7688,7 +7698,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-35.x
 
-**CONTEXT-35** When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks or taps a mark, the application shall scroll its row to the top of the terminal.
+**CONTEXT-35** When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks a mark on Mac, the application shall scroll its row to the top of the terminal.
 
 ### CONTEXT-36.x
 
@@ -7746,7 +7756,25 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-49.x
 
-**CONTEXT-49** While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.
+**CONTEXT-49** While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall accept touches 28 points in from that edge while it is idle and 44 points in while it is expanded, and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is browsed, held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.
+
+**CONTEXT-49.1** While the mobile scrollback map is closed, when the user drags on its strip without holding first, the application shall leave the touch to scrolling and to the edge swipe, and shall keep the map closed.
+
+**CONTEXT-49.2** When the user taps the mobile scrollback map, including a tap that lasts up to half a second, the application shall show its message cards at that height without moving the page, and shall keep them until the user chooses a card or dismisses them.
+
+**CONTEXT-49.3** When the user holds the closed mobile scrollback map and then drags, or drags along the open map, the application shall scroll the page to follow the finger and close the map on release. If the user holds without dragging, then the application shall not move the page.
+
+**CONTEXT-49.4** While the mobile scrollback map is open, when the user taps outside it and its cards or swipes toward the screen edge from anywhere, including from a card, the application shall close it and do nothing else.
+
+**CONTEXT-49.5** While the mobile scrollback map is open, when the user scrolls the page, including from on top of a message card, the application shall close the map and scroll the page without going to a message.
+
+**CONTEXT-49.6** While the mobile scrollback map is closed, when the user touches a control that floats over it, the application shall leave the touch to that control.
+
+**CONTEXT-49.7** When the user clicks the mobile scrollback map with a mouse or trackpad, or clicks outside the open map, the application shall not send the click to the terminal.
+
+**CONTEXT-49.8** When the user goes to a message in a mobile agent terminal, the application shall place the message just below the floating header instead of behind it.
+
+**CONTEXT-49.9** While the mobile scrollback map is open, when the user taps the mark of a message, the application shall go to that message and close the map.
 
 ### CONTEXT-50.x
 
@@ -7766,9 +7794,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-57.x
 
-**CONTEXT-57** While the user hovers over, touches, or scrubs the scrollback map, the application shall magnify nearby marks inward and along the strip without overlapping other marks or changing their vertical centers, the map height, or the navigation scale. If Reduce Motion is on, then the application shall expand and collapse the mobile map without animation.
+**CONTEXT-57** While the user hovers over, browses, or scrubs the scrollback map, the application shall magnify nearby marks inward and along the strip without overlapping other marks or changing their vertical centers, the map height, or the navigation scale. If Reduce Motion is on, then the application shall expand and collapse the mobile map without animation.
 
-**CONTEXT-57.1** While the user hovers over, holds, or scrubs the scrollback map, the application shall group close user messages in shared cards beside their marks and connect each group to its span with a gradient. If all cards cannot fit, then the application shall prioritize the focused message and nearby cards.
+**CONTEXT-57.1** While the user hovers over, browses, holds, or scrubs the scrollback map, the application shall group close user messages in shared cards beside their marks and connect each group to its span with a gradient. If all cards cannot fit, then the application shall prioritize the focused message and nearby cards.
 
 **CONTEXT-57.2** While a scrollback map preview has a message timestamp, the application shall show its elapsed age in whole minutes, hours from one hour, or days from twenty-four hours, and show now for messages less than a minute old.
 
@@ -7790,7 +7818,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-57.11** When a paired viewer opens earlier messages in a live Codex session, the host shall return that session’s saved visible messages in order across pages, including prompts that have left terminal scrollback.
 
-**CONTEXT-57.12** While the user hovers over, touches, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.
+**CONTEXT-57.12** While the user hovers over, browses, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.
 
 **CONTEXT-57.13** While a scrollback map preview card is shown, the application shall draw it on a nearly opaque backing lighter than a dark terminal, so terminal text behind the card does not show through.
 

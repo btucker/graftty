@@ -949,6 +949,10 @@ struct SingleSessionView: View {
         if compactWorkspace != nil, inputRequestHeight == 0 { return topSafeAreaInset }
         return topSafeAreaInset + floatingChromeClearance
     }
+    /// The part of the terminal behind the floating header.
+    private var terminalCoveredHeight: CGFloat {
+        isEmbeddedPane || isTerminalSheet ? 0 : max(0, compactContentTopInset - terminalTopInset)
+    }
     private var compactContentTopInset: CGFloat { compactWorkspace == nil ? 0 : topSafeAreaInset + floatingChromeClearance }
     private var topOverlayInset: CGFloat {
         guard inputRequestHeight > 0 else { return 64 }
@@ -957,15 +961,19 @@ struct SingleSessionView: View {
     }
 
     /// IOS-13.35: the phone's one sidebar.
-    private func compactSidebar(_ workspace: WorktreePanes, close: @escaping () -> Void) -> some View {
+    private func compactSidebar(_ workspace: WorktreePanes,
+                                close: @escaping (MobileWorktreeContextDrawer.Dismissal) -> Void) -> some View {
         let generation = agentLaunchSelection.generation
         return MobileAgentSidebar(host: step.host, worktree: workspace,
             context: worktreeContext ?? SidebarWorktreeContext(worktree: workspace),
             stagedSession: step.sessionName, theme: terminalTheme,
-            onSelect: { session in close(); selectWorkspaceSession(session) },
-            onNewAgent: { session in close(); selectCreatedAgent(session, generation: generation) },
-            onOpenTerminal: { close(); openCompactTerminal(in: workspace) },
-            onClose: close)
+            onSelect: { session in
+                close(session == step.sessionName ? .toPage : .elsewhere)
+                selectWorkspaceSession(session)
+            },
+            onNewAgent: { session in close(.elsewhere); selectCreatedAgent(session, generation: generation) },
+            onOpenTerminal: { close(.elsewhere); openCompactTerminal(in: workspace) },
+            onClose: { close(.toPage) })
             .task(id: "\(step.host.id.uuidString)\u{0}\(workspace.path)\u{0}\(workspace.sidebar?.detailRevision ?? "")\u{0}\(multiHostFeed?.isLive(step.host.id) == true)") {
                 guard multiHostFeed?.isLive(step.host.id) == true else { return }
                 await multiHostFeed?.ensureDetailLoaded(for: workspace, on: step.host)
@@ -1468,6 +1476,8 @@ struct SingleSessionView: View {
                 keyboardAllowed = true
                 focusRequestCount += 1
             }
+            // CONTEXT-49.6: the scrollback map's strip runs behind this button.
+            .coversScrollbackRail()
         }
     }
 
@@ -1483,6 +1493,8 @@ struct SingleSessionView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .modifier(TerminalFloatingGlass())
+        // The scrollback map's cards run behind this button.
+        .coversScrollbackRail()
         .accessibilityLabel("Take Control")
     }
 
@@ -1721,7 +1733,8 @@ struct SingleSessionView: View {
                 client.sendFilePaste(files)
             },
             onBackRequested: terminalBackSwipeAction,
-            captureContainer: { [paneContainerBox, client, hostID = step.host.id] view in
+            captureContainer: { [paneContainerBox, client, hostID = step.host.id, terminalCoveredHeight] view in
+                view.topCoveredHeight = terminalCoveredHeight
                 let decode: @MainActor @Sendable (Data) -> String? = { data in
                     MobileWorktreeDrag.address(data, for: terminalHost)
                 }

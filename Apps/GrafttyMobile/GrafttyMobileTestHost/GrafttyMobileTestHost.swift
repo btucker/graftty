@@ -40,6 +40,10 @@ struct GrafttyMobileTestHost: App {
                 WorktreeOverviewFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--scrollback-fixture") {
                 ScrollbackFixture().ignoresSafeArea(.keyboard)
+            } else if ProcessInfo.processInfo.arguments.contains("--side-rail-fixture") {
+                SideRailFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--chat-rail-fixture") {
+                ChatRailFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--transcript-map-fixture") {
                 TranscriptMapFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--image-controls-fixture") {
@@ -60,7 +64,7 @@ struct GrafttyMobileTestHost: App {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
-            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--transcript-map-fixture",
+            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--chat-rail-fixture", "--transcript-map-fixture",
                 "--image-controls-fixture", "--worktree-delete-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
@@ -339,6 +343,124 @@ private final class ScrollbackFixtureController: UIViewController {
         status.accessibilityValue = value
     }
     deinit { timer?.invalidate() }
+}
+
+private final class SideRailSocket: WebSocketClient, @unchecked Sendable {
+    func send(_ frame: WebSocketFrame) async throws {
+        // An SGR mouse report, such as ESC [ < 0 ; 40 ; 12 M.
+        guard case .binary(let data) = frame, String(decoding: data, as: UTF8.self).contains("\u{1B}[<") else { return }
+        await MainActor.run { SideRailMouse.shared.reports += 1 }
+    }
+    func receive() async throws -> WebSocketFrame {
+        try await Task.sleep(for: .seconds(86_400))
+        throw CancellationError()
+    }
+    func close() {}
+}
+
+/// Counts the clicks that reach a program tracking the mouse, with `--mouse-program`.
+@MainActor @Observable
+private final class SideRailMouse {
+    static let shared = SideRailMouse()
+    static let isTracked = ProcessInfo.processInfo.arguments.contains("--mouse-program")
+    var reports = 0
+}
+
+/// The production phone session screen, with a long agent conversation, its scrollback rail and the agents sidebar.
+@MainActor
+private struct SideRailFixture: View {
+    @State private var client = SessionClient(sessionName: "lead", webSocketFactory: { SideRailSocket() })
+    @State private var controller = MobileTerminalControllerFactory.make(configText: "font-size = 12\nscrollback-limit = 10000000\nbackground = #282c34\nforeground = #dddddd\n")
+    @State private var coordinator = RemoteConnectionCoordinator(
+        directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), connectionsAllowedInitially: false)
+    @State private var path = NavigationPath()
+    private static let prompts = ["Fix the login timeout on slow networks", "Can you also cover the retry path?",
+        "Why did the snapshot test change?", "Rename the helper and rerun the tests", "Split the settings screen into two files",
+        "Check the iPad layout too", "Write the release note", "Open a draft pull request"]
+    private let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!)
+    private let start = Date.now.addingTimeInterval(-7200)
+
+    private var row: WorktreePanes {
+        var history = WorktreeHistory()
+        for (index, prompt) in Self.prompts.enumerated() {
+            history.record(.init(text: prompt, at: start.addingTimeInterval(Double(index) * 800)))
+        }
+        func leaf(_ id: String, _ title: String) -> PaneLayoutNode {
+            .leaf(sessionName: id, title: title, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        return WorktreePanes(path: "/repo/login", displayName: "login-timeout", repoDisplayName: "Sample", displayBranch: "login-timeout",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("lead", "Lead"),
+                right: .split(direction: .vertical, ratio: 0.5, left: leaf("reviewer", "Reviewer"), right: leaf("tester", "Tester"))),
+            sidebar: .init(id: "login", projectID: "sample",
+                brief: WorktreeBrief(recap: AttentionRecap(title: "Fix login timeouts", context: "Slow networks sign people out",
+                    completed: "Retry path covered", next: "Open the pull request"), at: Date()), history: history, emoji: "🔑"),
+            agents: [.init(id: "lead", name: "Lead", provider: "claude", status: "running", sessionName: "lead"),
+                     .init(id: "reviewer", name: "Reviewer", provider: "codex", status: "running", sessionName: "reviewer"),
+                     .init(id: "tester", name: "Tester", provider: "claude", status: "running", sessionName: "tester")])
+    }
+
+    private var transcript: Data {
+        var lines: [String] = []
+        for (index, prompt) in Self.prompts.enumerated() {
+            lines.append("\u{1B}[1m> \(prompt)\u{1B}[0m")
+            lines.append("")
+            for line in 1...45 { lines.append("  \(index + 1).\(line)  edited Sources/Login/File\(line).swift +\(line)") }
+            lines.append("")
+        }
+        return Data((lines.joined(separator: "\r\n") + "\r\n> ").utf8)
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List { Button("login-timeout") { open() } }
+                .navigationTitle("Worktrees")
+                .navigationDestination(for: SessionStep.self) { step in
+                    SingleSessionView(step: step, navigationPath: $path, isFullScreen: true,
+                                      attentionWorktrees: [row], initialClient: client, initialController: controller)
+                }
+        }
+        .environment(\.remoteConnectionCoordinator, coordinator)
+        .preferredColorScheme(.dark)
+        .overlay(alignment: .top) {
+            if SideRailMouse.isTracked {
+                Text("\(SideRailMouse.shared.reports)").font(.caption2)
+                    .accessibilityIdentifier("side-rail.mouse-reports").allowsHitTesting(false)
+            }
+        }
+        .task {
+            client.start()
+            open()
+            // Wait for the first grid so the transcript wraps at the phone's width.
+            try? await Task.sleep(for: .seconds(2))
+            client.session.receive(transcript)
+            if SideRailMouse.isTracked { client.session.receive(Data("\u{1B}[?1000h\u{1B}[?1006h".utf8)) }
+        }
+    }
+
+    private func open() {
+        path.append(SessionStep(host: host, worktreePath: "/repo/login", sessionName: "lead", title: "Lead"))
+    }
+}
+
+/// A long Agent Chat transcript, whose rail shares the terminal's touch handling.
+private struct ChatRailFixture: View {
+    @State private var model = AgentChatModel(retryDelays: [])
+    private let connection: AgentChatConnection = {
+        let items = (1...12).flatMap { turn -> [AgentChatItem] in
+            [.init(id: "u-\(turn)", turnID: "t-\(turn)", kind: .user, text: "Sample request \(turn)", isComplete: true),
+             .init(id: "a-\(turn)", turnID: "t-\(turn)", kind: .agent,
+                   text: String(repeating: "Reply \(turn) explains the change. ", count: 25), isComplete: true)]
+        }
+        let snapshot = AgentChatSnapshot(binding: .init(agentID: "lead", assignmentID: "A", conversationID: "C"), items: items)
+        let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
+        return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
+    }()
+
+    var body: some View {
+        AgentChatView(model: model, tabID: "chat-rail", agentName: "Lead", connection: connection,
+                      theme: .fallback, showTerminal: nil)
+    }
 }
 
 private struct BrowserControlFixture: View {

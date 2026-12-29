@@ -358,24 +358,26 @@ final class ScrollbackInteractionTests: XCTestCase {
         let requestedRow = app.staticTexts["transcript-map.requested-row"]
         XCTAssertTrue(map.waitForExistence(timeout: 5))
         let idleFrame = map.frame
-        XCTAssertEqual(idleFrame.height, 150, accuracy: 1)
         XCTAssertEqual(idleFrame.width, 44, accuracy: 1)
         let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        start.tap()
-        XCTAssertEqual(requestedRow.label, "230")
-
         let end = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.tap()
+        XCTAssertTrue(app.buttons["scrollbackMap.card"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(requestedRow.label, "-1", "A tap only opens the cards")
+        XCTAssertEqual(map.frame, idleFrame, "Opening the cards leaves the map's own element in place")
+
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        let row = Int(requestedRow.label) ?? -1
-        XCTAssertTrue((795...817).contains(row), "Expected the row centered at 80% of the idle map, got \(row)")
+        let row = Double(requestedRow.label) ?? -1
+        // The strip is inset 6 points at each end, and the drag centers its row in 40 visible ones.
+        let expected = (0.8 * idleFrame.height - 6) / (idleFrame.height - 12) * 1000 - 20
+        XCTAssertEqual(row, expected, accuracy: 5, "Expected the row centered at 80% of the map")
         XCTAssertEqual(map.frame, idleFrame)
 
-        // After lifting, tap inside the group box beside the rail.
-        end.withOffset(CGVector(dx: -100, dy: 0)).tap()
-        XCTAssertEqual(requestedRow.label, "760")
-
+        // Reopen the cards, then choose the group box beside the rail.
         end.tap()
-        XCTAssertEqual(requestedRow.label, "800", "An idle tap still targets the same in-range mark")
+        XCTAssertEqual(Double(requestedRow.label), row)
+        end.withOffset(CGVector(dx: -100, dy: 0)).tap()
+        XCTAssertEqual(requestedRow.label, "800", "The box goes to its focused message")
     }
 
     private func exerciseScrollback(follower: Bool) throws {
