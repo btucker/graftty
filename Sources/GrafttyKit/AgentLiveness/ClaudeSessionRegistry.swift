@@ -26,6 +26,10 @@ public final class ClaudeSessionRegistry {
     @ObservationIgnored private let additionalLiveness: @Sendable () async -> [String: [String: AgentLiveness]]
     @ObservationIgnored private var ticker: PollingTickerLike?
     @ObservationIgnored internal var generation = 0
+    /// Tests replace this to see where parsing runs.
+    @ObservationIgnored var parseLiveness: @Sendable (String, String, Set<Int>) -> [String: AgentLiveness] = {
+        AgentLivenessParsing.liveness(agentsJSON: $0, psOutput: $1, finishedPIDs: $2)
+    }
     @ObservationIgnored private let logger =
         Logger(subsystem: "com.btucker.graftty", category: "ClaudeSessionRegistry")
 
@@ -55,7 +59,8 @@ public final class ClaudeSessionRegistry {
         generation += 1
         let mine = generation
         let startedAt = Date()
-        async let claude = Self.poll(executor: executor, claudePath: claudePath, sessionsDirectory: sessionsDirectory, logger: logger)
+        async let claude = Self.poll(executor: executor, claudePath: claudePath, sessionsDirectory: sessionsDirectory,
+                                      parseLiveness: parseLiveness, logger: logger)
         async let additional = additionalLiveness()
         let (map, providerMap) = await (claude, additional)
         guard mine == generation else { return }
@@ -176,10 +181,14 @@ public final class ClaudeSessionRegistry {
     /// Bounds each poll subprocess. `PollingTicker` awaits every tick before
     /// sleeping, so one wedged `claude`/`ps` would otherwise stall liveness
     /// polling until restart (AGENT-2.6).
-    static let pollTimeout: Duration = .seconds(5)
+    nonisolated static let pollTimeout: Duration = .seconds(5)
 
-    private static func poll(
-        executor: CLIExecutor, claudePath: String, sessionsDirectory: URL, logger: Logger
+    /// Runs off the main actor: `ps` prints each agent's whole environment
+    /// and launch prompt, which takes long enough to parse to stall the app.
+    @concurrent
+    private nonisolated static func poll(
+        executor: CLIExecutor, claudePath: String, sessionsDirectory: URL,
+        parseLiveness: @Sendable (String, String, Set<Int>) -> [String: AgentLiveness], logger: Logger
     ) async -> [String: AgentLiveness] {
         do {
             let agents = try await executor.capture(
@@ -198,7 +207,7 @@ public final class ClaudeSessionRegistry {
                     Int32(exactly: pid).flatMap { ClaudeSessionStatus.read(pid: $0, in: sessionsDirectory) }?.status == .idle
                 })
             }
-            return AgentLivenessParsing.liveness(agentsJSON: agents.stdout, psOutput: ps.stdout, finishedPIDs: finished)
+            return parseLiveness(agents.stdout, ps.stdout, finished)
         } catch {
             logger.debug("claude agents poll failed: \(String(describing: error))")
             return [:]

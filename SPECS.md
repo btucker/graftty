@@ -1410,6 +1410,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-5.70** When Add Worktree opens for a host that has no default agent to offer, the application shall preselect an installed agent, or Shell only if the host has none, and shall keep any choice the user makes.
 
+**GIT-5.75** If a generated worktree name only repeats an example from the naming prompt that the task does not mention, then the application shall reject it and build the name from the task's own words; if the task is about that example's subject, then the application shall keep the name.
+
 ### GIT-6.x — Auto-tracking Pinned Agents
 
 **GIT-6.1** When the user enables auto-tracking on a pinned agent or main checkout, the application shall persist the opt-in across relaunches and default older worktrees to disabled.
@@ -1602,6 +1604,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.42** When a request that needs host-user confirmation is refused, the response shall say to run the command again and approve the prompt on this Mac, and shall say that a command run in a Graftty pane needs no approval for that pane's own worktree only when the refused command would have been exempt there.
 
+**ATTN-2.43** If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -1618,7 +1622,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-3.7** When the application rejects a control-socket request with its structured busy response before dispatching the request, the CLI shall retry the request with bounded backoff before reporting the saturation error.
 
-**ATTN-3.8** When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed.
+**ATTN-3.8** When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed, and shall say that the request may still finish.
 
 **ATTN-3.9** When a control-socket connect attempt is rejected before dispatch with a transient capacity error, the CLI shall apply the same bounded busy retry used for a structured server rejection, and it shall preserve unexpected connect errno values instead of reporting a receive timeout that did not occur.
 
@@ -4304,6 +4308,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-11.16** When only normal-priority automated system wake rows are pending for a worktree, the application shall coalesce delivery across a fixed system-event coalesce window before invoking the native transport, and shall cancel the wait immediately if a peer-authored or urgent wake row arrives.
 
+**TEAM-11.17** When rows are appended to a team message log whose earlier rows are already decoded, the application shall decode only the appended rows, so message bursts in a long log do not delay other control requests.
+
+**TEAM-11.18** When the application looks for unread messages to return, it shall search each team's log once however many worktrees have mail, so the check does not delay other control requests.
+
 ### TEAM-12.x
 
 **TEAM-12.1** When a direct `team send` message arrives for a live Codex agent whose running worktree is in the background with no mounted terminal surface, the application shall wake and deliver to the agent without selecting or foregrounding that worktree.
@@ -6418,6 +6426,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
 
+**AGENT-2.15** When the application polls Claude sessions, it shall parse the process list off the main thread, because every agent's environment and launch prompt appears in it.
+
 ### AGENT-3.x
 
 **AGENT-3.1** When an explicit provider attention event carries a `paneSessionName` resolving to a live pane, the application shall attach the needs-input attention to that pane rather than the worktree.
@@ -6674,7 +6684,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.14** If the user accepts the provider-plugin installation offer after preparation, then the application shall execute every provider-native marketplace and plugin installation step in displayed order, continue with the other provider after an individual failure, and report partial or complete success without requiring shell evaluation.
 
-**AGENT-6.15** When Graftty launches with no previously completed provider installation and an unacknowledged integration revision, the application shall offer to install both plugins with explicit consent; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
+**AGENT-6.15** When Graftty finds Codex or Claude on the Mac and no earlier offer or installation covered its plugin, the application shall offer once, with explicit consent, to install the plugins of only the agents it found, and shall not ask while it finds neither; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
 
 **AGENT-6.16** While a provider sandbox denies a `graftty team` command access to a live Graftty control socket with `EPERM` or `errno 1`, the installed team skill shall instruct the agent to verify the socket and owner read-only, retry the same command with narrowly scoped elevated permission, and avoid deleting or recreating the socket or restarting Graftty as a first response.
 
@@ -6702,7 +6712,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.29** When bundled provider skills or manifests use symbolic links, the application shall materialize their contents as regular files so each prepared plugin remains usable without the source bundle or sibling provider.
 
-**AGENT-6.30** When a new Graftty build launches with a previously completed provider installation, the application shall refresh its bundled provider plugins in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
+**AGENT-6.30** When a new Graftty build launches with a previously completed provider installation, the application shall refresh the bundled provider plugins of the agents installed on the Mac in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
 
 **AGENT-6.31** When a released Graftty build prepares provider plugins, the application shall use its normalized build version in both plugin manifests so provider caches refresh even when the source plugin version is unchanged.
 
@@ -7402,6 +7412,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
 
+**AGENT-6.387** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+
+**AGENT-6.388** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+
+**AGENT-6.389** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
+
 **AGENT-6.420** When Claude asks the user a question with its question tool, Chat history on Mac, GrafttyMobile, and the web shall call the entry Asked a question.
 
 **AGENT-6.421** While an agent's Chat is on stage and shows a provider request that can be answered there, that agent's card and the question banner shall show the request as text that points to Chat, without a second set of answer controls.
@@ -7415,6 +7431,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.425** When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.
 
 **AGENT-6.426** While Chat shows one question in a pane too short for the question and the conversation, the application shall give the question the conversation's space.
+
+**AGENT-6.450** While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.
 
 ## CLI — CLI
 

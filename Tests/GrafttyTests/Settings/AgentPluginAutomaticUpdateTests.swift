@@ -46,7 +46,7 @@ struct AgentPluginAutomaticUpdateTests {
     }
 
     @Test("""
-    @spec AGENT-6.30: When a new Graftty build launches with a previously completed provider installation, the application shall refresh its bundled provider plugins in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
+    @spec AGENT-6.30: When a new Graftty build launches with a previously completed provider installation, the application shall refresh the bundled provider plugins of the agents installed on the Mac in the background without another installation prompt, record the build only after complete success, and retry incomplete updates on a later launch.
     """)
     func updatesOncePerBuildAndRetriesAfterFailure() async {
         let suite = "AgentPluginAutoUpdate-\(UUID().uuidString)"

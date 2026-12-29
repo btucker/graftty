@@ -136,7 +136,7 @@ struct SocketClientResponseLimitTests {
     }
 
     @Test("""
-    @spec ATTN-3.8: When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed.
+    @spec ATTN-3.8: When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed, and shall say that the request may still finish.
     """)
     func immediateEOFIsNotMisreportedAsTimeout() {
         do {
@@ -157,7 +157,8 @@ struct SocketClientResponseLimitTests {
             }
             #expect(
                 error.description
-                    == "Graftty closed the control connection without a response"
+                    == "Graftty closed the control connection without a response. "
+                    + "It may still finish the request, so check before repeating anything that makes a change."
             )
         } catch {
             Issue.record("Expected socketClosedWithoutResponse, got \(error)")

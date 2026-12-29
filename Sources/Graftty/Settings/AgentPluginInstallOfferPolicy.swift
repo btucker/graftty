@@ -22,6 +22,28 @@ enum AgentPluginInstallOfferPolicy {
         )
     }
 
+    /// The agents in `providers` whose plugins no earlier offer covered.
+    static func unoffered(_ providers: [AgentPluginProvider], in defaults: UserDefaults) -> [AgentPluginProvider] {
+        if shouldOffer(in: defaults) { return providers }
+        // Offers made before this list existed covered both agents.
+        guard let offered = defaults.stringArray(forKey: SettingsKeys.agentPluginOfferedProviders) else { return [] }
+        return providers.filter { !offered.contains($0.rawValue) }
+    }
+
+    static func recordOffered(_ providers: [AgentPluginProvider], in defaults: UserDefaults) {
+        let key = SettingsKeys.agentPluginOfferedProviders
+        let earlier = shouldOffer(in: defaults) ? [] : defaults.stringArray(forKey: key) ?? []
+        defaults.set(Set(earlier).union(providers.map(\.rawValue)).sorted(), forKey: key)
+        recordAcknowledged(in: defaults)
+    }
+
+    /// Settings installed these plugins, so a launch need not offer them.
+    static func recordInstalledFromSettings(_ providers: Set<AgentPluginProvider>, in defaults: UserDefaults) {
+        let key = SettingsKeys.agentPluginOfferedProviders
+        guard let offered = defaults.stringArray(forKey: key) else { return }
+        defaults.set(Set(offered).union(providers.map(\.rawValue)).sorted(), forKey: key)
+    }
+
     static func isCurrentIntegrationInstalled(installedRevision: Int?) -> Bool {
         (installedRevision ?? 0) >= AgentPluginInstaller.integrationRevision
     }

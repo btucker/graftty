@@ -252,9 +252,9 @@ public final class TeamInbox {
 
     /// TEAM-11.11: decoded `messages.jsonl` rows keyed by log path and
     /// validated against the file's (inode, size, mtime) on every read.
-    /// The log is append-only, so any write changes the signature, and
-    /// every read re-stats, so a caller never acts on rows older than the
-    /// file as it stood when its read began.
+    /// Every read re-stats, so a caller never acts on rows older than the
+    /// file as it stood when its read began. The log is append-only, so
+    /// after a write only the new lines are decoded (TEAM-11.17).
     private let messageLogCacheLock = NSLock()
     private var messageLogCache: [String: CachedMessageLog] = [:]
     private var messageLogParseCount = 0
@@ -263,9 +263,30 @@ public final class TeamInbox {
         messageLogCacheLock.withLock { messageLogParseCount }
     }
 
+    private var messageLogDecodedRowCount = 0
+    /// Test-only: number of log lines decoded across all reads.
+    var messageLogDecodedRowCountForTesting: Int {
+        messageLogCacheLock.withLock { messageLogDecodedRowCount }
+    }
+
+    private var pendingScanCount = 0
+    /// Test-only: number of passes over a whole log to find pending rows.
+    var pendingScanCountForTesting: Int {
+        messageLogCacheLock.withLock { pendingScanCount }
+    }
+
     private struct CachedMessageLog {
         let signature: TeamFileSignature
         let messages: [TeamInboxMessage]
+        /// Rows and bytes up to the last newline. A final line without one
+        /// may still be mid-append, so the next read decodes it again.
+        let completeRowCount: Int
+        let completeByteCount: Int
+        /// The bytes just before `completeByteCount`. A log rewritten in
+        /// place no longer matches them and is decoded from the start.
+        let checkpoint: Data
+
+        static let checkpointByteCount = 4096
     }
 
     public init(
@@ -427,30 +448,66 @@ public final class TeamInbox {
         // Stat before reading: an append that lands between the two then
         // only costs a redundant decode on the next call, never a stale hit.
         let signature = TeamFileSignature(path: path)
-        if let signature,
-           let cached = messageLogCacheLock.withLock({ messageLogCache[path] }),
-           cached.signature == signature {
-            return cached.messages
-        }
-        guard let data = try dataIfFileExists(at: url) else {
+        let cached = messageLogCacheLock.withLock { messageLogCache[path] }
+        if let cached, cached.signature == signature { return cached.messages }
+        let appended = cached.flatMap { appendedData(at: url, signature: signature, after: $0) }
+        guard let data = try appended ?? dataIfFileExists(at: url) else {
             messageLogCacheLock.withLock { _ = messageLogCache.removeValue(forKey: path) }
             return nil
         }
-        let text = String(decoding: data, as: UTF8.self)
-        let messages = text.split(separator: "\n").compactMap { line -> TeamInboxMessage? in
-            guard let data = String(line).data(using: .utf8) else { return nil }
-            return try? decoder.decode(TeamInboxMessage.self, from: data)
-        }
+        let base = appended == nil ? nil : cached
+        let completeEnd = data.lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
+        let complete = decodeRows(data[..<completeEnd])
+        let partial = decodeRows(data[completeEnd...])
+        let completeRows = (base.map { Array($0.messages.prefix($0.completeRowCount)) } ?? []) + complete
+        let messages = completeRows + partial
         messageLogCacheLock.withLock {
             messageLogParseCount += 1
+            messageLogDecodedRowCount += complete.count + partial.count
             // A size mismatch means the file grew after the stat; leave the
             // cache untouched (any entry is re-validated on the next read)
             // so a concurrent reader's newer entry is not evicted.
-            if let signature, signature.size == Int64(data.count) {
-                messageLogCache[path] = CachedMessageLog(signature: signature, messages: messages)
+            let baseByteCount = base?.completeByteCount ?? 0
+            if let signature, signature.size == Int64(baseByteCount + data.count) {
+                let limit = CachedMessageLog.checkpointByteCount
+                let checkpoint = (base?.checkpoint ?? Data()) + data[..<completeEnd].suffix(limit)
+                messageLogCache[path] = CachedMessageLog(
+                    signature: signature,
+                    messages: messages,
+                    completeRowCount: completeRows.count,
+                    completeByteCount: baseByteCount + (completeEnd - data.startIndex),
+                    checkpoint: Data(checkpoint.suffix(limit))
+                )
             }
         }
         return messages
+    }
+
+    private func decodeRows(_ data: Data) -> [TeamInboxMessage] {
+        String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
+            try? decoder.decode(TeamInboxMessage.self, from: Data($0.utf8))
+        }
+    }
+
+    /// The bytes written since `cached` was decoded, or nil when the log must
+    /// be read in full because it was replaced, truncated or rewritten.
+    private func appendedData(
+        at url: URL,
+        signature: TeamFileSignature?,
+        after cached: CachedMessageLog
+    ) -> Data? {
+        guard let signature,
+              signature.device == cached.signature.device,
+              signature.fileNumber == cached.signature.fileNumber,
+              signature.size > Int64(cached.completeByteCount),
+              cached.completeByteCount > 0,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let checkpoint = cached.checkpoint
+        guard (try? handle.seek(toOffset: UInt64(cached.completeByteCount - checkpoint.count))) != nil,
+              let data = try? handle.readToEnd(),
+              data.starts(with: checkpoint) else { return nil }
+        return Data(data.dropFirst(checkpoint.count))
     }
 
     public func unreadMessages(
@@ -625,6 +682,40 @@ public final class TeamInbox {
             recipientWorktree: recipientWorktree,
             watermark: watermark
         )
+    }
+
+    /// Unread rows that match, for every worktree, in one pass over the log
+    /// (TEAM-11.18). Leaves out a worktree whose watermark cannot be read.
+    func pendingMessages(
+        teamID: String,
+        where matches: (TeamInboxMessage) -> Bool
+    ) throws -> [TeamInboxMessage] {
+        let recipients = Set(try messages(teamID: teamID).filter(matches).map(\.to.worktree))
+        var watermarks: [String: TeamInboxWorktreeWatermark?] = [:]
+        for worktree in recipients {
+            do {
+                watermarks.updateValue(try worktreeWatermark(teamID: teamID, worktree: worktree), forKey: worktree)
+            } catch { continue }
+        }
+        // Read the log again after the watermarks. One that names a row newer
+        // than the log in hand would make rows already read look unread.
+        let allMessages = try messages(teamID: teamID)
+        messageLogCacheLock.withLock { pendingScanCount += 1 }
+        let watermarkIDs = Set(watermarks.values.compactMap { $0?.lastDeliveredToAnySessionID })
+        var watermarkIndices: [String: Int] = [:]
+        var candidates: [(index: Int, message: TeamInboxMessage)] = []
+        for (index, message) in allMessages.enumerated() {
+            if watermarkIDs.contains(message.id) { watermarkIndices[message.id] = index }
+            if watermarks.keys.contains(message.to.worktree), matches(message) {
+                candidates.append((index, message))
+            }
+        }
+        let retainedIDs = watermarks.mapValues { Set($0?.pendingBeforeWatermarkIDs ?? []) }
+        return candidates.compactMap { index, message in
+            let watermarkID = watermarks[message.to.worktree]??.lastDeliveredToAnySessionID
+            let floor = watermarkID.flatMap { watermarkIndices[$0] } ?? -1
+            return index > floor || retainedIDs[message.to.worktree]?.contains(message.id) == true ? message : nil
+        }
     }
 
     public func advanceRead(
@@ -881,6 +972,7 @@ public final class TeamInbox {
         afterIndex: Int?,
         retainedPendingIDs: Set<String>
     ) -> [TeamInboxMessage] {
+        messageLogCacheLock.withLock { pendingScanCount += 1 }
         let floor = afterIndex ?? -1
         return allMessages.enumerated().compactMap { index, message in
             guard message.to.worktree == recipientWorktree,
