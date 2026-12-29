@@ -37,27 +37,25 @@ final class MobileContextDrawerModel {
 /// Moves the panel with the finger. It alone reads the drag, so the panel's content stays as built.
 private struct MobileContextDrawerSlide: ViewModifier {
     let model: MobileContextDrawerModel
-    let width: CGFloat
-    @Environment(\.layoutDirection) private var layoutDirection
+    let travel: CGFloat
 
-    func body(content: Content) -> some View {
-        content.offset(x: hidden * (layoutDirection == .rightToLeft ? -1 : 1))
-    }
+    /// The offset is toward the trailing edge in both layout directions.
+    func body(content: Content) -> some View { content.offset(x: hidden) }
 
     /// Opening and closing without a finger are the panel's transition.
     private var hidden: CGFloat {
-        if case .dragging(let shown, _) = model.state { width - shown } else { 0 }
+        if case .dragging(let shown, _) = model.state { travel - shown } else { 0 }
     }
 }
 
 private struct MobileContextDrawerScrim: View {
     let model: MobileContextDrawerModel
-    let width: CGFloat
+    let travel: CGFloat
 
-    var body: some View { Color.black.opacity(0.25 * shownFraction).ignoresSafeArea() }
+    var body: some View { Color.black.opacity(0.25 * shownFraction) }
 
     private var shownFraction: CGFloat {
-        if case .dragging(let shown, _) = model.state, width > 0 { shown / width } else { 1 }
+        if case .dragging(let shown, _) = model.state, travel > 0 { shown / travel } else { 1 }
     }
 }
 
@@ -85,8 +83,12 @@ struct MobileWorktreeContextDrawer: ViewModifier {
     /// The worktree the open sidebar's visit belongs to, so closing ends that visit.
     @State private var openedDepartureKey: String?
     @State private var width: CGFloat = 0
+    /// Beside the open panel on a phone held sideways, whose camera the panel stays clear of.
+    @State private var trailingSafeArea: CGFloat = 0
 
     private var panelWidth: CGFloat { MobileContextDrawerGesture.panelWidth(in: width) }
+    /// How far the panel moves between open and fully off the screen.
+    private var travel: CGFloat { panelWidth + trailingSafeArea }
 
     func body(content: Content) -> some View {
         content
@@ -94,24 +96,21 @@ struct MobileWorktreeContextDrawer: ViewModifier {
             .environment(\.openWorktreeContext, isAvailable ? open : inheritedOpen)
             .environment(\.scrollbackRailAcceptsTouches, !model.isPresented)
             .accessibilityHidden(model.isPresented)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear
-                        .onAppear { width = geometry.size.width }
-                        .onChange(of: geometry.size.width) { _, value in width = value }
-                }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { trailingSafeArea = $0 }
             .background {
                 MobileContextDrawerPan(isEnabled: isAvailable && gate?.state != .locked, isOpen: model.isPresented, onEvent: drag)
             }
             .overlay {
                 ZStack(alignment: .trailing) {
                     if model.isPresented, let sidebar {
-                        MobileContextDrawerScrim(model: model, width: panelWidth)
+                        MobileContextDrawerScrim(model: model, travel: travel)
                             .contentShape(Rectangle())
                             .onTapGesture { close(.toPage) }
                             .accessibilityLabel("Close sidebar")
                             .accessibilityAddTraits(.isButton)
+                            // Outside the tap, so that the dimmed strip under the home indicator takes taps too.
+                            .ignoresSafeArea()
                             .transition(.opacity)
                         sidebar(close)
                             .environment(\.worktreeContextActions, navigationActions)
@@ -120,8 +119,8 @@ struct MobileWorktreeContextDrawer: ViewModifier {
                             .frame(maxHeight: .infinity)
                             .environment(\.colorScheme, theme.isDark ? .dark : .light)
                             .shadow(color: .black.opacity(0.2), radius: 18, x: -4)
-                            .modifier(MobileContextDrawerSlide(model: model, width: panelWidth))
-                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                            .modifier(MobileContextDrawerSlide(model: model, travel: travel))
+                            .transition(reduceMotion ? .opacity : .offset(x: travel))
                     }
                 }
                 .accessibilityAction(.escape) { close(.toPage) }
@@ -168,13 +167,13 @@ struct MobileWorktreeContextDrawer: ViewModifier {
         var state = model.state
         switch event {
         case .began:
-            state.beginDrag(width: panelWidth)
+            state.beginDrag(width: travel)
             model.update(state)
         case .moved(let inward):
-            state.drag(inward: inward, width: panelWidth)
+            state.drag(inward: inward, width: travel)
             model.update(state)
         case .ended(let speed):
-            state.endDrag(inwardSpeed: speed, width: panelWidth)
+            state.endDrag(inwardSpeed: speed, width: travel)
             settle(state)
         case .cancelled:
             state.cancelDrag()

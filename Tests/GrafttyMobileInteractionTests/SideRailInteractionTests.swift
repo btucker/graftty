@@ -295,11 +295,13 @@ final class SideRailInteractionTests: XCTestCase {
     /// @spec CONTEXT-5.3: While the mobile agents panel is open, the application shall leave at least 64 points of the page beside it, where a tap closes the panel.
     func testTappingBesideThePanelClosesIt() {
         launchTerminal()
-        swipePanelIn()
         // Low down, where the panel is empty: a tap on this agent's own card would close it too.
-        at(58, app.frame.maxY - 60).tap()
-        XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "There is room to tap beside the panel")
-        XCTAssertTrue(rail.waitForExistence(timeout: 5))
+        for fromBottom in [60.0, 14] {
+            swipePanelIn()
+            at(58, app.frame.maxY - fromBottom).tap()
+            XCTAssertTrue(scrim.waitForNonExistence(timeout: 5), "There is room to tap beside the panel, \(fromBottom) points up")
+            XCTAssertTrue(rail.waitForExistence(timeout: 5))
+        }
     }
 
     /// @spec CONTEXT-5.4: When the user dismisses the mobile agents panel, the application shall return the keyboard if opening the panel put it away. If the user chooses another agent, then the application shall leave the keyboard to that agent's screen.

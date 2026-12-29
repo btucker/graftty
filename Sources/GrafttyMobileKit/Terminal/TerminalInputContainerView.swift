@@ -64,9 +64,9 @@ public final class TerminalInputContainerView: UIView,
     }
     /// How much of the top lies behind the header, where rows dissolve (IOS-4.56).
     var topCoveredHeight: CGFloat = 0 {
-        didSet { if topCoveredHeight != oldValue { reportScrollbackViewport() } }
+        // SwiftUI sets this as it updates. The map publishes, so its report waits for layout.
+        didSet { if topCoveredHeight != oldValue { setNeedsLayout() } }
     }
-    private var visibleScrollbar: TerminalScrollbar?
     private var needsFirstLineClearance = true
     private(set) var firstLineClearanceReadCountForTesting = 0
     /// Retained panes keep receiving output offscreen. Their clearance is
@@ -132,13 +132,6 @@ public final class TerminalInputContainerView: UIView,
     var visibleRowHeight: CGFloat {
         if authoritativeGrid != nil, snapshotScrollView.rowHeight > 0 { return snapshotScrollView.rowHeight }
         return terminalGridMetrics.map { CGFloat($0.cellHeightPixels) / max(1, terminalView.contentScaleFactor) } ?? 0
-    }
-
-    private func reportScrollbackViewport() {
-        guard let value = visibleScrollbar else { return }
-        scrollbackMapModel.update(viewport: ScrollbackViewport(
-            offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total),
-            coveredRows: coveredTopRows))
     }
 
     override public func safeAreaInsetsDidChange() {
@@ -528,8 +521,10 @@ public final class TerminalInputContainerView: UIView,
         terminalView.showsInputAccessory = false
         addSubview(snapshotScrollView)
         snapshotScrollView.onVisibleScrollbarChange = { [weak self] value in
-            self?.visibleScrollbar = value
-            self?.reportScrollbackViewport()
+            guard let self else { return }
+            scrollbackMapModel.update(viewport: ScrollbackViewport(
+                offset: Int(clamping: value.offset), length: Int(clamping: value.len), total: Int(clamping: value.total),
+                coveredRows: coveredTopRows))
         }
         #if !targetEnvironment(macCatalyst)
         terminalView.gestureRecognizers?

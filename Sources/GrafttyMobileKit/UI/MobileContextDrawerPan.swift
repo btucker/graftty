@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import GhosttyTerminal
 import GrafttyCommandUI
 import SwiftUI
 import UIKit
@@ -56,7 +57,8 @@ final class MobileContextDrawerPanView: UIView, UIGestureRecognizerDelegate {
     private func inward(_ x: CGFloat) -> CGFloat { isRightToLeft ? x : -x }
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard isEnabled, let screen = recognizer.view else { return false }
+        // Selected text can end at the edge, and its handle is dragged along the line.
+        guard isEnabled, !UITerminalView.isTouchSelectionHandle(touch.view), let screen = recognizer.view else { return false }
         let x = touch.location(in: screen).x
         return MobileContextDrawerGesture.canStart(isOpen: isOpen, distanceFromEdge: isRightToLeft ? x : screen.bounds.width - x)
     }

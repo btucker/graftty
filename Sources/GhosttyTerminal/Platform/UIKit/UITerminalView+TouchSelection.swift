@@ -64,6 +64,12 @@
             touchSelection.range != nil
         }
 
+        /// Whether `view` is one of a touch selection's drag handles, so a
+        /// host's own drags can leave touches on it to the selection.
+        public static func isTouchSelectionHandle(_ view: UIView?) -> Bool {
+            view?.superview is TerminalTouchSelectionOverlay
+        }
+
         /// The text of the touch selection, nil without one.
         public var touchSelectionText: String? {
             touchSelection.text

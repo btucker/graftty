@@ -75,10 +75,69 @@ struct MobileContextDrawerTests {
 }
 
 #if canImport(UIKit)
+import SwiftUI
 import UIKit
 
 @MainActor
 struct MobileContextDrawerPanTests {
+    private final class MarkerView: UIView {
+        var willLeave: () -> Void = {}
+        override func willMove(toWindow newWindow: UIWindow?) {
+            super.willMove(toWindow: newWindow)
+            if newWindow == nil { willLeave() }
+        }
+    }
+
+    private struct Marker: UIViewRepresentable {
+        let view: UIView
+        func makeUIView(context: Context) -> UIView { view }
+        func updateUIView(_ view: UIView, context: Context) {}
+    }
+
+    /// A phone on its side keeps the panel clear of the camera, so the panel has farther to travel.
+    @Test(arguments: [LayoutDirection.leftToRight, .rightToLeft], [0, 59] as [CGFloat])
+    func thePanelsEdgeStaysUnderTheFinger(direction: LayoutDirection, safeInset: CGFloat) async throws {
+        let screen = CGRect(x: 0, y: 0, width: 844, height: 390)
+        let marker = MarkerView()
+        let host = UIHostingController(rootView: Color.clear
+            .modifier(MobileWorktreeContextDrawer(sidebar: { _ in AnyView(Marker(view: marker)) }))
+            .environment(\.layoutDirection, direction))
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: safeInset, bottom: 0, right: safeInset)
+        let window = UIWindow(frame: screen)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        /// How far the panel's leading edge has come in from the edge of the screen.
+        func shown() -> CGFloat {
+            let frame = marker.convert(marker.bounds, to: window)
+            return direction == .leftToRight ? screen.maxX - frame.minX : frame.maxX
+        }
+        func drawerPan(in view: UIView) -> MobileContextDrawerPanView? {
+            view as? MobileContextDrawerPanView ?? view.subviews.lazy.compactMap { drawerPan(in: $0) }.first
+        }
+        window.layoutIfNeeded()
+        let pan = try #require(drawerPan(in: host.view))
+
+        pan.onEvent(.began)
+        for (inward, expected) in [(0, 0), (100, 100), (2000, 420 + safeInset)] as [(CGFloat, CGFloat)] {
+            pan.onEvent(.moved(inward: inward))
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(abs(shown() - expected) < 1)
+        }
+
+        // A busy main thread can skip the last frames of the animation, so one clean exit is enough.
+        var left = CGFloat.infinity
+        for _ in 0..<5 where left >= 1 {
+            var hasLeft = false
+            marker.willLeave = { left = shown(); hasLeft = true }
+            pan.onEvent(.began)
+            pan.onEvent(.moved(inward: 200))
+            pan.onEvent(.ended(inwardSpeed: -900))
+            for _ in 0..<500 where !hasLeft { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(left < 1, "None of it is left on screen when it goes")
+    }
+
     @Test func onlyScrollingAndBackWaitForThePanelsDrag() {
         let view = MobileContextDrawerPanView()
         let screen = UIView(), window = UIWindow()

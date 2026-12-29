@@ -31,6 +31,14 @@ final class ScriptedPan: UIPanGestureRecognizer {
     override func velocity(in _: UIView?) -> CGPoint { .zero }
 }
 
+/// A touch on a view and at a point a test chooses.
+final class ScriptedTouch: UITouch {
+    var scriptedView: UIView?
+    var point: CGPoint = .zero
+    override var view: UIView? { scriptedView }
+    override func location(in _: UIView?) -> CGPoint { point }
+}
+
 /// A real terminal surface inside a `TerminalInputContainerView`, the way
 /// GrafttyMobile mounts one: the container is the host selection delegate.
 @MainActor
@@ -120,6 +128,29 @@ struct TerminalTouchSelectionTests {
         #expect(!overlay.startHandle.isHidden)
         #expect(!overlay.endHandle.isHidden)
         #expect(view.surface?.hasSelection() == false, "Touch selection must not use Ghostty's mouse selection")
+    }
+
+    /// Text that reaches the edge puts a handle where the agents panel's swipe begins (CONTEXT-5).
+    @Test
+    func draggingAHandleAtTheEdgeIsNotAPanelSwipe() async throws {
+        let harness = try await TouchSelectionHarness()
+        defer { harness.tearDown() }
+        try await harness.show("alpha beta gamma", until: "gamma")
+        let view = harness.view
+        try #require(view.beginHostTouchSelection(at: try harness.point(column: 7, row: 0)))
+        let handle = try #require(view.touchSelection.overlay).endHandle
+        let screen = try #require(harness.window.rootViewController?.view)
+        let drawer = MobileContextDrawerPanView()
+        drawer.isEnabled = true
+        screen.addGestureRecognizer(drawer.pan)
+
+        let touch = ScriptedTouch()
+        touch.point = CGPoint(x: screen.bounds.maxX - 4, y: 10)
+        touch.scriptedView = view
+        #expect(drawer.gestureRecognizer(drawer.pan, shouldReceive: touch))
+        touch.scriptedView = screen.hitTest(handle.convert(CGPoint(x: 22, y: 22), to: screen), with: nil)
+        #expect(touch.scriptedView === handle)
+        #expect(!drawer.gestureRecognizer(drawer.pan, shouldReceive: touch))
     }
 
     @Test

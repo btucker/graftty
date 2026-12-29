@@ -642,6 +642,8 @@ struct MountedTerminalSnapshotCanvasTests {
         #expect(container.coveredTopRows == 0)
         container.topCoveredHeight = rowHeight * 3.5
         #expect(container.coveredTopRows == 4)
+        #expect(container.scrollbackMapModel.viewport.coveredRows == 0, "SwiftUI sets the height as it updates, when the map must not publish")
+        container.layoutIfNeeded()
         #expect(container.scrollbackMapModel.viewport.coveredRows == 4, "The map learns of a header that changed without a scroll")
         container.scroll(toRow: 20 - container.coveredTopRows)
         let message = 20 * rowHeight - container.snapshotScrollView.contentOffset.y
