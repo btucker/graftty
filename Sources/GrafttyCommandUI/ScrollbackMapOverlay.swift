@@ -457,9 +457,16 @@ public struct ScrollbackMapOverlay: View {
                     scroll(mark.row)
                 }
                 .accessibilityIdentifier(accessibilityIdentifierText)
+                // On the map and its cards separately: around both, the map's element would cover the cards.
+                #if !os(macOS)
+                .accessibilityAction(.escape) { rail = .closed }
+                #endif
                 .overlay(alignment: .topTrailing) {
                     if let interactionY {
                         previews(layout: layout, focused: mark, focusY: interactionY)
+                            #if !os(macOS)
+                            .accessibilityAction(.escape) { rail = .closed }
+                            #endif
                     }
                 }
                 #if os(macOS)
@@ -467,7 +474,6 @@ public struct ScrollbackMapOverlay: View {
                 .onPreferenceChange(ScrollbackPreviewRows.self) { previewRows = $0 }
                 #else
                 .onPreferenceChange(ScrollbackPreviewCards.self) { previewCards = $0 }
-                .accessibilityAction(.escape) { rail = .closed }
                 .onChange(of: scenePhase) { _, phase in if phase != .active { rail = .closed } }
                 .onChange(of: acceptsTouches) { _, accepts in if !accepts { rail = .closed } }
                 .onDisappear { rail = .closed }

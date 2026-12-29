@@ -18,8 +18,8 @@ final class SideRailInteractionTests: XCTestCase {
         XCTAssertTrue(rail.waitForExistence(timeout: 20))
     }
 
-    private func launchTerminal() {
-        app.launchArguments = ["--side-rail-fixture"]
+    private func launchTerminal(arguments: [String] = []) {
+        app.launchArguments = ["--side-rail-fixture"] + arguments
         app.launch()
         XCTAssertTrue(rail.waitForExistence(timeout: 20))
         // The session raises the keyboard as it connects, which shortens the rail.
@@ -28,8 +28,9 @@ final class SideRailInteractionTests: XCTestCase {
 
     private var rail: XCUIElement { app.descendants(matching: .any)[railID].firstMatch }
     private var cards: XCUIElementQuery { app.buttons.matching(identifier: "scrollbackMap.card") }
-    /// The rail reads out the message nearest the top visible row, such as "3 of 8, You: …".
-    private var place: String { rail.value as? String ?? "" }
+    /// The rail reads out the message nearest the top visible row, such as "3 of 8, You · 5m: …".
+    /// Its age is left out, since it can change during a test.
+    private var place: String { (rail.value as? String ?? "").replacing(#/ · \w+/#, with: "") }
     private var placeIndex: Int { Int(place.prefix { $0.isNumber }) ?? -1 }
 
     /// A point `inset` in from the right edge and `y` of the way down the rail.
@@ -86,6 +87,11 @@ final class SideRailInteractionTests: XCTestCase {
         XCTAssertEqual(cards.count, 0, "Scrolling must not open the rail")
         expectPlace("The page scrolls back without jumping") { ((start - 5)..<start).contains($0) }
 
+        goToLastPrompt()
+        // Slow enough that the finger has moved only a few points when a hold would begin.
+        point(inset: 15, y: 0.3).press(forDuration: 0, thenDragTo: point(inset: 15, y: 0.5), withVelocity: 35, thenHoldForDuration: 0)
+        XCTAssertGreaterThanOrEqual(placeIndex, start - 1, "A slow drag scrolls without jumping: \(place)")
+
         let before = place
         swipe(from: point(inset: 4, y: 0.3), to: point(inset: 200, y: 0.3))
         XCTAssertTrue(app.buttons["Close sidebar"].waitForExistence(timeout: 5), "The edge swipe opens the agents panel")
@@ -95,10 +101,17 @@ final class SideRailInteractionTests: XCTestCase {
         XCTAssertEqual(cards.count, 0)
     }
 
-    /// @spec CONTEXT-49.2: When the user taps the mobile scrollback map, the application shall show its message cards at that height without moving the page, and shall keep them until the user chooses a card or dismisses them.
+    /// @spec CONTEXT-49.2: When the user taps the mobile scrollback map, including a tap that lasts up to half a second, the application shall show its message cards at that height without moving the page, and shall keep them until the user chooses a card or dismisses them.
     func testTappingOnlyOpensTheCards() {
         launchTerminal()
         let before = place
+        point(inset: 8, y: 0.4).press(forDuration: 0.3)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertGreaterThan(cards.count, 0, "A slow tap is still a tap")
+        XCTAssertEqual(place, before, "Opening the rail must not move the page")
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 40, dy: rail.frame.midY)).tap()
+        expectCards(false, "Tapping off closes the rail")
+
         openRail()
         XCTAssertEqual(place, before, "Opening the rail must not move the page")
         Thread.sleep(forTimeInterval: 4)
@@ -168,6 +181,57 @@ final class SideRailInteractionTests: XCTestCase {
         expectCards(false, "Scrolling closes the rail")
         scrollBack(inset: 320)
         expectPlace("The page scrolls") { $0 < start }
+    }
+
+    func testTrackpadScrollingClosesTheRail() throws {
+        try XCTSkipUnless(XCUIDevice.shared.supportsPointerInteraction, "Needs an iPad")
+        launchTerminal()
+        openRail()
+        app.scroll(byDeltaX: 0, deltaY: 200)
+        expectCards(false, "Scrolling with a trackpad closes the rail")
+    }
+
+    /// @spec CONTEXT-49.7: When the user clicks the mobile scrollback map with a mouse or trackpad, or clicks outside the open map, the application shall not send the click to the terminal.
+    func testClicksOnTheRailDoNotReachTheTerminal() throws {
+        try XCTSkipUnless(XCUIDevice.shared.supportsPointerInteraction, "Needs an iPad")
+        launchTerminal(arguments: ["--mouse-program"])
+        let reports = app.staticTexts["side-rail.mouse-reports"]
+        let page = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: rail.frame.midY))
+        Thread.sleep(forTimeInterval: 1)
+        page.click()
+        let reached = expectation(for: NSPredicate(format: "label != '0'"), evaluatedWith: reports)
+        XCTAssertEqual(XCTWaiter().wait(for: [reached], timeout: 5), .completed, "The program sees a click on the page")
+
+        let before = reports.label
+        point(inset: 8, y: 0.4).click()
+        expectCards(true, "Clicking the rail shows its cards")
+        page.click()
+        expectCards(false, "Clicking off closes the rail")
+        openRail()
+        point(inset: 20, y: 0.4).click(forDuration: 0.1, thenDragTo: point(inset: 20, y: 0.8))
+        page.hover()
+        expectCards(false, "Letting go closes the rail")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(reports.label, before, "The program must not see clicks meant for the rail")
+
+        page.click()
+        let clickedAgain = expectation(for: NSPredicate(format: "label != %@", before), evaluatedWith: reports)
+        XCTAssertEqual(XCTWaiter().wait(for: [clickedAgain], timeout: 5), .completed, "With the rail closed, clicks reach the program again")
+    }
+
+    /// @spec CONTEXT-49.6: While the mobile scrollback map is closed, when the user touches a control that floats over it, the application shall leave the touch to that control.
+    func testControlsOverTheRailKeepTheirTouches() {
+        launchTerminal()
+        // By its symbol: the iPad's own keyboard has a "Hide keyboard" key too.
+        let hide = app.buttons["keyboard.chevron.compact.down"]
+        for _ in 0..<4 where !hide.isHittable { app.buttons["Escape"].firstMatch.swipeLeft() }
+        hide.tap()
+        let show = app.buttons["Show keyboard"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        show.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "The button's far edge lies over the rail")
+        XCTAssertEqual(cards.count, 0)
     }
 
     /// Chat scrolls a SwiftUI list rather than a UIKit terminal, so its gestures compete differently.

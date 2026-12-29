@@ -44,6 +44,23 @@ import UIKit
             .intent(from: mirrored, to: CGPoint(x: mirrored.x - dx, y: 130 + dy)) == intent)
     }
 
+    @Test func aControlOverTheStripKeepsItsTouchesWhileTheMapIsClosed() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let view = rail(isOpen: false)
+        window.addSubview(view)
+        let cover = ScrollbackRailCoverView()
+        cover.frame = CGRect(x: 0, y: 340, width: 32, height: 44)
+        window.addSubview(cover)
+        #expect(view.zone(at: CGPoint(x: 24, y: 360)) == .page)
+        #expect(view.zone(at: CGPoint(x: 40, y: 360)) == .rail)
+        #expect(view.zone(at: CGPoint(x: 24, y: 330)) == .rail)
+        view.isOpen = true
+        #expect(view.zone(at: CGPoint(x: 24, y: 360)) == .rail)
+        view.isOpen = false
+        cover.removeFromSuperview()
+        #expect(view.zone(at: CGPoint(x: 24, y: 360)) == .rail)
+    }
+
     @Test func recognizersFollowTheViewOnAndOffTheScreen() {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         let controller = UIViewController()

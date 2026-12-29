@@ -7382,7 +7382,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.370** While Agent Chat contains human prompts, incoming peer notes, or agent responses, the application shall project them onto the shared scroll rail at their vertical transcript positions with orange rounded marks for human input, purple square-ended marks for incoming peer notes, and cyan square-ended marks for agent responses, outline the visible transcript region, omit collapsed work activity and hidden explanation rows, and hide the rail when no navigable messages are present.
 
-**AGENT-6.371** When the user clicks, taps, scrubs, or steps with the scroll wheel on the Agent Chat scroll rail, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
+**AGENT-6.371** When the user clicks the Agent Chat scroll rail on Mac, scrubs it, or steps along it with the scroll wheel, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.
 
 **AGENT-6.372** While Agent Chat shows the scroll rail on Mac, the application shall place it in a fixed trailing gutter beside the transcript so clicks, drags, wheel events, and text selection outside the rail and preview cards continue to reach the transcript, while rail hover, wheel stepping, preview card clicks, and scrubbing navigate chat history.
 
@@ -7686,7 +7686,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-35.x
 
-**CONTEXT-35** When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks or taps a mark, the application shall scroll its row to the top of the terminal.
+**CONTEXT-35** When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks a mark on Mac, the application shall scroll its row to the top of the terminal.
 
 ### CONTEXT-36.x
 
@@ -7748,13 +7748,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-49.1** While the mobile scrollback map is closed, when the user drags on its strip without holding first, the application shall leave the touch to scrolling and to the edge swipe, and shall keep the map closed.
 
-**CONTEXT-49.2** When the user taps the mobile scrollback map, the application shall show its message cards at that height without moving the page, and shall keep them until the user chooses a card or dismisses them.
+**CONTEXT-49.2** When the user taps the mobile scrollback map, including a tap that lasts up to half a second, the application shall show its message cards at that height without moving the page, and shall keep them until the user chooses a card or dismisses them.
 
 **CONTEXT-49.3** When the user holds the closed mobile scrollback map and then drags, or drags along the open map, the application shall scroll the page to follow the finger and close the map on release. If the user holds without dragging, then the application shall not move the page.
 
 **CONTEXT-49.4** While the mobile scrollback map is open, when the user taps outside it and its cards or swipes toward the screen edge from anywhere, including from a card, the application shall close it and do nothing else.
 
 **CONTEXT-49.5** While the mobile scrollback map is open, when the user scrolls the page beside it, the application shall close the map and scroll the page. When the user drags up or down on a card, the application shall not go to its message.
+
+**CONTEXT-49.6** While the mobile scrollback map is closed, when the user touches a control that floats over it, the application shall leave the touch to that control.
+
+**CONTEXT-49.7** When the user clicks the mobile scrollback map with a mouse or trackpad, or clicks outside the open map, the application shall not send the click to the terminal.
 
 ### CONTEXT-50.x
 

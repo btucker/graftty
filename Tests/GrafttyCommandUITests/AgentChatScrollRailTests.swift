@@ -157,7 +157,7 @@ struct AgentChatScrollRailProjectionTests {
     }
 }
 
-@Suite("@spec AGENT-6.371: When the user clicks, taps, scrubs, or steps with the scroll wheel on the Agent Chat scroll rail, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.")
+@Suite("@spec AGENT-6.371: When the user clicks the Agent Chat scroll rail on Mac, scrubs it, or steps along it with the scroll wheel, the application shall jump to clicked marks, center scrubbed positions, clamp non-scrollable short conversations without unpinning, unpin follow-latest when moving away from the bottom even during streaming, and re-pin follow-latest when returning to the bottom.")
 struct AgentChatScrollRailNavigationTests {
     @Test func shortConversationClampsToTopAndStaysPinned() {
         let shortMetrics = AgentChatScrollRail.ScrollMetrics(

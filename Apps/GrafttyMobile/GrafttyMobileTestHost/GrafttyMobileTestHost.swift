@@ -346,12 +346,24 @@ private final class ScrollbackFixtureController: UIViewController {
 }
 
 private final class SideRailSocket: WebSocketClient, @unchecked Sendable {
-    func send(_ frame: WebSocketFrame) async throws {}
+    func send(_ frame: WebSocketFrame) async throws {
+        // An SGR mouse report, such as ESC [ < 0 ; 40 ; 12 M.
+        guard case .binary(let data) = frame, String(decoding: data, as: UTF8.self).contains("\u{1B}[<") else { return }
+        await MainActor.run { SideRailMouse.shared.reports += 1 }
+    }
     func receive() async throws -> WebSocketFrame {
         try await Task.sleep(for: .seconds(86_400))
         throw CancellationError()
     }
     func close() {}
+}
+
+/// Counts the clicks that reach a program tracking the mouse, with `--mouse-program`.
+@MainActor @Observable
+private final class SideRailMouse {
+    static let shared = SideRailMouse()
+    static let isTracked = ProcessInfo.processInfo.arguments.contains("--mouse-program")
+    var reports = 0
 }
 
 /// The production phone session screen, with a long agent conversation, its scrollback rail and the agents sidebar.
@@ -410,12 +422,19 @@ private struct SideRailFixture: View {
         }
         .environment(\.remoteConnectionCoordinator, coordinator)
         .preferredColorScheme(.dark)
+        .overlay(alignment: .top) {
+            if SideRailMouse.isTracked {
+                Text("\(SideRailMouse.shared.reports)").font(.caption2)
+                    .accessibilityIdentifier("side-rail.mouse-reports").allowsHitTesting(false)
+            }
+        }
         .task {
             client.start()
             open()
             // Wait for the first grid so the transcript wraps at the phone's width.
             try? await Task.sleep(for: .seconds(2))
             client.session.receive(transcript)
+            if SideRailMouse.isTracked { client.session.receive(Data("\u{1B}[?1000h\u{1B}[?1006h".utf8)) }
         }
     }
 

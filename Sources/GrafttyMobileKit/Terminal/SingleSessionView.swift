@@ -1468,6 +1468,8 @@ struct SingleSessionView: View {
                 keyboardAllowed = true
                 focusRequestCount += 1
             }
+            // CONTEXT-49.6: the scrollback map's strip runs behind this button.
+            .coversScrollbackRail()
         }
     }
 

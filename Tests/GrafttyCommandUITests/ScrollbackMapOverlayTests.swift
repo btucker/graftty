@@ -171,7 +171,7 @@ struct ScrollbackMapPresenceTests {
 }
 
 @MainActor
-@Suite("@spec CONTEXT-35: When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks or taps a mark, the application shall scroll its row to the top of the terminal.")
+@Suite("@spec CONTEXT-35: When the user hovers over, touches, or drags along the scrollback map, the application shall preview the nearest visible mark using a message of the kind shown by that mark, with human input verbatim and a sparkle next to a generated peer gist. While the user drags, the application shall center the row under the pointer or finger. When the user clicks a mark on Mac, the application shall scroll its row to the top of the terminal.")
 struct ScrollbackMapScrubTests {
     @Test("@spec CONTEXT-57.3: When the pointer enters the Mac scrollback gutter or the strip its expanded marks cover, the application shall use window pointer tracking to reveal previews at the pointer’s height. While the pointer moves from the rail into its previews, the application shall keep the previews fixed until the pointer leaves the rail and preview area and shall pass input outside the gutter and message boxes through to the terminal.", arguments: [1.0, 7.0, 13.0])
     func nativeTerminalAndGutterEachReceiveTheirOwnInput(x: Double) async throws {
