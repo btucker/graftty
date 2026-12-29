@@ -1,8 +1,11 @@
+import AppKit
 import Combine
 import CoreGraphics
 import Foundation
 import GrafttyProtocol
 import GrafttyRemoteClient
+import GrafttyTestSupport
+import SwiftUI
 import Testing
 
 @testable import Graftty
@@ -837,6 +840,69 @@ struct RemoteWorktreeViewerControllerTests {
             await viewer.settle()
             #expect(!viewer.surfaces.live.contains(a))
         }
+    }
+
+    /// Shows the worktree, and reports the pane command target and the action that closes the tab in front.
+    private func show(_ row: WorktreePanes, in viewer: ViewerHarness, onTarget: @escaping (PaneSlotID?) -> Void,
+                      onClose: @escaping ((@MainActor () -> Void)?) -> Void) -> NSWindow {
+        let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 500),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RemoteWorkspaceContentView(viewer: viewer.controller,
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-remote-close-test.sock"), worktree: row,
+            identity: viewer.identity, focused: nil, onFocus: { _ in },
+            onPaneCommandTargetChange: onTarget, onTabCloseChange: onClose))
+        window.orderFront(nil)
+        return window
+    }
+
+    /// The page then says "No active agents", so Command-W must not end the shell.
+    @Test(arguments: [true, false])
+    func onlyAShownRemoteShellCanBeClosed(drawerShown: Bool) async throws {
+        let viewer = try await ViewerHarness.opened(layout: .leaf("a"))
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first).with(agents: [])
+        var layout = WorkspaceLayout<String>.initial(for: row)
+        layout.select("a")
+        if !drawerShown { layout.hideDrawer() }
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
+        var close: (@MainActor () -> Void)?
+        var target: PaneSlotID?
+        let window = show(row, in: viewer, onTarget: { target = $0 }, onClose: { close = $0 })
+        defer { window.orderOut(nil); window.contentView = nil }
+        for _ in 0..<100 where target == nil || (close != nil) != drawerShown { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(target != nil)
+        #expect((close != nil) == drawerShown)
+        close?()
+        await viewer.settle()
+        #expect(viewer.model.requests == (drawerShown ? [.close(target: "a", confirmIfRunning: true)] : []))
+    }
+
+    @Test("@spec REMOTE-24.28: When the user invokes Close Pane on a remote tab, the Mac viewer shall ask the host to close the pane of a terminal or a live agent, including an agent that shows Chat, and shall remove an ended agent's tab from this Mac's layout.",
+          arguments: [false, true])
+    func closePaneClosesARemoteTabWithoutATerminal(ended: Bool) async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
+        let row = try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first).with(agents: [
+            AgentSessionInfo(id: "agent", name: "Checkout fixer", provider: "claude", status: ended ? "closed" : "running",
+                             sessionName: "a", chatAvailable: true),
+        ])
+        var layout = WorkspaceLayout<String>.initial(for: row)
+        // An ended agent can be in front without focus, as when this Mac first opens the worktree.
+        if !ended { layout.select("a") }
+        layout.setShowsChat(!ended, for: "a")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
+        var close: (@MainActor () -> Void)?
+        var target: PaneSlotID?
+        let window = show(row, in: viewer, onTarget: { target = $0 }, onClose: { close = $0 })
+        defer { window.orderOut(nil); window.contentView = nil }
+        for _ in 0..<100 where close == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(target == nil)
+        let closeTab = try #require(close)
+        closeTab()
+        await viewer.settle()
+        #expect(viewer.model.requests == (ended ? [] : [.close(target: "a", confirmIfRunning: true)]))
+        func saved() -> WorkspaceLayout<String> { viewer.controller.workspaceLayout(identity: viewer.identity, worktree: row) }
+        for _ in 0..<100 where ended && saved().sessions.contains("a") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(saved().sessions.contains("a") == !ended)
     }
 
     @Test("@spec REMOTE-24.6: When a remote close succeeds, the Mac viewer shall remove the closed terminal surface and focus an available replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.")

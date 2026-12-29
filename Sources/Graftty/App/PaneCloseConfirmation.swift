@@ -11,7 +11,11 @@ enum PaneCloseConfirmation {
             NSSound.beep()
             return false
         }
-        return await SheetAlert.presentAsync(.init(messageText: "Close this pane?", informativeText: message,
-            style: .warning, primaryButton: "Close Pane", secondaryButton: "Cancel"), on: window) == .primary
+        return await ask(message: message, on: window)
+    }
+
+    static func ask(message: String, on window: NSWindow) async -> Bool {
+        await SheetAlert.presentAsync(.endingWork(messageText: "Close this pane?", informativeText: message,
+            action: "Close Pane"), on: window) == .secondary
     }
 }

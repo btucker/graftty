@@ -624,10 +624,24 @@ enum PaneCommands {
     }
 
     static func runningWork(appState: AppState, terminalManager: TerminalManager, targetID: PaneSlotID) -> PaneRunningWork? {
-        guard var work = terminalManager.runningWork(in: targetID) else { return nil }
         let agents = appState.repos.lazy.flatMap(\.worktrees).first { $0.splitTree.containsLeaf(targetID) }?.agents
-        if let agent = agents?.first(where: { $0.paneSlotID == targetID && $0.status != .closed }) { work.name = agent.name }
-        return work
+        let agent = agents?.first { $0.paneSlotID == targetID && $0.status != .closed }
+        if var work = terminalManager.runningWork(in: targetID) {
+            if let agent { work.name = agent.name }
+            return work
+        }
+        // An agent runs on in a pane that Graftty unloaded, where nothing else reports it.
+        guard let agent, terminalManager.paneForegroundProcess(targetID) == .unknown,
+              [.starting, .running, .waiting].contains(AgentAssignmentStatus(
+                  status: agent.status.rawValue, processObservation: agent.processObservation)) else { return nil }
+        return PaneRunningWork(name: agent.name)
+    }
+
+    /// Everything that stopping the worktree would end, in pane order.
+    static func runningWork(appState: AppState, terminalManager: TerminalManager, worktree: WorktreeEntry) -> [PaneRunningWork] {
+        worktree.splitTree.allLeaves.compactMap {
+            runningWork(appState: appState, terminalManager: terminalManager, targetID: $0)
+        }
     }
 
     static func closePane(

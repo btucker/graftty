@@ -13,6 +13,8 @@ public protocol ControlPlatform: ControlTeamPlatform {
     var drawingThemeContext: String? { get }
     /// Providers that ended before this moment ended while no host was observing them.
     var hostStart: Date { get }
+    /// What background work must retain to keep using this platform after its request returns.
+    var backgroundOwner: AnyObject { get }
 
     /// Called after the core mutates `state`. The Mac schedules a coalesced
     /// save here, since no window may be observing state; the headless host
@@ -82,6 +84,7 @@ public protocol ControlPlatform: ControlTeamPlatform {
 }
 
 public extension ControlPlatform {
+    var backgroundOwner: AnyObject { self }
     func publishQuestionPreview(_ request: QuestionPreview.Request, for occurrence: SidebarAttentionOccurrence) {}
     var contextHandoff: AttentionFileHandoff { AttentionFileHandoff() }
     var localHostIdentity: (id: String, label: String) { ("local", "Local") }

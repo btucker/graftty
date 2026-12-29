@@ -124,11 +124,6 @@ struct TermTodo {
     func term_5_9() async throws { }
 
     @Test("""
-@spec TERM-6.1: When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
-""", .disabled("not yet implemented"))
-    func term_6_1() async throws { }
-
-    @Test("""
 @spec TERM-6.2: When the user confirms stopping a worktree, the application shall close and free all terminal surfaces in the worktree's split tree, preserve the split tree topology, and transition the entry to the closed state.
 """, .disabled("not yet implemented"))
     func term_6_2() async throws { }

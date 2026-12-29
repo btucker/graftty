@@ -12,6 +12,8 @@ struct RemoteWorkspaceContentView: View {
     let focused: PaneSlotID?
     let onFocus: (PaneSlotID?) -> Void
     let onPaneCommandTargetChange: (PaneSlotID?) -> Void
+    /// Reports how to close the tab in front, or nil while no tab is shown.
+    var onTabCloseChange: ((@MainActor () -> Void)?) -> Void = { _ in }
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
     /// A card's request answers and dismisses through these.
@@ -52,6 +54,24 @@ struct RemoteWorkspaceContentView: View {
     private var paneCommandTarget: PaneSlotID? {
         guard let session = layout.focusedSession, !showsNonTerminalContent(session) else { return nil }
         return slot(session)
+    }
+    private struct ShownTab: Equatable {
+        let session: String
+        let isEnded: Bool
+    }
+    /// The tab that Close Pane closes. A shell in the hidden drawer can keep the focus, but isn't shown.
+    private var shownTab: ShownTab? {
+        guard let session = layout.focusedSession ?? layout.lastAgent ?? layout.selectedTerminal,
+              layout.isShown(session) else { return nil }
+        return ShownTab(session: session, isEnded: agent(session)?.isCompleted == true)
+    }
+    /// Matches Close Pane on a local tab: an ended agent leaves this layout, and a live one ends.
+    private func close(_ tab: ShownTab) {
+        if tab.isEnded { dismiss(tab.session) } else { viewer.closePane(tab.session, in: worktreeKey) }
+    }
+    private func dismiss(_ session: String) {
+        workspace?.remove(session)
+        if let next = layout.focusedSession { select(next) } else { terminalManager.clearFocus() }
     }
     private func slot(_ session: String) -> PaneSlotID? {
         viewer.existingTerminalID(identity: identity, worktreePath: worktree.path, sessionName: session)
@@ -122,6 +142,9 @@ struct RemoteWorkspaceContentView: View {
         .onChange(of: requestedAgent) { _, _ in showRequestedAgent() }
         .onChange(of: paneCommandTarget, initial: true) { _, pane in
             onPaneCommandTargetChange(pane)
+        }
+        .onChange(of: shownTab, initial: true) { _, tab in
+            onTabCloseChange(tab.map { tab in { close(tab) } })
         }
         .onChange(of: worktree) { _, _ in
             reconcile()
@@ -250,10 +273,7 @@ struct RemoteWorkspaceContentView: View {
             })
         }
         if agent(session)?.isCompleted == true {
-            Button("Dismiss") {
-                workspace?.remove(session)
-                if let next = layout.focusedSession { select(next) } else { terminalManager.clearFocus() }
-            }
+            Button("Dismiss") { dismiss(session) }
         }
     }
 

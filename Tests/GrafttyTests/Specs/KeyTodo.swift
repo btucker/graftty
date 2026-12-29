@@ -14,11 +14,6 @@ struct KeyTodo {
     func key_1_2() async throws { }
 
     @Test("""
-@spec KEY-1.3: Application-level menu keyboard shortcuts (Cmd+D split, Cmd+W close pane, Cmd+O add repository, and pane navigation shortcuts) shall be matched by AppKit's menu `keyEquivalent` interception before the keyDown event reaches the terminal, so menu shortcuts override any conflicting libghostty keybinding.
-""", .disabled("not yet implemented"))
-    func key_1_3() async throws { }
-
-    @Test("""
 @spec KEY-1.5: When a modifier key is pressed while the pointer hovers a terminal pane that is not first responder, the application shall refresh that pane's link hover state, so cmd+click on a file path in an unfocused pane opens the editor without first moving the mouse. (AppKit delivers `flagsChanged` only to the first responder, so KEY-1.4's forwarding does not reach the hovered pane, and the click's own mouse-pos event is cell-deduped inside libghostty.)
 """, .disabled("not yet implemented"))
     func key_1_5() async throws { }

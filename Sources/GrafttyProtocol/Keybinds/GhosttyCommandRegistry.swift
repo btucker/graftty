@@ -63,6 +63,7 @@ public struct GhosttyCommandRegistry: Sendable {
         .init(action: .increaseFontSize, label: "Zoom In", kind: .unsupported),
         .init(action: .decreaseFontSize, label: "Zoom Out", kind: .unsupported),
         .init(action: .resetFontSize, label: "Actual Size", kind: .unsupported),
+        .init(action: .closeWindow, label: "Close Window", kind: .unsupported),
     ]
 
     public static let iPadSupportedActions: [GhosttyAction] = [
@@ -117,6 +118,10 @@ public struct GhosttyCommandRegistry: Sendable {
 
     public static let macPaneLifecycleActions: [Entry] = entries(for: [
         .closeSurface,
+    ])
+
+    public static let macWindowActions: [Entry] = entries(for: [
+        .closeWindow,
     ])
 
     public static let macSettingsActions: [Entry] = entries(for: [

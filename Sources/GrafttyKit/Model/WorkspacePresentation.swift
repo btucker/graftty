@@ -33,6 +33,12 @@ public extension WorktreeEntry {
         return workspaceLayout?.lastAgent ?? splitTree.allLeaves.first
     }
 
+    /// `presentationPane` can be a shell in the hidden drawer. A command that
+    /// ends work must not reach a pane that nobody can see.
+    var shownPresentationPane: PaneSlotID? {
+        presentationPane.flatMap { workspaceLayout?.isShown($0) == false ? nil : $0 }
+    }
+
     func hasCompletedContent(in slot: PaneSlotID) -> Bool {
         agents.contains { $0.presentationSlotID == slot && ($0.completion != nil || $0.status == .closed) }
     }

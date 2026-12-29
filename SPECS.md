@@ -672,7 +672,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### LAYOUT-5.x — Window Lifecycle
 
-**LAYOUT-5.1** When the user closes the main window (Cmd+W, red traffic-light button, or `File → Close`), the application shall keep running as a foreground app — the Dock icon remains visible, background services (socket listener, stats/PR pollers, filesystem watchers, web access server) keep running, and any running terminal panes stay attached to their underlying zmx sessions. Closing the window is not a quit; the user explicitly issues `Cmd+Q` or `File → Quit` to terminate the app.
+**LAYOUT-5.1** When the user closes the main window (`File → Close Window`, its Ghostty `close_window` shortcut, which is Shift+Cmd+W by default, or the red traffic-light button), the application shall keep running as a foreground app — the Dock icon remains visible, background services (socket listener, stats/PR pollers, filesystem watchers, web access server) keep running, and any running terminal panes stay attached to their underlying zmx sessions. Closing the window is not a quit; the user explicitly issues `Cmd+Q` or `File → Quit` to terminate the app.
 
 **LAYOUT-5.2** When the user activates the app from the Dock (click, `Cmd+Tab`, or Spotlight) while no windows are visible, the application shall display the main window again, populated from the already-in-memory `AppState` (repositories, worktrees, selection, and split trees) and with the `WindowFrameTracker` frame-restoration of `PERSIST-3.4` applied to the recreated `NSWindow`. Existing running terminal panes are re-rendered from the persisted `TerminalManager`'s surface map without recreating their underlying libghostty surfaces or zmx sessions.
 
@@ -687,6 +687,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-5.7** If a display change interrupts a main window move or live resize, then the application shall save the final windowed frame.
 
 **LAYOUT-5.8** While the main window is in native full screen, the application shall leave placement to AppKit and preserve its saved windowed frame.
+
+**LAYOUT-5.9** When the user invokes Close Pane while the key window shows no focused pane, such as Settings, an empty main window, a connecting screen in place of a worktree, or a page whose only shell is in the hidden terminal drawer, the application shall close that window and leave the panes that it does not show open.
+
+**LAYOUT-5.10** When the user invokes Close All (Option+Cmd+W, unless Ghostty's configuration gives that chord to a menu command), the application shall close every open window that has a close button and shall leave the panes open.
 
 ## STATE — Worktree Entry States
 
@@ -822,9 +826,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### TERM-6.x — Stopping a Worktree
 
-**TERM-6.1** When the user triggers "Stop" on a running worktree, if any terminal surface has a running process, then the application shall display a confirmation dialog before proceeding.
+**TERM-6.1** When the user triggers Stop on a running worktree, if any of its panes is running a process or an agent, including an idle agent, then the application shall name what is running and stop the worktree only after the user confirms; if every shell is idle, then the application shall stop the worktree without asking.
 
 **TERM-6.2** When the user confirms stopping a worktree, the application shall close and free all terminal surfaces in the worktree's split tree, preserve the split tree topology, and transition the entry to the closed state.
+
+**TERM-6.3** When the application asks before closing a pane or stopping a worktree, it shall order the buttons as in the Delete Worktree dialog, so Return does not end running work and Escape cancels.
 
 ### TERM-7.x — Focus Management
 
@@ -879,6 +885,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-8.17** The Mac menu bar shall list Next Pane and Previous Pane once each, and the application shall still perform the other Ghostty shortcuts for moving between panes and tabs whether a terminal or other content has keyboard focus.
 
 **TERM-8.18** The View menu shall offer to show or hide the sidebar, the terminal drawer, and the agents column, name each item by what it will do, and disable an item while the window has nothing for it to show.
+
+**TERM-8.19** The application shall reserve Cmd+Comma for its own Settings, and shall list Open Ghostty Settings with a shortcut only when Ghostty's configuration gives `open_config` another chord.
 
 ### TERM-9.x
 
@@ -1786,7 +1794,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KEY-1.2** When libghostty reports that a key was not handled, the application shall allow the event to continue up the responder chain.
 
-**KEY-1.3** Application-level menu keyboard shortcuts (Cmd+D split, Cmd+W close pane, Cmd+O add repository, and pane navigation shortcuts) shall be matched by AppKit's menu `keyEquivalent` interception before the keyDown event reaches the terminal, so menu shortcuts override any conflicting libghostty keybinding.
+**KEY-1.3** Application-level menu keyboard shortcuts (Cmd+D split, Cmd+W close pane, Shift+Cmd+W close window, Shift+Cmd+O add project, and pane navigation shortcuts) shall be matched by AppKit's menu `keyEquivalent` interception before the keyDown event reaches the terminal, so menu shortcuts override any conflicting libghostty keybinding. Close Pane and Close Window shall use the chords that Ghostty's configuration gives to `close_surface` and `close_window`.
 
 **KEY-1.4** When a modifier key is pressed or released over a terminal pane (AppKit `flagsChanged`), the application shall forward the modifier transition to libghostty as a modifier-only key event, so link hover state refreshes and a cmd+click on an already-hovered file path opens the editor without requiring mouse movement.
 
@@ -5369,6 +5377,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-24.26** When a viewer asks a headless host to close a pane only if it is idle, the host shall name the running process or agent and keep the pane, and shall close it when the viewer repeats the request without that condition.
 
 **REMOTE-24.27** When the user splits a shell in a remote worktree's terminal drawer, the viewing Mac shall show the new shell beside it in the same tab, and shall add a tab for New Terminal.
+
+**REMOTE-24.28** When the user invokes Close Pane on a remote tab, the Mac viewer shall ask the host to close the pane of a terminal or a live agent, including an agent that shows Chat, and shall remove an ended agent's tab from this Mac's layout.
 
 ### REMOTE-25.x — Dev Container environments
 

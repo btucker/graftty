@@ -55,7 +55,7 @@ struct MainWindowWorktreeMutationTests {
     }
 
     @Test("@spec TERM-1.5: When the user confirms Stop after the worktree changes during the dialog, the application shall stop the current terminals of the same worktree if it still exists.", arguments: [false, true])
-    func stopUsesLiveWorktreeAfterConfirmation(removed: Bool) {
+    func stopUsesLiveWorktreeAfterConfirmation(removed: Bool) async {
         let original = PaneSlotID(), live = PaneSlotID(), unrelated = PaneSlotID()
         let target = WorktreeEntry(path: "/project/task", branch: "task", state: .running,
             splitTree: SplitTree(root: .leaf(original)))
@@ -70,7 +70,7 @@ struct MainWindowWorktreeMutationTests {
         let binding = Binding(get: { state }, set: { state = $0 })
         var destroyed: [[PaneSlotID]] = []
 
-        MainWindow.stopWorktree(target.path, in: binding, confirm: { _, entry in
+        await MainWindow.stopWorktree(target.path, in: binding, confirm: { _, entry in
             #expect(entry.id == target.id)
             state.repos.swapAt(0, 1)
             if removed {

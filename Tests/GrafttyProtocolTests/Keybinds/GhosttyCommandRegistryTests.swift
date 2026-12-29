@@ -64,6 +64,9 @@ struct GhosttyCommandRegistryTests {
         #expect(GhosttyCommandRegistry.macPaneLifecycleActions.map(\.action) == [
             .closeSurface,
         ])
+        #expect(GhosttyCommandRegistry.macWindowActions.map(\.action) == [
+            .closeWindow,
+        ])
         #expect(GhosttyCommandRegistry.macSettingsActions.map(\.action) == [
             .openConfig, .reloadConfig,
         ])

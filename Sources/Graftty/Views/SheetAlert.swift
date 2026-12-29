@@ -19,6 +19,13 @@ enum SheetAlert {
         var escapeButton: Response? = nil
         /// False for a sheet that can open while the user types, so that Return does not press the primary button.
         var returnAccepts = true
+
+        /// Asks before ending or deleting something. Confirming returns `.secondary`.
+        /// Cancel comes first, so AppKit gives `action` no key and Return can't confirm.
+        static func endingWork(messageText: String, informativeText: String, action: String) -> Self {
+            Self(messageText: messageText, informativeText: informativeText, style: .warning,
+                 primaryButton: "Cancel", secondaryButton: action)
+        }
     }
 
     enum Response: Equatable, Sendable {
