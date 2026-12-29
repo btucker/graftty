@@ -42,6 +42,43 @@ struct ClaudeTranscriptDecoder {
     static let crossSessionHeader = "Another Claude session sent a message:\n"
     static let crossSessionFooter = "\n\nThis came from another Claude session"
 
+    /// AGENT-6.221: a message from Claude's cross-session channel without the
+    /// framing Claude adds for the model. Graftty's own envelopes already say
+    /// who sent it. Any other message becomes a note from its sender.
+    static func crossSessionMessage(_ text: String, origin: Any?) -> String {
+        let origin = origin as? [String: Any]
+        var sender = origin?["name"] as? String
+        // Claude puts a subagent's report inside instructions for the model, and records it here without them.
+        if let report = origin?["handbackReportText"] as? String {
+            return WorktreePromptContent.peerMessage(from: sender ?? "Subagent", text: report)
+        }
+        var body = text.hasPrefix(crossSessionHeader) ? String(text.dropFirst(crossSessionHeader.count)) : text
+        if let name = ["cross-session-message", "agent-message"].first(where: { body.hasPrefix("<\($0) ") || body.hasPrefix("<\($0)>") }),
+           let open = body.firstIndex(of: ">"),
+           let close = body.range(of: "</\(name)>", options: .backwards), open < close.lowerBound {
+            let header = String(body[...open])
+            sender = sender ?? WorktreePromptContent.attribute("from-name", in: header)
+                ?? WorktreePromptContent.attribute("from", in: header)
+            body = String(body[body.index(after: open)..<close.lowerBound])
+        } else if let footer = body.range(of: crossSessionFooter) {
+            body = String(body[..<footer.lowerBound])
+        }
+        body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Text beside an envelope would read as the user's, so only a message made of envelopes stands as it is.
+        if body.hasPrefix("<graftty-"), !WorktreePromptContent.chatParts(in: body).contains(where: { $0.source == .user }) { return body }
+        return WorktreePromptContent.peerMessage(from: sender ?? "Another session", text: body)
+    }
+
+    /// Claude can add text after a notification's envelope, such as a cloud
+    /// review's findings. It becomes the result, because the user did not write it.
+    static func taskNotification(_ text: String) -> String {
+        let closing = "</task-notification>"
+        guard let close = text.range(of: closing) else { return text }
+        let rest = text[close.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rest.isEmpty else { return text }
+        return text[..<close.lowerBound] + "<result>\(AttentionAnswerDelivery.escapeXML(rest))</result>\n" + closing
+    }
+
     mutating func decode(line: Data) -> [AgentChatEvent] {
         guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               row["isSidechain"] as? Bool != true,
@@ -68,9 +105,9 @@ struct ClaudeTranscriptDecoder {
         if let text = content as? String {
             if line["isMeta"] as? Bool == true {
                 guard text.hasPrefix(Self.crossSessionHeader) else { return [] }
-                var body = text.dropFirst(Self.crossSessionHeader.count)
-                if let footer = body.range(of: Self.crossSessionFooter) { body = body[..<footer.lowerBound] }
-                return [.item(item(uuid, .notice, "Message from another Claude session", detail: String(body)))]
+                turnID = uuid
+                openToolUses = []
+                return [.item(item(uuid, .user, Self.crossSessionMessage(text, origin: line["origin"])))]
             }
             if let command = Self.terminalCommand(text) {
                 return command.isEmpty ? [] : [.item(item(uuid, .notice, command))]
@@ -78,7 +115,8 @@ struct ClaudeTranscriptDecoder {
             // A real prompt starts a turn.
             turnID = uuid
             openToolUses = []
-            return [.item(item(uuid, .user, ClaudePaste.unwrapped(text)))]
+            let isTask = (line["origin"] as? [String: Any])?["kind"] as? String == "task-notification"
+            return [.item(item(uuid, .user, isTask ? Self.taskNotification(text) : ClaudePaste.unwrapped(text)))]
         }
         let blocks = content as? [[String: Any]] ?? []
         var events: [AgentChatEvent] = []
@@ -118,13 +156,24 @@ struct ClaudeTranscriptDecoder {
     /// a user row. It joins the running turn. Peer messages and task
     /// notifications arrive the same way with another origin.
     private func decodeMidTurnPrompt(_ attachment: [String: Any], uuid: String) -> [AgentChatEvent] {
-        guard attachment["type"] as? String == "queued_command", attachment["commandMode"] as? String == "prompt",
-              (attachment["origin"] as? [String: Any])?["kind"] as? String == "human" else { return [] }
+        guard attachment["type"] as? String == "queued_command" else { return [] }
+        let origin = (attachment["origin"] as? [String: Any])?["kind"] as? String
+        switch (attachment["commandMode"] as? String, origin) {
+        case ("prompt", "human"), ("prompt", "peer"), ("task-notification", _): break
+        default: return []
+        }
         let blocks = attachment["prompt"] as? [[String: Any]] ?? []
         let text = attachment["prompt"] as? String
             ?? blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
         guard !text.isEmpty, Self.terminalCommand(text) == nil else { return [] }
-        var prompt = item(uuid, .user, ClaudePaste.unwrapped(text))
+        let body = if origin == "peer" {
+            Self.crossSessionMessage(text, origin: attachment["origin"])
+        } else if attachment["commandMode"] as? String == "task-notification" {
+            Self.taskNotification(text)
+        } else {
+            ClaudePaste.unwrapped(text)
+        }
+        var prompt = item(uuid, .user, body)
         prompt.isSteer = true
         return [.item(prompt)]
     }

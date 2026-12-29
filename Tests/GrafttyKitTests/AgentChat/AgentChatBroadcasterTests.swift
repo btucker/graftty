@@ -21,8 +21,12 @@ struct AgentChatBroadcasterTests {
 
     @Test func trimmingInsideWhyPreservesTheTurnMarker() {
         var feed = AgentChatBroadcaster(binding: binding)
-        let marker = AgentChatItem(id: "why", turnID: nil, kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true)
+        // The agent can start other work just before it takes the request, which then joins that turn.
+        let marker = AgentChatItem(id: "why", turnID: nil, kind: .user, text: AgentChatWhy.invocation(UUID()), isComplete: true, isSteer: true)
         feed.emit(.item(marker))
+        // A background task that reports during the turn does not end it.
+        feed.emit(.item(.init(id: "task", turnID: nil, kind: .user, text: "<task-notification>\n<summary>Done</summary>\n</task-notification>",
+                              isComplete: true, isSteer: true)))
         for n in 0...AgentChatBroadcaster.snapshotItemLimit {
             feed.emit(.item(.init(id: "tool-\(n)", turnID: nil, kind: .tool, text: "step", isComplete: true)))
         }

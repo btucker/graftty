@@ -247,6 +247,41 @@ struct AgentChatRenderingTests {
         }
     }
 
+    @Test func automatedMessagesInOneInputShareALeadingEdge() throws {
+        let text = """
+        <graftty-system-message>
+        Joined.
+        </graftty-system-message>
+        <graftty-forge-message provider="github">
+        PR #1227 mergeability: mergeable → conflicting
+        </graftty-forge-message>
+        """
+        let snapshot = AgentChatSnapshot(binding: Self.snapshot.binding, items: [
+            AgentChatItem(id: "u", turnID: nil, kind: .user, text: text, isComplete: true)
+        ])
+        let view = NSHostingView(rootView: AgentChatTranscriptView(
+            snapshot: snapshot, presentation: .init(snapshot, worktreePath: nil), markdown: .init(),
+            explanations: FiveWhysHistory { _ in .unavailable }, theme: .fallback
+        ).background(Color.black).environment(\.colorScheme, .dark).frame(width: 560))
+        view.frame.size = view.fittingSize
+        view.layoutSubtreeIfNeeded()
+        let image = try bitmap(of: view)
+        let scale = CGFloat(image.pixelsWide) / view.bounds.width
+        // The first lit pixel of each line of text, in points.
+        var edges: [CGFloat] = []
+        var inLine = false
+        for y in 0..<image.pixelsHigh {
+            let x = (0..<image.pixelsWide).first { (image.colorAt(x: $0, y: y)?.brightnessComponent ?? 0) > 0.2 }
+            if let x {
+                let edge = CGFloat(x) / scale
+                if inLine { edges[edges.count - 1] = min(edges[edges.count - 1], edge) } else { edges.append(edge) }
+            }
+            inLine = x != nil
+        }
+        try #require(edges.count == 2)
+        #expect(abs(edges[0] - edges[1]) < 6)
+    }
+
     private func bitmap(of view: NSView) throws -> NSBitmapImageRep {
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)

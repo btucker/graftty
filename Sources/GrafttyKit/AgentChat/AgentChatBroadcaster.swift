@@ -93,7 +93,7 @@ struct AgentChatBroadcaster {
             let start = snapshot.items.count - Self.snapshotItemLimit
             let items = snapshot.items
             if items[start].kind != .user,
-               let index = items[..<start].lastIndex(where: { $0.kind == .user }),
+               let index = items[..<start].lastIndex(where: { $0.kind == .user && !$0.isAutomatedSteer }),
                AgentChatWhy.requestID(in: items[index].text) != nil,
                items[(index + 1)...start].allSatisfy({ $0.turnID == nil || $0.turnID == (items[index].turnID ?? items[index].id) }) {
                 snapshot.items = [items[index]] + items.suffix(Self.snapshotItemLimit - 1)

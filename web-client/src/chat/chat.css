@@ -40,7 +40,7 @@
 .hljs-deletion { color: light-dark(#b3261e, #e08c8c); }
 
 .chat-activity { margin: 8px 0; }
-.chat-activity button, .chat-peer summary { cursor: pointer; }
+.chat-activity button, .chat-peer summary, .chat-automated summary { cursor: pointer; }
 .chat-summary, .chat-step > button { display: block; max-width: 100%; padding: 3px 0 3px 16px; overflow: hidden; border: 0; background: none; color: var(--muted); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .chat-summary::before { display: inline-block; width: 16px; margin-left: -16px; content: "›"; font-weight: 700; }
 .chat-summary[aria-expanded="true"]::before { content: "⌄"; }
@@ -75,6 +75,10 @@ button.chat-preview:hover { background: var(--hover); }
 
 .chat-peer { margin: 6px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .chat-peer p { margin: 6px 0; white-space: pre-wrap; }
+.chat-automated { margin: 6px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.chat-automated:not([open]) summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-automated p { margin: 6px 0; padding-left: 18px; white-space: pre-wrap; }
+.chat-notice-icon { display: inline-block; width: 18px; }
 .chat-note { margin: 8px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .chat-notice { text-align: center; }
 .chat-terminal-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
