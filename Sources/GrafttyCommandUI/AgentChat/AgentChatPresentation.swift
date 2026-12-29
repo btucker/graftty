@@ -68,8 +68,8 @@ enum AgentChatPresentation {
         // Retain internal rows for incremental indexing and terminal history.
         // They are shown by the depth stack, outside the normal conversation.
         let isWhy: Bool
-        // Notices can arrive independently while the skill is running.
-        var isHidden: Bool { isWhy && items.first?.kind != .notice }
+        // Notices and automated messages can arrive independently while the skill is running.
+        let isHidden: Bool
         let isActivity: Bool
         /// Precomputed factual summary so historical collapsed rows skip string
         /// work while later replies stream.
@@ -86,12 +86,13 @@ enum AgentChatPresentation {
             self.items = items
             self.turn = turn
             self.isWhy = isWhy
+            isHidden = isWhy && items.first?.kind != .notice && items.first?.isAutomatedSteer != true
             self.isActivity = isActivity
             steps = isActivity ? Self.displaySteps(items, worktreePath: worktreePath) : []
             summary = isActivity ? Self.makeSummary(for: steps) : ""
             fileDiffs = isActivity ? Self.extractFileDiffs(from: steps) : []
             previewAttachments = isActivity ? Self.extractPreviews(from: items, worktreePath: worktreePath) : []
-            railMessages = AgentChatScrollRail.messages(forItems: items, isHidden: isWhy && items.first?.kind != .notice, isActivity: isActivity)
+            railMessages = AgentChatScrollRail.messages(forItems: items, isHidden: isHidden, isActivity: isActivity)
         }
 
         private static func extractFileDiffs(from steps: [AgentChatItem]) -> [FileDiffSummary] {
@@ -344,33 +345,42 @@ enum AgentChatPresentation {
     enum PromptPart: Equatable {
         case user(String)
         case notes(sender: String, messages: [String])
+        /// A Graftty, forge or background task message, with its first line.
+        case notice(ChatNotice, String)
     }
 
     static func promptParts(_ text: String) -> [PromptPart] {
-        let prompt = userText(text)
-        guard prompt.contains("<graftty-peer-message") else { return [.user(prompt)] }
         var parts: [PromptPart] = []
         var lastAddress: String?
-        for part in WorktreePromptContent.parts(in: prompt) {
+        for part in WorktreePromptContent.chatParts(in: userText(text)) {
             switch part.source {
             case .user: parts.append(.user(part.text))
             case .agent(let address):
-                let components = address?.split(separator: "#", maxSplits: 1) ?? []
-                let worktree = components.first?.split(separator: "/").last.map(String.init) ?? "Agent"
-                let sender = components.count == 2 ? String(components[1]) : nil
-                let name = sender.flatMap { id in
-                    id.range(of: #"^(codex|claude|antigravity)-[0-9a-f]+$"#, options: .regularExpression) == nil ? id : nil
-                } ?? worktree
+                let name = senderName(address)
                 if lastAddress == address, case .notes(_, let messages) = parts.last {
                     parts[parts.count - 1] = .notes(sender: name, messages: messages + [part.text])
                 } else {
                     parts.append(.notes(sender: name, messages: [part.text]))
                 }
                 lastAddress = address
-            case .generated: continue
+            case .generated:
+                guard let notice = part.notice else { continue }
+                parts.append(.notice(notice, part.text))
             }
         }
         return parts
+    }
+
+    /// An agent's own name, or its worktree's when the name is a generated one.
+    private static func senderName(_ address: String?) -> String {
+        guard let address, !address.isEmpty else { return "Agent" }
+        // Only a path is an address. A session outside Graftty has a title, which can hold any character.
+        guard address.hasPrefix("/") else { return address }
+        let components = address.split(separator: "#", maxSplits: 1)
+        if components.count == 2, components[1].range(of: #"^(codex|claude|antigravity)-[0-9a-f]+$"#, options: .regularExpression) == nil {
+            return String(components[1])
+        }
+        return components[0].split(separator: "/").last.map(String.init) ?? "Agent"
     }
 
     static func userText(_ text: String) -> String {
@@ -429,7 +439,7 @@ enum AgentChatPresentation {
                 flush()
                 // A steer joins the running turn, also on providers with no turn IDs.
                 turn = item.turnID ?? (item.isSteer == true ? turn : nil) ?? item.id
-                isWhy = AgentChatWhy.requestID(in: item.text) != nil
+                if !isWhy || !item.isAutomatedSteer { isWhy = AgentChatWhy.requestID(in: item.text) != nil }
             } else if let explicit = item.turnID {
                 if turn != explicit { isWhy = false }
                 turn = explicit

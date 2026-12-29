@@ -34,7 +34,7 @@ struct ClaudeTranscriptTests {
     func promptsShowAndBookkeepingIsSkipped() throws {
         let items = try decoded().items
         #expect(items.map(\.kind) == [
-            .user, .agent, .command, .fileChange, .tool, .notice, .notice, .notice, .user, .agent,
+            .user, .agent, .command, .fileChange, .tool, .user, .notice, .notice, .user, .agent,
         ])
         #expect(items[0].text == "List the files, then fix the typo in README.")
         #expect(items[0].id == "u-1")
@@ -49,11 +49,11 @@ struct ClaudeTranscriptTests {
         #expect(!items.contains { $0.text.hasPrefix("This session is being continued") })
     }
 
-    @Test("@spec AGENT-6.355: When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall not show messages from other agents or task notifications as the user's.")
+    @Test("@spec AGENT-6.355: When Claude takes a message that the user sent while it was working, the application shall show the message in Chat as a user row of the turn that is running, and shall keep messages from other agents and task notifications in the envelopes that tell them apart from the user's.")
     func messagesTakenMidTurnShow() throws {
         func attachment(_ uuid: String, _ prompt: Any, mode: String = "prompt", origin: String = "human") throws -> Data {
             try JSONSerialization.data(withJSONObject: ["type": "attachment", "uuid": uuid, "attachment": [
-                "type": "queued_command", "prompt": prompt, "commandMode": mode, "origin": ["kind": origin],
+                "type": "queued_command", "prompt": prompt, "commandMode": mode, "origin": ["kind": origin, "name": "Explore"],
             ]])
         }
         var decoder = ClaudeTranscriptDecoder()
@@ -64,9 +64,27 @@ struct ClaudeTranscriptTests {
             try attachment("q-3", "From a peer", origin: "peer"),
             try attachment("q-4", "<task-notification>", mode: "task-notification", origin: "task-notification"),
         ], decoder: &decoder).items
-        #expect(items.map(\.text) == ["Start", "Also this", "And this"])
+        #expect(items.map(\.text) == ["Start", "Also this", "And this",
+            "<graftty-peer-message agent=\"Explore\" graftty-history-encoding=\"xml-v1\">\nFrom a peer\n</graftty-peer-message>",
+            "<task-notification>"])
         #expect(items.allSatisfy { $0.kind == .user && $0.turnID == "u-1" })
-        #expect(items.map(\.isSteer) == [nil, true, true])
+        #expect(items.map(\.isSteer) == [nil, true, true, true, true])
+    }
+
+    @Test func textThatClaudeAddsAfterATaskNotificationIsNotTheUsers() throws {
+        let text = "<task-notification>\n<status>completed</status>\n<summary>Cloud review completed</summary>\n</task-notification>\nThe review found <1> problem."
+        let row = try JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "c", "origin": ["kind": "task-notification"], "message": ["content": text]])
+        let attachment = try JSONSerialization.data(withJSONObject: ["type": "attachment", "uuid": "a", "attachment": [
+            "type": "queued_command", "prompt": text, "commandMode": "task-notification", "origin": ["kind": "task-notification"]]])
+        var decoder = ClaudeTranscriptDecoder()
+        for item in transcript([row, attachment], decoder: &decoder).items {
+            let parts = WorktreePromptContent.chatParts(in: item.text)
+            #expect(parts.map(\.text) == ["Cloud review completed"])
+            #expect(parts.map(\.notice?.detail) == ["The review found <1> problem."])
+        }
+        // A person can write below a notification that they pasted.
+        let typed = try JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "t", "message": ["content": text]])
+        #expect(transcript([typed], decoder: &decoder).items.first?.text == text)
     }
 
     @Test("@spec AGENT-6.219: When a Claude Bash tool call appears, the application shall show a command row that its tool result completes with the tail of the output.")
@@ -111,12 +129,35 @@ struct ClaudeTranscriptTests {
         #expect(row.text == "Asked a question")
     }
 
-    @Test("@spec AGENT-6.221: When another Claude session sends this agent a message, the application shall show it in Chat as a notice with the message text.")
-    func crossSessionMessagesAreNotices() throws {
+    @Test("@spec AGENT-6.221: When a message reaches Claude through its cross-session channel, the application shall show in Chat the Graftty, forge or agent message inside it without Claude's own framing, and shall show a message from any other session as a note from that session.")
+    func crossSessionMessagesKeepTheirSource() throws {
+        func parts(_ message: String, origin: [String: Any]? = nil) throws -> [WorktreePromptContent.Part] {
+            var decoder = ClaudeTranscriptDecoder()
+            let row: [String: Any] = ["type": "user", "uuid": "p", "isMeta": true, "origin": origin ?? [:], "message": ["content":
+                "Another Claude session sent a message:\n\(message)\n\nThis came from another Claude session, not your user."]]
+            let item = try #require(transcript([try JSONSerialization.data(withJSONObject: row)], decoder: &decoder).items.first)
+            #expect(item.kind == .user && item.turnID == "p" && !item.text.contains("not your user"))
+            return WorktreePromptContent.chatParts(in: item.text)
+        }
+        let forge = try parts("<cross-session-message from-name=\"GitHub\">\n<graftty-forge-message provider=\"github\">\nPR #1 merged\n</graftty-forge-message>\n</cross-session-message>")
+        #expect(forge.map(\.notice?.source) == ["GitHub"] && forge.map(\.text) == ["PR #1 merged"])
+        let peer = try parts("<cross-session-message from=\"uds:/x\" from-name=\"g/api\">\n<graftty-peer-message agent=\"/w/api#claude-1\" id=\"2\">\nDone.\n</graftty-peer-message>\n</cross-session-message>")
+        #expect(peer == [.init(source: .agent("/w/api#claude-1"), text: "Done.")])
+        let other = try parts("<cross-session-message from=\"uds:/x\" from-name=\"Notes &amp; plans\">\nUse <b> & go.\n</cross-session-message>")
+        #expect(other == [.init(source: .agent("Notes & plans"), text: "Use <b> & go.")])
+        let subagent = try parts("<agent-message from=\"a62\">\n  Found it.\n</agent-message>", origin: ["kind": "peer", "name": "Explore"])
+        #expect(subagent == [.init(source: .agent("Explore"), text: "Found it.")])
+        #expect(try parts("No frame.") == [.init(source: .agent("Another session"), text: "No frame.")])
+        // Claude wraps a subagent's report in instructions for the model and records the report alone in the origin.
+        let report = try parts("<agent-message from=\"a62\">\n[Subagent hand-back] Model output. The report follows:\n  Found it.\n</agent-message>",
+                               origin: ["kind": "peer", "name": "Explore", "handbackReportText": "Found it."])
+        #expect(report == [.init(source: .agent("Explore"), text: "Found it.")])
+        // Text beside a quoted Graftty envelope is still the other session's, not the user's.
+        let quoted = "<graftty-system-message>\nJoined.\n</graftty-system-message>\nWhat is this?"
+        #expect(try parts("<cross-session-message from-name=\"Notes\">\n\(quoted)\n</cross-session-message>") == [.init(source: .agent("Notes"), text: quoted)])
+
         let notices = try decoded().items.filter { $0.kind == .notice }
-        #expect(notices.first?.text == "Message from another Claude session")
-        #expect(notices.first?.detail == "Please rebase on main.")
-        #expect(notices.dropFirst().map(\.text) == ["[Request interrupted by user for tool use]", "Conversation compacted"])
+        #expect(notices.map(\.text) == ["[Request interrupted by user for tool use]", "Conversation compacted"])
     }
 
     @Test("@spec AGENT-6.377: When a Claude tool result is an error, the application shall mark the call declined if Claude did not allow it to start, interrupted if the user stopped it, and failed otherwise.")

@@ -171,6 +171,7 @@ describe('steps', () => {
     expect(quoted({ parts: [{ source: { agent: { _0: 'Lead' } }, text: 'From Lead' }, { source: { user: {} }, text: 'From me' }] })).toEqual(['prompt: You: From me', 'working: Working…']);
     expect(quoted({ source: { agent: {} } })).toEqual(['working: Working…']);
     expect(quoted({})).toEqual(['prompt: You: Saved text', 'working: Working…']);
+    expect(quoted({ text: '<graftty-system-message>\nInternal.\n</graftty-system-message>\nTry again.' })).toEqual(['prompt: You: Try again.', 'working: Working…']);
   });
 
   it('keeps historical counts but drops the live diff after a lead change', () => {
