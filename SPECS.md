@@ -614,7 +614,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.363** When the lead changes, the application shall show live uncommitted line counts only on the new lead’s card and preserve the former lead’s historical counts.
 
+**LAYOUT-2.364** While the selected worktree's folder is missing on Mac, the application shall not show a terminal area or loading indicator for a terminal it no longer has open, shall show that terminal's agent as finished with the folder's deletion as the reason, and shall show the agent's saved output in place of its terminal.
+
 **LAYOUT-2.373** While the terminal drawer's bar is at the top of the page, the application shall keep the header watermark behind the bar, so that its tabs and buttons stay visible.
+
+**LAYOUT-2.374** When the user splits a shell in the terminal drawer on a Mac, the application shall show the new shell beside it in the same drawer tab, on the side the command names, and shall add a tab only for New Terminal.
+
+**LAYOUT-2.375** When one shell of a split drawer tab closes, the application shall keep the tab's other shells in place and move keyboard focus to a neighbor in that tab.
+
+**LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -820,19 +828,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### TERM-7.x — Focus Management
 
-**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane.
+**TERM-7.1** When the user clicks a terminal pane, the application shall set keyboard focus to that pane, whether another pane or a text field held it.
 
 **TERM-7.2** The application shall support keyboard navigation between panes using directional shortcuts (e.g., Cmd+Opt+Arrow).
 
 **TERM-7.3** When the user navigates between panes via directional keyboard (Cmd+Opt+Arrow, or libghostty's `goto_split` left/right/up/down actions), the application shall move focus to the leaf that is spatially adjacent in the requested direction — determined by walking the split tree from the focused leaf up to the nearest ancestor whose split orientation matches the motion axis and whose source-side subtree contains the current leaf, then descending into the opposite subtree's near-edge leaf. If no such ancestor exists, the application shall leave focus unchanged rather than wrapping around the tree in DFS order.
 
-**TERM-7.4** When the application launches with a selected running worktree, the application shall automatically promote that worktree's focused pane to the window's first responder so the user can begin typing without first clicking inside a terminal.
+**TERM-7.4** When the application launches with a selected running worktree, the application shall send typing to that worktree's focused pane, whatever order its panes appear in and however long they take.
 
 **TERM-7.5** When the user selects a worktree in the sidebar, the application shall promote the target pane view to the workspace.
 
 **TERM-7.6** When the user invokes `Previous Pane` / `Next Pane` (libghostty's `goto_split:previous` / `goto_split:next`), the application shall cycle focus through the worktree's leaves in DFS (reading) order regardless of spatial layout. This is distinct from the directional arrow-key navigation in `TERM-7.3` — round-robin cycling is an intentional second mode, not a fallback.
 
-**TERM-7.7** When a pane is created via a split (`splitPane`), a CLI-triggered add (`pane add`), or any other path that mints a fresh `SurfaceHandle` before SwiftUI has had a chance to insert the view into the window hierarchy, the application shall still promote the new pane's `NSView` to the window's first responder — overriding the previously-focused pane whose view is still the current first responder. The implementation seam is `SurfaceHandle.setFocus(true)`: if the target view is already attached to a window, first responder is claimed synchronously; if not, the claim is re-enqueued on the main queue so it runs after SwiftUI mounts the view. Pre-fix behavior: after `Cmd+D`, the model's `focusedPaneSlotID`, the sidebar's focus highlight, and libghostty's focused-cursor rendering all pointed at the new pane, yet AppKit's first responder remained the previously-focused pane — so keystrokes kept landing in the old pane. `SurfaceNSView.viewDidMoveToWindow` cannot fix this on its own because its first-responder grab deliberately yields to an existing `SurfaceNSView` first responder (so an incidentally-remounted view doesn't yank focus from the user); an authoritative `setFocus(true)` call is the signal that distinguishes the two cases.
+**TERM-7.7** When the application focuses a pane that is not on screen yet, as after a split or a tab switch, the application shall send typing to that pane once it appears, even if another pane holds the keyboard, and a pane that reappears without being the focused one shall not take the keyboard from another pane.
 
 ### TERM-8.x — Context Menu
 
@@ -1586,6 +1594,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.42** When a request that needs host-user confirmation is refused, the response shall say to run the command again and approve the prompt on this Mac, and shall say that a command run in a Graftty pane needs no approval for that pane's own worktree only when the refused command would have been exempt there.
 
+**ATTN-2.43** If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -1602,7 +1612,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-3.7** When the application rejects a control-socket request with its structured busy response before dispatching the request, the CLI shall retry the request with bounded backoff before reporting the saturation error.
 
-**ATTN-3.8** When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed.
+**ATTN-3.8** When the application closes a control-socket request without a response before the receive deadline, the CLI shall report the premature close rather than claim that the full receive deadline elapsed, and shall say that the request may still finish.
 
 **ATTN-3.9** When a control-socket connect attempt is rejected before dispatch with a transient capacity error, the CLI shall apply the same bounded busy retry used for a structured server rejection, and it shall preserve unexpected connect errno values instead of reporting a receive timeout that did not occur.
 
@@ -1929,6 +1939,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **NOTIF-1.36** When a Mac prepares an encrypted push, the application shall accept recipient keys signed by a currently paired mobile device and reject unsigned or substituted keys.
 
 **NOTIF-1.37** When the mobile application is unlocked with a paired host, it shall ask for notification permission, and shall not ask before the first pairing succeeds.
+
+**NOTIF-1.38** When a notification on GrafttyMobile or a paired Mac announces a permission request that names its action, the application shall name only the agent and say that it needs permission.
 
 ### NOTIF-2.x — Attention Badge Auto-Population
 
@@ -4286,6 +4298,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TEAM-11.16** When only normal-priority automated system wake rows are pending for a worktree, the application shall coalesce delivery across a fixed system-event coalesce window before invoking the native transport, and shall cancel the wait immediately if a peer-authored or urgent wake row arrives.
 
+**TEAM-11.17** When rows are appended to a team message log whose earlier rows are already decoded, the application shall decode only the appended rows, so message bursts in a long log do not delay other control requests.
+
+**TEAM-11.18** When the application looks for unread messages to return, it shall search each team's log once however many worktrees have mail, so the check does not delay other control requests.
+
 ### TEAM-12.x
 
 **TEAM-12.1** When a direct `team send` message arrives for a live Codex agent whose running worktree is in the background with no mounted terminal surface, the application shall wake and deliver to the agent without selecting or foregrounding that worktree.
@@ -5350,6 +5366,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-24.26** When a viewer asks a headless host to close a pane only if it is idle, the host shall name the running process or agent and keep the pane, and shall close it when the viewer repeats the request without that condition.
 
+**REMOTE-24.27** When the user splits a shell in a remote worktree's terminal drawer, the viewing Mac shall show the new shell beside it in the same tab, and shall add a tab for New Terminal.
+
 ### REMOTE-25.x — Dev Container environments
 
 **REMOTE-25.1** When preparing a remote project environment, the application shall use its selected Dev Container configuration through the existing Dev Container CLI.
@@ -6396,6 +6414,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-2.14** When Claude reports that its session is idle after the last activity its hooks reported, the application shall report the pane as idle, unless the session waits for a background subagent.
 
+**AGENT-2.15** When the application polls Claude sessions, it shall parse the process list off the main thread, because every agent's environment and launch prompt appears in it.
+
 ### AGENT-3.x
 
 **AGENT-3.1** When an explicit provider attention event carries a `paneSessionName` resolving to a live pane, the application shall attach the needs-input attention to that pane rather than the worktree.
@@ -7380,7 +7400,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.386** When an agent's terminal session is missing from a session list, the application shall confirm the absence with a list started after that check before it records an exit.
 
-**AGENT-6.388** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
+**AGENT-6.387** When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.
+
+**AGENT-6.388** When Graftty installs the team skill, the skill shall describe the nested `team list --json` shape with a filter that accepts a worktree's CLI name, sidebar name, or path, tell agents to trust a successful send, direct them to check the recipient's history once instead of resending after a connection closes without a response, and require CLI commands to run from the tracked worktree.
+
+**AGENT-6.389** When Graftty installs the blocker skill, the skill shall record each scheduled check with the blocker ID alone and omit a separate status request.
 
 **AGENT-6.420** When Claude asks the user a question with its question tool, Chat history on Mac, GrafttyMobile, and the web shall call the entry Asked a question.
 
@@ -7393,6 +7417,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.424** While a provider waits for a permission that Chat can answer and that agent's Chat is not on stage, its agent card shall show the full request with only the decisions it accepts, and shall not tell the user to answer in the terminal.
 
 **AGENT-6.425** When a provider request arrives while Chat shows the latest message, Chat shall keep the latest message in view, and shall keep the reader's place when they have scrolled up.
+
+**AGENT-6.426** While Chat shows one question in a pane too short for the question and the conversation, the application shall give the question the conversation's space.
+
+**AGENT-6.460** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
 
 ## CLI — CLI
 

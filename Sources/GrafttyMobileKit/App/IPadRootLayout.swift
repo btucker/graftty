@@ -649,7 +649,7 @@ public struct IPadRootLayout: View {
                 }
             case .confirmClose(let session, let message):
                 closeConfirmation = CloseConfirmation(session: session, worktreePath: key.worktreePath, message: message)
-            case .error, .timedOut:
+            case .splitCreated, .error, .timedOut:
                 break
             }
         }

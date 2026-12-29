@@ -32,7 +32,8 @@ extension GrafttyApp {
         if focusedPresentationIsCompleted { return }
         if routeFocusedHostManagedPaneCommand(.split(split)) { return }
         guard let id = focusedPaneSlotID else { return }
-        _ = PaneCommands.splitPane(appState: $appState, terminalManager: terminalManager, targetID: id, split: split)
+        _ = PaneCommands.splitPane(appState: $appState, terminalManager: terminalManager, targetID: id, split: split,
+                                   splitsDrawer: true)
     }
 
     private func handleNavigate(_ dir: NavigationDirection) {

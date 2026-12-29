@@ -134,19 +134,9 @@ struct TermTodo {
     func term_6_2() async throws { }
 
     @Test("""
-@spec TERM-7.1: When the user clicks a terminal pane, the application shall set keyboard focus to that pane.
-""", .disabled("not yet implemented"))
-    func term_7_1() async throws { }
-
-    @Test("""
 @spec TERM-7.2: The application shall support keyboard navigation between panes using directional shortcuts (e.g., Cmd+Opt+Arrow).
 """, .disabled("not yet implemented"))
     func term_7_2() async throws { }
-
-    @Test("""
-@spec TERM-7.4: When the application launches with a selected running worktree, the application shall automatically promote that worktree's focused pane to the window's first responder so the user can begin typing without first clicking inside a terminal.
-""", .disabled("not yet implemented"))
-    func term_7_4() async throws { }
 
     @Test("""
 @spec TERM-7.5: When the user selects a worktree in the sidebar, the application shall promote the target pane view to the workspace.
@@ -157,11 +147,6 @@ struct TermTodo {
 @spec TERM-7.6: When the user invokes `Previous Pane` / `Next Pane` (libghostty's `goto_split:previous` / `goto_split:next`), the application shall cycle focus through the worktree's leaves in DFS (reading) order regardless of spatial layout. This is distinct from the directional arrow-key navigation in `TERM-7.3` — round-robin cycling is an intentional second mode, not a fallback.
 """, .disabled("not yet implemented"))
     func term_7_6() async throws { }
-
-    @Test("""
-@spec TERM-7.7: When a pane is created via a split (`splitPane`), a CLI-triggered add (`pane add`), or any other path that mints a fresh `SurfaceHandle` before SwiftUI has had a chance to insert the view into the window hierarchy, the application shall still promote the new pane's `NSView` to the window's first responder — overriding the previously-focused pane whose view is still the current first responder. The implementation seam is `SurfaceHandle.setFocus(true)`: if the target view is already attached to a window, first responder is claimed synchronously; if not, the claim is re-enqueued on the main queue so it runs after SwiftUI mounts the view. Pre-fix behavior: after `Cmd+D`, the model's `focusedPaneSlotID`, the sidebar's focus highlight, and libghostty's focused-cursor rendering all pointed at the new pane, yet AppKit's first responder remained the previously-focused pane — so keystrokes kept landing in the old pane. `SurfaceNSView.viewDidMoveToWindow` cannot fix this on its own because its first-responder grab deliberately yields to an existing `SurfaceNSView` first responder (so an incidentally-remounted view doesn't yank focus from the user); an authoritative `setFocus(true)` call is the signal that distinguishes the two cases.
-""", .disabled("not yet implemented"))
-    func term_7_7() async throws { }
 
     @Test("""
 @spec TERM-8.1: When the user right-clicks a terminal pane, the application shall display a context menu. When the user Control-clicks with the left mouse button on a terminal pane, the application shall display the same context menu, unless the terminal has enabled mouse capturing in which case the click shall be delivered to the terminal as a right-mouse-press instead.

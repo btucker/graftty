@@ -16,6 +16,19 @@ private struct FakeExecutor: CLIExecutor {
 @MainActor
 @Suite("ClaudeSessionRegistry refresh populates liveness and survives failure (AGENT-2.3 refresh-level).")
 struct ClaudeSessionRegistryTests {
+    @Test("@spec AGENT-2.15: When the application polls Claude sessions, it shall parse the process list off the main thread, because every agent's environment and launch prompt appears in it.")
+    func processListIsParsedOffTheMainThread() async {
+        let registry = ClaudeSessionRegistry(executor: FakeExecutor(outputs: [
+            "claude": CLIOutput(stdout: #"[{"pid":7,"status":"busy"}]"#, stderr: "", exitCode: 0),
+            "ps": CLIOutput(stdout: "7 claude ZMX_SESSION=graftty-7", stderr: "", exitCode: 0),
+        ]))
+        registry.parseLiveness = { _, _, _ in ["graftty-7": Thread.isMainThread ? .idle : .busy] }
+
+        await registry.refresh()
+
+        #expect(registry.livenessBySession == ["graftty-7": .busy])
+    }
+
     @Test func newerStopWinsOverAnInFlightNativePoll() async {
         actor Provider {
             var started = false

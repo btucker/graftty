@@ -58,7 +58,7 @@ struct WebClientWireFixtureTests {
 
     /// Web Chat separates a person's words from Graftty's own text as native Chat does.
     /// A reworded instruction fails here until the fixture and `chat/prompt.ts` follow.
-    @Test("@spec AGENT-6.388: When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.")
+    @Test("@spec AGENT-6.460: When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.")
     func userPromptsReadAsInNativeChat() throws {
         struct Prompt: Decodable {
             struct Part: Decodable { var from: String?; var notice: ChatNotice?; var text: String }

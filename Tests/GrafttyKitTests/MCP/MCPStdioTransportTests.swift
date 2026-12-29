@@ -66,7 +66,7 @@ struct MCPStdioTransportTests {
         return (fds[0], fds[1])
     }
 
-    private static func writeAll(_ fd: Int32, _ data: Data) throws {
+    fileprivate static func writeAll(_ fd: Int32, _ data: Data) throws {
         try data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
@@ -77,7 +77,7 @@ struct MCPStdioTransportTests {
         }
     }
 
-    private static func readLine(_ fd: Int32) throws -> Data {
+    fileprivate static func readLine(_ fd: Int32) throws -> Data {
         var line = Data()
         var byte: UInt8 = 0
         while read(fd, &byte, 1) == 1 {
@@ -144,5 +144,35 @@ struct MCPStdioTransportParkedWriteTests {
         private var isSet = false
         var value: Bool { lock.withLock { isSet } }
         func set() { lock.withLock { isSet = true } }
+    }
+}
+
+@Suite("@spec AGENT-6.387: When an MCP client's initialize request advertises experimental capabilities with structured values, as Codex does, the application shall complete the handshake rather than reject the request.")
+struct MCPExperimentalCapabilityTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        #"{"experimental":{"codex/sandbox-state-meta":{}}}"#,
+        #"{"experimental":{"client/feature":{"version":"1.0.0","levels":[1,2]}},"elicitation":{"form":{}}}"#,
+        #"{"experimental":{"client/feature":"enabled"}}"#,
+    ])
+    func initializeAcceptsExperimentalCapabilities(capabilities: String) async throws {
+        let (client, server) = try MCPStdioTransportTests.socketPair()
+        let mcpServer = GrafttyMCPServer(
+            callerIdentity: .capture(environment: [:], workingDirectory: "/repo"),
+            dependencies: .init(send: { _ in .ok })
+        )
+        let serverTask = Task { try await mcpServer.run(transport: MCPStdioTransport(input: server, output: server)) }
+
+        let request = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":"#
+            + capabilities + #","clientInfo":{"name":"codex-mcp-client","version":"1"}}}"# + "\n"
+        try MCPStdioTransportTests.writeAll(client, Data(request.utf8))
+        let reply = try #require(
+            JSONSerialization.jsonObject(with: MCPStdioTransportTests.readLine(client)) as? [String: Any]
+        )
+        #expect(reply["error"] == nil)
+        #expect((reply["result"] as? [String: Any])?["serverInfo"] != nil)
+
+        close(client)
+        try await serverTask.value
+        close(server)
     }
 }

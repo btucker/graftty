@@ -225,10 +225,9 @@ struct TerminalContentView: View {
 
     private func splitView(_ split: SplitTree.Node.Split, leading: Bool) -> AnyView {
         // Persist ratio drags back into the owning `SplitTree` binding so
-        // layouts survive across restarts. Identify the target split by
-        // `(left.allLeaves.first, direction)` — stable during a drag and
-        // unique enough in practice for all trees our UI can construct.
-        let leftAnchor = split.left.allLeaves.first
+        // layouts survive across restarts. Identify the target split by the
+        // first leaf on each side — stable during a drag and unique.
+        let anchors = (left: split.left.allLeaves.first, right: split.right.allLeaves.first)
         let direction = split.direction
         let treeBinding = splitTree
         return AnyView(
@@ -239,10 +238,10 @@ struct TerminalContentView: View {
                 // Only a stacked split's second child shares the leading edge.
                 right: { nodeView(split.right, leading: leading && direction == .vertical) },
                 onRatioChange: { newRatio in
-                    guard let anchor = leftAnchor else { return }
+                    guard let left = anchors.left, let right = anchors.right else { return }
                     treeBinding.wrappedValue = treeBinding.wrappedValue.updatingRatio(
-                        leftAnchor: anchor,
-                        direction: direction,
+                        leftAnchor: left,
+                        rightAnchor: right,
                         ratio: newRatio
                     )
                 }

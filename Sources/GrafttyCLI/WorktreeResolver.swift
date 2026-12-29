@@ -75,7 +75,8 @@ enum CLIError: Error, CustomStringConvertible {
         case .socketTimeout:
             return "Connection timed out after \(SocketClient.socketTimeoutSeconds) seconds"
         case .socketClosedWithoutResponse:
-            return "Graftty closed the control connection without a response"
+            return "Graftty closed the control connection without a response. "
+                + "It may still finish the request, so check before repeating anything that makes a change."
         case .socketBusy:
             return ResponseMessage.serverBusyMessage
         case .socketError(let msg): return "Socket error: \(msg)"

@@ -190,7 +190,8 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                              if let step { hoveredMilestone = (tile.id, step) }
                              else if hoveredMilestone?.card == tile.id { hoveredMilestone = nil }
                          },
-                         accessory: finished ? nil : tile.chatSwitch,
+                         // Only an agent whose folder was deleted offers Chat here; other finished agents have no switch.
+                         accessory: tile.chatSwitch,
                          footer: tile.request,
                          nameKey: tile.nameKey, hostName: tile.hostName, onSuggestName: tile.onSuggestName)
         // The card is a native click and drag source with no press of its own for VoiceOver.

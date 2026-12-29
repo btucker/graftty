@@ -250,7 +250,7 @@ private struct AgentChatMessageRow: View, Equatable {
     #endif
 }
 
-/// AGENT-6.388: a message that Graftty, a forge or a background task put in the
+/// AGENT-6.460: a message that Graftty, a forge or a background task put in the
 /// agent's input.
 struct AgentChatNoticeLine: View {
     let notice: ChatNotice
