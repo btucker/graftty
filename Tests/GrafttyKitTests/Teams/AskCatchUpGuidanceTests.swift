@@ -3,11 +3,11 @@ import Testing
 import GrafttyProtocol
 @testable import GrafttyKit
 
-private func skill(_ provider: String) throws -> String {
+private func skill(_ provider: String, document: String = "SKILL.md") throws -> String {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     return try String(contentsOf: root.appendingPathComponent(
-        "Sources/GrafttyKit/AgentPlugins/\(provider)/plugins/graftty/skills/graftty/SKILL.md"), encoding: .utf8)
+        "Sources/GrafttyKit/AgentPlugins/\(provider)/plugins/graftty/skills/graftty/\(document)"), encoding: .utf8)
 }
 
 @Suite("@spec AGENT-3.41: When the application renders context-update guidance, it shall request sparse updates with a summary in one plain sentence, short history headlines, and asks with background and brief costs, show structured options for decisions including yes/no questions, and reserve text-only replies for open-ended questions within the existing per-turn guidance limit.")
@@ -39,7 +39,8 @@ struct AskCatchUpGuidanceTests {
 
     @Test func skillsIllustrateWhyTheAgentNeedsInput() throws {
         for provider in ["claude", "codex"] {
-            let text = try skill(provider)
+            #expect(try skill(provider).contains("](references/illustrations.md)"), "SKILL.md must link the illustration guidance")
+            let text = try skill(provider, document: "references/illustrations.md")
             let line = try #require(text.components(separatedBy: "\n").first { $0.contains("\"illustration\":") })
             let example = try JSONDecoder().decode(WorktreeContextUpdate.self, from: Data(line.utf8))
             #expect(example.isValid)

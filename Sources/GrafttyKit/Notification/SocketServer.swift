@@ -298,7 +298,9 @@ public final class SocketServer: @unchecked Sendable {
     }
 
     private func handleClient(fd: Int32, lease: ClientLease) {
-        let buffer = Self.readClientPayload(fd: fd, cap: maxPerClientBytes)
+        let buffer = Self.readClientPayload(
+            fd: fd, cap: maxPerClientBytes, idleTimeoutSeconds: clientReadTimeoutSeconds
+        )
         let messages = String(data: buffer, encoding: .utf8)?
             .components(separatedBy: "\n")
             .filter { !$0.isEmpty }
@@ -315,15 +317,33 @@ public final class SocketServer: @unchecked Sendable {
     /// The bounded read loop used for every accepted client. Internal so the
     /// cap can be exercised with a deterministic socket pair without relying
     /// on unrelated accept-time socket configuration.
-    static func readClientPayload(fd: Int32, cap: Int) -> Data {
+    static func readClientPayload(
+        fd: Int32,
+        cap: Int,
+        idleTimeoutSeconds: Int = 2,
+        waitForInput: (Int32) -> Void = { fd in
+            var input = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            _ = poll(&input, 1, 50)
+        }
+    ) -> Data {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
+        let idleTimeout = Duration.seconds(idleTimeoutSeconds)
+        var idleDeadline = SuspendingClock.now.advanced(by: idleTimeout)
         while buffer.count < cap {
             let remaining = cap - buffer.count
             let toRead = min(chunk.count, remaining)
-            let bytesRead = GrafttyPOSIX.read(fd, &chunk, toRead)
-            if bytesRead <= 0 { break }
-            buffer.append(contentsOf: chunk[0..<bytesRead])
+            let bytesRead = GrafttyPOSIX.recv(fd, &chunk, toRead, Int32(MSG_DONTWAIT))
+            if bytesRead > 0 {
+                buffer.append(contentsOf: chunk[0..<bytesRead])
+                idleDeadline = SuspendingClock.now.advanced(by: idleTimeout)
+                continue
+            }
+            // ATTN-2.43: macOS can fail to wake a blocked read when the
+            // client shuts down its side, so check again at short intervals.
+            guard bytesRead < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR,
+                  SuspendingClock.now < idleDeadline else { break }
+            waitForInput(fd)
         }
         return buffer
     }
