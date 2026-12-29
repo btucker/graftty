@@ -10,27 +10,35 @@ struct TerminalReadingPlace {
     /// Returns the row to go back to, once the terminal is short enough to show it at the top again.
     mutating func follow(_ bar: TerminalScrollbar) -> UInt64? {
         defer { last = bar }
-        guard let last, bar.total >= last.total else {
+        guard let last, !bar.lostHistory(since: last) else {
             row = nil
             return nil
         }
-        let end = bar.end
-        if bar.len > last.len {
-            if row == nil, last.offset < last.end, bar.offset >= end { row = last.offset }
-        } else if bar.len < last.len {
-            guard let row, row <= end else { return nil }
+        if bar.len < last.len {
+            // At the end itself Ghostty would keep following the end, so wait until the row is above it.
+            guard let row, row < bar.end else { return nil }
             self.row = nil
             return row
-        } else if let row, bar.offset < end || bar.offset > row {
-            // The user scrolled, or new output pushed the row off the screen.
+        }
+        if bar.len > last.len, row == nil, last.offset < last.end { row = last.offset }
+        if let row, bar.offset < bar.end || bar.offset > row {
+            // The end is not in view, or new output pushed the row off the screen.
             self.row = nil
         }
         return nil
     }
+
+    /// The user moved on, though the terminal already shows the end and so does not scroll.
+    mutating func forget() { row = nil }
 }
 
 private extension TerminalScrollbar {
     /// The top row while the last row is showing.
     var end: UInt64 { total > len ? total - len : 0 }
+
+    /// Rows also leave when a terminal taller than its text shrinks, but those are blank ones under it.
+    func lostHistory(since last: Self) -> Bool {
+        total + (last.len > len ? last.len - len : 0) < last.total
+    }
 }
 #endif

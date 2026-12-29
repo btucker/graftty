@@ -1493,6 +1493,8 @@ struct SingleSessionView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .modifier(TerminalFloatingGlass())
+        // The scrollback map's cards run behind this button.
+        .coversScrollbackRail()
         .accessibilityLabel("Take Control")
     }
 

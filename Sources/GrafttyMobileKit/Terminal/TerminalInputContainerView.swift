@@ -36,7 +36,7 @@ public final class TerminalInputContainerView: UIView,
             if onPhysicalViewportReady != nil, awaitingPhysicalViewport { setNeedsLayout() }
         }
     }
-    private var readingPlace = TerminalReadingPlace()
+    var readingPlace = TerminalReadingPlace()
     private(set) var awaitingPhysicalViewport = true
     public var authoritativeGrid: SessionClient.GridSize? {
         didSet {
@@ -216,20 +216,17 @@ public final class TerminalInputContainerView: UIView,
             if let newValue {
                 storedCommittedSoftwareInput = .init(
                     insertText: { [weak self] text in
-                        self?.cancelPendingApplicationScroll()
-                        self?.terminalView.surface?.noteUserInput()
+                        self?.noteSoftwareInput()
                         newValue.insertText(text)
                     },
                     insertControlByte: newValue.insertControlByte.map { insert in
                         { [weak self] byte in
-                            self?.cancelPendingApplicationScroll()
-                            self?.terminalView.surface?.noteUserInput()
+                            self?.noteSoftwareInput()
                             insert(byte)
                         }
                     },
                     deleteBackward: { [weak self] in
-                        self?.cancelPendingApplicationScroll()
-                        self?.terminalView.surface?.noteUserInput()
+                        self?.noteSoftwareInput()
                         newValue.deleteBackward()
                     }
                 )
@@ -252,6 +249,12 @@ public final class TerminalInputContainerView: UIView,
             invalidateKeyCommands()
         }
     }
+    private func noteSoftwareInput() {
+        cancelPendingApplicationScroll()
+        readingPlace.forget()
+        terminalView.surface?.noteUserInput()
+    }
+
     var storedHardwareKeyboardCommands: [TerminalPaneView.HardwareKeyboardCommand] = []
     private(set) var keyCommandUpdateRequestCountForTesting = 0
 

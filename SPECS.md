@@ -3398,7 +3398,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.51** When committed keyboard text contains a carriage return within a larger edit, the application shall send the entire edit as one bracketed paste so that no partial line submits.
 
-**IOS-6.52** When the keyboard or another change of height briefly brings the end of a mobile terminal's scrollback into view, the application shall return to the row the user was reading once the terminal shrinks again, unless the user scrolled or that row left the screen in between.
+**IOS-6.52** When the keyboard or another change of height briefly brings the end of a mobile terminal's scrollback into view, the application shall return to the row the user was reading once the terminal shrinks again, unless in between the user scrolled, typed or went to a message, or that row left the screen.
 
 ### IOS-7.x — Lifecycle
 

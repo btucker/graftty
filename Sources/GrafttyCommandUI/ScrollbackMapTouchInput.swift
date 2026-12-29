@@ -28,8 +28,8 @@ struct ScrollbackMapTouchInput: UIViewRepresentable {
 }
 
 package extension View {
-    /// Keeps this control's touches when it floats over the closed map. The map reads touches
-    /// from the whole screen, so it cannot see what is in front of its strip.
+    /// Keeps this control's touches when it floats over the closed map. Over the open map, a tap on
+    /// it closes the map. The map reads touches from the whole screen, so it cannot see what is in front.
     func coversScrollbackRail() -> some View { background { ScrollbackRailCover() } }
 }
 
@@ -205,9 +205,13 @@ final class ScrollbackMapTouchView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-        let point = recognizer.location(in: self)
-        if let id = card(at: point) {
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) { tapped(at: recognizer.location(in: self)) }
+
+    func tapped(at point: CGPoint) {
+        if ScrollbackRailCoverView.covers(point, in: self) {
+            // The user sees a control here, not the message behind it.
+            onEvent(.dismiss)
+        } else if let id = card(at: point) {
             onChoose(id)
         } else {
             onEvent(zone(at: point) == .rail ? .tap(point.y) : .dismiss)

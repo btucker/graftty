@@ -136,6 +136,7 @@ extension TerminalInputContainerView: TerminalScrollback {
     }
 
     public func scroll(toRow row: Int) {
+        readingPlace.forget()
         snapshotScrollView.reveal(row: UInt64(max(0, row)))
     }
 

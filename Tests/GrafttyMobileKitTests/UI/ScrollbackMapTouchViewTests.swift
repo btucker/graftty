@@ -61,6 +61,27 @@ import UIKit
         #expect(view.zone(at: CGPoint(x: 24, y: 360)) == .rail)
     }
 
+    @Test func aTapOnAControlOverTheOpenMapGoesToNoMessage() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let view = rail(isOpen: true)
+        view.frame.origin.x = 346
+        window.addSubview(view)
+        let cover = ScrollbackRailCoverView()
+        cover.frame = CGRect(x: 250, y: 120, width: 140, height: 44)
+        window.addSubview(cover)
+        var events: [ScrollbackRailInteraction.Event] = []
+        var chosen: [String] = []
+        view.onEvent = { events.append($0) }
+        view.onChoose = { chosen.append($0) }
+        view.tapped(at: CGPoint(x: -50, y: 130))
+        view.tapped(at: CGPoint(x: 20, y: 130))
+        #expect(events == [.dismiss, .dismiss])
+        #expect(chosen.isEmpty)
+        cover.removeFromSuperview()
+        view.tapped(at: CGPoint(x: -50, y: 130))
+        #expect(chosen == ["message"])
+    }
+
     @Test func recognizersFollowTheViewOnAndOffTheScreen() {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         let controller = UIViewController()
