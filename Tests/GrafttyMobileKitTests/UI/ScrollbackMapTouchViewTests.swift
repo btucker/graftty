@@ -1,0 +1,60 @@
+#if canImport(UIKit)
+import Testing
+import UIKit
+@testable import GrafttyCommandUI
+
+@MainActor
+@Suite struct ScrollbackMapTouchViewTests {
+    typealias Zone = ScrollbackMapTouchView.Zone
+    typealias Intent = ScrollbackMapTouchView.DragIntent
+
+    /// A 44-point-wide rail whose one card sits to its left.
+    private func rail(isOpen: Bool, rightToLeft: Bool = false) -> ScrollbackMapTouchView {
+        let view = ScrollbackMapTouchView()
+        view.frame = CGRect(x: 0, y: 0, width: 44, height: 400)
+        view.isOpen = isOpen
+        view.isRightToLeft = rightToLeft
+        view.cards = [CGRect(x: rightToLeft ? 48 : -158, y: 100, width: 154, height: 60)]
+        return view
+    }
+
+    @Test(arguments: [
+        (false, 40.0, Zone.rail), (false, 17, .rail), (false, 15, .page), (false, -100, .page),
+        (true, 40, .rail), (true, 2, .rail), (true, -2, .page), (true, -100, .card),
+    ]) func theIdleStripIsNarrowerThanTheOpenOne(isOpen: Bool, x: Double, zone: Zone) {
+        #expect(rail(isOpen: isOpen).zone(at: CGPoint(x: x, y: 130)) == zone)
+        // Mirrored for right-to-left layouts, where the strip is on the left edge.
+        #expect(rail(isOpen: isOpen, rightToLeft: true).zone(at: CGPoint(x: 44 - x, y: 130)) == zone)
+    }
+
+    @Test(arguments: [
+        (30.0, 0.0, 40.0, Intent.scrub),
+        (30, 12, 3, .dismiss),
+        (30, -12, 3, .leaveToPage),
+        (-100, 0, 12, .ignore),
+        (-100, -12, 0, .ignore),
+        (-100, 12, 0, .dismiss),
+        (-200, 0, 12, .leaveToPage),
+        (-200, 12, 3, .dismiss),
+    ]) func aDragMeansWhatItsStartAndDirectionSay(x: Double, dx: Double, dy: Double, intent: Intent) {
+        let start = CGPoint(x: x, y: 130)
+        #expect(rail(isOpen: true).intent(from: start, to: CGPoint(x: x + dx, y: 130 + dy)) == intent)
+        let mirrored = CGPoint(x: 44 - x, y: 130)
+        #expect(rail(isOpen: true, rightToLeft: true)
+            .intent(from: mirrored, to: CGPoint(x: mirrored.x - dx, y: 130 + dy)) == intent)
+    }
+
+    @Test func recognizersFollowTheViewOnAndOffTheScreen() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let view = rail(isOpen: false)
+        controller.view.addSubview(view)
+        #expect([view.tap, view.hold, view.drag, view.hover].allSatisfy { $0.view === controller.view })
+        view.removeFromSuperview()
+        #expect([view.tap, view.hold, view.drag, view.hover].allSatisfy { $0.view == nil })
+    }
+}
+#endif

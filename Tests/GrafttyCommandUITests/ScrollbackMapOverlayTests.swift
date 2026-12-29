@@ -480,7 +480,7 @@ private struct MapTerminalRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: MapTerminalFixture, context: Context) { }
 }
 
-@Suite("@spec CONTEXT-57.1: While the user hovers over, holds, or scrubs the scrollback map, the application shall group close user messages in shared cards beside their marks and connect each group to its span with a gradient. If all cards cannot fit, then the application shall prioritize the focused message and nearby cards.")
+@Suite("@spec CONTEXT-57.1: While the user hovers over, browses, holds, or scrubs the scrollback map, the application shall group close user messages in shared cards beside their marks and connect each group to its span with a gradient. If all cards cannot fit, then the application shall prioritize the focused message and nearby cards.")
 struct ScrollbackMapPreviewTests {
     @MainActor
     @Test("@spec CONTEXT-57.7: When the user clicks or taps a scrollback message box, the application shall scroll to the message focused inside the box, else the first message associated with the box, including when its excerpt is hidden.",
@@ -567,7 +567,7 @@ struct ScrollbackMapPreviewTests {
         #expect(ScrollbackWheelSteps.focus(after: nil, steps: 1, in: ids) == nil)
     }
 
-    @Test("@spec CONTEXT-57.12: While the user hovers over, touches, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.")
+    @Test("@spec CONTEXT-57.12: While the user hovers over, browses, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.")
     func fisheyeListsTheGroupAroundTheFocusedMessage() throws {
         let messages = (0..<10).map { index in
             ScrollbackMapPreview(id: String(index),
@@ -788,7 +788,7 @@ struct ScrollbackMapAppearanceTests {
     }
 }
 
-@Suite("@spec CONTEXT-57: While the user hovers over, touches, or scrubs the scrollback map, the application shall magnify nearby marks inward and along the strip without overlapping other marks or changing their vertical centers, the map height, or the navigation scale. If Reduce Motion is on, then the application shall expand and collapse the mobile map without animation.")
+@Suite("@spec CONTEXT-57: While the user hovers over, browses, or scrubs the scrollback map, the application shall magnify nearby marks inward and along the strip without overlapping other marks or changing their vertical centers, the map height, or the navigation scale. If Reduce Motion is on, then the application shall expand and collapse the mobile map without animation.")
 struct ScrollbackMapFixedPositionTests {
     @Test(arguments: [63.0, 138.0, 380.0])
     func drawingAndNavigationUseTheSameLinearScale(height: CGFloat) {
@@ -849,7 +849,7 @@ func scrollbackMapClearsMobileControls(controlsHeight: Double) {
 }
 
 @MainActor
-@Suite("@spec CONTEXT-49: While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall keep a 44-point-wide touch target and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.")
+@Suite("@spec CONTEXT-49: While the mobile scrollback map is idle, the application shall show an eight-point strip flush with the pane's right edge. While the map is visible, the application shall accept touches 28 points in from that edge while it is idle and 44 points in while it is expanded, and run the map the full height of the terminal it belongs to, following that height as the keyboard shows and hides. While the map is browsed, held, dragged, or hovered, the application shall expand it inward. When the interaction ends or is cancelled, the application shall collapse the card.")
 struct ScrollbackMapMobileCollapseTests {
     @Test func idleAndExpandedCardsKeepTheSameTouchWidth() throws {
         let timeline = sampleTimeline()

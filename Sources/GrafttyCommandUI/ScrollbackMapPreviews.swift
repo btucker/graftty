@@ -49,7 +49,7 @@ struct ScrollbackMapPreviewGroup: Identifiable {
 }
 
 /// @spec CONTEXT-57.12
-/// While the user hovers over, touches, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.
+/// While the user hovers over, browses, or scrubs the scrollback map over a group of close messages, the application shall list up to seven of the group's messages in rail order around the focused one, enlarge the focused message, shrink the others with their distance from it, and connect the focused message to its own mark.
 enum ScrollbackMapFisheye {
     struct Style: Equatable {
         let size: CGFloat
@@ -79,6 +79,15 @@ enum FocusedRowBounds: PreferenceKey {
         value = value ?? nextValue()
     }
 }
+
+#if !os(macOS)
+/// Visible preview cards, so touches on them are told apart from touches on the page.
+enum ScrollbackPreviewCards: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+#endif
 
 struct ScrollbackMapPreviews: View {
     let groups: [ScrollbackMapPreviewGroup]
@@ -135,6 +144,7 @@ struct ScrollbackMapPreviews: View {
                     }
                     .opacity(slot.visible ? 1 : 0)
                     .allowsHitTesting(slot.visible)
+                    .accessibilityIdentifier("scrollbackMap.card")
                     .accessibilityHidden(!slot.visible)
                     .anchorPreference(key: PreviewBounds.self, value: .bounds) { slot.visible ? [group.id: $0] : [:] }
                     .transformPreference(FocusedRowBounds.self) { if !slot.visible { $0 = nil } }
@@ -153,6 +163,15 @@ struct ScrollbackMapPreviews: View {
                     let shift = layoutDirection == .leftToRight ? ScrollbackMapLayout.macGutterWidth - geometry.size.width : 0
                     Color.clear.preference(key: ScrollbackPreviewRows.self,
                                            value: rows.mapValues { geometry[$0].offsetBy(dx: shift, dy: 0) })
+                }
+            }
+            #else
+            .backgroundPreferenceValue(PreviewBounds.self) { cards in
+                GeometryReader { geometry in
+                    // In the rail's coordinates: its origin is the touch strip's leading edge.
+                    let shift = layoutDirection == .leftToRight ? ScrollbackMapLayout.mobileTouchWidth - geometry.size.width : 0
+                    Color.clear.preference(key: ScrollbackPreviewCards.self,
+                                           value: cards.values.map { geometry[$0].offsetBy(dx: shift, dy: 0) })
                 }
             }
             #endif

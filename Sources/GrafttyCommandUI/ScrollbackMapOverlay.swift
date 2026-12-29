@@ -360,16 +360,16 @@ public struct ScrollbackMapOverlay: View {
     @State private var previewArea: CGRect?
     @State private var previewRows: [String: CGRect] = [:]
     #else
-    @State private var previewReleasedAt: Date?
+    @State private var previewCards: [CGRect] = []
     #endif
-    @State private var scrub: CGFloat?
-    // GestureState clears on cancellation, so an interrupted touch cannot leave the map expanded.
-    @GestureState private var touch: CGFloat?
+    @State private var rail = ScrollbackRailInteraction.closed
     @State private var accessibilityMark: String?
     @State private var responseGist: (entry: ScrollbackMapEntry, gist: PeerMessageGist)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.scrollbackRailAcceptsTouches) private var acceptsTouches
 
     public init(map: ScrollbackMap, viewport: ScrollbackViewport, entries: [String: ScrollbackMapEntry],
                 gists: PeerMessageGistProvider = .shared, availableHeight: CGFloat = ScrollbackMapLayout.cardSize.height,
@@ -402,10 +402,10 @@ public struct ScrollbackMapOverlay: View {
         self.availableWidth = availableWidth
         self.accessibilityHintText = accessibilityHint
         self.accessibilityIdentifierText = accessibilityIdentifier
-        _scrub = State(initialValue: focusY.map { $0 + ScrollbackMapLayout.stripInset.top })
+        _rail = State(initialValue: focusY.map { .scrubbing($0 + ScrollbackMapLayout.stripInset.top) } ?? .closed)
     }
 
-    private var interactionY: CGFloat? { touch ?? scrub ?? hover }
+    private var interactionY: CGFloat? { rail.focusY ?? hover }
     private var isActive: Bool { interactionY != nil }
 
     /// The mark the rail position points at.
@@ -465,6 +465,12 @@ public struct ScrollbackMapOverlay: View {
                 #if os(macOS)
                 .onPreferenceChange(ScrollbackPreviewArea.self) { previewArea = $0 }
                 .onPreferenceChange(ScrollbackPreviewRows.self) { previewRows = $0 }
+                #else
+                .onPreferenceChange(ScrollbackPreviewCards.self) { previewCards = $0 }
+                .accessibilityAction(.escape) { rail = .closed }
+                .onChange(of: scenePhase) { _, phase in if phase != .active { rail = .closed } }
+                .onChange(of: acceptsTouches) { _, accepts in if !accepts { rail = .closed } }
+                .onDisappear { rail = .closed }
                 #endif
                 .task(id: response) {
                     responseGist = nil
@@ -508,8 +514,7 @@ public struct ScrollbackMapOverlay: View {
                                   responseGist: responseGist) { id in
                 if let row = map.row(for: id) { scroll(row) }
                 #if !os(macOS)
-                scrub = nil
-                previewReleasedAt = nil
+                rail = .closed
                 #endif
             }
         }
@@ -526,7 +531,7 @@ public struct ScrollbackMapOverlay: View {
             onHover: { hover = $0; cardFocus = nil; wheelFocus = nil },
             onHoverRow: { if cardFocus != $0 { cardFocus = $0; wheelFocus = nil } },
             onWheel: { wheel(delta: $0, precise: $1, layout: layout) },
-            onScrub: { scrub = $0 },
+            onScrub: { rail = $0.map { .scrubbing($0) } ?? .closed },
             onDrag: { drag(at: $0, layout: layout) },
             onDragEnd: { finishDrag(at: $0, layout: layout) },
             onClick: { click(at: $0, layout: layout) }
@@ -557,22 +562,14 @@ public struct ScrollbackMapOverlay: View {
                 .frame(width: ScrollbackMapLayout.mobileTouchWidth, height: frame.height, alignment: .topLeading)
         }
         .animation(ScrollbackMapLayout.interactionAnimation(reduceMotion: reduceMotion), value: isActive)
-        .contentShape(Rectangle())
-        .gesture(scrubGesture(layout: layout))
         #if !os(macOS)
-        .task(id: previewReleasedAt) {
-            guard previewReleasedAt != nil else { return }
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            scrub = nil
+        .allowsHitTesting(false)
+        .background {
+            ScrollbackMapTouchInput(isOpen: isActive, cards: previewCards, onEvent: { event in
+                if let y = rail.handle(event) { drag(at: y, layout: layout) }
+            }, onHover: { hover = $0 })
         }
         #endif
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let point): hover = point.y
-            case .ended: hover = nil
-            }
-        }
     }
 
     private func strip(layout: ScrollbackMapLayout, width: CGFloat, maximumMarkWidth: CGFloat,
@@ -625,34 +622,6 @@ public struct ScrollbackMapOverlay: View {
         return forge.compactMap { event in
             ConversationMapLayout.forgeRow(for: event, marks: timed).map { (event.id, layout.y(forRow: $0), event.checksFailed) }
         }
-    }
-
-    private func scrubGesture(layout: ScrollbackMapLayout) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .simultaneously(with: SpatialTapGesture())
-            .updating($touch) { gestures, touch, _ in
-                touch = gestures.first?.location.y
-            }
-            .onChanged { gestures in
-                if let value = gestures.first, hasMoved(value) { drag(at: value.location.y, layout: layout) }
-            }
-            .onEnded { gestures in
-                #if !os(macOS)
-                if let y = gestures.first?.location.y ?? gestures.second?.location.y {
-                    scrub = y
-                    previewReleasedAt = .now
-                }
-                #endif
-                if let value = gestures.first, hasMoved(value) {
-                    finishDrag(at: value.location.y, layout: layout)
-                } else if let y = gestures.second?.location.y {
-                    click(at: y, layout: layout)
-                }
-            }
-    }
-
-    private func hasMoved(_ value: DragGesture.Value) -> Bool {
-        abs(value.translation.height) >= 2 || abs(value.translation.width) >= 2
     }
 
     /// A live scrub scrolls the terminal.

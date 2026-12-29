@@ -42,6 +42,8 @@ struct GrafttyMobileTestHost: App {
                 ScrollbackFixture().ignoresSafeArea(.keyboard)
             } else if ProcessInfo.processInfo.arguments.contains("--side-rail-fixture") {
                 SideRailFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--chat-rail-fixture") {
+                ChatRailFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--transcript-map-fixture") {
                 TranscriptMapFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--image-controls-fixture") {
@@ -62,7 +64,7 @@ struct GrafttyMobileTestHost: App {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
-            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--transcript-map-fixture",
+            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--chat-rail-fixture", "--transcript-map-fixture",
                 "--image-controls-fixture", "--worktree-delete-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
@@ -419,6 +421,26 @@ private struct SideRailFixture: View {
 
     private func open() {
         path.append(SessionStep(host: host, worktreePath: "/repo/login", sessionName: "lead", title: "Lead"))
+    }
+}
+
+/// A long Agent Chat transcript, whose rail shares the terminal's touch handling.
+private struct ChatRailFixture: View {
+    @State private var model = AgentChatModel(retryDelays: [])
+    private let connection: AgentChatConnection = {
+        let items = (1...12).flatMap { turn -> [AgentChatItem] in
+            [.init(id: "u-\(turn)", turnID: "t-\(turn)", kind: .user, text: "Sample request \(turn)", isComplete: true),
+             .init(id: "a-\(turn)", turnID: "t-\(turn)", kind: .agent,
+                   text: String(repeating: "Reply \(turn) explains the change. ", count: 25), isComplete: true)]
+        }
+        let snapshot = AgentChatSnapshot(binding: .init(agentID: "lead", assignmentID: "A", conversationID: "C"), items: items)
+        let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
+        return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
+    }()
+
+    var body: some View {
+        AgentChatView(model: model, tabID: "chat-rail", agentName: "Lead", connection: connection,
+                      theme: .fallback, showTerminal: nil)
     }
 }
 

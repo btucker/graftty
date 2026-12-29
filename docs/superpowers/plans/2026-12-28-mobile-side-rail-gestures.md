@@ -2,7 +2,7 @@
 
 **Goal:** On iPhone and iPad, nothing at the right edge opens by accident, everything there closes with one obvious gesture, and none of it loses the reading position.
 
-**Status:** Proposed. No fix has been written.
+**Status:** Tasks 1 to 4, the message rail, are built. Tasks 5 to 7 remain.
 
 ## What the testers hit
 
@@ -31,7 +31,9 @@ Items 1 to 4 share one root cause: a touch takes effect on contact, before the a
 | Vertical drag anywhere, including the edge | Scrolls normally. The rail stays closed |
 | Tap the strip | Opens the cards. The page does not move |
 | Hold the strip about 0.2 s, then drag | Haptic tick, then scrubs through the conversation. Closes on release |
-| Tap a card, or a mark on the open rail | Jumps there and closes |
+| Tap a card | Jumps there and closes |
+| Tap elsewhere on the open rail | Shows the cards there. The page does not move |
+| Drag along the open rail | Scrubs through the conversation. Closes on release |
 | Tap off the open rail | Closes it and does nothing else |
 | Swipe right on or beside the open rail | Closes it. Never moves the page, picks a card or goes Back |
 | Scroll the page while the rail is open | Scrolls, and closes the rail |
@@ -49,25 +51,25 @@ The Mac rail keeps its own pointer handling and does not change.
 Each task starts with failing tests, updates the named specs in place, and regenerates `SPECS.md`.
 
 ### 1. Make the test screen permanent
-- [ ] Keep `SideRailFixture` (`--side-rail-fixture`) in `GrafttyMobileTestHost`, and add an accessibility value for the top visible row.
-- [ ] Add `SideRailInteractionTests` to `GrafttyMobileInteractionTests`, reproducing items 1 to 6. Confirm each fails for the expected reason.
-- [ ] Add a Chat variant. Chat shares the rail code but the trial did not cover it.
+- [x] Keep `SideRailFixture` (`--side-rail-fixture`) in `GrafttyMobileTestHost`. The rail's own VoiceOver value reports the reading position.
+- [x] Add `SideRailInteractionTests` to `GrafttyMobileInteractionTests`, reproducing items 1 to 6. Confirm each fails for the expected reason.
+- [x] Add a Chat variant. Chat shares the rail code but the trial did not cover it.
 
 ### 2. Give the rail one explicit state
-- [ ] Add `ScrollbackRailInteraction` in `GrafttyCommandUI`: `closed`, `browsing(y)`, `scrubbing(y)`. One function takes an event and returns the next state plus an optional jump. It replaces the mobile use of `scrub`, `touch` and `previewReleasedAt`.
-- [ ] Unit test every transition, including cancellation, backgrounding, and the map disappearing while open.
+- [x] Add `ScrollbackRailInteraction` in `GrafttyCommandUI`: `closed`, `browsing(y)`, `scrubbing(y)`. One function takes an event and returns the next state plus an optional jump. It replaces the mobile use of `scrub`, `touch` and `previewReleasedAt`.
+- [x] Unit test every transition, including cancellation, backgrounding, and the map disappearing while open.
 
 ### 3. Recognize intent before acting (items 1 and 4)
-- [ ] Replace the mobile `DragGesture(minimumDistance: 0)` with UIKit tap and long-press recognizers on the pane that holds the terminal or Chat, limited to the strip. An overlay that takes the touch cannot hand a scroll back.
-- [ ] Movement before the hold completes leaves the touch to scrolling or the edge swipe.
-- [ ] Narrow the closed strip's touch area to 28 pt; keep 44 pt once open. Terminal text selection must not start from a hold on the strip.
-- [ ] Update CONTEXT-49, CONTEXT-57 and CONTEXT-57.12. Keep the VoiceOver adjustable action.
+- [x] Replace the mobile `DragGesture(minimumDistance: 0)` with UIKit tap and long-press recognizers on the pane that holds the terminal or Chat, limited to the strip. An overlay that takes the touch cannot hand a scroll back.
+- [x] Movement before the hold completes leaves the touch to scrolling or the edge swipe.
+- [x] Narrow the closed strip's touch area to 28 pt; keep 44 pt once open. Terminal text selection must not start from a hold on the strip.
+- [x] Update CONTEXT-49, CONTEXT-57 and CONTEXT-57.12. Keep the VoiceOver adjustable action.
 
 ### 4. Close the rail properly (items 2 and 3)
-- [ ] While browsing, put a clear layer under the cards. It consumes taps, closes on a right swipe, and lets vertical scrolls through while closing.
-- [ ] A drag that starts on a card never activates it.
-- [ ] Disable the terminal's Back swipe while the rail is open.
-- [ ] Remove the 3 s timer. Browsing lasts until dismissed; scrubbing closes on release.
+- [x] While open, the same recognizers cover the whole screen. A tap or right swipe closes the rail, and a vertical scroll closes it and carries on to the page.
+- [x] A drag that starts on a card never activates it.
+- [x] The terminal's Back swipe waits for the open rail's, so it never fires.
+- [x] Remove the 3 s timer. Browsing lasts until dismissed; scrubbing closes on release.
 
 ### 5. Make the agents panel follow the finger (items 5, 6 and 7)
 - [ ] Give `MobileWorktreeContextDrawer` one state: `closed`, `dragging(offset)`, `open`. Settle by distance and speed.

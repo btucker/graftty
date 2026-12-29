@@ -42,6 +42,7 @@ struct MobileWorktreeContextDrawer: ViewModifier {
         content
             // A modifier with no sidebar keeps an enclosing drawer's action.
             .environment(\.openWorktreeContext, isAvailable ? open : inheritedOpen)
+            .environment(\.scrollbackRailAcceptsTouches, !isPresented)
             .accessibilityHidden(isPresented)
             .background {
                 GeometryReader { geometry in
