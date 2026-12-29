@@ -107,6 +107,10 @@ public final class WorktreeDecisionStore {
         return form
     }
 
+    package func hasUnsentReply(to context: SidebarWorktreeContext) -> Bool {
+        model(for: context).map { $0.acceptsAnswer && !$0.draft.isEmpty } ?? false
+    }
+
     func model(for context: SidebarWorktreeContext) -> WorktreeContextAskModel? {
         guard context.questionIsStoppedTurn, let key = Request(context) else { return nil }
         if let index = recent.firstIndex(where: { $0.0 == key }) {
