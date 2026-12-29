@@ -470,6 +470,7 @@ struct AgentsSettingsPane: View {
     private func recordCheckpoints(afterInstalling installed: Set<AgentPluginProvider>) {
         let checkpoints = Self.checkpoints(afterInstalling: installed, statuses: resolvedStatuses)
         let buildVersion = AgentPluginInstallOfferPolicy.currentBuildVersion
+        AgentPluginInstallOfferPolicy.recordInstalledFromSettings(installed, in: defaults)
         if checkpoints.recordsIntegration {
             AgentPluginInstallOfferPolicy.recordInstalled(
                 in: defaults,

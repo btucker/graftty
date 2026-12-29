@@ -799,11 +799,26 @@ struct GrafttyApp: App {
 
         // Refresh previously installed plugins after app updates, then present
         // launch-time setup sheets sequentially so independent prompts never
-        // collide on the main window (AGENT-6.15 / LAYOUT-5.4).
+        // collide on the main window (AGENT-6.15 / LAYOUT-5.4). Without an
+        // agent there is nothing to connect yet, so that offer waits for one.
         Task { @MainActor in
             await AgentPluginAutomaticUpdate.shared.runAtLaunch()
-            await AgentPluginInstallOfferPresenter.presentWhenWindowIsReady()
+            let agents = InstalledAgents.shared
+            await agents.refresh()
+            let offered = await AgentPluginInstallOfferPresenter.presentWhenWindowIsReady(installed: agents.found)
             await FullDiskAccessPromptPresenter.presentWhenWindowIsReady()
+            // The search also makes the New agent menu available again (AGENT-6.450).
+            guard !offered, let found = await agents.waitForAny(of: Set(AgentPluginInstallOfferPresenter.offered)) else { return }
+            await AgentPluginInstallOfferPresenter.presentWhenWindowIsReady(installed: found, whileWorking: true)
+        }
+
+        // The user may be back from installing a first agent, or the default one,
+        // into a directory that only a new shell has on its PATH.
+        Task { @MainActor in
+            let activations = NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification)
+            for await _ in activations.map({ _ in }) {
+                await InstalledAgents.shared.refreshForLaunch(of: AgentPreference.provider())
+            }
         }
 
         // One-shot cleanup of the retired graftty-channel MCP integration

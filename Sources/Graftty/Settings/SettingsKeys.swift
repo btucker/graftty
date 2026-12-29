@@ -9,6 +9,7 @@ enum SettingsKeys {
     static let keepMacAwake              = "keepMacAwake"
     static let suppressFullDiskAccessPrompt = "suppressFullDiskAccessPrompt"
     static let agentPluginInstallOfferRevision = "agentPluginInstallOfferRevision"
+    static let agentPluginOfferedProviders = "agentPluginOfferedProviders"
     static let agentPluginInstalledRevision = "agentPluginInstalledRevision"
     static let agentPluginInstalledBuildVersion = "agentPluginInstalledBuildVersion"
     static let antigravityPluginInstalledBuildVersion = "antigravityPluginInstalledBuildVersion"
