@@ -922,11 +922,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-11.10** When a zmx-backed pane's surface is created or recreated, the application shall defer spawning the `zmx attach` client until the owning view's first layout settles, so the attach replay is parsed into a grid already at its settled size rather than the pre-layout placeholder. An explicit background workflow with no guaranteed mounted view may start the backend early and shall reconcile the live grid on first visibility per TERM-11.17.
 
-**TERM-11.11** A show-time reconcile shall forward the live libghostty grid to the zmx PTY unconditionally, not short-circuiting on an in-sync comparison against the optimistic last-forwarded record — a same-size forward is a kernel no-op (no SIGWINCH) so it never churns the TUI, while a Mac/daemon size divergence is always corrected on the next show instead of being hidden by a false in-sync check. The failure case that makes the optimistic record unsafe to trust is exercised by `TERM-11.15`.
+**TERM-11.11** A show-time reconcile shall forward the live libghostty grid to the zmx PTY unless libghostty has yet to report that grid (TERM-11.29), not short-circuiting on an in-sync comparison against the optimistic last-forwarded record — a same-size forward is a kernel no-op (no SIGWINCH) so it never churns the TUI, while a Mac/daemon size divergence is always corrected on the next show instead of being hidden by a false in-sync check. The failure case that makes the optimistic record unsafe to trust is exercised by `TERM-11.15`.
 
 **TERM-11.12** While the zmx session has not yet started, the application shall queue PTY writes and deliver them in order once the session starts (after any queued resize) — a `pane add --command` issued before the pane's first layout shall not be dropped.
 
-**TERM-11.13** When a pane re-enters the visible set, the application shall forward the live libghostty grid to the zmx PTY unconditionally — so a row count latched while the surface was occluded (which libghostty never re-reported because the grid had no delta to emit) is corrected on every show rather than hidden by an optimistic last-forwarded record. A same-size forward is a kernel no-op (no SIGWINCH), so plain focus switches do not churn the TUI; a drifted grid produces exactly one real resize.
+**TERM-11.13** When a pane re-enters the visible set, the application shall forward the live libghostty grid to the zmx PTY unless libghostty has yet to report that grid (TERM-11.29) — so a row count latched while the surface was occluded (which libghostty never re-reported because the grid had no delta to emit) is corrected on every show rather than hidden by an optimistic last-forwarded record. A same-size forward is a kernel no-op (no SIGWINCH), so plain focus switches do not churn the TUI; a drifted grid produces exactly one real resize.
 
 **TERM-11.14** When a kept-alive pane is switched back to and the live grid differs from the PTY, the application shall forward exactly that live grid once (a single real resize / SIGWINCH) and never a synthetic rows-1/rows bounce.
 
@@ -957,6 +957,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-11.27** When an engaging write is queued before a Mac follower attaches, the application shall use its startup grid to take control and deliver the write.
 
 **TERM-11.28** When a Mac terminal backend closes while draining its startup input, the application shall discard the rest of the queued input.
+
+**TERM-11.29** When a pane is shown at a new size while libghostty has yet to apply that size, the application shall leave the PTY resize to libghostty's own report of the change, so the prompt the shell redraws is not then erased.
 
 ### TERM-12.x — Paged History on Mac and Mobile
 

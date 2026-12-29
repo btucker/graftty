@@ -1342,7 +1342,7 @@ struct HostManagedZmxBackendTests {
 
     // MARK: - TERM-11.11 / TERM-11.14 — no synthetic bounce on agreeing grid; real delta only
 
-    @Test("@spec TERM-11.11: A show-time reconcile shall forward the live libghostty grid to the zmx PTY unconditionally, not short-circuiting on an in-sync comparison against the optimistic last-forwarded record — a same-size forward is a kernel no-op (no SIGWINCH) so it never churns the TUI, while a Mac/daemon size divergence is always corrected on the next show instead of being hidden by a false in-sync check. The failure case that makes the optimistic record unsafe to trust is exercised by `TERM-11.15`.")
+    @Test("@spec TERM-11.11: A show-time reconcile shall forward the live libghostty grid to the zmx PTY unless libghostty has yet to report that grid (TERM-11.29), not short-circuiting on an in-sync comparison against the optimistic last-forwarded record — a same-size forward is a kernel no-op (no SIGWINCH) so it never churns the TUI, while a Mac/daemon size divergence is always corrected on the next show instead of being hidden by a false in-sync check. The failure case that makes the optimistic record unsafe to trust is exercised by `TERM-11.15`.")
     func showReconcileForwardsLiveGridUnconditionally() throws {
         let session = FakeHostManagedSession()
         let backend = Self.makeBackend(session: session)
@@ -1408,7 +1408,7 @@ struct HostManagedZmxBackendTests {
 
     // MARK: - TERM-11.13 — re-show resync (stale PTY size latched while occluded)
 
-    @Test("@spec TERM-11.13: When a pane re-enters the visible set, the application shall forward the live libghostty grid to the zmx PTY unconditionally — so a row count latched while the surface was occluded (which libghostty never re-reported because the grid had no delta to emit) is corrected on every show rather than hidden by an optimistic last-forwarded record. A same-size forward is a kernel no-op (no SIGWINCH), so plain focus switches do not churn the TUI; a drifted grid produces exactly one real resize.")
+    @Test("@spec TERM-11.13: When a pane re-enters the visible set, the application shall forward the live libghostty grid to the zmx PTY unless libghostty has yet to report that grid (TERM-11.29) — so a row count latched while the surface was occluded (which libghostty never re-reported because the grid had no delta to emit) is corrected on every show rather than hidden by an optimistic last-forwarded record. A same-size forward is a kernel no-op (no SIGWINCH), so plain focus switches do not churn the TUI; a drifted grid produces exactly one real resize.")
     func reShowResyncsPtyToLiveGridUnconditionally() throws {
         let session = FakeHostManagedSession()
         let refreshes = LockedCounter()
@@ -1590,9 +1590,11 @@ struct HostManagedZmxBackendTests {
         HostManagedZmxBackend.receiveResizeCallback(backend.userdataForTesting, 213, 82, 0, 0)
         HostManagedZmxBackend.receiveResizeCallback(backend.userdataForTesting, 150, 82, 0, 0)
 
-        // Show-time reconcile ships the current grid and clears the pending
-        // coalesced size — the stale 150x82 must never land afterwards.
+        // Show-time reconcile clears the pending coalesced size, so
+        // libghostty's report of the current grid goes straight out and the
+        // stale 150x82 never lands.
         backend.resyncVisibleGrid()
+        HostManagedZmxBackend.receiveResizeCallback(backend.userdataForTesting, 106, 82, 0, 0)
         let afterFlush = session.resizes()
         #expect(afterFlush.last == Resize(cols: 106, rows: 82))
         #expect(coalescer.cancelCount == 1)
@@ -1647,6 +1649,7 @@ struct HostManagedZmxBackendTests {
 
         settled.set(true)
         backend.markLayoutSettled()
+        HostManagedZmxBackend.receiveResizeCallback(backend.userdataForTesting, 194, 74, 2328, 1184)
         #expect(session.resizes() == [Resize(cols: 194, rows: 74)])
     }
 
