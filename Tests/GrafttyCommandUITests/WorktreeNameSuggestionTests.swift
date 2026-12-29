@@ -118,6 +118,54 @@ struct WorktreeNameSuggestionTests {
         #expect(names.branch == names.worktree)
     }
 
+    @Test("@spec GIT-5.75: If a generated worktree name only repeats an example from the naming prompt that the task does not mention, then the application shall reject it and build the name from the task's own words; if the task is about that example's subject, then the application shall keep the name.", arguments: [
+        // Copied examples.
+        ("Try it out", "search-focus-loss", "try-out"),
+        ("Fix the login page", "search-focus-loss", "login-page"),
+        ("Focus on the README typos", "search-focus-loss", "focus-readme-typos"),
+        ("Check the build", "Tab-Drag-Reorder", "check-build"),
+        ("Update the docs", "the-search-field-loses", "update-docs"),
+        ("Hello", "android badge position", "hello"),
+        ("Update the Sample-App release notes", "search-focus-loss", "update-release-notes"),
+        // Words such as "the", "is" and "fix" do not tie a task to an example.
+        ("The login page is broken", "The badge is misplaced on Android", "login-page-broken"),
+        ("Let me upload files to S3", "Let me drag tabs to reorder them", "upload-files-s3"),
+        ("Fix the login page", "fix-search-focus-loss", "login-page"),
+        // Apostrophes and accents do not split a word.
+        ("Can't open files", "search-focus-loss", "cant-open-files"),
+        ("The page doesn\u{2019}t load", "search-focus-loss", "page-doesnt-load"),
+        ("R\u{E9}organiser les menus", "search-focus-loss", "reorganiser-les-menus"),
+        // Real tasks about the same subjects.
+        ("The search field loses focus", "search-focus-loss", "search-focus-loss"),
+        ("Typing in search drops keyboard focus", "search-focus-loss", "search-focus-loss"),
+        ("Reordering tabs is broken", "tab-drag-reorder", "tab-drag-reorder"),
+        ("Badges overlap the title on Android", "android-badge-position", "android-badge-position"),
+        // An ordinary name that shares a word with an example.
+        ("Speed up search", "search-index-speed", "search-index-speed"),
+    ])
+    func copiedExamplesFallBackToTheTask(task: String, reply: String, expected: String) async throws {
+        let names = try await WorktreeNameSuggestion.resolve(
+            worktreeName: "", branchName: "", repositoryName: "Sample-App",
+            taskDescription: task, generate: { _ in reply }
+        )
+        #expect(names.worktree == expected)
+        #expect(names.branch == expected)
+    }
+
+    @Test("A task without usable words gets the unique fallback name, and a name built from the task still avoids collisions")
+    func copiedExampleFallbackLimits() async throws {
+        let unnamed = try await WorktreeNameSuggestion.resolve(
+            worktreeName: "", branchName: "", repositoryName: "App",
+            taskDescription: "\u{76F4}\u{3057}\u{3066}", generate: { _ in "search-focus-loss" }
+        )
+        #expect(unnamed.worktree.hasPrefix("worktree-"))
+        let taken = try await WorktreeNameSuggestion.resolve(
+            worktreeName: "", branchName: "", repositoryName: "App", taskDescription: "Check the build",
+            reservedNames: ["check-build"], generate: { _ in "search-focus-loss" }
+        )
+        #expect(taken.worktree == "check-build-2")
+    }
+
     @Test func numberedNamesStayWithinBothLimits() async throws {
         for name in ["one-two-three-four", String(repeating: "a", count: 40)] {
             let names = try await WorktreeNameSuggestion.resolve(

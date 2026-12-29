@@ -55,6 +55,10 @@ public struct AgentPluginSetupPlan: Equatable, Sendable {
     public let rootDirectory: URL
     public let installSteps: [AgentPluginInstallStep]
 
+    public func limited(to providers: [AgentPluginProvider]) -> Self {
+        Self(rootDirectory: rootDirectory, installSteps: installSteps.filter { providers.contains($0.provider) })
+    }
+
     public var commands: [String] {
         installSteps.map(\.shellCommand)
     }

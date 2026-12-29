@@ -6,7 +6,7 @@ import GrafttyKit
 @Suite("Native provider plugin launch offer")
 struct AgentPluginInstallOfferPolicyTests {
     @Test("""
-    @spec AGENT-6.15: When Graftty launches with no previously completed provider installation and an unacknowledged integration revision, the application shall offer to install both plugins with explicit consent; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
+    @spec AGENT-6.15: When Graftty finds Codex or Claude on the Mac and no earlier offer or installation covered its plugin, the application shall offer once, with explicit consent, to install the plugins of only the agents it found, and shall not ask while it finds neither; a complete installation shall record the installed integration revision, and an incomplete installation shall record nothing so the offer and the Settings warning persist.
     """)
     func launchOfferIsGatedAndVersioned() {
         let revision = AgentPluginInstaller.integrationRevision
@@ -55,6 +55,57 @@ struct AgentPluginInstallOfferPolicyTests {
         #expect(defaults.integer(forKey: SettingsKeys.agentPluginInstalledRevision) == revision)
         #expect(defaults.string(forKey: SettingsKeys.agentPluginInstalledBuildVersion) == "100")
         #expect(AgentPluginInstallOfferPolicy.isCurrentIntegrationInstalled(in: defaults))
+    }
+
+    @Test("The launch offer covers only the agents that are installed, and Antigravity needs no offer.",
+          arguments: [([], []), ([.antigravity], []), ([.claude], [.claude]), ([.codex, .antigravity], [.codex]),
+                      ([.claude, .codex], [.codex, .claude])] as [(Set<AgentPluginProvider>, [AgentPluginProvider])])
+    func offersInstalledAgentsOnly(installed: Set<AgentPluginProvider>, expected: [AgentPluginProvider]) {
+        #expect(AgentPluginInstallOfferPresenter.providers(installed: installed) == expected)
+    }
+
+    @Test("The launch offer names only the agents that it would set up.")
+    func offerNamesInstalledAgents() {
+        let both = AgentPluginInstallOfferPresenter.offer(for: [.codex, .claude])
+        #expect(both.messageText == "Install Codex and Claude Plugins?")
+        #expect(both.informativeText.contains("connects Codex and Claude to"))
+        let claude = AgentPluginInstallOfferPresenter.offer(for: [.claude])
+        #expect(claude.messageText == "Install Claude Plugin?")
+        #expect(!claude.informativeText.contains("Codex"))
+        let codex = AgentPluginInstallOfferPresenter.offer(for: [.codex])
+        #expect(codex.messageText == "Install Codex Plugin?")
+        #expect(!codex.informativeText.contains("Claude"))
+    }
+
+    @Test("An agent installed after the first offer gets its own offer, and answered offers are not repeated.")
+    func laterAgentIsOffered() throws {
+        let suite = "AgentPluginLaterOffer-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(AgentPluginInstallOfferPolicy.unoffered([.claude], in: defaults) == [.claude])
+        AgentPluginInstallOfferPolicy.recordOffered([.claude], in: defaults)
+        AgentPluginInstallOfferPolicy.recordInstalled(in: defaults)
+        #expect(AgentPluginInstallOfferPolicy.unoffered([.claude], in: defaults) == [])
+        #expect(AgentPluginInstallOfferPolicy.unoffered([.codex, .claude], in: defaults) == [.codex])
+        AgentPluginInstallOfferPolicy.recordOffered([.codex], in: defaults)
+        #expect(AgentPluginInstallOfferPolicy.unoffered([.codex, .claude], in: defaults) == [])
+    }
+
+    @Test("Someone who answered the older offer for both agents, or set up plugins in Settings, is not asked again.")
+    func earlierAnswersCoverBothAgents() throws {
+        let suite = "AgentPluginOlderOffer-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AgentPluginInstallOfferPolicy.recordAcknowledged(in: defaults)
+        #expect(AgentPluginInstallOfferPolicy.unoffered([.codex, .claude], in: defaults) == [])
+    }
+
+    @Test("An offer that arrives while the user works cannot be answered by typing in a terminal.")
+    func lateOfferIgnoresTyping() {
+        let launch = AgentPluginInstallOfferPresenter.offer(for: [.codex])
+        #expect(launch.returnAccepts && launch.escapeButton == .secondary)
+        let late = AgentPluginInstallOfferPresenter.offer(for: [.codex], whileWorking: true)
+        #expect(!late.returnAccepts && late.escapeButton == nil)
     }
 
     /// Revision 9 was the last integration that kept a working non-plugin

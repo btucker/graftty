@@ -57,6 +57,10 @@ public final class InstalledAgents {
             let login = loginPath?.value
             let path = [login, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
             let agents = await OffMainIO.run { Self.scan(path: path, home: home) }
+            // The first agent may be installed into a directory that only a new shell has on its PATH.
+            if agents.isEmpty, let cached = loginPath, let lastPathRead {
+                loginPath?.expires = min(cached.expires, lastPathRead.advanced(by: .seconds(120)))
+            }
             // Observers redraw on every write, so write changes only.
             if found != agents { found = agents }
             if login != nil, latest != agents { latest = agents }
@@ -68,12 +72,26 @@ public final class InstalledAgents {
         await task.value
     }
 
-    /// For a launch that names no agent. If none is known, the user may have just installed
-    /// one into a directory that only a new shell has on its PATH, so read that PATH again.
-    /// Views never do this: each read starts a login shell.
-    public func refreshForLaunch() async {
+    /// Searches until this host has one of `agents`, so that an agent the user
+    /// installs later is noticed even while nothing on screen asks. Returns nil if cancelled.
+    public func waitForAny(
+        of agents: Set<TeamHookRuntime>,
+        pause: @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(10)) }
+    ) async -> Set<TeamHookRuntime>? {
+        while true {
+            await refresh()
+            if !found.isDisjoint(with: agents) { return found }
+            do { try await pause() } catch { return nil }
+        }
+    }
+
+    /// Looks harder for `wanted`, or for any agent if nil. If it is not known, the user may have
+    /// just installed it into a directory that only a new shell has on its PATH, so read that PATH
+    /// again. Views never do this: each read starts a login shell.
+    public func refreshForLaunch(of wanted: TeamHookRuntime? = nil) async {
         await refresh()
-        guard found.isEmpty, let lastPathRead, lastPathRead.advanced(by: .seconds(5)) <= now() else { return }
+        let missing = wanted.map { !found.contains($0) } ?? found.isEmpty
+        guard missing, let lastPathRead, lastPathRead.advanced(by: .seconds(5)) <= now() else { return }
         loginPath?.expires = now()
         nextScan = now()
         await refresh()
