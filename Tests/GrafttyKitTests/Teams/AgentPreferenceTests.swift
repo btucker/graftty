@@ -108,6 +108,68 @@ struct AgentPreferenceTests {
         now += .seconds(60)
         await agents.refreshForLaunch()
         #expect(reads == 2)
+        // Another agent does not stand in for a default that is still missing.
+        let claude = root.appendingPathComponent("claude/bin")
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: codex, to: claude.appendingPathComponent("claude"))
+        login += ":" + claude.path
+        await agents.refreshForLaunch(of: .codex)
+        #expect(reads == 2)
+        await agents.refreshForLaunch(of: .claude)
+        #expect(reads == 3)
+        #expect(agents.latest == [.codex, .claude])
+    }
+
+    @Test("While no agent is known, the login shell's PATH is read again after two minutes instead of ten.")
+    @MainActor func noAgentsShortensPathCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("installed-agents-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var now = ContinuousClock.now
+        var login = "/nonexistent"
+        var reads = 0
+        let agents = InstalledAgents(readEnvironment: { ["HOME": root.path] }, now: { now },
+                                     readLoginPath: { _, _ in reads += 1; return login })
+        await agents.refresh()
+        let codex = root.appendingPathComponent("codex")
+        try Data("#!/bin/sh\n".utf8).write(to: codex)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
+        login = root.path
+        now += .seconds(119)
+        await agents.refresh()
+        #expect(reads == 1)
+        now += .seconds(5)
+        await agents.refresh()
+        #expect(reads == 2)
+        #expect(agents.latest == [.codex])
+        now += .seconds(300)
+        await agents.refresh()
+        #expect(reads == 2)
+    }
+
+    @Test("Waiting for an agent ignores other agents, ends once one is installed, and stops when cancelled.")
+    @MainActor func waitsUntilAgentIsInstalled() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("installed-agents-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        func install(_ name: String) throws {
+            let file = root.appendingPathComponent(name)
+            try Data("#!/bin/sh\n".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        var now = ContinuousClock.now
+        let agents = InstalledAgents(readEnvironment: { ["HOME": root.path] }, now: { now },
+                                     readLoginPath: { _, _ in root.path })
+        #expect(await agents.waitForAny(of: [.codex, .claude], pause: { throw CancellationError() }) == nil)
+        var pauses = 0
+        let found = await agents.waitForAny(of: [.codex, .claude]) {
+            pauses += 1
+            now += .seconds(10)
+            try install(pauses == 1 ? "agy" : "claude")
+        }
+        #expect(pauses == 2)
+        #expect(found == [.antigravity, .claude])
+        #expect(agents.latest == [.antigravity, .claude])
     }
 
     @Test("@spec AGENT-6.65: When migrating a legacy default command, the application shall recognize a bare Claude or Codex command, retain the original command, and require an explicit choice for commands with custom arguments or shell syntax.")

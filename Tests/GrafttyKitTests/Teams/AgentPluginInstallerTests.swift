@@ -137,6 +137,12 @@ struct AgentPluginInstallerTests {
             #expect(failed.results.first?.succeeded == false)
             #expect(await broken.mutations().map(\.command) == ["claude", "claude"])
         }
+
+        // At launch, Graftty asks only about the agents it found. A missing one
+        // has no plugin to refresh, so it must not fail the update every time.
+        let claudeOnly = InventoryPluginCLIExecutor(codex: "missing-cli", claude: claude)
+        #expect(await installer.refresh(plan.limited(to: [.claude]), executor: claudeOnly).succeeded)
+        #expect(await claudeOnly.mutations().map(\.command) == ["claude", "claude"])
     }
 
     @Test("""
@@ -1311,6 +1317,12 @@ struct AgentPluginInstallerTests {
         #expect(report.results.map(\.succeeded) == [true, false, true, true, true])
         #expect(report.summary.contains("4 of 5"))
         #expect(report.summary.contains("Codex"))
+
+        // The launch offer runs only the steps of the agents it named.
+        let claude = RecordingPluginCLIExecutor(failingInvocation: -1)
+        _ = await AgentPluginInstaller().install(plan.limited(to: [.claude]), executor: claude, timeout: .seconds(1))
+        let commands = await claude.invocations().map(\.command)
+        #expect(!commands.isEmpty && commands.allSatisfy { $0 == "claude" })
     }
 
     @Test("""

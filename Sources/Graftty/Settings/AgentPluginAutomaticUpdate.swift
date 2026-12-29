@@ -18,7 +18,12 @@ final class AgentPluginAutomaticUpdate {
         let installer = AgentPluginInstaller(grafttyCLIPath: GrafttyApp.agentHookCLIPath())
         await runIfNeeded(defaults: defaults, update: {
             let plan = try await OffMainIO.run { try installer.prepare() }
-            return await installer.refresh(plan)
+            // The launch offer installs plugins only for the agents it finds. Asking a
+            // missing one for its plugins would fail this update on every launch.
+            await InstalledAgents.shared.refresh()
+            let known = AgentPluginInstallOfferPresenter.providers(installed: InstalledAgents.shared.latest ?? [])
+            // If the search failed or found neither, an update of both reports that and is retried.
+            return await installer.refresh(known.isEmpty ? plan : plan.limited(to: known))
         }, refreshHookAssets: { GrafttyApp.installAgentHookAssets() })
         // Antigravity needs no launch offer. Run it apart from this call so a
         // slow `agy` cannot hold back the Codex and Claude offer that follows.
