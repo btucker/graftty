@@ -303,6 +303,9 @@ final class HostManagedZmxBackend {
     private var pendingWrites: [(data: Data, claimEngagement: Bool)] = []
     private var lastWithheldResize: PendingResize?
     private var latestReportedResize: PendingResize?
+    /// The cells libghostty last reported, even while the backend ignores
+    /// the report. A live grid that differs has a report still to come.
+    private var latestReportedCells: (cols: UInt16, rows: UInt16)?
     private var resizeReportGeneration: UInt64 = 0
     private var userdataPointer: UnsafeMutableRawPointer!
 
@@ -806,7 +809,8 @@ final class HostManagedZmxBackend {
         // TERM-11.20: when cells match, use the same pixel convention as
         // layout and show. The callback reports the bare cell-grid area.
         let windowQuery = lock.withLock {
-            lifecycle != .closed && attachmentGrid == nil ? currentWindowSize : nil
+            latestReportedCells = (reported.cols, reported.rows)
+            return lifecycle != .closed && attachmentGrid == nil ? currentWindowSize : nil
         }
         guard let windowQuery else { return }
         let live = windowQuery()
@@ -899,7 +903,7 @@ final class HostManagedZmxBackend {
     private func flushSizeToPty(reason: StaticString) -> (() -> Void)? {
         let live = sampleLiveWindowSize()
         return resizeLock.withLock {
-            let work = lock.withLock { () -> (HostManagedZmxSession, AuthorizedResize, () -> Void)? in
+            let work = lock.withLock { () -> (HostManagedZmxSession, AuthorizedResize?, () -> Void)? in
                 let target = currentSampleLocked(live) ?? lastWithheldResize
                 lastWithheldResize = nil
                 guard let target, let authorized = authorizeOwnerResizeLocked(target) else {
@@ -911,9 +915,17 @@ final class HostManagedZmxBackend {
                     return nil
                 }
                 cancelCoalesceWindowLocked()
+                // TERM-11.29: libghostty changes its grid up to 25 ms after
+                // the size is set, and erases the prompt then. It reports the
+                // change under the lock that parsing takes, so a resize sent
+                // from that report is redrawn after the erase, never before.
+                if layoutSettled, let cells = latestReportedCells, cells != (target.cols, target.rows) {
+                    return (session, nil, requestRefresh)
+                }
                 return (session, authorized, requestRefresh)
             }
             guard let (session, resize, refresh) = work else { return nil }
+            guard let resize else { return refresh }
             return applyResize(resize, to: session) == .rejected ? nil : refresh
         }
     }
