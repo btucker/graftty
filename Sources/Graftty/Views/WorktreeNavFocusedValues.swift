@@ -42,6 +42,9 @@ struct NavigationCommandShortcutPolicy {
         }
     }
 
+    /// SwiftUI gives this to the app's own Settings item. It is also Ghostty's default for `open_config`.
+    private static let settingsShortcut = KeyboardShortcut(",")
+
     private struct ShortcutCandidate {
         let action: GhosttyAction?
         let shortcut: KeyboardShortcut
@@ -71,7 +74,8 @@ struct NavigationCommandShortcutPolicy {
             commands.compactMap { command in
                 guard let chord = bridge[command.action],
                       let shortcut = KeyboardShortcutFromChord.shortcut(from: chord),
-                      shortcut != WorktreeCompletionCommandButton.shortcut else {
+                      shortcut != WorktreeCompletionCommandButton.shortcut,
+                      shortcut != settingsShortcut else {
                     return nil
                 }
                 return GrafttyNavigationShortcuts.SourcedCandidate(

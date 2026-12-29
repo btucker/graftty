@@ -22,6 +22,8 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
         )
     }
 
+    /// The runtime owns this platform, so retaining the platform alone doesn't keep `runtime` valid.
+    var backgroundOwner: AnyObject { runtime }
     var state: AppState {
         get { runtime.state }
         set { runtime.state = newValue }

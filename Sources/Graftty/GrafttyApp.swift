@@ -172,12 +172,13 @@ struct PersistedAppState {
 @main
 struct GrafttyApp: App {
     // Keep this in menu order: the first host action for a chord wins.
-    private static let macHostShortcutCommands =
+    static let macHostShortcutCommands =
         GhosttyCommandRegistry.macSplitActions
         + GhosttyCommandRegistry.macPaneFocusActions
         + GhosttyCommandRegistry.macUnlistedPaneActions
         + GhosttyCommandRegistry.macPaneLayoutActions
         + GhosttyCommandRegistry.macPaneLifecycleActions
+        + GhosttyCommandRegistry.macWindowActions
         + GhosttyCommandRegistry.macZoomActions
         + GhosttyCommandRegistry.macSettingsActions
 
@@ -379,6 +380,7 @@ struct GrafttyApp: App {
             )
                 .background {
                     UnlistedPaneShortcuts(shortcuts: menuShortcuts.byAction, perform: handleGhosttyCommand)
+                    PanelessCloseShortcut(app: self)
                 }
                 .environment(\.localSetupChannel, localSetupChannel)
                 .environment(\.agentWorkspaceRequest, agentWorkspaceRequest)
@@ -478,6 +480,17 @@ struct GrafttyApp: App {
                 }
             }
 
+            // SwiftUI's own Close item takes Command-W before Ghostty's shortcuts
+            // load, and AppKit then drops the shortcut from Close Pane.
+            CommandGroup(replacing: .saveItem) {
+                ForEach(GhosttyCommandRegistry.macWindowActions, id: \.action) { command in
+                    bridgedButton(command, shortcutsByAction: hostShortcutsByAction) {
+                        handleGhosttyCommand(command)
+                    }
+                }
+                CloseAllButton(hostShortcuts: hostShortcutsByAction)
+            }
+
             CommandGroup(after: .pasteboard) {
                 WorktreeCompletionCommandButton()
             }
@@ -529,6 +542,7 @@ struct GrafttyApp: App {
                         .tag(tab)
                 }
             }
+            .background { CloseWindowShortcut() }
             .disableWindowRestoration()
         }
 
@@ -550,14 +564,25 @@ struct GrafttyApp: App {
                     teamID: boundID.teamID,
                     teamName: boundID.teamName
                 )
+                .background { CloseWindowShortcut() }
             } else {
                 Text("No team selected.")
                     .foregroundStyle(.secondary)
                     .padding()
                     .frame(minWidth: 480, minHeight: 360)
+                    .background { CloseWindowShortcut() }
                     .disableWindowRestoration()
             }
         }
+        // With its default commands, SwiftUI restores its own Close item and
+        // drops the main window's Close Pane shortcut and Close Window item.
+        .commandsRemoved()
+    }
+
+    /// Its own view, so only it re-renders when the focused pane changes.
+    private struct PanelessCloseShortcut: View {
+        let app: GrafttyApp
+        var body: some View { CloseWindowShortcut(isEnabled: !app.hasCloseablePane) }
     }
 
     private struct ZoomButtons: View {

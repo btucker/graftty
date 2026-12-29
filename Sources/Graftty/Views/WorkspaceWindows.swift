@@ -8,9 +8,22 @@ import Observation
 final class WorkspaceWindowSelection {
     fileprivate(set) var worktreeID: UUID?
     var remotePaneID: PaneSlotID?
+    /// Closes the remote tab in front, or nil while the window shows none.
+    /// `remotePaneID` can't tell: it is nil for Chat, and can be a hidden shell.
+    var closeRemoteTab: (@MainActor () -> Void)?
+    /// A connecting screen, creation progress or a deletion notice is shown in
+    /// place of the selected worktree's panes.
+    var coversPanes = false
     let decisionStore = WorktreeDecisionStore()
     @ObservationIgnored fileprivate(set) weak var window: NSWindow?
     @ObservationIgnored var isReady = false
+
+    /// Whether the window shows a pane that Close Pane can close. `localPane` is
+    /// the shown focused pane of its local worktree.
+    func showsCloseablePane(localPane: PaneSlotID?) -> Bool {
+        guard !coversPanes else { return false }
+        return worktreeID == nil ? closeRemoteTab != nil : localPane != nil
+    }
 
     func bringForward() {
         window?.deminiaturize(nil)

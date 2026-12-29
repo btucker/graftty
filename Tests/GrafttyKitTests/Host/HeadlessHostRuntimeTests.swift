@@ -374,6 +374,26 @@ struct HeadlessHostRuntimeTests {
         #expect(terminals.live == Set([session, sibling].compactMap { $0 }))
     }
 
+    /// The request returns before its outbox pass runs, and the pass reads the host through an unowned reference.
+    @Test func agentRequestKeepsTheHostAliveUntilItsBackgroundPassEnds() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        weak var released: HeadlessHostRuntime?
+        func list() async throws {
+            let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+            released = runtime
+            guard case .agents = await AgentControl.handle(.init(action: .list, callerWorktree: root.path),
+                                                          platform: runtime.controlPlatform) else {
+                Issue.record("List refused")
+                return
+            }
+        }
+        try await list()
+        #expect(released != nil)
+        for _ in 0..<500 where released != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(released == nil)
+    }
+
     @Test("The remote add-agent request opens an empty worktree and returns its actual live session.")
     func viewerAddsFirstAgentInEmptyWorktree() async throws {
         let (root, config, state) = try fixture()

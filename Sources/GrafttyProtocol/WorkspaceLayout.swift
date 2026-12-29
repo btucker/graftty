@@ -111,6 +111,11 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         return group.selected == session && root?.groupIDs.contains(group.id) == true
     }
 
+    /// Whether the stage or the open drawer shows the session.
+    public func isShown(_ session: Session) -> Bool {
+        isOnStage(session) || (drawerVisible && selectedTerminal == session)
+    }
+
     /// The stage pane that a newly staged agent replaces.
     public var focusedGroupID: UUID? {
         focusedSession.flatMap { group(containing: $0)?.id }

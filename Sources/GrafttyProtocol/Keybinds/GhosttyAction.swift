@@ -27,4 +27,5 @@ public enum GhosttyAction: String, CaseIterable, Sendable {
     case increaseFontSize = "increase_font_size:1"
     case decreaseFontSize = "decrease_font_size:1"
     case resetFontSize = "reset_font_size"
+    case closeWindow = "close_window"
 }

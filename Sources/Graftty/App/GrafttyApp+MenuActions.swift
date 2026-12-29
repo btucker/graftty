@@ -65,11 +65,22 @@ extension GrafttyApp {
         PaneCommands.equalizeSplits(appState: $appState, around: id)
     }
 
+    var hasCloseablePane: Bool {
+        let pane = focusedPaneSlotID == nil ? nil : focusedWorktree?.shownPresentationPane
+        return workspaceWindows.active?.showsCloseablePane(localPane: pane) == true
+    }
+
     private func handleClosePane() {
-        if let id = focusedPaneSlotID,
-           PaneCommands.dismissCompletedTab(appState: $appState, terminalManager: terminalManager, targetID: id) { return }
-        if routeFocusedHostManagedPaneCommand(.close) { return }
-        guard let id = focusedPaneSlotID else { return }
+        guard CloseCommandTarget.resolve(keyWindow: NSApp.keyWindow, active: workspaceWindows.active,
+                                         hasPane: hasCloseablePane) == .pane else {
+            return CloseCommandTarget.closeKeyWindow()
+        }
+        if let active = workspaceWindows.active, active.worktreeID == nil {
+            active.closeRemoteTab?()
+            return
+        }
+        guard let id = focusedPaneSlotID,
+              !PaneCommands.dismissCompletedTab(appState: $appState, terminalManager: terminalManager, targetID: id) else { return }
         PaneCommands.requestClose(appState: $appState, terminalManager: terminalManager, targetID: id)
     }
 
@@ -126,6 +137,8 @@ extension GrafttyApp {
             handleReloadConfig()
         case .openConfig:
             handleOpenGhosttySettings()
+        case .closeWindow:
+            CloseCommandTarget.closeKeyWindow()
         default:
             break
         }

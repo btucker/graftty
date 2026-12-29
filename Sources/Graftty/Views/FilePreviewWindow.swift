@@ -497,6 +497,7 @@ private struct FilePreviewWindowContent: View {
     var body: some View {
         document
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { CloseWindowShortcut() }
             .task(id: model.entry.worktreePath) {
                 // The toolbar's preview button for this worktree shares this poll.
                 await windows.offerPolls.watch(model.entry.worktreePath) { try ResourceOfferPolls.offers(in: await request(.list)) }
