@@ -206,5 +206,13 @@ now moves its backlog only once at least half is written (`output_queue.zig`).
 It also stops reading the daemon while more than 256 KiB waits for the
 terminal, and keeps sending input meanwhile (ZMX-9.14).
 
-The daemon is unchanged, so new clients also help sessions started by older
-releases. The daemon still holds an unbounded backlog for a slow client.
+The backlog now waits in the daemon, which is still unbounded. The daemon
+drops written bytes the same way, so one slow client does not hold up the
+shell and other clients. When the shell exits, the daemon first offers a slow
+client's whole backlog to its socket, which keeps up to 8 MB after the daemon
+is gone. It then flushes the rest for up to five seconds, or one second
+without progress, so the signal report still arrives after the output.
+
+New clients also help sessions started by older releases. Those daemons keep
+the quadratic backlog, and can lose the signal report when the shell dies
+while the terminal is behind.

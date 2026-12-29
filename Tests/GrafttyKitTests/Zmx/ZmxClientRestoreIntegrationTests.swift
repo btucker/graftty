@@ -96,7 +96,8 @@ struct ZmxClientRestoreIntegrationTests {
             let inputDone = launcher.zmxDir.appendingPathComponent("input-done")
             let before = try #require(Self.footprint(of: client.pid))
             // From here the test leaves the PTY unread, as a busy renderer would.
-            try client.write("seq -f '%015.0f' 1 \(lineCount); touch '\(burstDone.path)'\n")
+            // The echo keeps a late shell prompt off the first counted line.
+            try client.write("echo; seq -f '%015.0f' 1 \(lineCount); touch '\(burstDone.path)'\n")
             try Self.waitForFile(burstDone)
             // The old client took the whole burst from the daemon; give it time to.
             var peak = before
