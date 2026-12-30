@@ -21,6 +21,7 @@ class ZmxVerifyTests(unittest.TestCase):
         (self.repo / "scripts/zmx").mkdir(parents=True)
         (self.repo / ".deps/zmx").mkdir(parents=True)
         shutil.copy(ROOT / "scripts/zmx/verify.sh", self.repo / "scripts/zmx/verify.sh")
+        shutil.copy(ROOT / "scripts/zmx/zig_build.py", self.repo / "scripts/zmx/zig_build.py")
         (self.repo / "scripts/zmx/UPSTREAM_COMMIT").write_text("a" * 40 + "\n")
         (self.repo / "scripts/zmx/graftty.patch").write_text("")
         (self.repo / "scripts/zmx/paging.patch").write_text("")
@@ -62,6 +63,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if args and args[0] == 'init':
     Path(args[-1]).mkdir(parents=True, exist_ok=True)
+    (Path(args[-1]) / 'build.zig.zon').write_text('.version = "1.0.2",\\n')
     sys.exit(0)
 if 'cat-file' in args:
     sys.exit(0)

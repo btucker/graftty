@@ -265,7 +265,7 @@ class ZmxBuildTests(unittest.TestCase):
         zig_pin.mkdir(parents=True)
         shutil.copy(ROOT.parent.parent / "deps/zig/VERSION", zig_pin / "VERSION")
         for name in ("UPSTREAM_COMMIT", "GRAFTTY_REVISION", "graftty.patch", "paging.patch",
-                     "always-run-tests.patch"):
+                     "always-run-tests.patch", "zig_build.py"):
             shutil.copy(ROOT.parent / "zmx" / name, pins / name)
         self.tools = self.repo / "tools"
         self.tools.mkdir()

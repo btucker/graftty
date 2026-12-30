@@ -180,6 +180,14 @@ the patched Zig source, then exercises old/new client-daemon compatibility
 against the 0.5 floor and against the zmx shipped in the latest Graftty
 release.
 
+zmx's `build.zig.zon` gets translate-c from Codeberg, and translate-c gets
+arocc from there. All three scripts build through `zig_build.py`, which fetches
+both packages first and uses GitHub copies of the same commits when Codeberg
+fails or takes longer than 60 seconds. `GRAFTTY_ZMX_CODEBERG_TIMEOUT` changes
+that limit. If a new pin adds a Codeberg dependency, the build prints a
+warning; add its GitHub repository to `MIRRORS`. The unit tests are in
+`scripts/ci/test_zmx_zig_build.py`.
+
 For a quick check of the compatibility harness's process-lifecycle helpers
 without rebuilding zmx, run `python3 scripts/test_zmx_compatibility.py`.
 
