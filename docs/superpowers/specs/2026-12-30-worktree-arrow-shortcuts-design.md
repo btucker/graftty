@@ -28,7 +28,10 @@ Macs. With nowhere to go, the key does nothing and does not reach the terminal
 **Up and Down (all proposed):**
 
 - Follow the rows the sidebar shows, in the order it shows them, including paired Macs.
-- Skip collapsed sections and folders, and worktrees being created or deleted.
+- Skip collapsed sections and projects, worktrees being created or deleted, and worktrees
+  on hosts that are not connected, so stepping never wakes another Mac.
+- Keep rows in place while stepping. Opening a worktree can move it to another section,
+  which would otherwise make the next press start from the wrong place.
 - Continue into the next or previous project at the end of a list. Stop at the first
   and last row overall, without wrapping.
 - A single press opens the worktree at once. During quick presses or while the key is
