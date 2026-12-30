@@ -9,6 +9,7 @@ public final class CodexAppServerDeliveryService: Sendable {
         sessionStorage: CodexAppServerSessionStorage,
         liveness: TeamDeliveryLivenessChecking,
         client: CodexAppServerClienting,
+        attentionHandoff: AttentionFileHandoff,
         eventLog: TeamEventLog? = TeamEventLog.defaultLog(),
         now: @escaping @Sendable () -> Date = { Date() },
         wakeBeforeDelivery: @escaping @Sendable (String) -> Bool = { _ in true },
@@ -31,7 +32,8 @@ public final class CodexAppServerDeliveryService: Sendable {
             transport: CodexAppServerTransport(
                 sessionStorage: sessionStorage,
                 liveness: liveness,
-                client: client
+                client: client,
+                attentionHandoff: attentionHandoff
             ),
             systemEventCoalesceDelay: systemEventCoalesceDelay
         )
@@ -53,6 +55,7 @@ struct CodexAppServerTransport: TeamDeliveryTransport {
     let sessionStorage: CodexAppServerSessionStorage
     let liveness: any TeamDeliveryLivenessChecking
     let client: any CodexAppServerClienting
+    let attentionHandoff: AttentionFileHandoff
 
     func unresolvedOutcome(in directory: TeamAgentDirectory) -> String {
         directory.agents.contains { $0.runtime == .codex && $0.isReachable }
@@ -95,16 +98,39 @@ struct CodexAppServerTransport: TeamDeliveryTransport {
         }
         guard !pending.isEmpty else { return skip("skipped_no_pending") }
 
+        let text = TeamPeerMessageFormatter.context(messages: pending)
         do {
             let result = try await client.deliver(
                 socketPath: record.socketPath,
                 expectedCWD: worktree,
-                message: TeamPeerMessageFormatter.context(messages: pending),
+                message: text,
                 target: record.threadID.map {
                     CodexAppServerTarget(threadID: $0, activeTurnID: record.activeTurnID)
                 }
             )
             detail["threadID"] = result.threadID
+            if result.form == .toolOutput {
+                // Codex ran no prompt hook, so record what that hook would have.
+                // The messages have arrived, so a failure here must not resend them.
+                do {
+                    try attentionHandoff.progress(
+                        worktree: worktree,
+                        // A bound conversation can keep an address not derived from its thread.
+                        agentID: record.agentID
+                            ?? TeamAgentIdentity(runtime: .codex, nativeSessionID: result.threadID).rawValue,
+                        runtime: .codex, sessionID: result.threadID,
+                        // Nil when only Graftty or a forge wrote the messages, which history leaves out.
+                        userPrompt: WorktreeUserPrompt.text(
+                            from: ["prompt": text], runtime: TeamHookRuntime.codex.rawValue
+                        ),
+                        startsTurn: true, paneSessionName: ownerPane, hookEvent: .userPromptSubmit,
+                        // The user still has to respond, so keep that request's attention.
+                        attentionReason: result.turnWaitsForUser ? .question : nil
+                    )
+                } catch {
+                    detail["turnStartError"] = String(describing: error)
+                }
+            }
             return .acknowledged(pending.map(\.id), .init(outcome: "sent", detail: detail))
         } catch {
             detail["messageIDs"] = pending.map(\.id).joined(separator: ",")

@@ -185,9 +185,16 @@ public final class CodexScrollbackTranscript: @unchecked Sendable {
             text = message
             sourceID = "row:\(offset)"
         case "item_completed":
-            guard let item = payload["item"] as? [String: Any], item["type"] as? String == "UserMessage",
-                  let content = item["content"] as? [[String: Any]] else { return nil }
-            text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+            guard let item = payload["item"] as? [String: Any] else { return nil }
+            switch item["type"] as? String {
+            case "UserMessage":
+                guard let content = item["content"] as? [[String: Any]] else { return nil }
+                text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+            case "FunctionCallOutput":
+                guard let message = CodexTeamMessage.text(in: item) else { return nil }
+                text = message
+            default: return nil
+            }
             sourceID = item["id"] as? String ?? "row:\(offset)"
         default: return nil
         }
