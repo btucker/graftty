@@ -66,6 +66,14 @@ struct SidebarWorktreeContextTests {
         let context = SidebarWorktreeContext(worktree: row)
         #expect(context.transcriptPaneID == "claude")
         #expect(context.scrollbackPaneIDs == ["claude", "codex"])
+
+        // Each rail looks only for the messages that its own agent received (CONTEXT-133).
+        var identified = agents
+        identified[0].nativeAgentID = "claude-1"
+        identified[1].nativeAgentID = "codex-1"
+        let timeline = WorktreeTimeline(context)
+        #expect(["claude", "codex", "shell"].map { timeline.inTerminal($0, of: row.with(agents: identified)).terminalAgentID }
+            == ["claude-1", "codex-1", nil])
     }
 
     @Test func launchingAgentPanesKeepTheirRailThroughStartup() {

@@ -934,10 +934,11 @@ struct MainWindow: View {
         let sessions = context.scrollbackPaneIDs
         guard !sessions.isEmpty else { return [:] }
         let worktree = context.worktree.path
-        let timeline = WorktreeTimeline(context)
+        let shared = WorktreeTimeline(context)
         let forge = context.worktree.sidebar?.history?.forgeEvents ?? []
         var maps: [PaneSlotID: AgentScrollbackMap] = [:]
         for session in sessions {
+            let timeline = shared.inTerminal(session, of: context.worktree)
             if let remote = selectedRemoteIdentity {
                 if let slot = remoteViewer.existingTerminalID(identity: remote, worktreePath: worktree, sessionName: session) {
                     let agent = context.worktree.agents?.first { $0.sessionName == session }
