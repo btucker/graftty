@@ -8104,7 +8104,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-133.x
 
-**CONTEXT-133** When an agent terminal collapses an incoming agent message to a row that names its sender without the message's words, the application shall locate the message at that row by its sender and its chronological place between the messages located by their text, and leave a message without a row when no collapsed row from its sender lies there.
+**CONTEXT-133** When an agent terminal collapses an incoming agent message to a row that names its sender without the message's words, the application shall locate the message, and any other message delivered with it, at that row by its sender and its chronological place between the messages located by their text, and leave a message without a row when no collapsed row from its sender lies there or when the message went to another agent in the worktree.
 
 ## MEM — MEM
 

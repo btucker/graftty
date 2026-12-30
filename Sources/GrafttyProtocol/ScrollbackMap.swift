@@ -12,10 +12,10 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         public let eventID: String
         public let kind: Kind
         public let text: String
-        /// The address of the agent that sent an incoming message; nil for anything else.
-        public let sender: String?
-        public init(eventID: String, kind: Kind, text: String, sender: String? = nil) {
-            self.eventID = eventID; self.kind = kind; self.text = text; self.sender = sender
+        /// How an incoming message reached the terminal's agent; nil for anything else.
+        public let delivery: WorktreeTimeline.Event.Delivery?
+        public init(eventID: String, kind: Kind, text: String, delivery: WorktreeTimeline.Event.Delivery? = nil) {
+            self.eventID = eventID; self.kind = kind; self.text = text; self.delivery = delivery
         }
     }
 
@@ -53,7 +53,8 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
             switch event.kind {
             case .user: Message(eventID: event.id, kind: .input, text: event.completed)
             case .agentMessage, .agentResponse:
-                Message(eventID: event.id, kind: .peer, text: event.completed, sender: event.senderAddress)
+                Message(eventID: event.id, kind: .peer, text: event.completed,
+                        delivery: event.delivery.flatMap { timeline.reachedTerminal($0) ? $0 : nil })
             case .creation, .checkpoint, .system: nil
             }
         }
@@ -87,12 +88,20 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         var text: [UInt8] = []
         /// Includes the end offset so even an empty final row has a range.
         var starts: [Int] = [0]
+        /// Rows at the left margin that start as an incoming message's label does. Tool output is
+        /// indented and an agent's words follow a bullet, so rows that they quote are left out.
+        private var labelRows: [Int] = []
+        private static let label = Array("Messagefrom@".utf8)
 
         init(_ rows: [String]) {
             text.reserveCapacity(rows.reduce(0) { $0 + $1.utf8.count })
             starts.reserveCapacity(rows.count + 1)
-            for row in rows {
+            for (index, row) in rows.enumerated() {
                 appendCanonical(row, to: &text)
+                if text[starts[index]...].starts(with: Self.label), let first = row.first,
+                   !first.isWhitespace, first != "⏺", first != "⎿" {
+                    labelRows.append(index)
+                }
                 starts.append(text.count)
             }
         }
@@ -110,9 +119,7 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
 
         /// The rows where Claude Code shows an incoming message only as a one-line preview.
         func collapsedPeers() -> [CollapsedPeer] {
-            let label = Array("Messagefrom@".utf8)
-            return (0..<(starts.count - 1)).compactMap { row in
-                guard text[starts[row]..<starts[row + 1]].starts(with: label) else { return nil }
+            labelRows.compactMap { row in
                 // A narrow terminal wraps the preview, so read on past the row's end.
                 let end = min(text.count, starts[row] + CollapsedPeer.previewLength)
                 return CollapsedPeer(row: row, preview: String(decoding: text[starts[row]..<end], as: UTF8.self))
@@ -121,7 +128,7 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     }
 
     /// `Message from @label: <graftty-peer-message agent="/repo/a#cla… (ctrl+o to expand)`, or
-    /// `Message from @label (ctrl+o to expand)` for a subagent. The label is shortened and the
+    /// `Message from @name (ctrl+o to expand)` for a subagent. The label is shortened and the
     /// message's words are missing, so the sender's address is what identifies the row.
     private struct CollapsedPeer {
         static let previewLength = 512
@@ -133,17 +140,23 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
         /// `preview` is canonical text, without whitespace.
         init?(row: Int, preview: String) {
             self.row = row
-            guard let labelEnd = preview.firstIndex(where: { $0 == ":" || $0 == "(" }) else { return nil }
-            if preview[labelEnd] == "(" {
+            // Prose can start with the same words, and an expanded message with the same envelope.
+            // Only a collapsed row runs from the label to this hint without a break.
+            guard let hint = preview.range(of: "toexpand)"),
+                  let hintStart = preview[..<hint.lowerBound].lastIndex(of: "(") else { return nil }
+            let shown = preview[..<hintStart]
+            guard let opening = shown.range(of: #":<graftty-peer-messageagent=""#) else {
+                // A plugin's subagent has a colon in its name.
+                let name = shown.drop { $0 != "@" }.dropFirst()
+                guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || "-_.:…".contains($0) }) else { return nil }
                 address = nil; isWholeAddress = false
                 return
             }
-            let envelope = preview[preview.index(after: labelEnd)...], opening = #"<graftty-peer-messageagent=""#
-            guard envelope.hasPrefix(opening) else { return nil }
-            let value = envelope.dropFirst(opening.count)
-            guard let end = value.firstIndex(where: { $0 == "\"" || $0 == "…" }), end > value.startIndex else { return nil }
-            address = value[..<end]
-            isWholeAddress = value[end] == "\""
+            let envelope = shown[opening.upperBound...]
+            guard !envelope.contains(">"), let end = envelope.firstIndex(where: { $0 == "\"" || $0 == "…" }),
+                  end > envelope.startIndex else { return nil }
+            address = envelope[..<end]
+            isWholeAddress = envelope[end] == "\""
         }
 
         func isFrom(_ sender: String) -> Bool {
@@ -201,9 +214,9 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
     }
 
     /// Gives each incoming message without a row the latest collapsed row from its sender that
-    /// lies between the rows of the messages around it.
+    /// lies between the rows of the messages around it. Messages delivered together share one row.
     private static func locateCollapsedPeers(_ messages: [Message], in rowIndex: RowIndex, located: inout [Int?]) {
-        guard messages.indices.contains(where: { located[$0] == nil && messages[$0].sender != nil }) else { return }
+        guard messages.indices.contains(where: { located[$0] == nil && messages[$0].delivery != nil }) else { return }
         var peers = rowIndex.collapsedPeers()
         guard !peers.isEmpty else { return }
         var floors: [Int] = [], floor = -1
@@ -211,10 +224,15 @@ public struct ScrollbackMap: Sendable, Equatable, Codable {
             floors.append(floor)
             floor = row ?? floor
         }
+        var latest: (inputID: UUID, row: Int)?
         for index in messages.indices.reversed() {
-            if located[index] == nil, let sender = messages[index].sender,
-               let match = peers.last(where: { $0.row > floors[index] && $0.isFrom(sender) }) {
-                located[index] = match.row
+            if located[index] == nil, let delivery = messages[index].delivery {
+                if let latest, latest.inputID == delivery.inputID {
+                    located[index] = latest.row
+                } else if let match = peers.last(where: { $0.row > floors[index] && $0.isFrom(delivery.sender) }) {
+                    located[index] = match.row
+                    latest = (delivery.inputID, match.row)
+                }
             }
             if let limit = located[index] {
                 while let last = peers.last, last.row >= limit { peers.removeLast() }

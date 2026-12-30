@@ -374,6 +374,15 @@ public struct WorktreeHistory: Codable, Sendable, Hashable {
 public struct WorktreeTimeline: Sendable {
     public struct Event: Identifiable, Equatable, Sendable {
         public enum Kind: Sendable { case creation, user, agentMessage, agentResponse, checkpoint, system }
+        /// How a message from a named agent reached the agent it was sent to.
+        public struct Delivery: Codable, Equatable, Sendable {
+            /// Messages queued by one sender can arrive together, as one input.
+            public let inputID: UUID
+            /// The address the message was sent from, as its envelope gives it.
+            public let sender: String
+            /// The agent that received the message. Absent in older history.
+            public let recipientAgentID: String?
+        }
         public let id: String
         public let kind: Kind
         public let timestamp: Double?
@@ -382,8 +391,7 @@ public struct WorktreeTimeline: Sendable {
         public let decisions: [String]
         public var isExplicitEntry: Bool = false
         public var sourceWorktreePath: String? = nil
-        /// The address an incoming agent message was sent from, as its envelope gives it.
-        public var senderAddress: String? = nil
+        public var delivery: Delivery? = nil
         public var responseSessionID: String? = nil
         public var isFinalResponse: Bool? = nil
         public var presentation: HarnessTimelinePresentation? = nil
@@ -456,6 +464,14 @@ public struct WorktreeTimeline: Sendable {
     }
 
     public let events: [Event]
+    /// The agent whose terminal the messages are looked for in. Nil when that is not known.
+    public var terminalAgentID: String? = nil
+
+    /// A worktree's history holds the messages of all its agents, and each terminal shows only its own.
+    func reachedTerminal(_ delivery: Event.Delivery) -> Bool {
+        guard let terminalAgentID, let recipient = delivery.recipientAgentID else { return true }
+        return recipient == terminalAgentID
+    }
 
     public init(history: WorktreeHistory?, brief: WorktreeBrief?) {
         var previousDecisions: Set<String> = []
@@ -485,14 +501,14 @@ public struct WorktreeTimeline: Sendable {
                 let kind: Event.Kind
                 let title: String
                 var sourcePath: String? = nil
-                var senderAddress: String? = nil
+                var delivery: Event.Delivery? = nil
                 switch part.source {
                 case .user: kind = .user; title = "You sent a message"
                 case .agent(let sender):
                     kind = .agentMessage
                     title = sender.map { "Message from \($0)" } ?? "Agent sent a message"
                     sourcePath = Self.worktreePath(from: sender)
-                    senderAddress = sender
+                    delivery = sender.map { .init(inputID: input.id, sender: $0, recipientAgentID: input.agentID) }
                 case .generated:
                     guard let presentation = part.presentation else { return nil }
                     kind = .system; title = presentation.kind.title
@@ -501,7 +517,7 @@ public struct WorktreeTimeline: Sendable {
                 return Event(id: input.id.uuidString + (parts.count > 1 ? ":\(index)" : ""),
                     kind: kind, timestamp: input.timestamp, title: title,
                     completed: part.text + (truncated ? "…" : ""),
-                    decisions: [], sourceWorktreePath: sourcePath, senderAddress: senderAddress, presentation: part.presentation,
+                    decisions: [], sourceWorktreePath: sourcePath, delivery: delivery, presentation: part.presentation,
                     wasTruncated: truncated)
             }
         }
