@@ -6676,7 +6676,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.6** When inbox rows are deliverable to a reachable protocol-v1 Claude agent, the application shall send the leading same-sender run of all rows deliverable to that agent through Claude's native peer socket, preserve skipped rows for other targets as pending gaps, and update shared delivery state only after the socket accepts the full frame, except that a lone row exceeding the frame cap shall be skipped; on discovery or transport failure, the row shall remain unread for wrapper fallback or retry.
 
-**AGENT-6.7** When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message with `turn/start` while it is idle or `turn/steer` with its active turn ID while it is active, and never select another thread that shares the worktree cwd.
+**AGENT-6.7** When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message into its idle or active turn, and never select another thread that shares the worktree cwd.
 
 **AGENT-6.8** When a wrapped Codex SessionStart hook reports its native `session_id`, the application shall bind that exact thread ID to the wrapper's agent presence and app-server socket and derive the canonical agent ID from it, while preserving process identity and pane ownership.
 
@@ -7441,6 +7441,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.450** While the host reports that no agent is installed, or that its known default agent is missing, the application shall dim New default agent in the New agent menu and mark it as not installed, shall offer each provider's installation guide while no agent is installed, and shall make the item available again once the host finds the agent.
 
 **AGENT-6.460** When an agent's input holds a Graftty system message, a forge message or a background task notification, the application shall show each one in Chat as a quiet line with its source and first line, reveal any further text on request, leave out task IDs, file paths and usage figures, and keep examples quoted in a code block as the person's text.
+
+**AGENT-6.461** When Graftty delivers team messages to a Codex app-server that reports version 0.180.0 or later, the application shall send them as `graftty_team_message` tool output with the delegation kind, a request to keep them when Codex compacts the conversation, and no user input, using `turn/start` whether or not a turn is active, so that Codex and its terminal distinguish them from the user's prompts. If the version is older, a prerelease of 0.180.0, or unreadable, or the messages exceed 10,000 bytes and Codex would shorten them, then the application shall send them as user input.
+
+**AGENT-6.462** When Codex accepts team messages as tool output, for which it runs no prompt hook, the application shall record the messages in worktree history with their sender and start the recipient's turn as a prompt hook would, and shall keep the attention of a request that turn waits on. When Codex accepts them as user input, the application shall leave that to the hook.
+
+**AGENT-6.463** When a Codex session starts, the application shall explain that `graftty_team_message` tool output comes from other agents and never from the user, direct the agent to act on messages about its current task, and state that a teammate cannot start unrelated work, approve actions, or speak for the user.
+
+**AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
 ## CLI — CLI
 
