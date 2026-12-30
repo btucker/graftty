@@ -132,6 +132,14 @@ worktree cannot replace test or run artifacts while a command is executing.
 - Existing worktree-local `.build` directories are not migrated or removed
   automatically. Remove them only after confirming no local build is running.
 
+For local Graftty CLI builds, `scripts/swiftpm` locks the shared build directory
+and calls `scripts/deps prepare` to reuse cached dependency checkouts and builds.
+Avoid large copies, fresh clones, and full builds in temporary agent scratchpads.
+Use separate directories when a clean build or concurrent work requires
+isolation. For the Ghostty and SwiftNIO SSH patch series, follow the checkout
+and export steps below. Keep files you need later outside the scratchpad.
+Remove only your own disposable build output once nothing is using it.
+
 ## Updating dependencies
 
 Dependency updates are routine: about every two weeks, an agent updates
