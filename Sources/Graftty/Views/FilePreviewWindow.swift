@@ -156,7 +156,8 @@ final class FilePreviewWindows: ObservableObject {
     }
 
     /// Follows every question, whichever worktree is selected. One that was answered,
-    /// superseded or dismissed goes away and leaves its document open.
+    /// superseded or dismissed closes its window, unless the person is still using it.
+    /// Its document stays in the history.
     func refreshQuestions(_ current: (String) -> SidebarWorktreeContext?) {
         func refreshed(_ question: PreviewQuestion, for path: String) -> PreviewQuestion? {
             guard let context = current(path), context.questionIsStoppedTurn,
@@ -168,11 +169,21 @@ final class FilePreviewWindows: ObservableObject {
         for (path, question) in questions {
             let refreshed = refreshed(question, for: path)
             if refreshed?.context != question.context { questions[path] = refreshed }
+            // Cleared first, so this does not count as the person closing the question.
+            if refreshed == nil, !isInUse(path, after: question) { controllers[path]?.close() }
         }
         for index in hiddenPreviews.indices {
             guard let question = hiddenPreviews[index].question else { continue }
             hiddenPreviews[index].question = refreshed(question, for: hiddenPreviews[index].entry.worktreePath)
         }
+    }
+
+    /// Closing hands the keyboard to the terminal, so a reply being typed keeps the window
+    /// open. So does a document other than the question's own.
+    private func isInUse(_ path: String, after question: PreviewQuestion) -> Bool {
+        if question.store.hasUnsentReply(to: question.context) { return true }
+        let shown = selectedEntry(for: path)?.id
+        return shown != question.placeholderID && shown != question.context.questionPreviewID
     }
 
     /// A collection as a history entry, downloaded unless the history already has this revision.

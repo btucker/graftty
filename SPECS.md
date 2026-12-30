@@ -8104,7 +8104,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### CONTEXT-131.x
 
-**CONTEXT-131** When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.
+**CONTEXT-131** When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall close that window, whichever worktree is selected, and keep its previewed document in the history.
+
+### CONTEXT-132.x
+
+**CONTEXT-132** If a question ends while its Mac preview window holds an unsent typed reply or shows a different document, then the application shall remove the answer panel and keep the window open.
 
 ## MEM — MEM
 

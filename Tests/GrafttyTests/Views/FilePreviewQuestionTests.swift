@@ -391,8 +391,8 @@ struct FilePreviewQuestionTests {
         #expect(windows.question(for: "/a") == nil)
     }
 
-    @Test("@spec CONTEXT-131: When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall remove the answer panel and keep the document open, whichever worktree is selected.")
-    func finishedQuestionsLeaveTheirDocument() async throws {
+    @Test("@spec CONTEXT-131: When a question is answered, superseded or dismissed while its Mac preview window is open, the application shall close that window, whichever worktree is selected, and keep its previewed document in the history.")
+    func finishedQuestionsCloseTheirWindow() async throws {
         let windows = makeWindows(), library = Library(), group = UUID()
         library.add(["plan.md"], group: group)
         let workspace = Workspace(context(linked: group))
@@ -419,11 +419,41 @@ struct FilePreviewQuestionTests {
         #expect(windows.question(for: "/a") != nil, "Sent stays until the agent resumes")
         windows.refreshQuestions { _ in context("A newer question?", at: 200) }
         #expect(windows.question(for: "/a") == nil)
-        #expect(title(windows) == "plan.md")
+        #expect(windows.window(for: "/a") == nil)
+        #expect(history.entries(for: "/a").map(\.id) == [group])
 
-        windows.setQuestion(self.question(), for: "/a")
+        var closes = 0
+        windows.show(try entry("design.txt"), activate: false)
+        windows.show(try entry("other.txt", path: "/c"), activate: false)
+        var ended = self.question { closes += 1 }
+        ended.placeholderID = windows.selectedEntry(for: "/a")?.id
+        windows.setQuestion(ended, for: "/a")
         windows.refreshQuestions { _ in nil }
         #expect(windows.question(for: "/a") == nil)
-        #expect(windows.window(for: "/a") != nil)
+        #expect(windows.window(for: "/a") == nil)
+        #expect(closes == 0, "The person did not close this question")
+        #expect(windows.window(for: "/c") != nil, "A window without a question stays open")
+    }
+
+    @Test("@spec CONTEXT-132: If a question ends while its Mac preview window holds an unsent typed reply or shows a different document, then the application shall remove the answer panel and keep the window open.")
+    func endedQuestionsKeepAWindowInUse() throws {
+        let windows = makeWindows()
+        defer { windows.closeAll() }
+        windows.show(try entry("design.txt"), activate: false)
+        var question = self.question()
+        question.placeholderID = windows.selectedEntry(for: "/a")?.id
+        let model = try #require(store.model(for: question.context))
+        model.edit("Half a rep")
+        windows.setQuestion(question, for: "/a")
+        windows.refreshQuestions { _ in nil }
+        #expect(windows.question(for: "/a") == nil)
+        #expect(windows.window(for: "/a") != nil, "Closing would send the next keystrokes to the terminal")
+
+        model.edit("")
+        windows.setQuestion(question, for: "/a")
+        windows.show(try entry("report.txt"), activate: false)
+        windows.refreshQuestions { _ in nil }
+        #expect(windows.question(for: "/a") == nil)
+        #expect(windows.selectedEntry(for: "/a")?.preview.filename == "report.txt")
     }
 }
