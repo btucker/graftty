@@ -11,6 +11,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/zmx"))
+from zig_build import PACKAGES  # noqa: E402
 
 
 class ZmxVerifyTests(unittest.TestCase):
@@ -73,12 +75,19 @@ if 'show' in args:
 sys.exit(0)
 """,
         )
+        # The Codeberg packages are cached; test_zmx_zig_build.py covers fetching them.
+        packages = self.repo / "zig-packages/p"
+        packages.mkdir(parents=True)
+        for _, _, expected in PACKAGES:
+            (packages / f"{expected}.tar.gz").touch()
         self._write_tool(self.tools / "sleep", "pass\n")
         self._write_tool(
             self.tools / "zig",
             f"""import os, sys
 from pathlib import Path
 args = sys.argv[1:]
+if args == ['env']:
+    print('.global_cache_dir = "{packages.parent}",')
 if args[:2] == ['fmt', '--check']:
     sys.exit(0)
 if args[:2] == ['build', 'test']:

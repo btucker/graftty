@@ -10,20 +10,20 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CODEBERG_C = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#" + "c" * 40
-CODEBERG_ARO = "git+https://codeberg.org/ziglang/arocc?ref=zig-0.17.x#" + "a" * 40
-GITHUB_C = "git+https://github.com/ziglang/translate-c#" + "c" * 40
-GITHUB_ARO = "git+https://github.com/Vexu/arocc#" + "a" * 40
-BOTH_PRIMARY = [f"fetch {CODEBERG_C}", f"fetch {CODEBERG_ARO}"]
-BOTH_FALLBACK = [f"fetch {CODEBERG_C}", f"fetch {GITHUB_C}", f"fetch {CODEBERG_ARO}", f"fetch {GITHUB_ARO}"]
+sys.path.insert(0, str(ROOT / "scripts/zmx"))
+from zig_build import PACKAGES  # noqa: E402
+
+PRIMARY = [f"fetch {url}" for url, _, _ in PACKAGES]
+MIRROR = [f"fetch git+https://github.com/{repository}#{url.split('#')[1]}" for url, repository, _ in PACKAGES]
+FALLBACK = [call for pair in zip(PRIMARY, MIRROR) for call in pair]
 
 
-def manifest(name, url):
-    return f'.{{ .dependencies = .{{ .{name} = .{{\n  .url = "{url}",\n  .hash = "{name}-hash",\n}} }} }}\n'
+def manifest(expected):
+    return f'.{{ .url = "git+https://codeberg.org/ziglang/x#abc",\n  .hash = "{expected}",\n }}'
 
 
 FAKE_ZIG = f"""#!{sys.executable}
-import io, os, sys, tarfile, time
+import os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 cache = Path(os.environ['ZIG_GLOBAL_CACHE_DIR'])
@@ -32,29 +32,23 @@ if args == ['env']:
     sys.exit()
 with open(os.environ['FAKE_CALLS'], 'a') as log:
     print(*args, file=log)
-codeberg, github, build = (os.environ.get(name, 'ok') for name in ('FAKE_CODEBERG', 'FAKE_GITHUB', 'FAKE_BUILD'))
 if args[0] == 'build':
-    if build != 'ok':
-        print(build, file=sys.stderr)
+    if 'FAKE_BUILD' in os.environ:
+        print(os.environ['FAKE_BUILD'], file=sys.stderr)
         sys.exit(42)
     sys.exit()
 if args == ['fetch', '--help']:
     sys.exit()
-url = args[1]
-mode = codeberg if 'codeberg.org' in url else github
+mode = os.environ.get('FAKE_CODEBERG' if 'codeberg.org' in args[1] else 'FAKE_GITHUB')
 if mode == 'stall':
     time.sleep(60)
 if mode == 'fail':
     print('error: unable to discover remote git server capabilities: ProtocolError', file=sys.stderr)
     sys.exit(43)
-name = 'aro' if 'arocc' in url else 'translate_c'
-digest = 'wrong-hash' if mode == 'mismatch' else name + '-hash'
-data = ({manifest("aro", CODEBERG_ARO)!r} if name == 'translate_c' else '.{{}}').encode()
+hashes = {({url.split("#")[1]: expected for url, _, expected in PACKAGES})!r}
+digest = 'wrong-hash' if mode == 'mismatch' else hashes[args[1].split('#')[1]]
 (cache / 'p').mkdir(parents=True, exist_ok=True)
-with tarfile.open(cache / 'p' / (digest + '.tar.gz'), 'w:gz') as archive:
-    info = tarfile.TarInfo(digest + '/build.zig.zon')
-    info.size = len(data)
-    archive.addfile(info, io.BytesIO(data))
+(cache / 'p' / (digest + '.tar.gz')).touch()
 print(digest)
 """
 
@@ -66,7 +60,7 @@ class CodebergFallbackTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.source = self.root / "source"
         self.source.mkdir()
-        (self.source / "build.zig.zon").write_text(manifest("translate_c", CODEBERG_C))
+        (self.source / "build.zig.zon").write_text(manifest(PACKAGES[0][2]))
         for name, text in (("zig", FAKE_ZIG), ("sleep", "#!/bin/sh\n")):
             (self.root / name).write_text(text)
             (self.root / name).chmod(0o755)
@@ -92,18 +86,18 @@ class CodebergFallbackTests(unittest.TestCase):
     def test_available_codeberg_does_not_use_the_mirrors(self):
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), BOTH_PRIMARY + ["build test"])
+        self.assertEqual(self.calls(), PRIMARY + ["build test"])
 
     def test_failing_codeberg_falls_back_to_github(self):
         result = self.run_build(codeberg="fail")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), BOTH_FALLBACK + ["build test"])
+        self.assertEqual(self.calls(), FALLBACK + ["build test"])
 
     def test_stalled_codeberg_falls_back_in_bounded_time(self):
         started = time.monotonic()
         result = self.run_build(timeout="1", codeberg="stall")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), BOTH_FALLBACK + ["build test"])
+        self.assertEqual(self.calls(), FALLBACK + ["build test"])
         self.assertLess(time.monotonic() - started, 25)
 
     def test_cached_packages_need_no_download(self):
@@ -126,26 +120,26 @@ class CodebergFallbackTests(unittest.TestCase):
         result = self.run_build(codeberg="mismatch")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("hash mismatch", result.stderr)
-        self.assertEqual(self.calls(), [f"fetch {CODEBERG_C}"])
+        self.assertEqual(self.calls(), PRIMARY[:1])
 
     def test_mirror_hash_mismatch_fails(self):
         result = self.run_build(codeberg="fail", github="mismatch")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("hash mismatch", result.stderr)
-        self.assertEqual(self.calls(), [f"fetch {CODEBERG_C}", f"fetch {GITHUB_C}"])
+        self.assertEqual(self.calls(), FALLBACK[:2])
 
     def test_both_sources_failing_is_bounded_and_keeps_the_status(self):
         result = self.run_build(codeberg="fail", github="fail")
         self.assertEqual(result.returncode, 43, result.stderr)
-        self.assertEqual(self.calls(), [f"fetch {CODEBERG_C}"] + [f"fetch {GITHUB_C}"] * 3)
+        self.assertEqual(self.calls(), PRIMARY[:1] + MIRROR[:1] * 3)
 
-    def test_codeberg_dependency_without_a_mirror_is_reported(self):
-        (self.source / "build.zig.zon").write_text(
-            manifest("other", "git+https://codeberg.org/someone/other#" + "b" * 40))
+    def test_unlisted_codeberg_package_fails_the_build(self):
+        package = self.source / "zig-pkg/new-package"
+        package.mkdir(parents=True)
+        (package / "build.zig.zon").write_text(manifest("other-hash"))
         result = self.run_build()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no GitHub mirror for codeberg.org/someone/other", result.stderr)
-        self.assertEqual(self.calls(), ["build test"])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("other-hash", result.stderr)
 
 
 if __name__ == "__main__":
