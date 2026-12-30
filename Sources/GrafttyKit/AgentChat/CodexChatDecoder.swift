@@ -164,6 +164,12 @@ enum CodexChatDecoder {
             let parts = raw["content"] as? [[String: Any]] ?? []
             return make(.user, userMessageText(parts), submissionID: raw["clientId"] as? String,
                         complete: true)
+        case "functionCallOutput":
+            // The envelope in the text names the sender, as it does in a prompt.
+            guard let text = CodexTeamMessage.text(in: raw) else { return nil }
+            var message = make(.user, text, complete: true)
+            if raw["isSteer"] as? Bool == true { message.isSteer = true }
+            return message
         case "agentMessage":
             return make(.agent, raw["text"] as? String ?? "")
         case "plan":

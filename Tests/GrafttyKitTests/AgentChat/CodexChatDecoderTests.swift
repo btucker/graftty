@@ -224,4 +224,47 @@ struct CodexChatDecoderTests {
         #expect(mentioned[1]["path"] as? String == "/skills/review/SKILL.md")
         #expect(CodexChatDecoder.input(text: "pay $reviewers", skills: skills).count == 1)
     }
+
+    @Test("@spec AGENT-6.464: When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.")
+    func teamMessagesDeliveredAsToolOutput() throws {
+        let peer = "<graftty-peer-message agent=\"/repo/a#claude-1\" id=\"m1\">\nPlease rename foo.\n</graftty-peer-message>"
+        func raw(_ type: String, namespace: String) -> [String: Any] {
+            ["type": type, "id": "f1", "namespace": namespace, "name": "graftty_team_message",
+             "kind": "delegation", "output": peer]
+        }
+        func chat(namespace: String, isSteer: Bool = false) -> [AgentChatEvent] {
+            CodexChatDecoder.events(notification: "item/completed", params: [
+                "threadId": "t", "turnId": "t1",
+                "item": raw("functionCallOutput", namespace: namespace).merging(["isSteer": isSteer]) { $1 },
+            ], threadID: "t")
+        }
+        guard case .item(let item)? = chat(namespace: "graftty").first else {
+            Issue.record("Expected a chat row for the team message")
+            return
+        }
+        #expect(item.kind == .user)
+        #expect(item.text == peer)
+        #expect(item.isSteer == nil)
+        #expect(chat(namespace: "other").isEmpty)
+        // A message that joins a running turn must not look like the start of another.
+        guard case .item(let steer)? = chat(namespace: "graftty", isSteer: true).first else {
+            Issue.record("Expected a chat row for the steer")
+            return
+        }
+        #expect(steer.isAutomatedSteer)
+
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let session = UUID().uuidString.lowercased()
+        let records: [[String: Any]] = [["type": "session_meta", "payload": ["id": session, "cwd": "/repo"]]]
+            + ["graftty", "other"].map { ["timestamp": "2026-12-30T01:00:00Z", "type": "event_msg",
+                "payload": ["type": "item_completed", "item": raw("FunctionCallOutput", namespace: $0)]] }
+        let lines = try records.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) + "\n" }
+        try Data(lines.joined().utf8).write(to: directory.appendingPathComponent("rollout-\(session).jsonl"))
+        let events = try #require(CodexScrollbackTranscript.read(sessionID: session, worktree: "/repo", codexHome: home)).events
+        #expect(events.map(\.completed) == ["Please rename foo."])
+        #expect(events.map(\.kind) == [.agentMessage])
+    }
 }

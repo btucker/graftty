@@ -103,7 +103,8 @@ public extension HeadlessHostRuntime {
         let codex = CodexAppServerDeliveryService(inbox: inbox,
             presenceRecords: { presenceSnapshot.current() },
             sessionStorage: CodexAppServerSessionStorage(rootDirectory: storage.rootDirectory),
-            liveness: liveness, client: CodexAppServerClient(), eventLog: nil)
+            liveness: liveness, client: CodexAppServerClient(),
+            attentionHandoff: AttentionFileHandoff(), eventLog: nil)
         let bridge = ClaudePeerReplyBridge(directoryParent: configuration.runtimeDirectory) { [weak self] message, agent, reply in
             guard let self else { return .error("host stopped") }
             return await self.handle(.teamReply(callerWorktree: agent.worktreePath, callerAgentID: agent.id.rawValue,

@@ -238,7 +238,7 @@ struct CodexAppServerClientTests {
     }
 
     @Test("""
-    @spec AGENT-6.7: When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message with `turn/start` while it is idle or `turn/steer` with its active turn ID while it is active, and never select another thread that shares the worktree cwd.
+    @spec AGENT-6.7: When Graftty has a hook-bound Codex thread ID, the application shall read only that exact thread immediately before delivery, inject a provenance-tagged peer message into its idle or active turn, and never select another thread that shares the worktree cwd.
     """)
     func exactIdleThreadStartsWithoutDiscovery() async throws {
         let fake = try makeFakeServer(threads: ["other"], cwd: "/same")
@@ -275,6 +275,71 @@ struct CodexAppServerClientTests {
         let params = try #require(requests.last?["params"] as? [String: Any])
         #expect(params["threadId"] as? String == "exact")
         #expect(params["expectedTurnId"] as? String == "turn-7")
+    }
+
+    @Test("""
+    @spec AGENT-6.461: When Graftty delivers team messages to a Codex app-server that reports version 0.180.0 or later, the application shall send them as `graftty_team_message` tool output with the delegation kind, a request to keep them when Codex compacts the conversation, and no user input, using `turn/start` whether or not a turn is active, so that Codex and its terminal distinguish them from the user's prompts. If the version is older, a prerelease of 0.180.0, or unreadable, or the messages exceed 10,000 bytes and Codex would shorten them, then the application shall send them as user input.
+    """, arguments: [nil, "turn-7"])
+    func currentCodexReceivesToolOutput(activeTurnID: String?) async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/same", userAgent: "codex-tui/0.180.0 (Mac OS 27.2.0; arm64) ghostty (graftty; 1)",
+                                      activeTurnID: activeTurnID)
+
+        let result = try await CodexAppServerClient(timeout: 1.0).deliver(
+            socketPath: fake.socket.path, expectedCWD: "/same", message: "peer context",
+            target: CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
+        )
+
+        #expect(result == CodexAppServerDeliveryResult(threadID: "exact", form: .toolOutput))
+        let requests = try fake.recordedRequests()
+        #expect(try methods(in: requests) == ["initialize", "initialized", "thread/read", "turn/start"])
+        let params = try #require(requests.last?["params"] as? [String: Any])
+        #expect((params["input"] as? [Any])?.isEmpty == true)
+        var toolOutput = try #require(params["toolOutput"] as? [String: Any])
+        #expect(toolOutput.removeValue(forKey: "retain") as? Bool == true)
+        #expect(toolOutput as? [String: String] == [
+            "namespace": "graftty", "name": "graftty_team_message", "kind": "delegation", "output": "peer context",
+        ])
+    }
+
+    @Test("Tool output that joins a turn reports whether that turn waits for the user.", arguments: [
+        ([], false), (["waitingOnUserInput"], true), (["waitingOnApproval"], true),
+    ] as [([String], Bool)])
+    func toolOutputReportsAWaitingTurn(activeFlags: [String], waits: Bool) async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/same", userAgent: "codex-tui/0.180.0 (Mac OS)",
+                                      activeTurnID: "turn-7", activeFlags: activeFlags)
+
+        let result = try await CodexAppServerClient(timeout: 1.0).deliver(
+            socketPath: fake.socket.path, expectedCWD: "/same", message: "peer context",
+            target: CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
+        )
+
+        #expect(result.turnWaitsForUser == waits)
+    }
+
+    @Test("Messages that Codex would shorten as tool output arrive whole as user input.", arguments: [(5_000, true), (5_001, false)])
+    func longMessagesStayUserInput(characters: Int, isToolOutput: Bool) async throws {
+        let fake = try makeFakeServer(threads: [], cwd: "/same", userAgent: "codex-tui/0.180.0 (Mac OS)")
+        // Two bytes each, so the limit must count bytes.
+        let message = String(repeating: "é", count: characters)
+
+        let result = try await CodexAppServerClient(timeout: 1.0).deliver(
+            socketPath: fake.socket.path, expectedCWD: "/same", message: message,
+            target: CodexAppServerTarget(threadID: "exact", activeTurnID: nil)
+        )
+
+        #expect(result.form == (isToolOutput ? .toolOutput : .userInput))
+        let params = try #require(fake.recordedRequests().last?["params"] as? [String: Any])
+        #expect((params["toolOutput"] != nil) == isToolOutput)
+        #expect((params["input"] as? [[String: String]])?.first?["text"] == (isToolOutput ? nil : message))
+    }
+
+    @Test("Only versions with the delegation kind receive tool output.", arguments: [
+        ("codex-tui/0.180.0 (Mac OS)", true), ("graftty/0.181.0-alpha.2 (Mac OS)", true), ("codex/1.0.0", true),
+        ("codex-tui/0.180.0-alpha.2 (Mac OS)", false), ("codex-tui/0.179.0 (Mac OS)", false),
+        ("codex-tui/dev", false), ("", false),
+    ])
+    func toolOutputVersionFloor(userAgent: String, supported: Bool) {
+        #expect(CodexAppServerClient.acceptsTeamToolOutput(userAgent: userAgent) == supported)
     }
 
     @Test("Single loaded thread with matching cwd starts a turn and returns the thread id.")
@@ -631,7 +696,9 @@ struct CodexAppServerClientTests {
         notificationBeforeLoadedListResponse: Bool = false,
         threadPages: [[String]]? = nil,
         fragmentThreadReadResponse: Bool = false,
+        userAgent: String? = nil,
         activeTurnID: String? = nil,
+        activeFlags: [String]? = nil,
         mode: FakeServerMode = .normal,
         sleepResponses: [String: [String: Any]] = [:]
     ) throws -> FakeServer {
@@ -644,6 +711,7 @@ struct CodexAppServerClientTests {
         let stdin = dir.appendingPathComponent("stdin.jsonl")
         let handshake = dir.appendingPathComponent("handshake.txt")
         let sleepResponsesJSON = try jsonLine(sleepResponses)
+        let initializeResultJSON = try jsonLine(userAgent.map { ["userAgent": $0] } ?? [:])
         let threadPagesJSON = try jsonLine(threadPages ?? [threads])
         let cwdByThreadJSON = try jsonLine(cwdByThread)
         let parentThreadIDByThreadJSON = try jsonLine(parentThreadIDByThread)
@@ -651,6 +719,7 @@ struct CodexAppServerClientTests {
         let activeTurnsJSON = try jsonLine(activeTurnID.map {
             [["id": $0, "status": "inProgress"]]
         } ?? [])
+        let threadStatusJSON = try jsonLine(activeFlags.map { ["type": "active", "activeFlags": $0] as [String: Any] } ?? [:])
         let turnResponseKind: String
         let turnErrorMessage: String
         switch turnStartResponse {
@@ -751,6 +820,9 @@ struct CodexAppServerClientTests {
         active_turns = JSON.parse(<<'GRAFTTY_JSON')
         \(activeTurnsJSON)
         GRAFTTY_JSON
+        thread_status = JSON.parse(<<'GRAFTTY_JSON')
+        \(threadStatusJSON)
+        GRAFTTY_JSON
         default_cwd = '\(shellSingleQuoted(cwd))'
         turn_response_kind = '\(turnResponseKind)'
         turn_error_message = '\(shellSingleQuoted(turnErrorMessage))'
@@ -794,7 +866,7 @@ struct CodexAppServerClientTests {
             end
             case request['method']
             when 'initialize'
-              write_text(connection, JSON.generate({ id: request['id'], result: {} }))
+              write_text(connection, JSON.generate({ id: request['id'], result: JSON.parse('\(shellSingleQuoted(initializeResultJSON))') }))
             when 'thread/loaded/list'
         \(loadedListNotification)
               page_index = request.dig('params', 'cursor').to_i
@@ -807,6 +879,7 @@ struct CodexAppServerClientTests {
               thread_id = request.dig('params', 'threadId')
               thread = { cwd: cwd_by_thread.fetch(thread_id, default_cwd) }
               thread[:turns] = active_turns
+              thread[:status] = thread_status unless thread_status.empty?
               thread[:parentThreadId] = parent_thread_id_by_thread[thread_id] if parent_thread_id_by_thread.key?(thread_id)
               thread[:source] = { subAgent: { other: 'test' } } if subagent_source_thread_ids.include?(thread_id)
               \(writeThreadReadResponse)(connection, JSON.generate({ id: request['id'], result: { thread: thread } }))
