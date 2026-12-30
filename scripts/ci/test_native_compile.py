@@ -33,7 +33,8 @@ class CompileReuseTests(unittest.TestCase):
             previous = change("deps/go/VERSION")
             for gate in ("deps/README.md", "deps/ghostty/tests/probe.c",
                          "scripts/zmx/compatibility_test.py", "scripts/test_zmx_compatibility.py",
-                         "Sources/GhosttyKit/file.swift", "scripts/zmx/verify.sh"):
+                         "Sources/GhosttyKit/file.swift", "scripts/zmx/verify.sh",
+                         "scripts/zmx/zig_build.py"):
                 self.assertEqual(change(gate), previous)
             for binary in ("deps/ghostty/support/compat.c", "scripts/zmx/build.sh", "scripts/zmx/UPSTREAM_COMMIT",
                            "scripts/zmx/GRAFTTY_REVISION", "scripts/zmx/graftty.patch",

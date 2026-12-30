@@ -18,6 +18,13 @@ TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/graftty-ghostty-gate.XXXXXX")"
 export TMPDIR
 [[ -n "${GRAFTTY_DEPS_KEEP_TEST_ARTIFACTS:-}" ]] || trap 'rm -rf "$TMPDIR"' EXIT
 
+# The probes may start with an empty Zig cache when CI restored a compiled
+# library. Fetching on demand, Zig 0.17.0 gets aro from Codeberg instead of
+# Ghostty's mirror, ignores a failure, and segfaults. --fetch=all does neither.
+echo "== Zig packages"
+fetch_packages() { (cd "$source_dir" && "$zig" build --fetch=all >/dev/null); }
+fetch_packages || { sleep 2; fetch_packages; } || { sleep 4; fetch_packages; }
+
 echo "== core paging probes"
 "$dir/test-core.sh" "$source_dir" "$zig"
 echo "== production surfaces (packaged library)"

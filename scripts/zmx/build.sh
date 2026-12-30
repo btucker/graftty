@@ -43,7 +43,7 @@ VERSION="${UPSTREAM_VERSION}-g${COMMIT:0:7}-${GRAFTTY_REVISION}"
 checksums=()
 for arch in aarch64 x86_64; do
   echo "→ building zmx $VERSION for $arch-macos" >&2
-  (cd "$SOURCE" && "$ZIG" build "-Dtarget=$arch-macos" -Doptimize=ReleaseSafe \
+  (cd "$SOURCE" && python3 -B "$DIR/zig_build.py" "$ZIG" build "-Dtarget=$arch-macos" -Doptimize=ReleaseSafe \
     "-Dversion=$VERSION" --cache-dir "$CACHE/zmx-zig-local" --prefix "$TMP/$arch")
   expected="$arch"
   [[ "$arch" != aarch64 ]] || expected=arm64

@@ -28,7 +28,7 @@ trap 'rm -rf "$TMP"' EXIT
 "$REPO/scripts/deps" prepare zmx
 CANDIDATE="$REPO/.deps/zmx/zmx"
 # A pass is recorded per zmx key and per version of these checks.
-checks="$(cat "$0" "$DIR/compatibility_test.py" "$REPO/scripts/test_zmx_compatibility.py" \
+checks="$(cat "$0" "$DIR/compatibility_test.py" "$REPO/scripts/test_zmx_compatibility.py" "$DIR/zig_build.py" \
   "$DIR/LEGACY_GRAFTTY_COMMIT" "$DIR/LEGACY_ZMX_SHA256" | shasum -a 256 | cut -c1-16)"
 CACHE="$("$REPO/scripts/deps" cache-dir)"
 MARKER="$CACHE/zmx/$("$REPO/scripts/deps" key zmx)/.verified.$checks"
@@ -39,25 +39,6 @@ fi
 ZIG="$("$REPO/scripts/deps" zig)"
 export ZIG_GLOBAL_CACHE_DIR="$CACHE/zig-global"
 COMMIT="$(tr -d '[:space:]' < "$DIR/UPSTREAM_COMMIT")"
-
-zig_build_with_download_retry() {
-  local attempt status log="$TMP/zig-test.log"
-  for attempt in 1 2 3; do
-    if "$ZIG" "$@" 2>&1 | tee "$log" >&2; then
-      return 0
-    else
-      status=${PIPESTATUS[0]}
-    fi
-    # Only failed dependency transfers are retryable. Compiler errors,
-    # test failures, and checksum mismatches retain their original status.
-    [[ $status -ne 0 ]] || return 1
-    if [[ $attempt -eq 3 ]] || ! grep -Eq '^.*\.zon:[0-9]+:[0-9]+: error: (HTTP response read failure|unable to discover remote git server capabilities|unable to connect to server): (ConnectionResetByPeer|ConnectionTimedOut|TemporaryNameServerFailure|ProtocolError|UnexpectedEof|EndOfStream|HttpConnectionClosing)[[:space:]]*$' "$log"; then
-      return "$status"
-    fi
-    echo "Retrying Zig dependency download after attempt $attempt/3" >&2
-    sleep "$((attempt * 2))"
-  done
-}
 
 echo "→ testing patched zmx"
 SOURCE="$TMP/zmx"
@@ -71,7 +52,7 @@ git -C "$SOURCE" apply "$DIR/paging.patch"
   "$ZIG" fmt --check src
   # An explicit target uses Zig's bundled Darwin libc headers, as the
   # release builds do; a native build compiles libc++ against the host SDK.
-  zig_build_with_download_retry build test "-Dtarget=$(uname -m | sed 's/^arm64$/aarch64/')-macos"
+  python3 -B "$DIR/zig_build.py" "$ZIG" build test "-Dtarget=$(uname -m | sed 's/^arm64$/aarch64/')-macos"
 )
 
 LEGACY_COMMIT="$(tr -d '[:space:]' < "$DIR/LEGACY_GRAFTTY_COMMIT")"
