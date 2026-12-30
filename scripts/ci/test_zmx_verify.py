@@ -11,6 +11,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/zmx"))
+from zig_build import PACKAGES  # noqa: E402
 
 
 class ZmxVerifyTests(unittest.TestCase):
@@ -21,6 +23,7 @@ class ZmxVerifyTests(unittest.TestCase):
         (self.repo / "scripts/zmx").mkdir(parents=True)
         (self.repo / ".deps/zmx").mkdir(parents=True)
         shutil.copy(ROOT / "scripts/zmx/verify.sh", self.repo / "scripts/zmx/verify.sh")
+        shutil.copy(ROOT / "scripts/zmx/zig_build.py", self.repo / "scripts/zmx/zig_build.py")
         (self.repo / "scripts/zmx/UPSTREAM_COMMIT").write_text("a" * 40 + "\n")
         (self.repo / "scripts/zmx/graftty.patch").write_text("")
         (self.repo / "scripts/zmx/paging.patch").write_text("")
@@ -62,6 +65,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if args and args[0] == 'init':
     Path(args[-1]).mkdir(parents=True, exist_ok=True)
+    (Path(args[-1]) / 'build.zig.zon').write_text('.version = "1.0.2",\\n')
     sys.exit(0)
 if 'cat-file' in args:
     sys.exit(0)
@@ -71,12 +75,19 @@ if 'show' in args:
 sys.exit(0)
 """,
         )
+        # The Codeberg packages are cached; test_zmx_zig_build.py covers fetching them.
+        packages = self.repo / "zig-packages/p"
+        packages.mkdir(parents=True)
+        for _, _, expected in PACKAGES:
+            (packages / f"{expected}.tar.gz").touch()
         self._write_tool(self.tools / "sleep", "pass\n")
         self._write_tool(
             self.tools / "zig",
             f"""import os, sys
 from pathlib import Path
 args = sys.argv[1:]
+if args == ['env']:
+    print('.global_cache_dir = "{packages.parent}",')
 if args[:2] == ['fmt', '--check']:
     sys.exit(0)
 if args[:2] == ['build', 'test']:

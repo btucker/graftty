@@ -14,6 +14,8 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "zmx"))
+from zig_build import PACKAGES  # noqa: E402
 
 def reset_fixture_signals():
     """Swift Testing may ignore/block signals; simulate a normal SSH shell."""
@@ -265,7 +267,7 @@ class ZmxBuildTests(unittest.TestCase):
         zig_pin.mkdir(parents=True)
         shutil.copy(ROOT.parent.parent / "deps/zig/VERSION", zig_pin / "VERSION")
         for name in ("UPSTREAM_COMMIT", "GRAFTTY_REVISION", "graftty.patch", "paging.patch",
-                     "always-run-tests.patch"):
+                     "always-run-tests.patch", "zig_build.py"):
             shutil.copy(ROOT.parent / "zmx" / name, pins / name)
         self.tools = self.repo / "tools"
         self.tools.mkdir()
@@ -274,6 +276,12 @@ class ZmxBuildTests(unittest.TestCase):
                     "GRAFTTY_TEST_ZMX_CALLS": str(self.calls),
                     "GRAFTTY_TEST_ZIG_VERSION": (zig_pin / "VERSION").read_text().strip()}
         self.output = self.repo / "out/zmx"
+        # The Codeberg packages are cached; test_zmx_zig_build.py covers fetching them.
+        packages = self.repo / "zig-packages/p"
+        packages.mkdir(parents=True)
+        for _, _, expected in PACKAGES:
+            (packages / f"{expected}.tar.gz").touch()
+        self.env["GRAFTTY_TEST_ZIG_PACKAGES"] = str(packages.parent)
         write_flock(self.tools / "flock")
         self.executable("git", r"""
 import os, sys
@@ -292,6 +300,8 @@ from pathlib import Path
 args = sys.argv[1:]
 if args == ['version']:
     print(os.environ['GRAFTTY_TEST_ZIG_VERSION'])
+elif args == ['env']:
+    print('.global_cache_dir = "%s",' % os.environ['GRAFTTY_TEST_ZIG_PACKAGES'])
 elif args[0] == 'build':
     calls = Path(os.environ['GRAFTTY_TEST_ZMX_CALLS'])
     previous = calls.read_text().splitlines() if calls.exists() else []
