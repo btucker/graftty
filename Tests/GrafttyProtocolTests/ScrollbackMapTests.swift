@@ -174,3 +174,79 @@ struct ScrollbackMapOutOfOrderTests {
         #expect(map.marks.map(\.row) == [0, 2, 4])
     }
 }
+
+@Suite("@spec CONTEXT-133: When an agent terminal collapses an incoming agent message to a row that names its sender without the message's words, the application shall locate the message at that row by its sender and its chronological place between the messages located by their text, and leave a message without a row when no collapsed row from its sender lies there.")
+struct CollapsedPeerMessageTests {
+    /// Claude Code cuts the envelope after about 85 characters and wraps what is left.
+    private static let lead = [
+        "› Message from @project-l…: <graftty-peer-message agent=\"/repo/.worktrees/lead-worktree#claude-5b9e5… (ctrl+o to",
+        "  expand)",
+    ]
+    private static let sales = [
+        "› Message from @project-s…: <graftty-peer-message",
+        "  agent=\"/repo/.worktrees/sales#codex-a38a3da60a47\" fal… (ctrl+o to expand)",
+    ]
+    private static let subagent = ["› Message from @general-purpose (ctrl+o to expand)"]
+
+    private enum Step {
+        case user(String), reply(String), peer(String, String)
+    }
+
+    private func messages(_ steps: [Step]) -> [ScrollbackMap.Message] {
+        var history = WorktreeHistory(origin: nil)
+        for (index, step) in steps.enumerated() {
+            let date = Date(timeIntervalSince1970: 100 + Double(index))
+            switch step {
+            case .user(let text): history.record(.init(text: text, at: date, runtime: "claude"))
+            case .reply(let text): history.record(.init(id: "reply-\(index)", text: text, at: date, runtime: "claude"))
+            case .peer(let sender, let text):
+                history.record(.init(text: WorktreePromptContent.peerMessage(from: sender, text: text), at: date, runtime: "claude"))
+            }
+        }
+        return ScrollbackMap.messages(in: WorktreeTimeline(history: history, brief: nil))
+    }
+
+    private func rows(_ steps: [Step], _ terminal: [String]) -> [Int?] {
+        let messages = messages(steps)
+        let map = ScrollbackMap.locate(messages, rows: terminal, firstRow: 10)
+        return messages.map { map.row(for: $0.eventID) }
+    }
+
+    private let leadAddress = "/repo/.worktrees/lead-worktree#claude-5b9e5c4a65bb"
+    private let salesAddress = "/repo/.worktrees/sales#codex-a38a3da60a47"
+
+    @Test func locatesCollapsedMessagesBySenderBetweenLocatedMessages() {
+        let found = rows([.user("Please rebuild the sales counts"), .peer(leadAddress, "Use the December release."),
+                          .reply("Rebuilding with the December release."), .peer(salesAddress, "The records are ready."),
+                          .peer(leadAddress, "Publish when the checks pass.")],
+                         ["> Please rebuild the sales counts"] + Self.lead + ["⏺ Rebuilding with the December release."]
+                             + Self.sales + Self.lead)
+        #expect(found == [10, 11, 13, 14, 16])
+    }
+
+    @Test func aMessageWithoutARowInItsPlaceTakesNoOtherMessagesRow() {
+        let found = rows([.peer(salesAddress, "The records are ready."), .user("Please rebuild the sales counts"),
+                          .peer(salesAddress, "One more record arrived."), .reply("Rebuilding with the December release.")],
+                         Self.sales + ["> Please rebuild the sales counts"] + Self.lead
+                             + ["⏺ Rebuilding with the December release."] + Self.sales)
+        #expect(found == [10, 12, nil, 15])
+    }
+
+    @Test func aNarrowTerminalSplitsTheSenderAcrossRows() {
+        let found = rows([.peer(leadAddress, "Use the December release.")],
+                         ["› Message from @project-l…:", "  <graftty-peer-message", "  agent=\"/repo/.worktrees/lead-wo",
+                          "rktree#claude-5b9e5… (ctrl+o to", "  expand)"])
+        #expect(found == [10])
+    }
+
+    @Test func locatesASubagentsHandBackWhoseRowHasNoEnvelope() {
+        let found = rows([.peer("afe663029247ded6a", "The final report of a subagent."), .peer(leadAddress, "Use the December release.")],
+                         Self.subagent + Self.lead + Self.subagent)
+        #expect(found == [10, 11])
+    }
+
+    @Test func aSharedPathPrefixIsNotTheSameSender() {
+        let found = rows([.peer("/repo/.worktrees/lead#claude-1", "Use the December release.")], Self.lead)
+        #expect(found == [nil])
+    }
+}

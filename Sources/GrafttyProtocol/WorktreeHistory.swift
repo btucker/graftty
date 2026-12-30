@@ -382,6 +382,8 @@ public struct WorktreeTimeline: Sendable {
         public let decisions: [String]
         public var isExplicitEntry: Bool = false
         public var sourceWorktreePath: String? = nil
+        /// The address an incoming agent message was sent from, as its envelope gives it.
+        public var senderAddress: String? = nil
         public var responseSessionID: String? = nil
         public var isFinalResponse: Bool? = nil
         public var presentation: HarnessTimelinePresentation? = nil
@@ -483,12 +485,14 @@ public struct WorktreeTimeline: Sendable {
                 let kind: Event.Kind
                 let title: String
                 var sourcePath: String? = nil
+                var senderAddress: String? = nil
                 switch part.source {
                 case .user: kind = .user; title = "You sent a message"
                 case .agent(let sender):
                     kind = .agentMessage
                     title = sender.map { "Message from \($0)" } ?? "Agent sent a message"
                     sourcePath = Self.worktreePath(from: sender)
+                    senderAddress = sender
                 case .generated:
                     guard let presentation = part.presentation else { return nil }
                     kind = .system; title = presentation.kind.title
@@ -497,7 +501,7 @@ public struct WorktreeTimeline: Sendable {
                 return Event(id: input.id.uuidString + (parts.count > 1 ? ":\(index)" : ""),
                     kind: kind, timestamp: input.timestamp, title: title,
                     completed: part.text + (truncated ? "…" : ""),
-                    decisions: [], sourceWorktreePath: sourcePath, presentation: part.presentation,
+                    decisions: [], sourceWorktreePath: sourcePath, senderAddress: senderAddress, presentation: part.presentation,
                     wasTruncated: truncated)
             }
         }
