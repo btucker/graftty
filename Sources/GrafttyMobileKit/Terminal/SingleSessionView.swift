@@ -469,7 +469,7 @@ struct SingleSessionView: View {
     /// The focused agent pane locates timeline messages in its own scrollback.
     private var agentScrollbackTimeline: WorktreeTimeline? {
         guard isPaneFocused, let context = paneWorktreeContext, context.scrollbackPaneIDs.contains(step.sessionName) else { return nil }
-        return WorktreeTimeline(context)
+        return WorktreeTimeline(context).inTerminal(step.sessionName, of: context.worktree)
     }
 
     private var loadEarlierCodexPage: (() -> Void)? {

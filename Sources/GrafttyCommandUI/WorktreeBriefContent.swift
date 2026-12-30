@@ -98,6 +98,13 @@ extension WorktreeTimeline {
     public init(_ context: SidebarWorktreeContext) {
         self.init(history: context.worktree.sidebar?.history, brief: context.brief)
     }
+
+    /// The same timeline, for looking up its messages in the terminal of one agent pane.
+    public func inTerminal(_ session: String, of worktree: WorktreePanes) -> WorktreeTimeline {
+        var timeline = self
+        timeline.terminalAgentID = worktree.agents?.first { $0.sessionName == session }?.nativeAgentID
+        return timeline
+    }
 }
 
 /// The worktree's chronological history, wired to the environment's navigation actions.
@@ -116,7 +123,8 @@ struct WorktreeContextHistory: View {
 
     private var revealInTerminal: (@MainActor (String) async -> Bool)? {
         guard let reveal = actions?.revealInTerminal, let paneID = context.transcriptPaneID else { return nil }
-        let worktree = context.worktree, messages = ScrollbackMap.messages(in: timeline)
+        let worktree = context.worktree
+        let messages = ScrollbackMap.messages(in: timeline.inTerminal(paneID, of: worktree))
         return { eventID in
             await reveal(TerminalRevealRequest(worktree: worktree, paneID: paneID, eventID: eventID, messages: messages))
         }
