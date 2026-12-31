@@ -7450,6 +7450,32 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
+**AGENT-6.465** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
+
+**AGENT-6.466** When the mode is set, including to the current mode, the application shall end every terminal visit.
+
+**AGENT-6.467** When a person types in an agent's terminal while the mode is Chat and the agent is on no visit, the application shall start a typing visit, so that Chat becoming available leaves the terminal on screen.
+
+**AGENT-6.468** When the agent on a prompt visit has stopped needing input for two seconds, the application shall end the visit, unless it needs input again first.
+
+**AGENT-6.469** If a person types in the terminal after a prompt visit's prompt has cleared, then the application shall keep the visit until it is ended by hand.
+
+**AGENT-6.470** If a visit was not started by a prompt, or its agent has not yet needed input, then the application shall not end it because no input is needed.
+
+**AGENT-6.471** When no window shows an agent, the application shall end that agent's terminal visit and keep the visits of agents still on stage.
+
+**AGENT-6.472** The application shall save the Chat or Terminal mode on the device, and use Terminal while no mode it recognizes is saved.
+
+**AGENT-6.473** When the mode changes, for the first three changes on a device, the application shall show a notice reading All agents now open in Chat, or All agents now open in Terminal.
+
+**AGENT-6.474** If the focused agent has no Chat when the mode changes to Chat, then the notice shall read This agent has no Chat. Others now open in Chat.
+
+**AGENT-6.475** While any window shows an agent the application shall keep its terminal visit, and when the last such window stops showing it or closes the application shall end the visit.
+
+**AGENT-6.476** When a prompt visit's prompt clears, the application shall end the visit two seconds later without waiting for another event.
+
+**AGENT-6.477** If typing or an input report changes no terminal visit, then the application shall not notify views observing the view state.
+
 ## CLI — CLI
 
 ### CLI-1.x

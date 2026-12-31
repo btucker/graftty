@@ -1,0 +1,143 @@
+import Foundation
+import GrafttyProtocol
+import Observation
+import Testing
+@testable import GrafttyCommandUI
+
+@MainActor
+struct AgentViewStoreTests {
+    private let tab = AgentTabKey(host: nil, worktreePath: "/repo/wt", session: "one")
+
+    private func scratchDefaults() throws -> (UserDefaults, String) {
+        let name = "AgentViewStoreTests.\(UUID().uuidString)"
+        return (try #require(UserDefaults(suiteName: name)), name)
+    }
+
+    @Test("@spec AGENT-6.472: The application shall save the Chat or Terminal mode on the device, and use Terminal while no mode it recognizes is saved.")
+    func modeIsSavedPerDevice() throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let store = AgentViewStore(defaults: defaults)
+        #expect(store.state.mode == .terminal)
+        store.visit(tab, reason: .chosen)
+        store.setMode(.chat, focusedAgentHasChat: true)
+        #expect(defaults.string(forKey: "agents.viewMode") == "chat")
+        store.visit(tab, reason: .chosen)
+
+        let relaunched = AgentViewStore(defaults: defaults)
+        #expect(relaunched.state.mode == .chat)
+        #expect(relaunched.state.visits.isEmpty)
+
+        defaults.set("gallery", forKey: AgentViewStore.modeKey)
+        #expect(AgentViewStore(defaults: defaults).state.mode == .terminal)
+    }
+
+    @Test("@spec AGENT-6.473: When the mode changes, for the first three changes on a device, the application shall show a notice reading All agents now open in Chat, or All agents now open in Terminal.")
+    func firstThreeChangesAreAnnounced() throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentViewStore(defaults: defaults)
+
+        store.setMode(.terminal, focusedAgentHasChat: true)
+        #expect(store.notice == nil)
+
+        store.flip(focusedAgentHasChat: true)
+        let first = try #require(store.notice)
+        #expect(first.text == "All agents now open in Chat")
+        store.dismissNotice(UUID())
+        #expect(store.notice == first)
+        store.dismissNotice(first.id)
+        #expect(store.notice == nil)
+
+        store.flip(focusedAgentHasChat: true)
+        #expect(store.notice?.text == "All agents now open in Terminal")
+        store.flip(focusedAgentHasChat: true)
+        #expect(store.notice?.text == "All agents now open in Chat")
+        #expect(store.notice?.id != first.id)
+        store.flip(focusedAgentHasChat: true)
+        #expect(store.state.mode == .terminal)
+        #expect(store.notice == nil)
+
+        let relaunched = AgentViewStore(defaults: defaults)
+        relaunched.flip(focusedAgentHasChat: true)
+        #expect(relaunched.notice == nil)
+    }
+
+    @Test("@spec AGENT-6.474: If the focused agent has no Chat when the mode changes to Chat, then the notice shall read This agent has no Chat. Others now open in Chat.")
+    func focusedAgentWithoutChatIsNamed() throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentViewStore(defaults: defaults)
+
+        store.flip(focusedAgentHasChat: false)
+        #expect(store.notice?.text == "This agent has no Chat. Others now open in Chat.")
+        store.flip(focusedAgentHasChat: false)
+        #expect(store.notice?.text == "All agents now open in Terminal")
+    }
+
+    @Test("@spec AGENT-6.475: While any window shows an agent the application shall keep its terminal visit, and when the last such window stops showing it or closes the application shall end the visit.")
+    func visitLastsWhileAnyWindowShowsTheAgent() throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentViewStore(defaults: defaults)
+        let first = UUID()
+        let second = UUID()
+        store.setMode(.chat, focusedAgentHasChat: true)
+        store.setStage([tab], owner: first)
+        store.setStage([tab], owner: second)
+        store.visit(tab, reason: .chosen)
+
+        store.setStage([], owner: first)
+        #expect(store.state.visits[tab] != nil)
+        store.setStage(nil, owner: second)
+        #expect(store.state.visits[tab] == nil)
+    }
+
+    @Test("@spec AGENT-6.476: When a prompt visit's prompt clears, the application shall end the visit two seconds later without waiting for another event.")
+    func clearedPromptEndsVisitOnItsOwn() async throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        var waits: [Duration] = []
+        let store = AgentViewStore(defaults: defaults, sleep: { waits.append($0) })
+        store.setMode(.chat, focusedAgentHasChat: true)
+        store.visit(tab, reason: .prompt)
+        store.needsInput(true, in: tab)
+        #expect(store.visitEnd == nil)
+        store.needsInput(false, in: tab)
+        #expect(store.state.visits[tab] != nil)
+
+        await store.visitEnd?.value
+        #expect(waits == [.seconds(2)])
+        #expect(store.state.visits[tab] == nil)
+
+        store.visit(tab, reason: .prompt)
+        store.needsInput(true, in: tab)
+        store.needsInput(false, in: tab)
+        store.typed(in: tab)
+        await store.visitEnd?.value
+        #expect(store.state.visits[tab]?.phase == .staying)
+        store.endVisit(tab)
+        #expect(store.state.visits.isEmpty)
+    }
+
+    @Test("@spec AGENT-6.477: If typing or an input report changes no terminal visit, then the application shall not notify views observing the view state.")
+    func unchangedStateIsNotPublished() throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = AgentViewStore(defaults: defaults)
+        store.setMode(.chat, focusedAgentHasChat: true)
+        store.typed(in: tab)
+
+        let changes = ChangeCount()
+        withObservationTracking { _ = store.state } onChange: { changes.value += 1 }
+        store.typed(in: tab)
+        store.needsInput(false, in: tab)
+        store.setStage([tab], owner: UUID())
+        #expect(changes.value == 0)
+    }
+}
+
+private final class ChangeCount: @unchecked Sendable {
+    var value = 0
+}
