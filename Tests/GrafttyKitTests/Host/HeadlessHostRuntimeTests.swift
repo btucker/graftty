@@ -806,8 +806,9 @@ struct HeadlessHostRuntimeTests {
         let url = "https://example.invalid/team/app.git"
         let request = WorktreeManagementRequest.setupProject(.init(origin: url, agents: []))
         let wire = try JSONDecoder().decode(WorktreeManagementRequest.self, from: JSONEncoder().encode(request))
-        guard case .repositories(let repos) = await runtime.manage(wire), let repository = repos.first else {
-            Issue.record("Runner did not return its first checkout"); return
+        let setup = await runtime.manage(wire)
+        guard case .repositories(let repos) = setup, let repository = repos.first else {
+            Issue.record("Runner did not return its first checkout: \(setup)"); return
         }
         #expect(runtime.state.repos.map(\.path) == [repository.id])
         let response = await runtime.manage(.create(repositoryID: repository.id, worktreeName: "task", branchName: "task",

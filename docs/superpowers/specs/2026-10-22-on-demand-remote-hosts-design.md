@@ -240,6 +240,8 @@ Publication is a separate request:
 
 A missing credential or unavailable direct route can trigger the fallback. A non-fast-forward rejection still requires Git history resolution. Parent replication does not itself authorize origin publication. Routine commit frequency and whether ordinary commit guidance belongs in the main skill remain open; the Spot drain below is mandatory host behavior.
 
+Implemented for launches from the CLI and MCP: a host without its own sign-in uses an `origin` remote helper, and the parent Mac fetches and publishes with its own sign-in (`REMOTE-26.31` through `REMOTE-26.36`). The Git connection crosses the team channel in offset-addressed requests. The parent serves fetches from a mirror of the upstream repository. It publishes a push from the mirror's receive check, limited to the branches of worktrees it launched, so publication is not a separate request on this route. Durable parent copies of unpublished work remain pending.
+
 ## The parent verifies the source of incoming work
 
 Requirements: `REMOTE-26.5` through `REMOTE-26.9`, and `REMOTE-26.20`.

@@ -231,7 +231,8 @@ final class AppServices {
         let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore(), conversationBackup: DelegatedConversationBackup())
         remoteMacsModel.relayOwnershipStore = displayOwnershipStore
         self.remoteMacsModel = remoteMacsModel
-        remoteMacsModel.setTeamRouter(remoteTeamRouter)
+        remoteMacsModel.setTeamRouter(remoteTeamRouter, gitRelay: ParentGitRelay(
+            directory: AppState.defaultDirectory.appendingPathComponent("git-relay"), processes: parentMCPProcesses))
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()
 
         // Route PRStatusStore transitions through the inbox dispatcher.

@@ -185,13 +185,21 @@ struct WorktreeAdd: ParsableCommand {
         destination project's main checkout.
 
         --remote works in either direction over an existing Mac connection.
-        The destination must track the project in Graftty. The default matches
-        the caller's Git origin; --project overrides it with
+        The default matches the caller's Git origin; --project overrides it with
         a destination name or absolute path. Equivalent GitHub/GitLab SSH and
         HTTPS origins match even when project names differ. Missing origins or multiple
         matching checkouts require --project; names are never a fallback.
+        If the host has no checkout of that origin, Graftty first sets up the
+        project there: it copies committed branches and tags, including unpushed
+        commits, with your Git author, agent skills and plugins, and installs the
+        agent named by --agent if it is missing. With --agent claude it can also
+        copy your Claude preferences and global CLAUDE.md. This needs a connection opened
+        from this Mac. The command waits for setup, up to --timeout; the app
+        finishes setup and creation after a timeout.
         Git revisions, including --base HEAD, resolve on the destination's
-        main checkout. Local commits and uncommitted edits are not transferred.
+        main checkout. Setup does not copy remote-tracking branches, so on a first
+        launch name a local branch, such as --base main, not origin/main. Later launches transfer no local commits, and
+        uncommitted edits are never transferred.
         Both Macs need a Graftty version supporting remote worktree creation.
 
         By default, the command returns once the app accepts creation and
@@ -606,7 +614,13 @@ struct WorktreeStatus: ParsableCommand {
         let request: NotificationMessage = remote.map {
             .remoteWorktree(target: $0, request: .status(operationID: operationID))
         } ?? .worktreeCreateStatus(operationID: operationID)
-        let status = try CLIEnv.expect(CLIEnv.sendRequest(request), for: "worktree status") {
+        let response = try CLIEnv.sendRequest(request)
+        if case .worktreeCreateRetry(let id) = response {
+            print(json ? "{\n  \"operation_id\" : \"\(id)\",\n  \"state\" : \"pending\"\n}"
+                : "pending  The host may still be setting up the project. Check again shortly.")
+            return
+        }
+        let status = try CLIEnv.expect(response, for: "worktree status") {
             if case .worktreeCreate(let status) = $0 { status } else { nil }
         }
         if json {
