@@ -8,24 +8,24 @@ public struct WorktreeStepRow: Equatable {
 
 extension WorktreeActivitySections {
     /// Displayed order: pinned as the shelf draws it, needsYou, working, recent, blocked, archived.
-    /// A collapsed pile is one stop. First occurrence of an id wins.
+    /// A collapsed pile gives one stop or none, never a host listed in Needs you.
+    /// First occurrence of an id wins.
     public func stepRows(projectID: String, disclosure: WorktreeQueueDisclosure, expandedPileID: String?,
                          selectedRowID: String?, localDeviceID: RemoteDeviceID?,
                          dirty: (MergedWorktreeRow) -> Bool) -> [WorktreeStepRow] {
         func canOpen(_ row: MergedWorktreeRow) -> Bool {
             !row.row.state.isInFlight && row.availability == .reachable
         }
+        let asking = Set(needsYou.map(\.id))
         var rows = PinnedTilePile.items(from: pinned, localDeviceID: localDeviceID).flatMap { item in
             switch item {
             case .single(let row): return [row]
             case .pile(let pile):
                 if pile.id == expandedPileID { return pile.rows }
-                // The selected host is the card on top, so it is the pile's stop, unless it also
-                // waits in Needs you: moving its stop there as it was selected would loop stepping.
-                let preferred = needsYou.contains { $0.id == selectedRowID }
-                    ? pile.rows.filter { $0.id != selectedRowID }
-                    : pile.rows.filter { $0.id == selectedRowID } + pile.rows
-                return preferred.first(where: canOpen).map { [$0] } ?? []
+                // Waiting hosts have their own rows in Needs you. Stopping on one here
+                // would move the pile's stop as it was selected, looping or skipping.
+                let preferred = pile.rows.filter { $0.id == selectedRowID } + pile.rows
+                return preferred.first { canOpen($0) && !asking.contains($0.id) }.map { [$0] } ?? []
             }
         }
         rows += needsYou + working + recent

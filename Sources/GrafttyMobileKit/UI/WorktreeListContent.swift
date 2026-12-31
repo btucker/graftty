@@ -440,7 +440,11 @@ public struct WorktreeListContent: View {
             pendingDelete = nil
             expandedPinnedPile = nil
             // Only the rail swaps one project's sections for another's.
-            if showsProjectRail { queueDisclosure = queueDisclosure.filter { $0.key == selected } }
+            if showsProjectRail {
+                // A pushed project stays on screen whatever is selected.
+                let listed = (isSidebar ? nil : destinationProjectID(in: merged)) ?? selected
+                queueDisclosure = queueDisclosure.keeping(selected: listed, in: merged)
+            }
         }
         .onDisappear {
             session.supersedeOpens(keepingCreations: true)

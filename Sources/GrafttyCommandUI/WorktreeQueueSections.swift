@@ -39,6 +39,13 @@ extension [String: WorktreeQueueDisclosure] {
         get { self[id] ?? .init() }
         set { self[id] = newValue }
     }
+
+    /// The entry of the project shown for `selected`, which briefly holds a
+    /// member ID while a report opens. The others reset.
+    public func keeping(selected: String?, in merged: SidebarMergedRows) -> Self {
+        let shown = merged.selectedProjectID(for: selected)
+        return filter { $0.key == shown }
+    }
 }
 
 extension DeletedWorktree {

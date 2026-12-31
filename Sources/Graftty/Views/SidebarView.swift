@@ -645,7 +645,7 @@ struct SidebarView: View {
                         .onChange(of: navigation.selectedProjectID) { _, selected in
                             expandedPinnedPile = nil
                             // Only the rail swaps one project's sections for another's.
-                            if showsProjectRail { queueDisclosure = queueDisclosure.filter { $0.key == selected } }
+                            if showsProjectRail { queueDisclosure = queueDisclosure.keeping(selected: selected, in: merged) }
                             // Rows are identified by host and worktree (LAYOUT-2.233).
                             if let id = navigation.selectedProjectID.flatMap({ rememberedRowIDs[$0] ?? navigation.rememberedWorktrees[$0] }) {
                                 proxy.scrollTo(id, anchor: .center)

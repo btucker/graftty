@@ -133,12 +133,16 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
 
     /// Presses one way until the stepper stays put, rebuilding the rows around
     /// each newly selected one, and returns every row selected on the way.
-    private func walk(_ sections: WorktreeActivitySections, forward: Bool, from start: String) -> [String] {
+    private func walk(_ sections: WorktreeActivitySections, expanded: Bool, forward: Bool,
+                      from start: String) -> [String] {
+        let pileID = PinnedTilePile.items(from: sections.pinned, localDeviceID: mac).lazy.compactMap {
+            if case .pile(let pile) = $0 { pile.id } else { nil }
+        }.first
         var stepper = WorktreeStepper()
         var visited = [start]
         for press in 1...10 {
             let selected = visited[visited.count - 1]
-            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: nil,
+            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expanded ? pileID : nil,
                                         selectedRowID: selected, localDeviceID: mac, dirty: { _ in false })
                 .map(\.row.id)
             guard case .open(let next) = stepper.press(forward: forward, ids: ids, selectedID: selected,
@@ -148,16 +152,50 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         return visited
     }
 
-    @Test(arguments: [nil, 10] as [Double?])
-    func walkingPastACollapsedPileReachesEveryStopOnce(serverAsked: Double?) {
-        let local = hosted("mac"), server = hosted("server", asked: serverAsked)
+    /// Which of the pile's two hosts wait in Needs you; the later ask lists first.
+    enum Waiting: CaseIterable { case none, first, second, both }
+
+    @Test(arguments: Waiting.allCases, [false, true])
+    func walkingPastAPileReachesEveryStopOnce(waiting: Waiting, expanded: Bool) {
+        let local = hosted("mac", asked: waiting == .first || waiting == .both ? 20 : nil)
+        let server = hosted("server", asked: waiting == .second || waiting == .both ? 10 : nil)
         let single = row(worktree("C", pinned: true)), recent = row(worktree("W"))
         let sections = sections(pinned: [local, server, single], temporary: [recent])
-        // The pile's other host is a stop only when it waits in Needs you.
-        let expected = [local, single] + (serverAsked == nil ? [] : [server]) + [recent]
+        // Collapsed, a waiting host is a stop only at its Needs you row.
+        let pinnedAndAsking = switch waiting {
+        case .none: [local, single]
+        case .first: [server, single, local]
+        case .second: [local, single, server]
+        case .both: [single, local, server]
+        }
+        let expected = (expanded ? [local, server, single] : pinnedAndAsking) + [recent]
 
-        #expect(walk(sections, forward: true, from: local.id) == expected.map(\.id))
-        #expect(walk(sections, forward: false, from: recent.id) == expected.reversed().map(\.id))
+        #expect(walk(sections, expanded: expanded, forward: true, from: expected[0].id) == expected.map(\.id))
+        #expect(walk(sections, expanded: expanded, forward: false, from: recent.id) == expected.reversed().map(\.id))
+    }
+
+    @Test func disclosureSurvivesSelectingAMemberOfTheShownProject() {
+        func project(_ host: String, _ origin: String) -> SidebarProject {
+            SidebarProject(id: host + ":" + origin, repositoryID: origin, name: origin,
+                           owner: WorktreeOrigin(deviceID: RemoteDeviceID(value: host), deviceLabel: host, relayDepth: 0),
+                           originKey: origin)
+        }
+        let projects = [project("mac", "app"), project("server", "app"), project("mac", "other")]
+        let merged = SidebarMergedRows.make(projects: projects, localRows: [], remoteRows: [],
+                                            localDeviceID: mac, availability: { _ in .reachable })
+        let shown = merged.mergedID(forMember: projects[0].id)
+        #expect(shown != projects[0].id)
+        var open = WorktreeQueueDisclosure()
+        open.archiveClosed = false
+        let disclosure = [shown: open]
+
+        for selected in [shown, projects[0].id, projects[1].id] {
+            #expect(disclosure.keeping(selected: selected, in: merged) == disclosure)
+        }
+        // The rail lists nothing for a selection that matches no project.
+        for selected in [projects[2].id, "gone", nil] {
+            #expect(disclosure.keeping(selected: selected, in: merged).isEmpty)
+        }
     }
 
     @Test func cancelDropsPendingRow() {
