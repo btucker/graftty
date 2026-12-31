@@ -227,4 +227,46 @@ struct WebServerControllerLifecycleTests {
         await shutdown.value
         #expect(controller.serverHostname == nil)
     }
+
+    @Test("@spec WEB-2.14: When private Web Access stops or is reconfigured, the application shall revoke local approval and retire the temporary listener.")
+    func temporaryListenerRetiresWithPrivateServer() async throws {
+        let suite = "BrowserApproval-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = WebAccessSettings(store: store)
+        settings.isEnabled = true
+        settings.port = 0
+        let pair = try certificate()
+        let controller = WebServerController(
+            settings: settings, zmxExecutable: URL(fileURLWithPath: "/dev/null"), zmxDir: URL(fileURLWithPath: "/tmp"),
+            fetchTailscaleStatus: {
+                (TailscaleLocalAPI(socketPath: "/unused"), .init(loginName: "owner", tailscaleIPs: ["127.0.0.1"], dnsName: "localhost"))
+            }, fetchCertificate: { _, _ in pair })
+        await controller.reconcileTaskForTests?.value
+        await controller.startGateway(port: 8443)
+        let gateway = try #require(controller.gateway)
+        let local = try #require(controller.localApproval)
+        local.issue()
+        #expect(controller.activity == nil)
+        settings.isEnabled = false
+        controller.reconcileForTests()
+        #expect(controller.gateway == nil)
+        #expect(controller.activity == nil)
+        guard case .off = local.status, case .off = gateway.approval.status else {
+            Issue.record("grant survived disable")
+            return
+        }
+        await controller.cleanupTaskForTests?.value
+        #expect(gateway.server.status == .stopped)
+    }
+
+    @Test("@spec WEB-2.15: While authenticated WebSockets are connected, the Mac shall show private or temporary Web activity in the window header until the last corresponding socket closes.")
+    func breadcrumbReflectsLiveConnectionsOnly() {
+        typealias Activity = WebServerController.Activity
+        #expect(Activity(enabled: false, privateWeb: true, temporary: true) == nil)
+        #expect(Activity(enabled: true, privateWeb: false, temporary: false) == nil)
+        #expect(Activity(enabled: true, privateWeb: true, temporary: false) == .privateWeb)
+        #expect(Activity(enabled: true, privateWeb: false, temporary: true) == .temporary)
+        #expect(Activity(enabled: true, privateWeb: true, temporary: true) == .both)
+    }
 }

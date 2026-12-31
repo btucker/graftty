@@ -881,3 +881,15 @@ a.wt-pr:hover { text-decoration: underline; }
   border-top: 1px solid color-mix(in srgb, var(--term-foreground) 6%, transparent);
   background: color-mix(in srgb, var(--term-foreground) 2%, transparent);
 }
+
+.browser-approval { height: 100%; overflow: auto; display: grid; place-items: center; font: var(--ui); }
+.browser-approval form { max-width: 22rem; padding: 2rem; }
+.browser-approval h1 { font-size: 1.4rem; }
+.browser-approval p { color: var(--muted); font-size: .92rem; line-height: 1.5; margin-bottom: 1.5rem; }
+.browser-approval input, .browser-approval button { width: 100%; box-sizing: border-box; padding: .75rem; border-radius: .5rem; }
+.browser-approval input { margin: .5rem 0 1rem; font: 1rem var(--mono); background: var(--raised); border: 1px solid var(--card-line); }
+.browser-approval button { background: var(--accent); color: #111; border: none; font-weight: 600; cursor: pointer; }
+.browser-approval [role=alert] { color: var(--danger); }
+.browser-deadline { height: 22px; font: var(--ui); line-height: 22px; text-align: center; background: var(--raised); }
+.browser-deadline + #app { height: calc(100% - 22px); }
+.browser-deadline + #app .compact-session { max-height: 100%; }
