@@ -6,6 +6,24 @@
         <description>Updates for Graftty.</description>
         <language>en</language>
         <item>
+            <title>Version 0.10.6-alpha.1</title>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>101.19.00</sparkle:version>
+            <sparkle:shortVersionString>0.10.6-alpha.1</sparkle:shortVersionString>
+            <pubDate>Thu, 31 Dec 2026 01:02:19 +0000</pubDate>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2 dir="auto">What's Changed</h2>
+<ul dir="auto">
+<li>appcast: v0.10.5 by @github-actions[bot] in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7372669064" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1246" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1246/hovercard" href="https://github.com/btucker/graftty/pull/1246">#1246</a></li>
+<li>Fall back to GitHub when Codeberg downloads fail by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7394527359" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1248" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1248/hovercard" href="https://github.com/btucker/graftty/pull/1248">#1248</a></li>
+<li>Deliver Codex team messages as tool output, not user input by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7390968256" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1247" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1247/hovercard" href="https://github.com/btucker/graftty/pull/1247">#1247</a></li>
+<li>Document build reuse and scratchpad cleanup for Graftty agents by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7396472901" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1249" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1249/hovercard" href="https://github.com/btucker/graftty/pull/1249">#1249</a></li>
+<li>Show incoming agent messages on the scrollback rail again by <a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/btucker/hovercard" data-octo-click="hovercard-link-click" data-octo-dimensions="link_type:self" href="https://github.com/btucker">@btucker</a> in <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7397819372" data-permission-text="Title is private" data-url="https://github.com/btucker/graftty/issues/1250" data-hovercard-type="pull_request" data-hovercard-url="/btucker/graftty/pull/1250/hovercard" href="https://github.com/btucker/graftty/pull/1250">#1250</a></li>
+</ul>
+<p dir="auto"><strong>Full Changelog</strong>: <a class="commit-link" href="https://github.com/btucker/graftty/compare/v0.10.5...v0.10.6-alpha.1"><tt>v0.10.5...v0.10.6-alpha.1</tt></a></p>]]></description>
+            <enclosure url="https://github.com/btucker/graftty/releases/download/v0.10.6-alpha.1/Graftty-0.10.6-alpha.1.zip" length="70217185" type="application/octet-stream" sparkle:edSignature="V94UlRtNhqBho23diKjBmEP1deKpLpEehFBnI7zYUyxhEIJ35h1LJazMKsap6Ae7KuGLXu35sW1dv+nAsNY9AQ=="/>
+        </item>
+        <item>
             <title>Version 0.10.5</title>
             <sparkle:version>101.18.00</sparkle:version>
             <sparkle:shortVersionString>0.10.5</sparkle:shortVersionString>
