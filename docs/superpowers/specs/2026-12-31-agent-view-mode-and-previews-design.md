@@ -53,7 +53,8 @@ anywhere flips it. It is 72 × 44 pt on iPhone and iPad, 60 × 28 pt on Mac.
 - **iPad:** in its own toolbar group, before the group with the sidebar button.
 - **Mac:** in its own capsule in the header, before the sidebar button.
 - **Mac View menu:** "Show Agents as Chat" and "Show Agents as Terminal", with a
-  check on the current one. ⌃⌘T flips the mode, on Mac and on an iPad keyboard.
+  check on the current one. Below them, "Switch Chat and Terminal" flips the mode
+  with ⌃⌘T. An iPad keyboard has the same shortcut.
   (⌥⌘T is the system's Show Toolbar.) A shortcut the person has set in Ghostty
   wins over it.
 - **VoiceOver:** a switch named "Agent view" with the value "Chat" or
