@@ -286,13 +286,27 @@ public final class ZmxLauncher: Sendable {
     }
 
     func endingProcesses<T>(sessionName: String, kill: () async throws -> T) async rethrows -> T {
-        let processes = try? await ZmxRunner.offload { () -> Set<WorktreeProcesses.Identity> in
-            guard let shell = try? self.listSessionShellPIDs()[sessionName] else { return [] }
-            return WorktreeProcesses.tree(of: shell)
+        let processes = (try? await ZmxRunner.offload { self.shellTree(sessionName: sessionName) }) ?? []
+        do {
+            let result = try await kill()
+            await WorktreeProcesses.end(processes)
+            return result
+        } catch {
+            // The worktree is going away whether or not zmx confirmed the kill.
+            await WorktreeProcesses.end(processes)
+            throw error
         }
-        let result = try await kill()
-        await WorktreeProcesses.end(processes ?? [])
-        return result
+    }
+
+    /// The session's shell and everything under it. On a busy machine the list can time
+    /// out or leave out the shell's PID, and there is no later chance to look.
+    private func shellTree(sessionName: String) -> Set<WorktreeProcesses.Identity> {
+        for _ in 0..<3 {
+            guard let inventory = try? listSessionInventory() else { continue }
+            if let shell = inventory.pids[sessionName] { return WorktreeProcesses.tree(of: shell) }
+            guard inventory.sessions.contains(sessionName) else { return [] }
+        }
+        return []
     }
 
     /// Writes raw bytes to a live zmx session without requiring an attached

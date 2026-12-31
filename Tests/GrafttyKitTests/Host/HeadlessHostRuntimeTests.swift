@@ -880,10 +880,10 @@ struct HeadlessHostRuntimeTests {
 
     /// Retain an already-prepared environment so deletion tests do not depend
     /// on Docker or on the Git version required for container creation.
-    private func containerDeletionFixture(names: [String] = ["container"]) async throws -> ContainerDeletionFixture {
+    private func containerDeletionFixture(names: [String] = ["container"], failure: String? = nil) async throws -> ContainerDeletionFixture {
         let (root, configuration, _) = try fixture()
         try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
-        let executor = HostDevContainerFake()
+        let executor = HostDevContainerFake(failure: failure)
         let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), devContainers: .init(executor: executor))
         _ = try await runtime.registerRepository(root.path)
         for name in names {
@@ -1053,6 +1053,27 @@ struct HeadlessHostRuntimeTests {
         #expect(calls.contains { $0.starts(with: ["docker", "rm"]) })
         let discovered = try await GitWorktreeDiscovery.discover(repoPath: fixture.root.path)
         #expect(!discovered.contains { $0.path == fixture.path })
+    }
+
+    @Test("If container cleanup fails after Git removed the worktree, the host still ends the detached processes that the user chose", .timeLimit(.minutes(1)))
+    func failedContainerCleanupStillEndsChosenProcesses() async throws {
+        let fixture = try await containerDeletionFixture(failure: "cleanup")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+        shell.arguments = ["-c", "set -m; sleep 300 >/dev/null 2>&1 &"]
+        shell.currentDirectoryURL = URL(fileURLWithPath: fixture.path)
+        try shell.run()
+        shell.waitUntilExit()
+        let chosen = await WorktreeProcesses.detached(worktreePath: fixture.path, sessionNames: [])
+        defer { for process in chosen { kill(process.pid, SIGKILL) } }
+        #expect(chosen.map(\.name) == ["sleep"])
+
+        await #expect(throws: (any Error).self) {
+            _ = try await fixture.runtime.removeWorktree(fixture.path, force: false, endProcesses: chosen)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.path))
+        #expect(!chosen.contains { WorktreeProcesses.Identity($0).isRunning })
     }
 
     @Test("A failed container stop restores its running environment before rejecting deletion", arguments: ["cancel", "timeout", "caller-cancel"])

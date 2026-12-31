@@ -23,13 +23,22 @@ public enum WorktreeProcesses {
         }
 
         init?(pid: pid_t) {
-            guard let startTime = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) else { return nil }
+            guard let startTime = Self.startTime(of: pid) else { return nil }
             self.init(pid: pid, startTime: startTime)
         }
 
         init(_ process: DetachedProcess) { self.init(pid: process.pid, startTime: process.startTime) }
 
-        var isRunning: Bool { ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == startTime }
+        var isRunning: Bool { Self.startTime(of: pid) == startTime }
+
+        /// Nil for a process that has exited. Linux keeps its entry until its parent
+        /// reaps it, which a container's first process may never do.
+        private static func startTime(of pid: pid_t) -> Int64? {
+            #if os(Linux)
+            guard LinuxProcessStat.read(pid: pid)?.hasExited == false else { return nil }
+            #endif
+            return ProcessIdentityReader.startTimeMicroseconds(ofPID: pid)
+        }
     }
 
     // MARK: - Processes under a terminal
@@ -121,7 +130,7 @@ public enum WorktreeProcesses {
                   let executable = SleepProcessReader.executable(pid: pid) ?? ProcessAncestryReader.processName(forPID: pid)
             else { return nil }
             // A session's own daemon. `zmx kill` ends it.
-            guard (executable as NSString).lastPathComponent != "zmx" else { return nil }
+            guard programName(executable) != "zmx" else { return nil }
             let arguments = ProcessArguments.read(pid: pid)
             guard isFrom(paths, sessionNames, cwd: PIDCwdReader.cwd(ofPID: pid), environment: arguments?.environment ?? [:]) else { return nil }
             let tree = ProcessTreeWalker.subtree(of: pid, children: children)
@@ -146,19 +155,41 @@ public enum WorktreeProcesses {
         return worktreePaths.contains { cwd == $0 || cwd.hasPrefix($0 + "/") }
     }
 
+    /// Linux adds a suffix to the path of a program that an update replaced.
+    private static func programName(_ executable: String) -> String {
+        let name = (executable as NSString).lastPathComponent
+        let suffix = " (deleted)"
+        return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+    }
+
     private static let interpreters: Set<String> = ["node", "bun", "deno", "ruby", "perl", "java", "sh", "bash", "zsh", "tsx", "python"]
 
     /// The program, and the script when an interpreter runs one: `node server.ts`.
     static func displayName(executable: String, arguments: [String]) -> String {
-        let program = (executable as NSString).lastPathComponent
-        let family = program.lowercased().prefix { $0.isLetter }
-        guard interpreters.contains(String(family)) else { return program }
+        let program = programName(executable)
+        let family = String(program.lowercased().prefix { $0.isLetter })
+        guard interpreters.contains(family) else { return program }
         for argument in arguments.dropFirst() {
-            // What follows these is code rather than a script's path.
-            if ["-c", "-lc", "-ic", "-e", "-p", "--eval", "--print"].contains(argument) { break }
+            if hidesScript(argument, family: family) { break }
             guard !argument.hasPrefix("-") else { continue }
             return "\(program) \((argument as NSString).lastPathComponent)"
         }
         return program
+    }
+
+    /// Whether code or the script's own arguments follow `option`, rather than a
+    /// script's path. Either can hold secrets. Short options combine, as in `-euxc`.
+    private static func hidesScript(_ option: String, family: String) -> Bool {
+        // A lone hyphen reads the script from standard input.
+        if ["-", "--eval", "--print"].contains(option.prefix { $0 != "=" }) { return true }
+        guard option.hasPrefix("-"), !option.hasPrefix("--") else { return false }
+        let codeOptions: String = switch family {
+        case "sh", "bash", "zsh": "cs"
+        case "python": "c"
+        case "java": ""
+        case "perl": "eE"
+        default: "ep"
+        }
+        return option.contains { codeOptions.contains($0) }
     }
 }

@@ -43,6 +43,9 @@ public struct WorktreeIgnoredFiles: Codable, Equatable, Sendable {
 
 /// What the Delete Worktree confirmation can only learn from the worktree's host.
 public struct WorktreeDeletionPreview: Codable, Equatable, Sendable {
+    /// How long the confirmation waits for a host to answer.
+    public static let answerTimeout: Duration = .seconds(2)
+
     /// Nil when Git failed or took too long to answer.
     public var ignoredFiles: WorktreeIgnoredFiles?
     public var detachedProcesses: [DetachedProcess]

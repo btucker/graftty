@@ -3,22 +3,31 @@ import GrafttyProtocol
 
 /// Files that `git worktree remove` deletes without refusing or warning.
 public enum GitWorktreeIgnoredFiles {
+    /// Short of the confirmation's own wait, so that a slow list doesn't also cost it the processes.
+    public static let defaultTimeout: Duration = WorktreeDeletionPreview.answerTimeout * 3 / 4
+
     /// Nil when Git fails or takes too long to answer. `mainCheckoutPath` holds the
     /// copies that make a worktree's own unchanged copies, such as `.env`, no loss.
-    public static func list(worktreePath: String, mainCheckoutPath: String, timeout: Duration = .seconds(2)) async -> WorktreeIgnoredFiles? {
+    public static func list(worktreePath: String, mainCheckoutPath: String, timeout: Duration = defaultTimeout) async -> WorktreeIgnoredFiles? {
+        let deadline = ContinuousClock.now + timeout
         // `matching` names an ignored file instead of its parent directory. Without the
         // optional lock, a commit that an agent makes meanwhile doesn't fail.
         guard let output = try? await GitRunner.run(
             args: ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"],
             at: worktreePath, timeout: timeout) else { return nil }
         let paths = output.split(separator: "\0").filter { $0.hasPrefix("!! ") }.map { String($0.dropFirst(3)) }
-        return await Task.detached { sorted(paths, worktreePath: worktreePath, mainCheckoutPath: mainCheckoutPath) }.value
+        return await Task.detached { sorted(paths, worktreePath: worktreePath, mainCheckoutPath: mainCheckoutPath, deadline: deadline) }.value
     }
 
-    static func sorted(_ paths: [String], worktreePath: String, mainCheckoutPath: String) -> WorktreeIgnoredFiles {
+    /// Nil if `deadline` passes first, because a pattern can match thousands of files.
+    static func sorted(_ paths: [String], worktreePath: String, mainCheckoutPath: String,
+                       deadline: ContinuousClock.Instant? = nil) -> WorktreeIgnoredFiles? {
         var files: [String] = []
         var generated: Set<String> = []
         for path in paths {
+            if let deadline, ContinuousClock.now >= deadline { return nil }
+            // Deleting a link leaves its target, even one that build output is shared through.
+            if isSymbolicLink(worktreePath + "/" + path) { continue }
             if let name = generatedName(path, worktreePath: worktreePath) { generated.insert(name) }
             else if !isDisposable(path, worktreePath: worktreePath, mainCheckoutPath: mainCheckoutPath) { files.append(path) }
         }
@@ -52,18 +61,19 @@ public enum GitWorktreeIgnoredFiles {
         return nil
     }
 
-    /// Deleting a link leaves its target, and an unchanged copy leaves the main checkout's.
+    private static func isSymbolicLink(_ path: String) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeSymbolicLink
+    }
+
+    /// An unchanged copy leaves the main checkout's.
     private static func isDisposable(_ path: String, worktreePath: String, mainCheckoutPath: String) -> Bool {
         if (path as NSString).lastPathComponent == ".DS_Store" { return true }
         let file = worktreePath + "/" + path
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file) else { return false }
-        switch attributes[.type] as? FileAttributeType {
-        case .typeSymbolicLink: return true
-        case .typeRegular:
-            // Large files are listed rather than read.
-            return worktreePath != mainCheckoutPath && (attributes[.size] as? Int ?? .max) <= 1_000_000
-                && FileManager.default.contentsEqual(atPath: file, andPath: mainCheckoutPath + "/" + path)
-        default: return false
-        }
+        guard worktreePath != mainCheckoutPath,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: file),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              // Large files are listed rather than read. Linux stores the size as a UInt, which `as? Int` rejects.
+              let size = attributes[.size] as? NSNumber, size.intValue <= 1_000_000 else { return false }
+        return FileManager.default.contentsEqual(atPath: file, andPath: mainCheckoutPath + "/" + path)
     }
 }

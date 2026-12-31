@@ -41,6 +41,7 @@ struct WorktreeProcessesTests {
         #expect(await hasEnded(stubborn))
     }
 
+    #if os(macOS)
     /// The leak itself: without the cleanup, `zmx kill` leaves an agent's tool running.
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func zmxKillLeavesAToolThatTheCleanupEnds(cleanup: Bool) async throws {
@@ -73,6 +74,37 @@ struct WorktreeProcessesTests {
             #expect(try !launcher.listSessions().contains("leak"))
             #expect(kill(tool, 0) == 0)
         }
+    }
+    #endif
+
+    /// A busy daemon misses the list's probe, which leaves out its shell's PID.
+    @Test(.timeLimit(.minutes(1))) func looksAgainForAShellThatZmxCouldNotReport() async throws {
+        let dir = try makeTempDir(prefix: "graftty-processes-busy")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shell = try start("exec sleep 300", in: dir)
+        defer { shell.terminate() }
+        let launcher = try launcher(in: dir, list: """
+        if [ -e asked ]; then printf 'name=busy\\tpid=\(shell.processIdentifier)\\n'; exit 0; fi
+        touch asked
+        printf 'name=busy\\terr=Timeout\\tstatus=unreachable\\n'
+        """)
+
+        await launcher.endingProcesses(sessionName: "busy") {}
+        #expect(await hasEnded(shell.processIdentifier))
+    }
+
+    /// The worktree is already gone, so nothing would try again.
+    @Test(.timeLimit(.minutes(1))) func endsProcessesEvenIfZmxFailsToKillTheSession() async throws {
+        let dir = try makeTempDir(prefix: "graftty-processes-failed-kill")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shell = try start("exec sleep 300", in: dir)
+        defer { shell.terminate() }
+        let launcher = try launcher(in: dir, list: "printf 'name=stuck\\tpid=\(shell.processIdentifier)\\n'")
+
+        await #expect(throws: CocoaError.self) {
+            try await launcher.endingProcesses(sessionName: "stuck") { throw CocoaError(.featureUnsupported) }
+        }
+        #expect(await hasEnded(shell.processIdentifier))
     }
 
     @Test func neverEndsGrafttyOrWhatItRunsUnder() async {
@@ -138,6 +170,17 @@ struct WorktreeProcessesTests {
         #expect(name("/usr/bin/python3.13", "python3", "-m", "http.server") == "python3.13 http.server")
         #expect(name("/bin/zsh", "zsh", "-c", "PASSWORD=secret run") == "zsh")
         #expect(name("/opt/idb_companion", "idb_companion", "secret") == "idb_companion")
+        // Combined options take code too, and `-s` reads the script from standard input.
+        #expect(name("/bin/bash", "bash", "-euxc", "PASSWORD=secret run") == "bash")
+        #expect(name("/bin/bash", "bash", "-s", "--", "--token", "secret") == "bash")
+        #expect(name("/usr/bin/python3", "python3", "-Ic", "secret") == "python3")
+        #expect(name("/opt/node", "node", "-pe", "secret") == "node")
+        #expect(name("/opt/node", "node", "--eval=run()", "secret") == "node")
+        #expect(name("/usr/bin/perl", "perl", "-E", "secret") == "perl")
+        #expect(name("/usr/bin/python3", "python3", "-", "secret") == "python3")
+        #expect(name("/usr/bin/java", "java", "-ea", "-jar", "lib/server.jar") == "java server.jar")
+        // Linux marks the path of a program that an update replaced.
+        #expect(name("/opt/node (deleted)", "node", "server.ts") == "node server.ts")
     }
 
     @Test func readsArgumentsAndEnvironment() throws {
@@ -150,6 +193,14 @@ struct WorktreeProcessesTests {
     }
 
     // MARK: - Helpers
+
+    /// A stand-in for zmx that runs `list` in `dir`.
+    private func launcher(in dir: URL, list: String) throws -> ZmxLauncher {
+        let executable = dir.appendingPathComponent("zmx")
+        try "#!/bin/sh\ncd '\(dir.path)'\n\(list)\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        return ZmxLauncher(executable: executable, zmxDir: dir)
+    }
 
     private func start(_ script: String, in dir: URL) throws -> Process {
         let process = Process()
@@ -186,7 +237,7 @@ struct WorktreeProcessesTests {
 
     private func hasEnded(_ pid: pid_t) async -> Bool {
         for _ in 0..<250 {
-            if ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == nil { return true }
+            if WorktreeProcesses.Identity(pid: pid) == nil { return true }
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false

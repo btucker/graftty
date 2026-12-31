@@ -11,7 +11,6 @@ public struct WorktreeListContent: View {
 
     @State private var isAddSheetPresented: Bool = false
     @State private var pendingDelete: PendingWorktreeDelete?
-    @State private var deletePreviewTask: Task<Void, Never>?
     @State private var pendingRename: MobileRenameRequest?
     @State private var pendingForceDelete: PendingForceDelete?
     @State private var errorToast: String?
@@ -121,20 +120,21 @@ public struct WorktreeListContent: View {
     }
 
     private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, fromTile: Bool) {
+        let request = PendingWorktreeDelete(
+            worktree: wt,
+            action: action,
+            anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile),
+            preview: action == .dismiss ? .answered(nil) : .asking
+        )
+        pendingDelete = request
+        guard request.preview == .asking else { return }
         // Looking is not worth waking a sleeping host.
         let provider = feed.host(for: wt).map { feed.provider(for: $0, wake: .never) }
-        deletePreviewTask?.cancel()
-        deletePreviewTask = Task {
-            let preview = action == .dismiss || provider == nil ? nil : await WorktreeDeletionPreview.fetch(worktreeID: wt.path) {
+        Task {
+            let preview = await WorktreeDeletionPreview.fetch(worktreeID: wt.path) {
                 try await RelayedWorktreeManagementClient.send($0, using: provider)
             }
-            guard !Task.isCancelled else { return }
-            pendingDelete = PendingWorktreeDelete(
-                worktree: wt,
-                action: action,
-                anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile),
-                preview: preview
-            )
+            pendingDelete = PendingWorktreeDelete.answered(request, with: preview, pending: pendingDelete)
         }
     }
 
@@ -2217,10 +2217,30 @@ struct PendingWorktreeDelete: Equatable {
         case removeButton
     }
 
+    /// The confirmation waits for the host to say what the deletion takes along.
+    enum Preview: Equatable {
+        case asking
+        case answered(WorktreeDeletionPreview?)
+    }
+
+    let id = UUID()
     let worktree: WorktreePanes
     let action: WorktreePickerSwipeAction
     let anchor: Anchor
-    var preview: WorktreeDeletionPreview? = nil
+    var preview: Preview = .answered(nil)
+
+    var knownPreview: WorktreeDeletionPreview? {
+        if case .answered(let preview) = preview { preview } else { nil }
+    }
+
+    /// `pending` once the host has answered `request`. Nothing changes if the user
+    /// left the list or asked about another worktree meanwhile.
+    static func answered(_ request: Self, with preview: WorktreeDeletionPreview?, pending: Self?) -> Self? {
+        guard pending?.id == request.id else { return pending }
+        var answered = request
+        answered.preview = .answered(preview)
+        return answered
+    }
 
     static func anchor(for worktree: WorktreePanes, fromTile: Bool) -> Anchor {
         if fromTile { return .tile }
@@ -2258,7 +2278,8 @@ struct WorktreeDeleteConfirmation: ViewModifier {
     let perform: (PendingWorktreeDelete, [DetachedProcess]) -> Void
 
     private var isPresented: Bool {
-        pending?.anchor == anchor && MergedWorktreeList.isSameWorktree(pending?.worktree, worktree)
+        guard let pending, pending.preview != .asking else { return false }
+        return pending.anchor == anchor && MergedWorktreeList.isSameWorktree(pending.worktree, worktree)
     }
 
     func body(content: Content) -> some View {
@@ -2272,7 +2293,7 @@ struct WorktreeDeleteConfirmation: ViewModifier {
             titleVisibility: .visible,
             presenting: presented
         ) { request in
-            let processes = request.preview?.detachedProcesses ?? []
+            let processes = request.knownPreview?.detachedProcesses ?? []
             Button(request.action.buttonLabel, role: .destructive) { perform(request, []) }
             if !processes.isEmpty {
                 Button("Delete and End \(processes.count) Background Process\(processes.count == 1 ? "" : "es")", role: .destructive) {
@@ -2281,7 +2302,7 @@ struct WorktreeDeleteConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { }
         } message: { request in
-            Text(request.action.dialogBody(for: request.worktree, preview: request.preview))
+            Text(request.action.dialogBody(for: request.worktree, preview: request.knownPreview))
         }
     }
 }

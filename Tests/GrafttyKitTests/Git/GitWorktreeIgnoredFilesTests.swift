@@ -35,14 +35,21 @@ struct GitWorktreeIgnoredFilesTests {
         defer { try? FileManager.default.removeItem(at: root) }
         #expect(try shellInRepo("""
         mkdir -p main task/data task/a/__pycache__ task/.odd-cache task/notes && printf same | tee main/.env > task/.env \
-        && printf old > main/.env.local && printf new > task/.env.local && ln -s ../main task/shared \
+        && printf old > main/.env.local && printf new > task/.env.local && ln -s ../main task/shared && ln -s ../main task/node_modules \
         && touch task/.odd-cache/CACHEDIR.TAG task/.DS_Store
         """, at: root) == 0)
         let paths = [".DS_Store", ".env", ".env.local", ".odd-cache/CACHEDIR.TAG", ".odd-cache/1/", "a/__pycache__/",
-                     "b/__pycache__/", "data/", "app.tsbuildinfo", "shared", "notes/todo.md"]
+                     "b/__pycache__/", "data/", "app.tsbuildinfo", "shared", "node_modules", "notes/todo.md"]
         #expect(GitWorktreeIgnoredFiles.sorted(paths, worktreePath: root.path + "/task", mainCheckoutPath: root.path + "/main")
             == WorktreeIgnoredFiles(files: [".env.local", "notes/todo.md", "data/"],
                                     generated: [".odd-cache", "__pycache__", "app.tsbuildinfo"]))
+    }
+
+    /// The confirmation stops waiting for a host after a fixed time. A slow file list
+    /// must not also cost it the processes, which the same answer carries.
+    @Test func givesUpBeforeTheConfirmationStopsWaiting() {
+        #expect(GitWorktreeIgnoredFiles.defaultTimeout < WorktreeDeletionPreview.answerTimeout)
+        #expect(GitWorktreeIgnoredFiles.sorted([".env"], worktreePath: "/w", mainCheckoutPath: "/m", deadline: .now - .seconds(1)) == nil)
     }
 
     /// A plain `git status` holds `index.lock` while it runs, so an agent's commit in

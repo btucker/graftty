@@ -106,7 +106,7 @@ public extension WorktreeDeletionPreview {
     /// time, so the confirmation never waits on an unreachable host.
     @MainActor
     static func fetch(
-        worktreeID: String, timeout: Duration = .seconds(2),
+        worktreeID: String, timeout: Duration = answerTimeout,
         send: @escaping @MainActor (WorktreeManagementRequest) async throws -> WorktreeManagementResponse
     ) async -> Self? {
         let (replies, reply) = AsyncStream.makeStream(of: Self?.self)

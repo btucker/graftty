@@ -553,6 +553,8 @@ public final class HeadlessHostRuntime {
         }
         if let placement { await mcpProfiles?.stop(operationID: placement.operationID) }
         for session in sessionNames { try? await terminals.killEndingProcesses(session) }
+        // Before the steps that can throw: the worktree is gone, so nobody could choose again.
+        let remainingProcesses = await detached.finish()
         worktreeStats[path] = nil
         commitStatsCache.remove(at: path)
         state.recordDeletion(worktree, repository: repo.path, pr: prStatusStore.infos[path]?.state)
@@ -575,7 +577,7 @@ public final class HeadlessHostRuntime {
                 throw error
             }
         }
-        return WorktreeRemovalOutcome(dismissed: dismissed, remainingProcesses: await detached.finish())
+        return WorktreeRemovalOutcome(dismissed: dismissed, remainingProcesses: remainingProcesses)
     }
 
     public func deleteWorktree(_ path: String, force: Bool = false, allowPinned: Bool = false) async throws {
