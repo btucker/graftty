@@ -29,6 +29,7 @@ struct MainWindow: View {
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     let remoteMacsModel: RemoteMacsModel
 
+    @EnvironmentObject private var webController: WebServerController
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
     @Environment(\.agentChatService) private var chatService
@@ -845,7 +846,8 @@ struct MainWindow: View {
             showsContext: agentsColumn.isShown(preferred: showsWorktreeContext),
             hostLabel: cloud?.origin?.deviceLabel ?? headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
-            onOpenPort: remotePortOpener(mac: mac, row: remote)
+            onOpenPort: remotePortOpener(mac: mac, row: remote),
+            webActivity: webController.activity
         )
     }
     private func previewCatalogRequest(identity: RemoteMacIdentity?, snapshot: WorktreePanes?) -> ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? {

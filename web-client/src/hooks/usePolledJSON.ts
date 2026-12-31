@@ -1,3 +1,4 @@
+import { hostFetch } from '../browserApproval';
 import { useEffect, useRef, useState } from 'react';
 
 export type Polled<T> = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; value: T };
@@ -12,7 +13,7 @@ export function usePolledJSON<T>(path: string, parse: (json: unknown) => T, poll
     let cancelled = false;
     const poll = async () => {
       try {
-        const res = await fetch(path, { credentials: 'same-origin', headers });
+        const res = await hostFetch(path, { credentials: 'same-origin', headers });
         if (!res.ok) throw new Error(`${path} → ${res.status}`);
         const json: unknown = await res.json();
         if (cancelled) return;

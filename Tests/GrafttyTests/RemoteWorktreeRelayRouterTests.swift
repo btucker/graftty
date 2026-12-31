@@ -760,11 +760,12 @@ struct RemoteWorktreeRelayRouterTests {
     }
 
     @Test("""
-    @spec REMOTE-13.19: While GrafttyMobile views a relayed terminal, opening \
-    or resizing the follower shall not steal downstream display ownership; \
-    input shall claim ownership when needed, ownership loss shall permit a \
-    later reclaim, and the downstream owner's authoritative grid shall be \
-    reported back through the outer session.
+    @spec REMOTE-13.19: When the device controlling a relayed terminal \
+    reports its size, the application shall request automatic control from \
+    the pane's own host and apply that size once granted, without overriding \
+    another device's explicit takeover there; input shall claim ownership when needed, \
+    ownership loss shall permit a later reclaim, and the downstream owner's \
+    authoritative grid shall be reported back through the outer session.
     """)
     func relayedTerminalMirrorsOwnershipAndAuthoritativeGrid() async throws {
         let client = RelayWebSocketClient()
@@ -783,8 +784,8 @@ struct RemoteWorktreeRelayRouterTests {
         )))
         try await waitUntil { sizes.values().count == 1 }
 
-        // A follower window-change is rejected downstream and the outer
-        // session is immediately corrected back to the owner's grid.
+        // The size asks for automatic control, never an explicit takeover.
+        // Until that is granted the outer session keeps the owner's grid.
         await stream.resize(cols: 80, rows: 24)
         try await waitUntil { sizes.values().count == 2 }
         #expect(sizes.values() == [
@@ -792,10 +793,15 @@ struct RemoteWorktreeRelayRouterTests {
             RelaySize(cols: 200, rows: 50),
         ])
         #expect(client.takeControls().isEmpty)
+        #expect(client.ownerResizes().isEmpty)
+        #expect(client.helloRoles == [.preview, .interactive])
+        // A host that keeps control is asked once, not on every resize.
+        await stream.resize(cols: 80, rows: 24)
+        #expect(client.helloRoles == [.preview, .interactive])
+        try await waitUntil { sizes.values().count == 3 }
 
         try await stream.send(Data("first".utf8))
         try await waitUntil { client.takeControls().count == 1 }
-        #expect(client.helloRoles == [.preview, .interactive])
         let relayID = try #require(client.takeControls().first?.clientID)
         client.deliver(.text(try ownershipFrame(
             owner: relayID,
@@ -803,11 +809,11 @@ struct RemoteWorktreeRelayRouterTests {
             rows: 24,
             epoch: 2
         )))
-        try await waitUntil { sizes.values().count == 3 }
+        try await waitUntil { sizes.values().count == 4 }
 
         await stream.resize(cols: 100, rows: 30)
-        try await waitUntil { client.ownerResizes().count == 1 }
-        #expect(client.ownerResizes().first?.epoch == 2)
+        try await waitUntil { client.ownerResizes().last?.cols == 100 }
+        #expect(client.ownerResizes().allSatisfy { $0.epoch == 2 })
 
         client.deliver(.text(try ownershipFrame(
             owner: owningMac,
@@ -815,10 +821,108 @@ struct RemoteWorktreeRelayRouterTests {
             rows: 50,
             epoch: 3
         )))
-        try await waitUntil { sizes.values().count == 4 }
+        try await waitUntil { sizes.values().count == 5 }
         try await stream.send(Data("second".utf8))
         try await waitUntil { client.takeControls().count == 2 }
 
+        await stream.close()
+    }
+
+    @Test("A relayed terminal opened at another size reaches the opening device's size without any input", arguments: [false, true])
+    func openingARelayedTerminalAppliesItsSizeWithoutInput(sizedBeforeOwnershipIsKnown: Bool) async throws {
+        let client = RelayWebSocketClient()
+        let stream = RelayedTerminalByteStream(client: client)
+        let homeMac = try ownershipFrame(owner: DisplayClientID("home-mac"), cols: 133, rows: 78, epoch: 1)
+        let sizes = LockedRelaySizes()
+        stream.onPTYSize = { sizes.append(cols: $0, rows: $1) }
+        try await waitUntil { client.helloClientID() != nil }
+        if !sizedBeforeOwnershipIsKnown {
+            client.deliver(.text(homeMac))
+            try await waitUntil { sizes.values().count == 1 }
+        }
+        await stream.resize(cols: 131, rows: 48)
+        if sizedBeforeOwnershipIsKnown { client.deliver(.text(homeMac)) }
+        #expect(client.helloRoles == [.preview, .interactive])
+
+        // Granting control keeps the old grid until the new owner sizes it.
+        let relay = try #require(client.helloClientID())
+        client.deliver(.text(try ownershipFrame(owner: relay, cols: 133, rows: 78, epoch: 2)))
+        try await waitUntil { client.ownerResizes().count == 1 }
+        let resize = try #require(client.ownerResizes().first)
+        #expect(resize.cols == 131 && resize.rows == 48 && resize.epoch == 2)
+        #expect(client.takeControls().isEmpty)
+
+        // The confirmation must not start another resize.
+        client.deliver(.text(try ownershipFrame(owner: relay, cols: 131, rows: 48, epoch: 2)))
+        try await waitUntil { sizes.values().last == RelaySize(cols: 131, rows: 48) }
+        #expect(client.ownerResizes().count == 1)
+        await stream.close()
+    }
+
+    @Test("A relayed terminal that never had an owner is still resized when control is granted at the requested size")
+    func neverOwnedRelayedTerminalIsResizedOnGrant() async throws {
+        let client = RelayWebSocketClient()
+        let stream = RelayedTerminalByteStream(client: client)
+        client.deliver(.text(WebControlEnvelope.grid(cols: 133, rows: 78).encoded()))
+        await stream.resize(cols: 131, rows: 48)
+        // The home host records the hello's size as the display grid, but its
+        // terminal is still 133x78 until an owner resize arrives.
+        let relay = try #require(client.helloClientID())
+        client.deliver(.text(try ownershipFrame(owner: relay, cols: 131, rows: 48, epoch: 1)))
+        try await waitUntil { client.ownerResizes().count == 1 }
+        #expect(client.ownerResizes().first?.cols == 131 && client.ownerResizes().first?.rows == 48)
+        await stream.close()
+    }
+
+    @Test("A relay that misses a loss of control still applies its size when the next snapshot grants control again")
+    func relayAppliesItsSizeAfterAMissedLossOfControl() async throws {
+        let client = RelayWebSocketClient()
+        let stream = RelayedTerminalByteStream(client: client)
+        await stream.resize(cols: 131, rows: 48)
+        let relay = try #require(client.helloClientID())
+        client.deliver(.text(try ownershipFrame(owner: relay, cols: 133, rows: 78, epoch: 2)))
+        try await waitUntil { client.ownerResizes().count == 1 }
+
+        // The home Mac led epoch 3, and its snapshot arrives late or never.
+        client.deliver(.text(try ownershipFrame(owner: relay, cols: 133, rows: 78, epoch: 4)))
+        try await waitUntil { client.ownerResizes().count == 2 }
+        let resize = try #require(client.ownerResizes().last)
+        #expect(resize.cols == 131 && resize.rows == 48 && resize.epoch == 4)
+        await stream.close()
+    }
+
+    @Test("A device that returns to a parked relayed terminal regains control from the home Mac")
+    func returningToAParkedRelayRegainsControl() async throws {
+        let store = SessionDisplayOwnershipStore()
+        let client = RelayWebSocketClient()
+        client.connect(to: store)
+        let phoneGrid = try DisplayGrid(cols: 131, rows: 48)
+        let macGrid = try DisplayGrid(cols: 133, rows: 78)
+        let mac = DisplayClientID("home-mac")
+        let showMac = { (visible: Bool) in
+            _ = store.attachClient(sessionName: "session", clientID: mac, kind: .mac,
+                                   role: .interactive, visible: visible, grid: macGrid)
+        }
+        showMac(true)
+        let stream = RelayedTerminalByteStream(client: client)
+        await stream.resize(cols: 131, rows: 48)
+        try await waitUntil { store.snapshot(sessionName: "session").grid == phoneGrid }
+
+        // The phone leaves, and the pane is shown again on its own Mac.
+        await stream.forwardPause()
+        showMac(false)
+        showMac(true)
+        let led = store.snapshot(sessionName: "session")
+        #expect(led.ownerClientID == mac)
+        #expect(store.ownerResize(sessionName: "session", clientID: mac, epoch: led.epoch, grid: macGrid).accepted)
+
+        // What TerminalSessionHandler sends when it reclaims a parked relay.
+        await stream.forwardVisibility(.hidden)
+        await stream.forwardResume(incarnation: 1, mutationEpoch: 0, lastSeq: 0)
+        await stream.forwardVisibility(.visible)
+        await stream.resize(cols: 131, rows: 48)
+        try await waitUntil { store.snapshot(sessionName: "session").grid == phoneGrid }
+        #expect(store.snapshot(sessionName: "session").ownerClientID != mac)
         await stream.close()
     }
 
@@ -1014,6 +1118,8 @@ private struct RelayTakeControl {
 
 private struct RelayOwnerResize {
     let epoch: UInt64
+    let cols: Int
+    let rows: Int
 }
 
 private final class RelayWebSocketClient:
@@ -1038,6 +1144,20 @@ private final class RelayWebSocketClient:
     var didReceiveEnd: Bool { lock.withLock { receivedEnd } }
     private var closed = false
     var didClose: Bool { lock.withLock { closed } }
+    private var home: TerminalAttachCoordinator?
+
+    /// Answers this client's control messages with the real ownership rules.
+    func connect(to store: SessionDisplayOwnershipStore) {
+        home = TerminalAttachCoordinator(
+            sessionName: "session", clientID: DisplayClientID("ssh-relay"), defaultKind: .mac,
+            ownerIdentity: "ssh-device:relay", ownershipStore: store,
+            broadcaster: DisplayOwnershipBroadcaster(store: store),
+            sendText: { [weak self] in self?.deliver(.text($0)) }, resize: { _ in }, write: { _ in }
+        )
+    }
+
+    func sendVisibility(_ visibility: TerminalVisibility) async { home?.handleControl(.visibility(visibility)) }
+    func sendPause() async { home?.handleControl(.pause) }
     var pendingFrameCount: Int { lock.withLock { frames.count } }
 
     func send(_ frame: WebSocketFrame) async throws { lock.withLock { sent.append(frame) } }
@@ -1076,6 +1196,8 @@ private final class RelayWebSocketClient:
         rows: Int
     ) async {
         lock.withLock { helloID = clientID; roles.append(role) }
+        home?.handleControl(.hello(clientID: clientID, kind: kind, role: role, visible: visible,
+                                   cols: UInt16(cols), rows: UInt16(rows)))
     }
 
     func sendHello(
@@ -1106,8 +1228,9 @@ private final class RelayWebSocketClient:
         rows: Int
     ) async {
         lock.withLock {
-            recordedOwnerResizes.append(RelayOwnerResize(epoch: epoch))
+            recordedOwnerResizes.append(RelayOwnerResize(epoch: epoch, cols: cols, rows: rows))
         }
+        home?.handleControl(.ownerResize(clientID: clientID, epoch: epoch, cols: UInt16(cols), rows: UInt16(rows)))
     }
 
     func deliver(_ frame: WebSocketFrame) { deliverResult(.success(frame)) }
