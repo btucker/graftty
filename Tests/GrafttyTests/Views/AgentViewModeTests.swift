@@ -277,8 +277,6 @@ struct AgentViewModeTests {
             ({ view.showTerminal(slot, reason: .chosen) }, true),
             ({ views.endVisit(entry.agentTab(slot)) }, false),
             ({ views.flip(focusedAgentHasChat: true) }, true),
-            ({ view.setView(slot, chat: true) }, false),
-            ({ view.setView(slot, chat: false) }, true),
         ]
         for (change, showsTerminal) in changes {
             moves = []
@@ -383,8 +381,8 @@ struct AgentViewModeTests {
         #expect(onStage(zoomed: other).isEmpty)
     }
 
-    @Test("@spec LAYOUT-2.278: When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.")
-    func choosingAViewOnAnOffStageCardStagesItsAgent() {
+    @Test("@spec LAYOUT-2.278: When a user picks the card of an agent that is off stage, the application shall put that agent on stage in the focused pane, in the current Chat or Terminal mode, and keep the stage's other panes and the mode.")
+    func pickingAnOffStageCardStagesItsAgentInTheCurrentMode() {
         let a = PaneSlotID(), b = PaneSlotID(), c = PaneSlotID()
         var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
                                   splitTree: SplitTree(root: .leaf(a)).inserting(b, at: a, direction: .horizontal)
@@ -408,23 +406,25 @@ struct AgentViewModeTests {
         let view = WorkspaceContentView(
             terminalManager: TerminalManager(socketPath: "/tmp/graftty-chat-offstage-test.sock"),
             worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
-            onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in },
-            onMoveKeyboard: { focused.append($0) }, onClearFocus: { clears += 1 }
+            onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onClearFocus: { clears += 1 }
         )
 
-        view.setView(b, chat: true)
-        #expect(entry.showsChat(in: b, views: views.state))
-        #expect(clears == 1)
+        view.stageAgent(b)
+        #expect(focused == [b])
+        #expect(clears == 0)
         #expect(entry.workspaceLayout?.isOnStage(b) == true)
         #expect(entry.workspaceLayout?.isOnStage(c) == true)
         #expect(entry.workspaceLayout?.isOnStage(a) == false)
 
+        views.setMode(.chat, focusedAgentHasChat: true)
         view.stageAgent(a)
-        view.setView(b, chat: false)
-        #expect(!entry.showsChat(in: b, views: views.state))
-        #expect(entry.workspaceLayout?.isOnStage(b) == true)
+        #expect(entry.showsChat(in: a, views: views.state))
+        #expect(entry.workspaceLayout?.isOnStage(a) == true)
         #expect(entry.workspaceLayout?.isOnStage(c) == true)
         #expect(focused == [b])
+        #expect(clears == 1)
+        #expect(views.state.mode == .chat)
     }
 
     @Test func aTabThatCannotAttachStaysInTerminal() {

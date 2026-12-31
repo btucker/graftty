@@ -46,6 +46,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.19** When the Mac breadcrumb renders an unchanged local selection and recent history, the application shall reuse their repository labels and update them when the worktrees or default branch change.
 
+**LAYOUT-1.20** The application shall draw the Agent view switch as one target holding a speech bubble and a terminal with a lit knob on the current mode, name it Agent view with the value Chat or Terminal, and call for one change of mode for each press anywhere in it.
+
+**LAYOUT-1.21** While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.
+
+**LAYOUT-1.22** While the Mac window header is narrower than 560 points, the application shall leave out the project name, so that the worktree's name keeps the room.
+
+**LAYOUT-1.23** When a change of mode publishes a notice, the application shall show it for about two and a half seconds under the header, announce it to VoiceOver, let clicks through to what is below it, and then dismiss it.
+
+**LAYOUT-1.24** When the user changes the mode on Mac, the application shall take whether the focused agent has Chat from the front window's focused pane, counting a shell as having none, and treat a page with no agent or terminal in focus as if it had.
+
+**LAYOUT-1.25** While several Mac windows are open, the application shall show the notice about a change of mode only in the active one.
+
 ### LAYOUT-2.x — Sidebar — Repository List
 
 **LAYOUT-2.1** While project navigation is visible, the application shall display an ordered project rail beside the selected project's worktrees and offer a global attention queue.
@@ -462,7 +474,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.256** When the user clicks an agent's logo in a Mac worktree row, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.
 
-**LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
+**LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row.
 
 **LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall reach that terminal from the agent's card once the surface exists.
 
@@ -488,7 +500,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.
 
-**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.
+**LAYOUT-2.273** While an agent is shown as a card, the application shall name the agent's runner with its logo on the card's first line, above the agent's name, and say the agent's state at the end of that line only while it asks, sleeps or has finished.
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
@@ -496,7 +508,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.277** When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.
 
-**LAYOUT-2.278** When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.
+**LAYOUT-2.278** When a user picks the card of an agent that is off stage, the application shall put that agent on stage in the focused pane, in the current Chat or Terminal mode, and keep the stage's other panes and the mode.
 
 **LAYOUT-2.279** While a remote workspace drawer is being dragged, the application shall preview the height and save it to the workspace when the drag ends.
 
@@ -623,6 +635,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-2.375** When one shell of a split drawer tab closes, the application shall keep the tab's other shells in place and move keyboard focus to a neighbor in that tab.
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
+
+**LAYOUT-2.377** The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -889,6 +903,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-8.18** The View menu shall offer to show or hide the sidebar, the terminal drawer, and the agents column, name each item by what it will do, and disable an item while the window has nothing for it to show.
 
 **TERM-8.19** The application shall reserve Cmd+Comma for its own Settings, and shall list Open Ghostty Settings with a shortcut only when Ghostty's configuration gives `open_config` another chord.
+
+**TERM-8.20** The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall change nothing.
+
+**TERM-8.21** When the user presses Control-Command-T on Mac, the application shall change between Chat and Terminal mode, unless Ghostty's configuration gives that chord to an action the application knows, which then keeps it.
 
 ### TERM-9.x
 

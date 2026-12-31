@@ -17,6 +17,8 @@ struct RemoteWorkspaceContentView: View {
     var onTabCloseChange: ((@MainActor () -> Void)?) -> Void = { _ in }
     /// Reports the tabs on stage, so the window can end visits to the others.
     var onStageChange: (Set<AgentTabKey>) -> Void = { _ in }
+    /// Reports whether the tab in front offers Chat, or true while no tab is shown.
+    var onFocusedChatChange: (Bool) -> Void = { _ in }
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
     /// A card's request answers and dismisses through these.
@@ -102,11 +104,6 @@ struct RemoteWorkspaceContentView: View {
         worktree.agents?.contains(where: { $0.presentationSessionName == session && $0.isCompleted }) == true
     }
     private func showsNonTerminalContent(_ session: String) -> Bool { showsChat(session) || isCompleted(session) }
-    /// AGENT-6.187: only this device's mode changes. Nothing is sent to the host.
-    private func setView(_ session: String, chat: Bool) {
-        agentViews.setMode(chat ? .chat : .terminal, focusedAgentHasChat: offersChat(session))
-        stage(session, clicked: false)  // LAYOUT-2.278
-    }
     /// Shows this agent's terminal while the others stay in Chat.
     private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
         agentViews.visit(agentTab(session), reason: reason)
@@ -216,17 +213,13 @@ struct RemoteWorkspaceContentView: View {
             for (tab, value) in visitors { agentViews.needsInput(value, in: tab) }
         }
         .onChange(of: tabsOnStage, initial: true) { _, tabs in onStageChange(tabs) }
+        .onChange(of: shownTab.map { offersChat($0.session) } ?? true, initial: true) { _, offers in onFocusedChatChange(offers) }
         // Chat can become available, or stop being, without a change of mode.
         .onChange(of: visibleTerminalSessions) { _, _ in publishVisibility() }
     }
 
     private var context: SidebarWorktreeContext { attentionContext ?? SidebarWorktreeContext(worktree: worktree) }
     private func isAgentSession(_ session: String) -> Bool { agent(session) != nil }
-    private func chatSwitch(_ session: String) -> AnyView? {
-        guard chatAgent(session) != nil else { return nil }
-        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) }),
-                                           foreground: terminalManager.theme.foreground))
-    }
     private func agent(_ session: String) -> AgentSessionInfo? {
         worktree.agents?.first { $0.presentationSessionName == session }
     }
@@ -293,7 +286,6 @@ struct RemoteWorkspaceContentView: View {
         model.requestedModel = info?.requestedModel
         model.startedBy = info?.startedBy
         model.parentID = parent.flatMap { galleryAgents.contains($0) ? $0 : nil }
-        model.chatSwitch = chatSwitch(session)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
         model.session = session
         model.openAgentLink = { openAgentLink($0, session) }
@@ -360,7 +352,7 @@ struct RemoteWorkspaceContentView: View {
                     })
                 }
                 HStack {
-                    Button(action: toggleDrawer) { Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly) }
+                    Button(action: toggleDrawer) { Label("Terminal", systemImage: TerminalDrawerIcon.symbol).labelStyle(.iconOnly) }
                         .help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
                     if layout.drawerVisible {
                         WorkspaceTabStrip(selected: layout.selectedDrawerTab.map(layout.activeTerminal(in:))) {

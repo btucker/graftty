@@ -11,6 +11,8 @@ struct WorkspaceTabRowHeightKey: PreferenceKey {
 /// The selected worktree detail keeps the breadcrumb above its content.
 struct MainWindowDetailLayout<Header: View, Content: View>: View {
     var headerWash: WorktreeHeaderWash? = nil
+    /// Floats at the top of the content, just under the header.
+    var notice: AnyView? = nil
     @ViewBuilder var header: Header
     @ViewBuilder var content: Content
     @State private var width: CGFloat = 0
@@ -34,6 +36,7 @@ struct MainWindowDetailLayout<Header: View, Content: View>: View {
                 .contentShape(Rectangle())
                 // Keep workspace backgrounds and hit targets below the window header.
                 .clipped()
+                .overlay(alignment: .top) { notice }
         }
         .onGeometryChange(for: CGFloat.self) {
             WorktreeWashGeometry.quantize($0.size.width)

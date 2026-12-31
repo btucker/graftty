@@ -195,7 +195,6 @@ struct WorkspaceContentView: View {
         model.requestedModel = agent?.launchModel
         model.startedBy = parent?.name ?? agent?.parent.flatMap { $0.worktree == worktree.path ? nil : $0.member }
         model.parentID = parent?.presentationSlotID.flatMap { galleryAgents.contains($0) ? $0.id.uuidString : nil }
-        model.chatSwitch = chatSwitch(slot)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: theme.foreground).map { AnyView($0) }
         model.session = session
         model.nameKey = agent?.id
@@ -344,12 +343,6 @@ struct WorkspaceContentView: View {
         }
     }
 
-    private func chatSwitch(_ slot: PaneSlotID) -> AnyView? {
-        guard chatService != nil, agent(slot).map(AgentChatHost.offers) == true else { return nil }
-        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(slot) }, set: { setView(slot, chat: $0) }),
-                                           foreground: theme.foreground))
-    }
-
     @ViewBuilder private func terminalVisitStrip(for slot: PaneSlotID) -> some View {
         if chatService != nil,
            let visit = agentViews.state.shownVisit(worktree.agentTab(slot), chatAvailable: worktree.offersChat(in: slot)) {
@@ -438,7 +431,7 @@ struct WorkspaceContentView: View {
     private var drawerHeader: some View {
         HStack(spacing: 10) {
             Button(action: toggleDrawer) {
-                Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly)
+                Label("Terminal", systemImage: TerminalDrawerIcon.symbol).labelStyle(.iconOnly)
             }.buttonStyle(.plain).help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
             if layout.drawerVisible {
                 WorkspaceTabStrip(selected: layout.selectedDrawerTab.map(layout.activeTerminal(in:))) {
@@ -535,12 +528,6 @@ struct WorkspaceContentView: View {
     }
     private func agent(_ slot: PaneSlotID) -> ManagedAgent? { worktree.agents.first { $0.presentationSlotID == slot } }
     func showsChat(_ slot: PaneSlotID) -> Bool { chatService != nil && worktree.showsChat(in: slot, views: agentViews.state) }
-    /// AGENT-6.183: a mode change keeps the terminal mounted in its manager and sends the agent nothing.
-    func setView(_ slot: PaneSlotID, chat: Bool) {
-        agentViews.setMode(chat ? .chat : .terminal, focusedAgentHasChat: worktree.offersChat(in: slot))
-        // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
-        stageAgent(slot, clicked: false)
-    }
     /// Shows this agent's terminal while the others stay in Chat.
     func showTerminal(_ slot: PaneSlotID, reason: AgentTerminalVisit.Reason) {
         let tab = worktree.agentTab(slot)

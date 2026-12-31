@@ -274,13 +274,12 @@ struct AgentCardPreviewTests {
 }
 
 struct AgentCardHeaderTests {
-    @Test("@spec LAYOUT-2.273: While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.")
-    func theNameAndStateStayClearOfTheSwitch() {
+    @Test("@spec LAYOUT-2.273: While an agent is shown as a card, the application shall name the agent's runner with its logo on the card's first line, above the agent's name, and say the agent's state at the end of that line only while it asks, sleeps or has finished.")
+    func theRunnerAndStateShareTheFirstLine() {
         #expect(AgentCard.runnerLabel(provider: "claude", isPrimary: true) == "Claude · lead")
         #expect(AgentCard.runnerLabel(provider: "codex", isPrimary: false) == "Codex")
         #expect(AgentCard.runnerLabel(provider: nil, isPrimary: false) == nil)
         #expect(AgentCard.headerTrailingInset(hasAccessory: false) == 0)
-        #expect(AgentCard.headerTrailingInset(hasAccessory: true) >= AgentCard.accessoryWidth)
     }
 
 }

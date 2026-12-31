@@ -118,7 +118,7 @@ public struct AgentCard: View {
         20
         #endif
     }
-    /// The room the name and state leave for the switch (LAYOUT-2.273).
+    /// The room the name and state leave for the switch, on iPad.
     static func headerTrailingInset(hasAccessory: Bool) -> CGFloat { hasAccessory ? accessoryWidth + 6 : 0 }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
@@ -194,7 +194,7 @@ public struct AgentCard: View {
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         return VStack(alignment: .leading, spacing: 5) {
-            // The runner sits above the name it runs, beside the state and the switch (LAYOUT-2.273).
+            // The runner sits above the name it runs, beside the state (LAYOUT-2.273).
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: 5) {
                     if let runner {
@@ -281,26 +281,18 @@ public extension AgentTileStatus {
     }
 }
 
-/// An agent's Chat / Terminal switch on its card: two icons, as wide as the
-/// room the card's name leaves for it (LAYOUT-2.273).
+/// The iPad's Chat / Terminal switch on an agent's card: two icons, as wide as
+/// the room the card's name leaves for it.
 public struct AgentCardChatSwitch: View {
     @Binding private var showsChat: Bool
     private let foreground: Color
 
     public init(showsChat: Binding<Bool>, foreground: Color) { _showsChat = showsChat; self.foreground = foreground }
 
-    private static var terminalSymbol: String {
-        #if os(iOS)
-        "apple.terminal"
-        #else
-        "terminal"
-        #endif
-    }
-
     public var body: some View {
         HStack(spacing: 0) {
             segment("Chat", symbol: "bubble.left", chat: true)
-            segment("Terminal", symbol: Self.terminalSymbol, chat: false)
+            segment("Terminal", symbol: AgentViewSwitch.terminalSymbol, chat: false)
         }
         .frame(width: AgentCard.accessoryWidth, height: AgentCard.accessoryHeight)
         .background(foreground.opacity(0.1), in: Capsule())

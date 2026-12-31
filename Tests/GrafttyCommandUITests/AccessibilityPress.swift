@@ -34,6 +34,18 @@ private func accessibilityFrame(of object: NSObject) -> NSRect? {
     return unsafeBitCast(object.method(for: selector), to: RectGetter.self)(object, selector)
 }
 
+/// The first hosted accessibility element with `identifier`.
+@MainActor
+func accessibilityElement(_ identifier: String, in root: NSView) -> NSObject? {
+    var element: NSObject?
+    visitAccessibilityElements(in: root) { object in
+        guard hasAccessibilityIdentifier(object, identifier) else { return false }
+        element = object
+        return true
+    }
+    return element
+}
+
 /// The screen frame of the first hosted accessibility element with `identifier`.
 @MainActor
 func accessibilityFrame(_ identifier: String, in root: NSView) -> NSRect? {

@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import Testing
+import GrafttyCommandUI
+import GrafttyKit
 import GrafttyProtocol
 @testable import Graftty
 
@@ -78,6 +80,131 @@ struct BreadcrumbBarTests {
         #expect(bar(home: false, emoji: "🚀", initials: "PR").iconIdentity == .emoji("🚀"))
         let home = remote(emoji: "🐸", isMainCheckout: true)
         #expect(BreadcrumbBar.selectedWorktreeEmoji(localEmoji: "🚀", remoteWorktree: home) == nil)
+    }
+
+    /// A header with everything it can hold: a long name, a pull request and two ports.
+    private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat, sidebarHidden: Bool = false,
+                         isCloudAgent: Bool = false, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
+        BreadcrumbBar(repoName: "graftty", worktreeDisplayName: "parser-error-messages-and-recovery-after-a-bad-token", worktreeEmoji: nil,
+            worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: false,
+            prInfo: PRInfo(number: 1250, title: "Better parser errors", url: URL(string: "https://example.com/pull/1250")!,
+                           state: .open, checks: .success, fetchedAt: Date()),
+            theme: theme, sidebarHidden: sidebarHidden, canGoBack: true, canGoForward: false,
+            historyItems: [BreadcrumbHistoryItem(target: .local("/repo"), repoName: "graftty", worktreeName: "main", branchName: "main", remoteMacName: nil)],
+            currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {},
+            previewWorktreePath: isCloudAgent ? nil : "/repo/.worktrees/parser", onToggleContext: isCloudAgent ? nil : {}, showsContext: true,
+            portChips: HeaderPortChips(entries: [5173, 8080].map {
+                .init(binding: PortBinding(port: $0, scope: .loopback, processName: "vite", pid: 1), session: nil)
+            }), agentView: (mode, flip))
+    }
+
+    private func hosted(_ bar: BreadcrumbBar, width: CGFloat) async throws -> NSWindow {
+        try await hosted(bar.background(bar.theme.background), theme: bar.theme, width: width, height: 44)
+    }
+
+    private func hosted(_ view: some View, theme: GhosttyTheme, width: CGFloat, height: CGFloat) async throws -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: width, height: height),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view.frame(width: width)
+            .environment(\.accessibilityEnabled, true).environment(\.colorScheme, theme.isDark ? .dark : .light))
+        window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        window.orderFront(nil)
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        return window
+    }
+
+    private func frame(_ identifier: String, in element: NSObject) -> NSRect? {
+        func object(_ element: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        }
+        if object(element, "accessibilityIdentifier") as? String == identifier {
+            typealias RectGetter = @convention(c) (AnyObject, Selector) -> NSRect
+            let selector = NSSelectorFromString("accessibilityFrame")
+            return unsafeBitCast(element.method(for: selector), to: RectGetter.self)(element, selector)
+        }
+        return (object(element, "accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap { self.frame(identifier, in: $0) }.first
+    }
+
+    @Test("@spec LAYOUT-1.21: While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.",
+          arguments: [480.0, 560, 900], [false, true])
+    func theSwitchIsAlwaysWhole(width: Double, sidebarHidden: Bool) async throws {
+        for isCloudAgent in [false, true] {
+            var flips = 0
+            let window = try await hosted(fullBar(sidebarHidden: sidebarHidden, isCloudAgent: isCloudAgent) { flips += 1 }, width: width)
+            defer { window.contentView = nil; window.close() }
+            let content = try #require(window.contentView)
+            let toggle = try #require(frame("workspace.agentView.switch", in: content))
+            // The frame includes the capsule's 2-point rim.
+            #expect(abs(toggle.width - 64) < 1 && abs(toggle.height - 32) < 1, "\(toggle)")
+            #expect(toggle.minX >= window.frame.minX && toggle.maxX <= window.frame.maxX - 12, "\(toggle) in \(window.frame)")
+            for x in [toggle.minX + 3, toggle.maxX - 3] {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(try #require(NSEvent.mouseEvent(with: type,
+                        location: window.convertPoint(fromScreen: NSPoint(x: x, y: toggle.midY)), modifierFlags: [], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+                }
+            }
+            #expect(flips == 2)
+            let sidebar = frame("worktree.context.open", in: content)
+            #expect((sidebar == nil) == isCloudAgent)
+            if let sidebar { #expect(toggle.maxX < sidebar.minX && sidebar.maxX <= window.frame.maxX - 12) }
+        }
+    }
+
+    @Test("@spec LAYOUT-1.22: While the Mac window header is narrower than 560 points, the application shall leave out the project name, so that the worktree's name keeps the room.")
+    func aNarrowHeaderDropsTheProjectName() async throws {
+        func drawn(project: String?, width: CGFloat) async throws -> Data {
+            let bar = BreadcrumbBar(repoName: project, worktreeDisplayName: "parser", worktreeEmoji: nil,
+                worktreePath: nil, branchName: nil, isHomeCheckout: false, prInfo: nil, theme: .fallback, sidebarHidden: false,
+                canGoBack: false, canGoForward: false, historyItems: [], currentTarget: nil,
+                onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
+            let window = try await hosted(bar, width: width)
+            defer { window.contentView = nil; window.close() }
+            return try #require(try snapshot(window).tiffRepresentation)
+        }
+        #expect(try await drawn(project: "graftty", width: 559) == drawn(project: "another", width: 559))
+        #expect(try await drawn(project: "graftty", width: 560) != drawn(project: "another", width: 560))
+    }
+
+    private func snapshot(_ window: NSWindow) throws -> NSBitmapImageRep {
+        let view = try #require(window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// Set GRAFTTY_TEST_SCREENSHOT_DIR to save the header at three widths, in both modes and two themes,
+    /// and the notice below it.
+    @Test func headerScreenshots() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["GRAFTTY_TEST_SCREENSHOT_DIR"] else { return }
+        let light = GhosttyTheme(backgroundRGB: .init(r: 0.98, g: 0.97, b: 0.95), foregroundRGB: .init(r: 0.2, g: 0.2, b: 0.25))
+        let dark = GhosttyTheme(backgroundRGB: .init(r: 0.157, g: 0.173, b: 0.204), foregroundRGB: .init(r: 0.91, g: 0.92, b: 0.94))
+        for (name, theme) in [("light", light), ("dark", dark)] {
+            for mode in [AgentViewMode.chat, .terminal] {
+                for (width, hidden) in [(480.0, false), (560, false), (900, false), (480, true)] {
+                    let window = try await hosted(fullBar(theme: theme, mode: mode, sidebarHidden: hidden), width: width)
+                    defer { window.contentView = nil; window.close() }
+                    try #require(snapshot(window).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory)
+                        .appendingPathComponent("header-\(name)-\(mode.rawValue)-\(Int(width))\(hidden ? "-list-hidden" : "").png"))
+                }
+            }
+            let views = scratchAgentViews(.terminal), windows = WorkspaceWindows(agentViews: views), selection = WorkspaceWindowSelection()
+            windows.makeActive(selection)
+            views.flip(focusedAgentHasChat: true)
+            let page = MainWindowDetailLayout(notice: AnyView(WorkspaceAgentViewNotice(windows: windows, window: selection, views: views, theme: theme))) {
+                fullBar(theme: theme)
+            } content: { theme.background }
+            let window = try await hosted(page, theme: theme, width: 560, height: 120)
+            defer { window.contentView = nil; window.close() }
+            try #require(snapshot(window).representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: directory).appendingPathComponent("notice-\(name).png"))
+        }
     }
 
     private func remote(emoji: String?, hasSidebar: Bool = true, isMainCheckout: Bool = false) -> WorktreePanes {

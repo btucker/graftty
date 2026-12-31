@@ -200,6 +200,7 @@ struct GrafttyApp: App {
 
     @MainActor private final class MenuShortcuts: ObservableObject {
         @Published var byAction: [GhosttyAction: KeyboardShortcut] = [:]
+        @Published var agentView: KeyboardShortcut?
         private var refresh: AnyCancellable?
 
         init(_ manager: TerminalManager) {
@@ -207,10 +208,15 @@ struct GrafttyApp: App {
                 .map { NavigationCommandShortcutPolicy.hostShortcutWinners(commands: GrafttyApp.macHostShortcutCommands, bridge: $0) }
                 .removeDuplicates()
                 .assign(to: &$byAction)
+            manager.$keybindBridge
+                .map(WorkspaceViewCommands.agentViewShortcut(besides:))
+                .removeDuplicates()
+                .assign(to: &$agentView)
             // TERM-8.16: SwiftUI must see the new value before its menus update.
-            refresh = $byAction.dropFirst().sink { _ in
+            refresh = $byAction.dropFirst().map { _ in }.merge(with: $agentView.dropFirst().map { _ in }).sink {
                 DispatchQueue.main.async { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
             }
+            MenuShortcutRefresh.follow(.shared) { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
         }
     }
     /// Observable proxy for per-pane port bindings. Mutated by the
@@ -496,7 +502,9 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .toolbar) {
-                WorkspaceViewCommands()
+                WorkspaceViewCommands(agentViewShortcut: menuShortcuts.agentView) {
+                    workspaceWindows.front?.focusedAgentHasChat(in: appState) ?? true
+                }
 
                 Divider()
 

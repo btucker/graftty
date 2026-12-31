@@ -17,6 +17,8 @@ final class WorkspaceWindowSelection {
     /// The tabs its paired Mac's worktree view has on stage. The view can report
     /// them after the window selects something else.
     var remoteStage: Set<AgentTabKey> = []
+    /// Whether the tab in front of its paired Mac's worktree offers Chat.
+    var remoteAgentHasChat = true
     /// A connecting screen, creation progress or a deletion notice is shown in
     /// place of the selected worktree's panes.
     var coversPanes = false
@@ -36,6 +38,16 @@ final class WorkspaceWindowSelection {
         guard !coversPanes else { return [] }
         guard let remote else { return local?.tabsOnStage ?? [] }
         return remoteStage.filter { $0.host == remote.host && $0.worktreePath == remote.worktreePath }
+    }
+
+    /// What a notice about the mode says of this window's focused agent. A shell
+    /// has no Chat. With nothing in focus there is no agent to speak of.
+    func focusedAgentHasChat(in state: AppState) -> Bool {
+        guard !coversPanes else { return true }
+        guard let worktreeID else { return remoteAgentHasChat }
+        guard let worktree = state.repos.lazy.flatMap(\.worktrees).first(where: { $0.id == worktreeID }),
+              let pane = worktree.shownPresentationPane else { return true }
+        return worktree.offersChat(in: pane)
     }
 
     func bringForward() {

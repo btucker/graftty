@@ -211,7 +211,7 @@ struct WorkspaceContentViewTests {
         #expect(!hidden.showsGallery)
     }
 
-    @Test("@spec LAYOUT-2.257: While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.")
+    @Test("@spec LAYOUT-2.257: While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row.")
     func aLoneStagePaneHasNoHeader() {
         #expect(!StagePaneChrome.showsHeader(paneCount: 1))
         #expect(StagePaneChrome.showsHeader(paneCount: 2))

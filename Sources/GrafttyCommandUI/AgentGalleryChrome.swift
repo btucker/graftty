@@ -2,8 +2,7 @@ import SwiftUI
 
 /// Which chrome a Mac stage pane carries.
 public enum StagePaneChrome {
-    /// A split stage names each pane in a slim header. A lone pane has none:
-    /// its Chat / Terminal switch is on its agent's card (LAYOUT-2.257).
+    /// A split stage names each pane in a slim header. A lone pane has none (LAYOUT-2.257).
     public static func showsHeader(paneCount: Int) -> Bool { paneCount > 1 }
 }
 

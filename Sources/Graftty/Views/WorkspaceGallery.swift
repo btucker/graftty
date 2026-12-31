@@ -108,8 +108,6 @@ struct WorkspaceGalleryTileModel: Identifiable {
     var startedBy: String? = nil
     /// The id of the card this one sits under.
     var parentID: String? = nil
-    /// The agent's Chat / Terminal toggle, when it offers Chat.
-    var chatSwitch: AnyView? = nil
     /// What the agent is asking, with its background and options.
     var request: AnyView? = nil
     /// The terminal session whose requests this card shows.
@@ -190,8 +188,6 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
                              if let step { hoveredMilestone = (tile.id, step) }
                              else if hoveredMilestone?.card == tile.id { hoveredMilestone = nil }
                          },
-                         // Only an agent whose folder was deleted offers Chat here; other finished agents have no switch.
-                         accessory: tile.chatSwitch,
                          footer: tile.request,
                          nameKey: tile.nameKey, hostName: tile.hostName, onSuggestName: tile.onSuggestName)
         // The card is a native click and drag source with no press of its own for VoiceOver.
@@ -218,8 +214,7 @@ struct WorkspaceGallery<NewAgent: View, TileMenu: View>: View {
     }
 }
 
-/// A live input request, floating over the top of a stage pane. The pane's
-/// Chat / Terminal switch is on its agent's card (LAYOUT-2.257).
+/// A live input request, floating over the top of a stage pane.
 struct StagePaneTopControls: View {
     let banner: AnyView
 

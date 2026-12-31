@@ -139,6 +139,8 @@ struct MainWindow: View {
                     workspaceWindow.closeRemoteTab = close
                 }, onStageChange: { tabs in
                     workspaceWindow.remoteStage = tabs
+                }, onFocusedChatChange: { offersChat in
+                    workspaceWindow.remoteAgentHasChat = offersChat
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                 contextActions: contextActions, previewRequest: previewCatalogRequest(identity: RemoteMacIdentity(remote), snapshot: snapshot),
                 showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
@@ -235,7 +237,8 @@ struct MainWindow: View {
             let header = breadcrumbBar
             MainWindowDetailLayout(headerWash: WorktreeHeaderWash(
                 identity: header.iconIdentity, project: header.project, iconData: header.projectIconData,
-                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark)) {
+                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark),
+                notice: AnyView(WorkspaceAgentViewNotice(windows: workspaceWindows, window: workspaceWindow, theme: terminalManager.theme))) {
                 header
             } content: {
                 if let wakeFlow = routeSelector.wakeFlow {
@@ -857,7 +860,10 @@ struct MainWindow: View {
             showsContext: agentsColumn.isShown(preferred: showsWorktreeContext),
             hostLabel: cloud?.origin?.deviceLabel ?? headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
-            onOpenPort: remotePortOpener(mac: mac, row: remote)
+            onOpenPort: remotePortOpener(mac: mac, row: remote),
+            agentView: (AgentViewStore.shared.state.mode, {
+                AgentViewStore.shared.flip(focusedAgentHasChat: workspaceWindow.focusedAgentHasChat(in: appState))
+            })
         )
     }
     private func previewCatalogRequest(identity: RemoteMacIdentity?, snapshot: WorktreePanes?) -> ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? {

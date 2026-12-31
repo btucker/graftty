@@ -37,7 +37,10 @@ struct BreadcrumbBar: View {
     var hostLabel: String? = nil
     var portChips = HeaderPortChips(entries: [])
     var onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil
+    /// The app-wide Chat or Terminal mode, and how to change it.
+    var agentView: (mode: AgentViewMode, flip: () -> Void)? = nil
     @State private var showsHistory = false
+    @State private var width: CGFloat?
 
     /// Leading inset wide enough to clear the three traffic-light buttons
     /// plus the sidebar-toggle button macOS parks to their right when the
@@ -57,6 +60,7 @@ struct BreadcrumbBar: View {
             }
             .padding(2)
             .modifier(WorkspaceControlGlass())
+            .layoutPriority(2)
 
             Button {
                 showsHistory.toggle()
@@ -79,14 +83,28 @@ struct BreadcrumbBar: View {
                 historyDropdown
             }
 
-            if let prInfo {
-                PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
-                    .fixedSize()
+            // These give up room after the name does, and before the controls at the end.
+            HStack(spacing: 8) {
+                if let prInfo {
+                    PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
+                        .fixedSize()
+                        .worktreeHeaderWashText()
+                }
+                HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
                     .worktreeHeaderWashText()
             }
-            HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
-                .worktreeHeaderWashText()
+            .frame(minWidth: 0, alignment: .leading)
+            .clipped()
+            .layoutPriority(1)
             Spacer(minLength: 4)
+            if let agentView {
+                AgentViewSwitch(mode: agentView.mode, size: CGSize(width: 60, height: 28),
+                                foreground: theme.foreground, onFlip: agentView.flip)
+                    .help(agentView.mode == .chat ? "Show agents as Terminal" : "Show agents as Chat")
+                    .padding(2)
+                    .modifier(WorkspaceControlGlass())
+                    .layoutPriority(2)
+            }
             if onToggleContext != nil || previewWorktreePath != nil {
                 HStack(spacing: 2) {
                     if let previewWorktreePath {
@@ -111,16 +129,21 @@ struct BreadcrumbBar: View {
                 .foregroundColor(theme.foreground)
                 .padding(2)
                 .modifier(WorkspaceControlGlass())
+                .layoutPriority(2)
             }
         }
         .font(.system(size: 12))
         .padding(.leading, sidebarHidden ? Self.collapsedInset : Self.expandedInset)
         .padding(.trailing, 12)
         .padding(.vertical, 6)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background { theme.background.worktreeHeaderWash() }
         // Follow NavigationSplitView's column slide.
         .animation(.easeInOut(duration: 0.25), value: sidebarHidden)
     }
+
+    /// A narrow header leaves the room to the worktree's name.
+    static func showsProjectName(headerWidth: CGFloat?) -> Bool { headerWidth.map { $0 >= 560 } ?? true }
 
     var currentLocationAccessibilityValue: String {
         [repoName, worktreeDisplayName, branchName.map { "Branch \($0)" }]
@@ -185,13 +208,15 @@ struct BreadcrumbBar: View {
 
     var breadcrumbLabel: some View {
         HStack(spacing: 4) {
-            if let repoName {
-                Text(repoName)
-                    .foregroundColor(theme.foreground.opacity(0.6))
-            }
-            if worktreeDisplayName != nil {
-                Text("/")
-                    .foregroundColor(theme.foreground.opacity(0.3))
+            if worktreeDisplayName == nil || Self.showsProjectName(headerWidth: width) {
+                if let repoName {
+                    Text(repoName)
+                        .foregroundColor(theme.foreground.opacity(0.6))
+                }
+                if worktreeDisplayName != nil {
+                    Text("/")
+                        .foregroundColor(theme.foreground.opacity(0.3))
+                }
             }
             if let worktreeDisplayName {
                 identityView
