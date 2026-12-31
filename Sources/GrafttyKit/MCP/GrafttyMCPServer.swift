@@ -949,6 +949,7 @@ public struct GrafttyMCPServer: Sendable {
                     "ok": Value.bool(true),
                     "worktreePath": Value.string(operation.worktreePath),
                     "branchPreserved": Value.bool(true),
+                    "remainingProcesses": try Value(operation.remainingProcesses ?? []),
                 ])
             case .failed:
                 var sections = [operation.error ?? "worktree removal failed"]
@@ -1327,7 +1328,7 @@ public struct GrafttyMCPServer: Sendable {
         ),
         Tool(
             name: "worktree_remove",
-            description: "Remove a linked worktree while preserving its Git branch, with optional dryRun preflight and ifMerged guards.",
+            description: "Remove a linked worktree while preserving its Git branch, with optional dryRun preflight and ifMerged guards. Ends processes under its terminals and returns the detached ones left running, which can be services other worktrees use.",
             inputSchema: schema(
                 properties: [
                     "target": prop("string", "Worktree name, absolute tracked path, or '.' for the current worktree."),

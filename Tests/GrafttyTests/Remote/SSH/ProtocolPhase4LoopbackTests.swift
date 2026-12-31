@@ -333,6 +333,68 @@ struct ProtocolPhase4LoopbackTests {
         await cleanup()
     }
 
+    /// The pane's own host still sees a parked relay as shown, because a pause
+    /// can be lost when the connection closes right behind it. Only a hidden
+    /// report first makes the device's return a new opening there.
+    @Test("Reclaiming a parked relay hides it before showing it again", .timeLimit(.minutes(1)))
+    func reclaimedRelayIsANewOpeningOnItsHost() async throws {
+        await TerminalWarmSessionStore.shared.evictAll()
+        let fx = try makeFixtureKeys()
+        let relay = RecordingRelayedPagedStream()
+        let server = DirectSSHHostServer(
+            hostKey: fx.hostKey,
+            trustedPeerStore: fx.store,
+            streamFactory: { _, _ in DummyByteStream() },
+            pagedFactory: { _, _ in relay },
+            validateWarmTarget: { _ in },
+            panesStateSubscribe: { _ in .init {} },
+            paneControlMutator: { _ in .ok },
+            displayOwnershipStore: .init()
+        )
+        let client = DirectSSHHostConnection(clientKey: fx.clientKey, expectedHostFingerprint: fx.hostFP)
+        let cleanup = {
+            await client.close()
+            await server.close()
+            await TerminalWarmSessionStore.shared.evictAll()
+            try? FileManager.default.removeItem(at: fx.tempDir)
+        }
+        do {
+            let port = try await server.start(host: "127.0.0.1", port: 0)
+            try await client.connect(host: "127.0.0.1", port: port)
+            let hello = TerminalAttachHello(
+                clientID: DisplayClientID("ios-relay"), kind: .ios, role: .interactive, visible: true, cols: 80, rows: 24
+            )
+            let first = try await client.openTerminalSession(sessionName: "s-relay", preferPaged: true, hello: hello)
+            relay.yield(.checkpoint(.init(incarnation: 55, id: 1, cols: 80, rows: 24, ready: Data("READY".utf8),
+                                          hasPrimaryHistory: false, hasAlternateHistory: false)))
+            var cursor: TerminalResumeCursor?
+            while cursor == nil {
+                if case .text(let text) = try await first.receive(),
+                   case let .streamSync(incarnation, epoch, seq)? = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                    cursor = TerminalResumeCursor(incarnation: incarnation, mutationEpoch: epoch, lastSeq: seq)
+                }
+            }
+            await first.closeAfterPause(flushTimeout: .milliseconds(250))
+            for _ in 0..<200 where await TerminalWarmSessionStore.shared.parkedCount == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await TerminalWarmSessionStore.shared.parkedCount == 1)
+
+            let second = try await client.openTerminalSession(
+                sessionName: "s-relay", preferPaged: true, hello: hello, resume: cursor
+            )
+            for _ in 0..<200 where relay.controls.last != "visible" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(relay.controls == ["hidden", "resume", "visible"])
+            second.close()
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
+
     @Test("""
     @spec REMOTE-36.14: When `TerminalSessionClient.closeAfterPause(flushTimeout:)` runs immediately before the parent SSH connection closes, the client shall flush `.pause` ahead of channel close within the bounded timeout so the host parks the warm stream in `TerminalWarmSessionStore` and replays only missed delta bytes on reconnect.
     """, .timeLimit(.minutes(1)))
@@ -1094,6 +1156,28 @@ private final class DummyByteStream: GrafttyKit.TerminalByteStream, @unchecked S
     }
     func send(_ bytes: Data) async throws {}
     func close() async { cont.finish() }
+}
+
+/// Records what a relay is told to report to the pane's own host.
+private final class RecordingRelayedPagedStream: PagedTerminalStream, TerminalStreamControlForwarding, @unchecked Sendable {
+    let events: AsyncStream<PagedTerminalEvent>
+    private let continuation: AsyncStream<PagedTerminalEvent>.Continuation
+    private let lock = NSLock()
+    private var _controls: [String] = []
+    /// Without the pause, which may not arrive before the channel closes.
+    var controls: [String] { lock.withLock { _controls } }
+
+    init() { (events, continuation) = AsyncStream.makeStream() }
+
+    func yield(_ event: PagedTerminalEvent) { continuation.yield(event) }
+    func send(_ bytes: Data) async throws {}
+    func requestHistory(_ request: PagedTerminalHistoryRequest) async throws {}
+    func requestCheckpoint() async throws {}
+    func resize(cols: Int, rows: Int) async {}
+    func close() async { continuation.finish() }
+    func forwardVisibility(_ visibility: TerminalVisibility) async { lock.withLock { _controls.append(visibility.rawValue) } }
+    func forwardPause() async {}
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async { lock.withLock { _controls.append("resume") } }
 }
 
 private final class ScriptablePagedStream: PagedTerminalStream, @unchecked Sendable {

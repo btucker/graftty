@@ -24,7 +24,8 @@ struct AddWorktreeFixture: View {
     static let project = "Fieldnotes"
     static let lastHostKey = "addWorktree.lastHost.\(project)"
     private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "desk"))
-    private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!,
+                                     remoteDeviceID: ProcessInfo.processInfo.arguments.contains("--paired-macs") ? .init(value: "studio") : nil)
     private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "runner"))
     private let transferID = UUID()
     private let fixtureBundle = Data("fixture bundle".utf8)
@@ -279,6 +280,7 @@ struct AddWorktreeFixture: View {
         }
         guard let repositoryID = route.repositoryID else { return [] }
         var info = RemoteRepositoryInfo(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)
+        info.supportsRunnerEnvironment = arguments.contains("--paired-macs") ? true : nil
         if arguments.contains("--default-codex") {
             info.defaultAgentProvider = .codex
             info.installedAgents = ["codex", "claude", "antigravity"]

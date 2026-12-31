@@ -83,6 +83,8 @@ struct WorktreeManagementEnvelopeTests {
             .rename(worktreeID: "worktree-token", name: "Feature review"),
             .renameByAddress(address: "relay-worktree-review", name: "Review"),
             .delete(worktreeID: "worktree-token", force: true),
+            .delete(worktreeID: "worktree-token", force: false, endProcesses: [.init(pid: 7, startTime: 9, name: "node a.ts", ports: [80])]),
+            .deletionPreview(worktreeID: "worktree-token"),
             .acknowledge(
                 worktreeID: "worktree-token",
                 paneID: "pane-token"
@@ -161,6 +163,7 @@ struct WorktreeManagementEnvelopeTests {
             ]),
             .created(worktreeID: "worktree-token", paneID: "pane-token"),
             .deleted(dismissed: true),
+            .deletionPreview(.init(ignoredFiles: .init(files: [".env"], generated: ["dist"]), detachedProcesses: [.init(pid: 7, startTime: 9, name: "x")])),
             .ok,
             .error(
                 code: "git-failed",

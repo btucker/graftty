@@ -88,6 +88,8 @@ graftty worktree remove feature-auth
 graftty worktree remove release-manager --pinned
 ```
 
+Removal ends everything running under the worktree's terminals. It leaves processes that detached from them, such as background servers, and prints their PIDs (`remaining_processes` with `--json`). End the ones your work started with `kill <pid>`. Ask before ending one you don't recognize, because other worktrees can depend on it.
+
 ## Reconnect a paired Mac
 
 On the viewing Mac, run `graftty remote reconnect '<host-name-or-id>'`. From a shell on the host, use `graftty remote reconnect-client '<viewer-name-or-id>'`; this requires a working control channel and support on both Macs. Use exact paired names or device IDs. Targeting errors list connected viewers.

@@ -35,13 +35,14 @@ public final class CLIWorktreeRemovalStore {
         return status
     }
 
-    public func markRemoved(operationID: String, now: Date = Date()) {
+    public func markRemoved(operationID: String, remainingProcesses: [DetachedProcess] = [], now: Date = Date()) {
         transition(
             operationID: operationID,
             state: .removed,
             error: nil,
             forceAllowed: false,
             shortStatus: nil,
+            remainingProcesses: remainingProcesses,
             now: now
         )
     }
@@ -88,6 +89,7 @@ public final class CLIWorktreeRemovalStore {
         error: String?,
         forceAllowed: Bool,
         shortStatus: String?,
+        remainingProcesses: [DetachedProcess]? = nil,
         now: Date
     ) {
         guard let record = records[operationID] else { return }
@@ -98,7 +100,8 @@ public final class CLIWorktreeRemovalStore {
                 worktreePath: record.status.worktreePath,
                 error: error,
                 forceAllowed: forceAllowed,
-                shortStatus: shortStatus
+                shortStatus: shortStatus,
+                remainingProcesses: remainingProcesses
             ),
             updatedAt: now
         )
