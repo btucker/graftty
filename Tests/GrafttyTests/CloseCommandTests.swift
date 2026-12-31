@@ -132,7 +132,14 @@ struct CloseCommandTests {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
             isARepeat: false, keyCode: 13))
-        #expect(window.performKeyEquivalent(with: event) == isEnabled)
+        // SwiftUI installs the shortcut on a later main-actor turn, which other
+        // tests can delay. A key it does not handle yet has no effect.
+        var handled = window.performKeyEquivalent(with: event)
+        for _ in 0..<500 where isEnabled && !handled {
+            try await Task.sleep(for: .milliseconds(20))
+            handled = window.performKeyEquivalent(with: event)
+        }
+        #expect(handled == isEnabled)
         #expect(closed == (isEnabled ? 1 : 0))
     }
 }

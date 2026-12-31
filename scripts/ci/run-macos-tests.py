@@ -163,16 +163,20 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
 PARALLEL_WIDTH = 4
 
 
-def parallelism(isolated):
-    if isolated:
+def parallelism(lane):
+    if lane:
         return ["--no-parallel"]
     return ["--experimental-maximum-parallelization-width", str(PARALLEL_WIDTH)]
+
+
+# TEMPORARY. Popped so nested runs of the planner tests do not inherit it.
+KEEP_GOING = os.environ.pop("GRAFTTY_CI_KEEP_GOING", None) == "1"
 
 
 class SwiftBatch(NamedTuple):
     name: str
     command: list[str]
-    isolated: bool
+    lane: str | None
 
 
 def stop_batches(running):
@@ -189,33 +193,39 @@ def stop_batches(running):
 def run_batches(jobs, evidence, max_workers=4):
     """Supervise launchers directly so cancellation reaches every helper."""
     running = {}
-    index = 0
+    waiting = list(jobs)
+
+    def next_job():
+        active = {job.lane for job in running.values()}
+        for job in waiting:
+            if job.lane is None:
+                return job if not active - {None} else None
+            if None not in active and job.lane not in active:
+                return job
+        return None
+
     try:
-        while index < len(jobs) or running:
-            while index < len(jobs) and len(running) < max_workers:
-                job = jobs[index]
-                if running and (job.isolated or any(active.isolated for active in running.values())):
-                    break
-                print(f"Starting {job.name} ({index + 1}/{len(jobs)})", flush=True)
+        while waiting or running:
+            while len(running) < max_workers and (job := next_job()):
+                waiting.remove(job)
+                print(f"Starting {job.name} ({len(jobs) - len(waiting)}/{len(jobs)})", flush=True)
                 with (evidence / f"{job.name}.log").open("wb") as log, registering_child():
                     process = subprocess.Popen(job.command, stdin=subprocess.DEVNULL,
                                                stdout=log, stderr=subprocess.STDOUT)
                     running[process] = job
-                index += 1
 
             finished = [(process, status) for process in running if (status := process.poll()) is not None]
             if not finished:
                 time.sleep(0.05)
             for process, status in finished:
                 job = running.pop(process)
-                keep_going = os.environ.get("GRAFTTY_CI_KEEP_GOING") == "1"  # TEMPORARY
-                if status and not keep_going:
+                if status and not KEEP_GOING:
                     stop_batches(running)
                 print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
                 with (evidence / f"{job.name}.log").open("rb") as log:
                     shutil.copyfileobj(log, sys.stdout.buffer)
                 print("\n::endgroup::", flush=True)
-                if status and not keep_going:
+                if status and not KEEP_GOING:
                     raise subprocess.CalledProcessError(status, job.command)
     finally:
         stop_batches(running)
@@ -249,22 +259,23 @@ def main():
             result.unlink(missing_ok=True)
             attachments = evidence / "attachments" / name
             attachments.mkdir(parents=True, exist_ok=True)
-            command = [*testing_runners[module], *parallelism(batch.isolated), "--filter", batch.pattern,
+            command = [*testing_runners[module], *parallelism(batch.lane), "--filter", batch.pattern,
                        "--attachments-path", str(attachments), "--xunit-output", str(result)]
-            jobs.append(SwiftBatch(name, command, batch.isolated))
+            jobs.append(SwiftBatch(name, command, batch.lane))
             result_paths.append(result)
     run_batches(jobs, evidence)
     verified = verify_swift_results(inventory, result_paths)
     (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
     with open(os.devnull) as stdin:
-        for target in targets:
-            print(f"::group::XCTest {target}", flush=True)
-            subprocess.run(["/usr/bin/script", "-q", str(evidence / f"xctest-{target}.log"), *swift,
-                            "--disable-swift-testing", "--filter", "^" + re.escape(target) + r"\."],
-                           stdin=stdin, check=True)
-            print("::endgroup::", flush=True)
-        verified_xctests = verify_xctest_results(
-            xctest_inventory, [evidence / f"xctest-{target}.log" for target in targets])
+        # SwiftPM starts one process per target. Select them all in one command:
+        # each "swift test" spends about 10 seconds loading the package first.
+        transcript = evidence / "xctest.log"
+        print(f"::group::XCTest {' '.join(targets)}", flush=True)
+        subprocess.run(["/usr/bin/script", "-q", str(transcript), *swift, "--disable-swift-testing",
+                        "--filter", "^(" + "|".join(map(re.escape, targets)) + r")\."],
+                       stdin=stdin, check=True)
+        print("::endgroup::", flush=True)
+        verified_xctests = verify_xctest_results(xctest_inventory, [transcript])
         (evidence / "verified-xctests.json").write_text(json.dumps(verified_xctests, indent=2) + "\n")
 
 
