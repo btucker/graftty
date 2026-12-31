@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import GrafttyCommandUI
 import GrafttyProtocol
@@ -22,8 +23,8 @@ struct NavigationCommandShortcutPolicy {
     ]
 
     static let fixedWorktreeCommands = [
-        FixedCommand(label: "Next Worktree", forward: true, chord: GrafttyNavigationShortcuts.nextWorktree),
-        FixedCommand(label: "Previous Worktree", forward: false, chord: GrafttyNavigationShortcuts.previousWorktree),
+        FixedCommand(label: "Next Worktree Needing Attention", forward: true, chord: GrafttyNavigationShortcuts.nextWorktree),
+        FixedCommand(label: "Previous Worktree Needing Attention", forward: false, chord: GrafttyNavigationShortcuts.previousWorktree),
     ]
 
     static func fixedWorktreeCommandDescriptors(
@@ -54,8 +55,9 @@ struct NavigationCommandShortcutPolicy {
         commands: [GhosttyCommandRegistry.Entry],
         bridge: GhosttyKeybindBridge
     ) -> [GhosttyAction: KeyboardShortcut] {
-        let fixedWorktreeCandidates = fixedWorktreeCommands.compactMap { command in
-            KeyboardShortcutFromChord.shortcut(from: command.chord).map { shortcut in
+        let worktreeChords = WorktreeArrowCommand.allCases.map(\.chord) + fixedWorktreeCommands.map(\.chord)
+        let fixedWorktreeCandidates = worktreeChords.compactMap { chord in
+            KeyboardShortcutFromChord.shortcut(from: chord).map { shortcut in
                 GrafttyNavigationShortcuts.SourcedCandidate(
                     source: .fixedWorktree,
                     value: ShortcutCandidate(action: nil, shortcut: shortcut)
@@ -109,11 +111,40 @@ extension FocusedValues {
     }
 }
 
+struct WorktreeHistoryActionKey: FocusedValueKey {
+    typealias Value = (_ forward: Bool) -> Void
+}
+
+struct WorktreeStepActionKey: FocusedValueKey {
+    typealias Value = (_ forward: Bool) -> Void
+}
+
+extension FocusedValues {
+    var worktreeHistoryAction: ((Bool) -> Void)? {
+        get { self[WorktreeHistoryActionKey.self] }
+        set { self[WorktreeHistoryActionKey.self] = newValue }
+    }
+
+    var worktreeStepAction: ((Bool) -> Void)? {
+        get { self[WorktreeStepActionKey.self] }
+        set { self[WorktreeStepActionKey.self] = newValue }
+    }
+}
+
 struct WorktreeNavCommandButtons: View {
     @FocusedValue(\.worktreeNavAction) private var action: ((Bool) -> Void)?
+    @FocusedValue(\.worktreeHistoryAction) private var historyAction: ((Bool) -> Void)?
+    @FocusedValue(\.worktreeStepAction) private var stepAction: ((Bool) -> Void)?
 
     var body: some View {
         Group {
+            // Never disabled, so the chords stay reserved from the terminal.
+            ForEach(WorktreeArrowCommand.allCases, id: \.self) { command in
+                arrowButton(command)
+            }
+
+            Divider()
+
             ForEach(
                 NavigationCommandShortcutPolicy.fixedWorktreeCommandDescriptors(action: action),
                 id: \.label
@@ -122,5 +153,19 @@ struct WorktreeNavCommandButtons: View {
                     .keyboardShortcut(command.shortcut)
             }
         }
+    }
+
+    private func arrowButton(_ command: WorktreeArrowCommand) -> some View {
+        Button(command.label) {
+            CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow) {
+                switch command {
+                case .back: historyAction?(false)
+                case .forward: historyAction?(true)
+                case .previous: stepAction?(false)
+                case .next: stepAction?(true)
+                }
+            }
+        }
+        .keyboardShortcut(KeyboardShortcutFromChord.shortcut(from: command.chord))
     }
 }

@@ -405,6 +405,7 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
+        .focusedSceneValue(\.worktreeHistoryAction, navigateWorktreeHistory)
         .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })

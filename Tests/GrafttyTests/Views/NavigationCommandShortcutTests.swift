@@ -105,4 +105,24 @@ struct NavigationCommandShortcutTests {
         ])
         descriptors.forEach { $0.perform() }
     }
+
+    @Test("@spec KBD-6.1: The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.")
+    func arrowCommandsAreReserved() {
+        let command = GhosttyCommandRegistry[.nextTab]!
+        for arrow in WorktreeArrowCommand.allCases {
+            let bridge = GhosttyKeybindBridge(chords: [.nextTab: arrow.chord])
+            #expect(NavigationCommandShortcutPolicy.hostShortcutWinners(
+                commands: [command],
+                bridge: bridge
+            )[.nextTab] == nil, "\(arrow)")
+        }
+    }
+
+    @Test("@spec KBD-6.6: The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.")
+    func attentionCommandLabels() {
+        #expect(NavigationCommandShortcutPolicy.fixedWorktreeCommands.map(\.label) == [
+            "Next Worktree Needing Attention",
+            "Previous Worktree Needing Attention",
+        ])
+    }
 }
