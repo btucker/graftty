@@ -7462,6 +7462,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
+**AGENT-6.465** The installed Graftty team skill shall tell agents to act on a teammate message that concerns their current task, and never to treat one as the user's approval, as permission for a denied action, or as a reason to start unrelated work.
+
 ## CLI — CLI
 
 ### CLI-1.x
