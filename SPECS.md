@@ -670,6 +670,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-4.16** If relocation fails, is cancelled, or its repository is removed, then the application shall fail waiting worktree creation without adopting stale siblings; cancelling one waiting creation shall leave relocation and other waiting creations active.
 
+**LAYOUT-4.17** When a repository relocates while its panes are open, the application shall record each open pane under its worktree's new path, so that typing there still counts for that pane's tab.
+
 ### LAYOUT-5.x — Window Lifecycle
 
 **LAYOUT-5.1** When the user closes the main window (`File → Close Window`, its Ghostty `close_window` shortcut, which is Shift+Cmd+W by default, or the red traffic-light button), the application shall keep running as a foreground app — the Dock icon remains visible, background services (socket listener, stats/PR pollers, filesystem watchers, web access server) keep running, and any running terminal panes stay attached to their underlying zmx sessions. Closing the window is not a quit; the user explicitly issues `Cmd+Q` or `File → Quit` to terminate the app.
@@ -1777,6 +1779,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PWD-2.3** When a reassignment completes, the application shall set the destination worktree as the selected worktree and focus the moved pane — but only when the reassigned pane was the focused pane of the currently-selected worktree at the moment of the move. For any reassignment of a non-focused pane (a background shell's `cd`, e.g. an autonomous claude-code session in a worktree the user isn't looking at), the sidebar shall reflect the move via `PWD-2.1` / `PWD-2.2` but the user's current selection shall not change. This guards against multiple concurrent agent sessions autonomously yanking the user's view around; without the gate a single background `cd` hijacks the UI mid-typing.
 
 **PWD-2.4** When the destination worktree was previously in the closed state, the application shall transition it to the running state as part of the reassignment.
+
+**PWD-2.5** When the selection follows a reassigned pane to a worktree that shows a finished page or Chat in that pane, the application shall clear terminal focus rather than focus the hidden terminal.
 
 ### PWD-3.x — Position Memory
 
@@ -7499,6 +7503,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.488** When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall draw only the focused agent's new view and move the keyboard to it, and shall send that Mac no request.
 
 **AGENT-6.489** When Chat becomes available for an agent whose terminal the user has been typing in, the Mac application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.490** When the mode changes or a terminal visit starts or ends, the Mac application shall move only the keyboard and leave the pane's notifications, which a click on that agent clears.
+
+**AGENT-6.491** When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall move only the keyboard: it shall acknowledge none of that Mac's notifications and keep a pane selection that is still connecting, which a click on a pane acknowledges and ends.
+
+**AGENT-6.492** When Chat becomes available for the focused agent of a paired Mac without a change of mode, the Mac application shall clear terminal focus, so that the terminal it hides takes no keystrokes.
 
 ## CLI — CLI
 

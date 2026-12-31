@@ -714,6 +714,16 @@ final class RemoteWorktreeViewerController: ObservableObject {
         focusRemotePane(terminalID, target: target)
     }
 
+    /// Follows a pane whose view changed between Chat and its terminal, which
+    /// is nil while Chat shows. The user has not clicked it, so the host hears
+    /// nothing and a pane selection that is still connecting goes on.
+    func moveKeyboard(to session: String, for key: WorktreeKey, terminal: PaneSlotID?) {
+        guard isSelected(key) else { return }
+        selectedRemotePaneSessionName = session
+        pendingRemoteFocusTarget = terminal == nil ? nil : key
+        if let terminal { focusRemotePane(terminal, target: key) }
+    }
+
     /// Records app hide/unhide. Returns true when a remote worktree is
     /// selected, in which case the remote surfaces have been updated and the
     /// caller has no local surfaces to change.

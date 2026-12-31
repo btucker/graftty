@@ -29,7 +29,8 @@ extension GrafttyApp {
                 worktreeMonitor: worktreeMonitor,
                 statsStore: statsStore,
                 prStatusStore: prStatusStore,
-                remoteBranchStore: remoteBranchStore
+                remoteBranchStore: remoteBranchStore,
+                terminalManager: terminalManager
             )
 
             for repoPath in binding.wrappedValue.repos.map(\.path) {

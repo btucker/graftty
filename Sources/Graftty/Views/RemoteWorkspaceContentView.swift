@@ -105,14 +105,14 @@ struct RemoteWorkspaceContentView: View {
     /// AGENT-6.187: only this device's mode changes. Nothing is sent to the host.
     private func setView(_ session: String, chat: Bool) {
         agentViews.setMode(chat ? .chat : .terminal, focusedAgentHasChat: offersChat(session))
-        stage(session)  // LAYOUT-2.278
+        stage(session, clicked: false)  // LAYOUT-2.278
     }
     /// Shows this agent's terminal while the others stay in Chat.
     private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
         agentViews.visit(agentTab(session), reason: reason)
         // The prompt may be answered before the next render reports it.
         agentViews.needsInput(context.needsInput(session: session), in: agentTab(session))
-        stage(session)
+        stage(session, clicked: false)
     }
     /// Whether each agent whose terminal is being visited waits for input.
     private var visitorsNeedingInput: [AgentTabKey: Bool] {
@@ -129,7 +129,9 @@ struct RemoteWorkspaceContentView: View {
         guard viewer.isSelected(worktreeKey), let session = layout.focusedSession, layout.isOnStage(session),
               !isCompleted(session) else { return }
         let tab = agentTab(session), offers = offersChat(session)
-        if old.showsChat(tab, chatAvailable: offers) != new.showsChat(tab, chatAvailable: offers) { focusContent(session) }
+        if old.showsChat(tab, chatAvailable: offers) != new.showsChat(tab, chatAvailable: offers) {
+            focusContent(session, clicked: false)
+        }
     }
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }
@@ -140,18 +142,24 @@ struct RemoteWorkspaceContentView: View {
                                      showTerminal: { showTerminal(session, reason: $0) })
             .agentLinks { openAgentLink($0, session) })
     }
-    private func select(_ session: String) {
+    /// `clicked` is false when only the agent's view changed: that moves the
+    /// keyboard, but does not count as looking at the pane.
+    private func select(_ session: String, clicked: Bool = true) {
         guard viewer.isSelected(worktreeKey) else { return }
         zoomed = nil
         workspace?.select(session)
         publishVisibility()
-        focusContent(session)
+        focusContent(session, clicked: clicked)
     }
-    private func focusContent(_ session: String) {
+    private func focusContent(_ session: String, clicked: Bool) {
         if showsNonTerminalContent(session) {
-            viewer.focusWorkspaceContent(session, for: worktreeKey)
+            if clicked { viewer.focusWorkspaceContent(session, for: worktreeKey) }
+            else { viewer.moveKeyboard(to: session, for: worktreeKey, terminal: nil) }
             onFocus(nil)
-        } else if let id = slot(session) { onFocus(id) }
+        } else if let id = slot(session) {
+            if clicked { onFocus(id) }
+            else { viewer.moveKeyboard(to: session, for: worktreeKey, terminal: id) }
+        }
     }
 
     var body: some View {
@@ -294,10 +302,11 @@ struct RemoteWorkspaceContentView: View {
         return model
     }
 
-    private func stage(_ session: String) {
+    private func stage(_ session: String) { stage(session, clicked: true) }
+    private func stage(_ session: String, clicked: Bool) {
         workspace?.stage(session)
         returnHiddenShells()
-        select(session)
+        select(session, clicked: clicked)
     }
 
     /// A shell has no tile, so one a stage change hides goes back to the drawer (LAYOUT-2.255).
@@ -583,7 +592,7 @@ struct RemoteWorkspaceContentView: View {
            let visit = agentViews.state.shownVisit(agentTab(session), chatAvailable: offersChat(session)) {
             AgentTerminalVisitStrip(visit: visit, theme: terminalManager.theme.core) {
                 agentViews.endVisit(agentTab(session))
-                select(session)
+                select(session, clicked: false)
             }
         }
     }

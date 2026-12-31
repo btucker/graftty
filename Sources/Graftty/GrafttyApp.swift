@@ -1177,7 +1177,8 @@ struct GrafttyApp: App {
             appState: $appState,
             statsStore: services.statsStore,
             prStatusStore: services.prStatusStore,
-            remoteBranchStore: services.remoteBranchStore
+            remoteBranchStore: services.remoteBranchStore,
+            terminalManager: tm
         )
         services.worktreeMonitorBridge = bridge
         services.worktreeMonitor.delegate = bridge

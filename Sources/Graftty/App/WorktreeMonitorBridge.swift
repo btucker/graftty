@@ -36,6 +36,7 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
     let statsStore: WorktreeStatsStore
     let prStatusStore: PRStatusStore
     let remoteBranchStore: RemoteBranchStore
+    private let terminalManager: TerminalManager?
     private let discoverWorktrees: DiscoverWorktrees
     private var initialOriginEvents: Set<String> = []
     private var pendingFollowUps: [String: (id: UUID, branches: Set<String>)] = [:]
@@ -46,6 +47,7 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
         statsStore: WorktreeStatsStore,
         prStatusStore: PRStatusStore,
         remoteBranchStore: RemoteBranchStore,
+        terminalManager: TerminalManager? = nil,
         discoverWorktrees: @escaping DiscoverWorktrees = WorktreeMonitorBridge.defaultDiscoverWorktrees,
         originRefPRFollowUpScheduler: @escaping FollowUpScheduler = WorktreeMonitorBridge.defaultFollowUpScheduler
     ) {
@@ -53,6 +55,7 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
         self.statsStore = statsStore
         self.prStatusStore = prStatusStore
         self.remoteBranchStore = remoteBranchStore
+        self.terminalManager = terminalManager
         self.discoverWorktrees = discoverWorktrees
         self.originRefPRFollowUpScheduler = originRefPRFollowUpScheduler
         remoteBranchStore.onSnapshotChange = { [weak self] path, previous, current in
@@ -159,6 +162,7 @@ final class WorktreeMonitorBridge: WorktreeMonitorDelegate {
                             statsStore: store,
                             prStatusStore: prStore,
                             remoteBranchStore: remoteBranchStore,
+                            terminalManager: self.terminalManager,
                             repoIdx: repoIdx,
                             newURL: resolved.url,
                             isStale: resolved.isStale

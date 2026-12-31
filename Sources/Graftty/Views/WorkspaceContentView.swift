@@ -60,6 +60,9 @@ struct WorkspaceContentView: View {
     /// LAYOUT-2.190: explicit tab selection hands keyboard focus to the
     /// terminal. Clicks inside a terminal already make it first responder.
     var onActivateTerminal: (PaneSlotID) -> Void = { _ in }
+    /// Focuses a terminal because its agent's view changed. Unlike
+    /// `onFocusTerminal`, the user has not clicked the pane.
+    var onMoveKeyboard: ((PaneSlotID) -> Void)?
     var onClearFocus: (() -> Void)?
     /// A hair of breathing room so terminal text doesn't slam into the
     /// sidebar divider, while tab rows stay flush with the window edge.
@@ -352,7 +355,7 @@ struct WorkspaceContentView: View {
            let visit = agentViews.state.shownVisit(worktree.agentTab(slot), chatAvailable: worktree.offersChat(in: slot)) {
             AgentTerminalVisitStrip(visit: visit, theme: theme.core) {
                 agentViews.endVisit(worktree.agentTab(slot))
-                focus(slot, activate: true)
+                focus(slot, activate: true, clicked: false)
             }
         }
     }
@@ -536,7 +539,7 @@ struct WorkspaceContentView: View {
     func setView(_ slot: PaneSlotID, chat: Bool) {
         agentViews.setMode(chat ? .chat : .terminal, focusedAgentHasChat: worktree.offersChat(in: slot))
         // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
-        stageAgent(slot)
+        stageAgent(slot, clicked: false)
     }
     /// Shows this agent's terminal while the others stay in Chat.
     func showTerminal(_ slot: PaneSlotID, reason: AgentTerminalVisit.Reason) {
@@ -544,7 +547,7 @@ struct WorkspaceContentView: View {
         agentViews.visit(tab, reason: reason)
         // The prompt may be answered before the next render reports it.
         agentViews.needsInput(needsInput(slot), in: tab)
-        stageAgent(slot)
+        stageAgent(slot, clicked: false)
     }
     /// Whether each agent whose terminal is being visited waits for input.
     private var visitorsNeedingInput: [AgentTabKey: Bool] {
@@ -559,7 +562,7 @@ struct WorkspaceContentView: View {
         guard let slot = worktree.presentationPane, layout.isOnStage(slot),
               worktree.showsNonTerminalContent(in: slot, views: old) != worktree.showsNonTerminalContent(in: slot, views: new)
         else { return }
-        focusContent(slot, activate: true)
+        focusContent(slot, activate: true, clicked: false)
     }
     private var chatSessionsOnStage: Set<String> {
         guard chatService != nil else { return [] }
@@ -596,10 +599,11 @@ struct WorkspaceContentView: View {
     }
     /// A gallery tile's action. Tiles are drag sources, so tests call this
     /// directly; a synthetic press would enter AppKit's drag tracking loop.
-    func stageAgent(_ slot: PaneSlotID) {
+    func stageAgent(_ slot: PaneSlotID) { stageAgent(slot, clicked: true) }
+    private func stageAgent(_ slot: PaneSlotID, clicked: Bool) {
         if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
         mutate { $0.stage(slot); returnHiddenShells(&$0) }
-        focus(slot, activate: true)
+        focus(slot, activate: true, clicked: clicked)
     }
     private func removeStagePane(_ id: UUID) {
         mutate { _ = $0.removePane(id); returnHiddenShells(&$0) }
@@ -611,18 +615,24 @@ struct WorkspaceContentView: View {
     }
     func selectTerminalTab(_ slot: PaneSlotID) { focus(slot, activate: true) }
     private func focus(_ slot: PaneSlotID) { focus(slot, activate: false) }
-    private func focus(_ slot: PaneSlotID, activate: Bool) {
+    /// `clicked` is false when only the agent's view changed: that moves the
+    /// keyboard, but does not count as looking at the pane.
+    private func focus(_ slot: PaneSlotID, activate: Bool, clicked: Bool = true) {
         if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
         mutate { $0.select(slot) }
-        focusContent(slot, activate: activate)
+        focusContent(slot, activate: activate, clicked: clicked)
     }
-    private func focusContent(_ slot: PaneSlotID, activate: Bool) {
+    private func focusContent(_ slot: PaneSlotID, activate: Bool, clicked: Bool) {
         if worktree.showsNonTerminalContent(in: slot, views: agentViews.state) {
             clearFocus()
         } else if worktree.splitTree.containsLeaf(slot) {
-            onFocusTerminal(slot)
+            if clicked { onFocusTerminal(slot) } else { moveKeyboard(to: slot) }
             if activate { onActivateTerminal(slot) }
         }
+    }
+    private func moveKeyboard(to slot: PaneSlotID) {
+        if let onMoveKeyboard { onMoveKeyboard(slot) }
+        else { terminalManager.setFocus(slot) }
     }
     private func clearFocus() {
         if let onClearFocus { onClearFocus() }

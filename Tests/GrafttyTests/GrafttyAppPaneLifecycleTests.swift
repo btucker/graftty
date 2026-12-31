@@ -738,6 +738,34 @@ struct GrafttyAppPaneLifecycleTests {
         #expect(state.repos[0].worktrees[1].splitTree.root == nil)
     }
 
+    @Test("@spec PWD-2.5: When the selection follows a reassigned pane to a worktree that shows a finished page or Chat in that pane, the application shall clear terminal focus rather than focus the hidden terminal.")
+    func followingAPaneDoesNotFocusAHiddenTerminal() throws {
+        for finished in [false, true] {
+            let slot = PaneSlotID(), session = PaneSessionID()
+            var source = WorktreeEntry(path: "/repo/source", branch: "source", state: .running, splitTree: SplitTree(root: .leaf(slot)))
+            source.paneSessions[slot] = session
+            source.focusedPaneSlotID = slot
+            var target = WorktreeEntry(path: "/repo/target", branch: "target")
+            if finished {
+                // This agent ended in the pane, whose shell then left the worktree.
+                var agent = ManagedAgent(name: "Review", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+                agent.paneSlotID = slot
+                _ = try agent.finish(assignment: agent.assignmentID, result: "Done")
+                target.agents = [agent]
+            }
+            var state = AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [source, target])])
+            state.selectedWorktreePath = source.path
+            let manager = TerminalManager(socketPath: "/tmp/graftty-follow-pane-test.sock")
+            manager.recordPaneSession(session, for: slot, worktreePath: source.path)
+            manager.setFocus(slot)
+            try #require(manager.focusedTerminalID == slot)
+            PaneCommands.reassignPaneByPWD(appState: Binding(get: { state }, set: { state = $0 }), terminalManager: manager,
+                terminalID: slot, newPWD: "/repo/target/subdir")
+            #expect(state.selectedWorktreePath == target.path)
+            #expect(manager.focusedTerminalID == (finished ? nil : slot))
+        }
+    }
+
     @Test("@spec LAYOUT-2.174: When keyboard resizing changes a workspace split, the application shall clear zoom unless the caller explicitly requests preserving it.")
     func workspaceResizeClearsZoom() {
         for preserve in [false, true] {

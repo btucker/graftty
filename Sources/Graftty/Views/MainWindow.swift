@@ -308,25 +308,10 @@ struct MainWindow: View {
                             // screen, so this terminal can be focused while
                             // one resolves; the focus supersedes it.
                             routeSelector.cancelPaneSelection()
-                            // Persist the focus change on the model BEFORE
-                            // routing to libghostty: `TERM-2.3`'s focus-
-                            // restore after a worktree switch reads
-                            // `focusedPaneSlotID`, so a mouse-click that
-                            // only called `setFocus` (the libghostty side)
-                            // used to let focus snap back to the first leaf
-                            // on the next return visit.
-                            if let wtPath = selectedLocalWorktreePath {
-                                appState.setFocusedTerminal(terminalID, forWorktreePath: wtPath)
-                                // STATE-2.4: viewing a pane clears notifications;
-                                // agent requests remain until provider progress.
-                                appState.viewPaneAttention(terminalID, forWorktreePath: wtPath)
-                                ensureVisibleSurfaces(for: wtPath)
-                            }
-                            // Changing the mode refocuses every window. A background window's
-                            // unmounted terminal must not take focus from the active window.
-                            if isActiveWorkspaceWindow || terminalManager.view(for: terminalID)?.window != nil {
-                                terminalManager.setFocus(terminalID)
-                            }
+                            // STATE-2.4: viewing a pane clears notifications;
+                            // agent requests remain until provider progress.
+                            appState.viewPaneAttention(terminalID, forWorktreePath: worktree.wrappedValue.path)
+                            moveKeyboard(to: terminalID, in: worktree.wrappedValue)
                         },
                         onNewTerminal: {
                             worktree.wrappedValue.ensureWorkspaceLayout()
@@ -356,6 +341,7 @@ struct MainWindow: View {
                                 } == true
                             })
                         },
+                        onMoveKeyboard: { moveKeyboard(to: $0, in: worktree.wrappedValue) },
                         onClearFocus: {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
@@ -1661,6 +1647,23 @@ struct MainWindow: View {
         switch action {
         case let .setSelectedWorktreeVisible(path, visible):
             setWorktreeSurfacesVisible(visible, worktreePath: path)
+        }
+    }
+
+    /// Focuses a pane's terminal without counting it as viewed.
+    private func moveKeyboard(to terminalID: PaneSlotID, in worktree: WorktreeEntry) {
+        guard selectedWorktree?.id == worktree.id, worktree.splitTree.containsLeaf(terminalID) else { return }
+        // Persist the focus change on the model BEFORE routing to libghostty:
+        // `TERM-2.3`'s focus-restore after a worktree switch reads
+        // `focusedPaneSlotID`, so a mouse-click that only called `setFocus`
+        // (the libghostty side) used to let focus snap back to the first leaf
+        // on the next return visit.
+        appState.setFocusedTerminal(terminalID, forWorktreePath: worktree.path)
+        ensureVisibleSurfaces(for: worktree.path)
+        // Changing the mode refocuses every window. A background window's
+        // unmounted terminal must not take focus from the active window.
+        if isActiveWorkspaceWindow || terminalManager.view(for: terminalID)?.window != nil {
+            terminalManager.setFocus(terminalID)
         }
     }
 

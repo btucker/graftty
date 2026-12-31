@@ -232,8 +232,9 @@ struct AgentViewModeTests {
         let window = hosted(WorkspaceContentView(
             terminalManager: TerminalManager(socketPath: "/tmp/graftty-flip-focus-test.sock"),
             worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
-            onFocusTerminal: { events.append("focus \(name($0))") }, onNewTerminal: {}, onCloseTerminal: { _ in },
-            onActivateTerminal: { events.append("activate \(name($0))") }, onClearFocus: { events.append("clear") }))
+            onFocusTerminal: { events.append("click \(name($0))") }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onActivateTerminal: { events.append("activate \(name($0))") },
+            onMoveKeyboard: { events.append("focus \(name($0))") }, onClearFocus: { events.append("clear") }))
         defer { window.contentView = nil; window.close() }
         try await settle(window)
         events = []
@@ -253,6 +254,44 @@ struct AgentViewModeTests {
         try await check(["clear"])
         views.flip(focusedAgentHasChat: true)
         try await check(["focus agent", "activate agent"])
+    }
+
+    @Test("@spec AGENT-6.490: When the mode changes or a terminal visit starts or ends, the Mac application shall move only the keyboard and leave the pane's notifications, which a click on that agent clears.")
+    func aFlipIsNotAClick() async throws {
+        let (entry, slot) = worktree()
+        var state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [entry])])
+        state.repos[0].worktrees[0].paneAttention[slot] = Attention(text: "Tests passed", timestamp: Date(), source: .userNotify)
+        let views = scratchAgentViews(.terminal)
+        var moves: [PaneSlotID] = [], clicks: [PaneSlotID] = []
+        let view = WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-flip-attention-test.sock"),
+            worktree: Binding(get: { state.repos[0].worktrees[0] }, set: { state.repos[0].worktrees[0] = $0 }), agentViews: views,
+            onFocusTerminal: { clicks.append($0); state.viewPaneAttention($0, forWorktreePath: entry.path) },
+            onNewTerminal: {}, onCloseTerminal: { _ in }, onMoveKeyboard: { moves.append($0) }, onClearFocus: {})
+        let window = hosted(view)
+        defer { window.contentView = nil; window.close() }
+        try await settle(window)
+
+        let changes: [(change: () -> Void, showsTerminal: Bool)] = [
+            ({ views.flip(focusedAgentHasChat: true) }, false),
+            ({ view.showTerminal(slot, reason: .chosen) }, true),
+            ({ views.endVisit(entry.agentTab(slot)) }, false),
+            ({ views.flip(focusedAgentHasChat: true) }, true),
+            ({ view.setView(slot, chat: true) }, false),
+            ({ view.setView(slot, chat: false) }, true),
+        ]
+        for (change, showsTerminal) in changes {
+            moves = []
+            change()
+            try await settle(window)
+            #expect(Set(moves) == (showsTerminal ? [slot] : []))
+        }
+        #expect(clicks.isEmpty)
+        #expect(state.repos[0].worktrees[0].paneAttention[slot]?.text == "Tests passed")
+
+        view.stageAgent(slot)
+        #expect(clicks == [slot])
+        #expect(state.repos[0].worktrees[0].paneAttention[slot] == nil)
     }
 
     @Test("@spec AGENT-6.489: When Chat becomes available for an agent whose terminal the user has been typing in, the Mac application shall keep that terminal in place, with the strip that offers Chat above it.")
@@ -369,8 +408,8 @@ struct AgentViewModeTests {
         let view = WorkspaceContentView(
             terminalManager: TerminalManager(socketPath: "/tmp/graftty-chat-offstage-test.sock"),
             worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
-            onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
-            onClearFocus: { clears += 1 }
+            onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onMoveKeyboard: { focused.append($0) }, onClearFocus: { clears += 1 }
         )
 
         view.setView(b, chat: true)

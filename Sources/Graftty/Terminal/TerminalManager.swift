@@ -1753,6 +1753,21 @@ final class TerminalManager: ObservableObject {
         }
     }
 
+    /// Records open panes under their worktree's new path. A pane still waiting
+    /// for its daemon check would start in the old folder, so it starts over.
+    func relocatePanes(of worktree: WorktreeEntry) {
+        let slots = Set(worktree.splitTree.allLeaves)
+        let restoring = surfaceRestores.filter { slots.contains($0.key) }
+        recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
+        guard !restoring.isEmpty else { return }
+        createSurfaces(for: worktree.splitTree, slots: Set(restoring.keys), paneSessions: worktree.paneSessions,
+                       worktreePath: worktree.path)
+        for (slot, restore) in restoring {
+            surfaceRestores[slot]?.visible = restore.visible
+            surfaceRestores[slot]?.startInBackground = restore.startInBackground
+        }
+    }
+
     /// Drop metadata for a pane whose owning AppState mutation was rolled
     /// back before the pane became authoritative. Ordinary failable surface
     /// creation retains metadata so remote attach can still target restored

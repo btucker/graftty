@@ -407,7 +407,9 @@ enum PaneCommands {
         )
         if follow {
             appState.wrappedValue.selectedWorktreePath = targetPath
-            terminalManager.setFocus(terminalID)
+            if appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx]
+                .showsNonTerminalContent(in: terminalID, views: AgentViewStore.shared.state) { terminalManager.clearFocus() }
+            else { terminalManager.setFocus(terminalID) }
         }
     }
 

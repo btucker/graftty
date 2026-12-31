@@ -101,6 +101,7 @@ extension GrafttyApp {
         statsStore: WorktreeStatsStore,
         prStatusStore: PRStatusStore,
         remoteBranchStore: RemoteBranchStore,
+        terminalManager: TerminalManager?,
         discover: @MainActor (RepoEntry) async throws -> [DiscoveredWorktree] = { try await WorktreeDiscovery.discover(repo: $0) }
     ) async {
         let repoIDs = appState.wrappedValue.repos.map(\.id)
@@ -117,6 +118,7 @@ extension GrafttyApp {
                             statsStore: statsStore,
                             prStatusStore: prStatusStore,
                             remoteBranchStore: remoteBranchStore,
+                            terminalManager: terminalManager,
                             repoIdx: repoIdx,
                             newURL: resolved.url,
                             isStale: resolved.isStale,
@@ -168,6 +170,7 @@ extension GrafttyApp {
         statsStore: WorktreeStatsStore,
         prStatusStore: PRStatusStore,
         remoteBranchStore: RemoteBranchStore,
+        terminalManager: TerminalManager?,
         repoIdx: Int,
         newURL: URL,
         isStale: Bool,
@@ -317,6 +320,11 @@ extension GrafttyApp {
         appState.wrappedValue.repos[repoIdx].worktrees = RepoRelocator.relocatedWorktrees(
             repo: currentRepo, decision: finalDecision, discovered: discovered
         )
+
+        let carriedIDs = Set(finalDecision.carriedForward.map(\.existingID))
+        for worktree in appState.wrappedValue.repos[repoIdx].worktrees where carriedIDs.contains(worktree.id) {
+            terminalManager?.relocatePanes(of: worktree)
+        }
 
         // (i) Resolve the latest selection by its current identity. A new row
         // can reuse a removed row's path without inheriting its stale decision.
