@@ -28,7 +28,7 @@ struct SocketIntegrationTests {
         defer { server.stop() }
         let request = NotificationMessage.sendPane(path: "/fixture", index: 1, text: "", pressEnter: false)
         let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
-        #expect(try await Self.sendRequestOnThread(socketPath: path, json: json) == .ok)
+        #expect(try await Self.sendRequest(socketPath: path, json: json) == .ok)
     }
 
     @Test("@spec ATTN-2.40: When a control-socket request starts waiting for host-user confirmation, the application shall send a blank line ahead of the response, which every CLI release skips when it decodes the response.")
@@ -58,10 +58,10 @@ struct SocketIntegrationTests {
         _ = GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR))
 
         // The handler is still suspended here, so only the signal can have arrived.
-        let first = await Task.detached { SocketIO.readAll(fd: fd, cap: 1) }.value
+        let first = await runOnNewThread { SocketIO.readAll(fd: fd, cap: 1) }
         #expect(first == Data("\n".utf8))
         releaseContinuation.yield()
-        let rest = await Task.detached { SocketIO.readAll(fd: fd, cap: 4096) }.value
+        let rest = await runOnNewThread { SocketIO.readAll(fd: fd, cap: 4096) }
         #expect(SocketResponseDecoder.decode(first + rest) == .success(.ok))
     }
 
@@ -264,7 +264,7 @@ struct SocketIntegrationTests {
         defer { server.stop() }
         try await Task.sleep(for: .milliseconds(100))
 
-        let response = try Self.sendRequest(
+        let response = try await Self.sendRequest(
             socketPath: socketPath,
             json: #"{"type":"list_panes","path":"/tmp/wt"}"#
         )
@@ -312,7 +312,7 @@ struct SocketIntegrationTests {
         defer { server.stop() }
 
         let slowRequest = Task.detached {
-            try Self.sendRequest(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"list_panes","path":"/tmp/slow"}"#
             )
@@ -325,14 +325,11 @@ struct SocketIntegrationTests {
         )
         defer { fastFinishContinuation.finish() }
         let fastRequest = Task.detached {
-            let result: Result<ResponseMessage, Error> = Result {
-                try Self.sendRequest(
-                    socketPath: socketPath,
-                    json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"hello"}"#
-                )
-            }
-            fastFinishContinuation.yield(())
-            return result
+            defer { fastFinishContinuation.yield(()) }
+            return try await Self.sendRequest(
+                socketPath: socketPath,
+                json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"hello"}"#
+            )
         }
 
         do {
@@ -343,11 +340,11 @@ struct SocketIntegrationTests {
             try await expectSignal(from: fastFinishes)
         } catch {
             await slowGate.open()
-            _ = await fastRequest.value
+            _ = await fastRequest.result
             _ = try? await slowRequest.value
             throw error
         }
-        let fastResult = await fastRequest.value
+        let fastResult = await fastRequest.result
         await slowGate.open()
 
         #expect(try fastResult.get() == .ok)
@@ -398,7 +395,7 @@ struct SocketIntegrationTests {
         }
 
         let slowRequest = Task.detached {
-            try Self.sendRequest(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"list_panes","path":"/tmp/slow"}"#
             )
@@ -408,25 +405,22 @@ struct SocketIntegrationTests {
         let (fastFinishes, fastFinishContinuation) = AsyncStream.makeStream(of: Void.self)
         defer { fastFinishContinuation.finish() }
         let fastRequest = Task.detached {
-            let result: Result<ResponseMessage, Error> = Result {
-                try Self.sendRequest(
-                    socketPath: socketPath,
-                    json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"hello"}"#
-                )
-            }
-            fastFinishContinuation.yield(())
-            return result
+            defer { fastFinishContinuation.yield(()) }
+            return try await Self.sendRequest(
+                socketPath: socketPath,
+                json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"hello"}"#
+            )
         }
 
         do {
             try await expectSignal(from: fastFinishes, timeout: .seconds(1))
         } catch {
             await slowGate.open()
-            _ = await fastRequest.value
+            _ = await fastRequest.result
             _ = try? await slowRequest.value
             throw error
         }
-        let fastResult = await fastRequest.value
+        let fastResult = await fastRequest.result
         await slowGate.open()
 
         #expect(try fastResult.get() == .ok)
@@ -462,7 +456,7 @@ struct SocketIntegrationTests {
         try server.start()
         defer { server.stop() }
 
-        let responses = try Self.sendRequests(
+        let responses = try await Self.sendRequests(
             socketPath: socketPath,
             jsonLines: [
                 #"{"type":"list_panes","path":"/tmp/slow"}"#,
@@ -503,7 +497,7 @@ struct SocketIntegrationTests {
         try server.start()
         defer { server.stop() }
 
-        let responseBytes = try Self.exchangeRequests(
+        let responseBytes = try await Self.exchangeRequests(
             socketPath: socketPath,
             jsonLines: [
                 #"{"type":"list_panes","path":"/tmp/slow"}"#,
@@ -553,7 +547,7 @@ struct SocketIntegrationTests {
         try server?.start()
 
         let request = Task.detached {
-            try? Self.sendRequest(
+            try? await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"list_panes","path":"/tmp/slow"}"#
             )
@@ -572,7 +566,7 @@ struct SocketIntegrationTests {
         // must be rejected. Retrying avoids assuming a fixed accept latency.
         var silentClientWasAdmitted = false
         for _ in 0..<20 {
-            let probe = try? Self.exchangeRequests(
+            let probe = try? await Self.exchangeRequests(
                 socketPath: socketPath,
                 jsonLines: [
                     #"{"type":"team_message","caller_worktree":"/tmp/probe","recipient":"peer","text":"full"}"#,
@@ -668,7 +662,7 @@ struct SocketIntegrationTests {
         }
 
         let client = Task.detached {
-            try Self.exchangeRequests(
+            try await Self.exchangeRequests(
                 socketPath: socketPath,
                 jsonLines: [
                     #"{"type":"team_message","caller_worktree":"/tmp/old","recipient":"peer","text":"queued"}"#,
@@ -756,13 +750,13 @@ struct SocketIntegrationTests {
         // Both clients block until the test body opens the gate, so they must
         // not hold cooperative-pool threads the body needs to run.
         let firstRequest = Task {
-            try await Self.sendRequestOnThread(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_message","caller_worktree":"/tmp/one","recipient":"peer","text":"one"}"#
             )
         }
         let secondRequest = Task {
-            try await Self.sendRequestOnThread(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_message","caller_worktree":"/tmp/two","recipient":"peer","text":"two"}"#
             )
@@ -777,7 +771,7 @@ struct SocketIntegrationTests {
 
         let clock = ContinuousClock()
         let rejectionStarted = clock.now
-        let rejected = try? Self.exchangeRequests(
+        let rejected = try? await Self.exchangeRequests(
             socketPath: socketPath,
             jsonLines: [
                 #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"full"}"#,
@@ -797,7 +791,7 @@ struct SocketIntegrationTests {
         #expect(try await firstRequest.value == .ok)
         #expect(try await secondRequest.value == .ok)
         #expect(
-            try Self.sendRequest(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"space"}"#
             ) == .ok
@@ -807,7 +801,7 @@ struct SocketIntegrationTests {
     @Test("""
     @spec ATTN-2.16: When a stopped control-socket server is stopped or deinitialized again after a successor has bound the same path, the application shall preserve the successor's live socket path.
     """)
-    func repeatedStopDoesNotUnlinkSuccessorSocket() throws {
+    func repeatedStopDoesNotUnlinkSuccessorSocket() async throws {
         let dir = URL(fileURLWithPath: "/tmp")
             .appendingPathComponent("graftty-owner-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(
@@ -830,7 +824,7 @@ struct SocketIntegrationTests {
         first?.stop()
         first = nil
         #expect(
-            try Self.sendRequest(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_message","caller_worktree":"/tmp/fast","recipient":"peer","text":"alive"}"#
             ) == .ok
@@ -874,7 +868,7 @@ struct SocketIntegrationTests {
         defer { server.stop() }
 
         let oldRequest = Task.detached {
-            try Self.exchangeRequests(
+            try await Self.exchangeRequests(
                 socketPath: socketPath,
                 jsonLines: [
                     #"{"type":"list_panes","path":"/tmp/slow"}"#,
@@ -887,7 +881,7 @@ struct SocketIntegrationTests {
         server.stop()
         try server.start()
         #expect(
-            try Self.sendRequest(
+            try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_message","caller_worktree":"/tmp/new","recipient":"peer","text":"current"}"#
             ) == .ok
@@ -940,7 +934,7 @@ struct SocketIntegrationTests {
 
         // The unanswerable request must neither reply nor stop the server
         // from processing the connection's later lines.
-        let responseBytes = try Self.exchangeRequests(
+        let responseBytes = try await Self.exchangeRequests(
             socketPath: socketPath,
             jsonLines: [
                 #"{"type":"team_list","caller_worktree":"/tmp/wt"}"#,
@@ -1016,7 +1010,7 @@ struct SocketIntegrationTests {
 
         var response: ResponseMessage?
         for _ in 0..<20 {
-            response = try Self.sendRequest(
+            response = try await Self.sendRequest(
                 socketPath: socketPath,
                 json: #"{"type":"team_list","caller_worktree":"/tmp/wt"}"#
             )
@@ -1263,8 +1257,8 @@ struct SocketIntegrationTests {
     private static func sendRequest(
         socketPath: String,
         json: String
-    ) throws -> ResponseMessage {
-        guard let response = try sendRequests(
+    ) async throws -> ResponseMessage {
+        guard let response = try await sendRequests(
             socketPath: socketPath,
             jsonLines: [json]
         ).first else {
@@ -1273,27 +1267,11 @@ struct SocketIntegrationTests {
         return response
     }
 
-    /// Runs a blocking `sendRequest` on its own thread. A blocking read inside
-    /// a task parks a cooperative-pool thread; on a two-core host two parked
-    /// clients exhaust the pool until the server's request timeout frees them.
-    private static func sendRequestOnThread(
-        socketPath: String,
-        json: String
-    ) async throws -> ResponseMessage {
-        try await withCheckedThrowingContinuation { continuation in
-            Thread.detachNewThread {
-                continuation.resume(with: Result {
-                    try sendRequest(socketPath: socketPath, json: json)
-                })
-            }
-        }
-    }
-
     private static func sendRequests(
         socketPath: String,
         jsonLines: [String]
-    ) throws -> [ResponseMessage] {
-        let buffer = try exchangeRequests(
+    ) async throws -> [ResponseMessage] {
+        let buffer = try await exchangeRequests(
             socketPath: socketPath,
             jsonLines: jsonLines
         )
@@ -1311,40 +1289,42 @@ struct SocketIntegrationTests {
     private static func exchangeRequests(
         socketPath: String,
         jsonLines: [String]
-    ) throws -> Data {
-        let fd = try connectSocket(to: socketPath)
-        defer { close(fd) }
+    ) async throws -> Data {
+        try await runOnNewThread {
+            let fd = try connectSocket(to: socketPath)
+            defer { close(fd) }
 
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        setsockopt(
-            fd,
-            SOL_SOCKET,
-            SO_SNDTIMEO,
-            &timeout,
-            socklen_t(MemoryLayout<timeval>.size)
-        )
-        setsockopt(
-            fd,
-            SOL_SOCKET,
-            SO_RCVTIMEO,
-            &timeout,
-            socklen_t(MemoryLayout<timeval>.size)
-        )
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_SNDTIMEO,
+                &timeout,
+                socklen_t(MemoryLayout<timeval>.size)
+            )
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                &timeout,
+                socklen_t(MemoryLayout<timeval>.size)
+            )
 
-        let payload = jsonLines.joined(separator: "\n") + "\n"
-        // Like `SocketClient`, read even after a failed write: the server can
-        // send its busy response and close before the request is written.
-        let writeError: Error?
-        do {
-            try SocketIO.writeAll(fd: fd, string: payload)
-            writeError = nil
-        } catch {
-            writeError = error
+            let payload = jsonLines.joined(separator: "\n") + "\n"
+            // Like `SocketClient`, read even after a failed write: the server can
+            // send its busy response and close before the request is written.
+            let writeError: Error?
+            do {
+                try SocketIO.writeAll(fd: fd, string: payload)
+                writeError = nil
+            } catch {
+                writeError = error
+            }
+            _ = GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR))
+            let response = SocketIO.readAll(fd: fd, cap: 1 * 1024 * 1024)
+            if let writeError, response.isEmpty { throw writeError }
+            return response
         }
-        _ = GrafttyPOSIX.shutdown(fd, Int32(SHUT_WR))
-        let response = SocketIO.readAll(fd: fd, cap: 1 * 1024 * 1024)
-        if let writeError, response.isEmpty { throw writeError }
-        return response
     }
 
     private static func connectSocket(to socketPath: String) throws -> Int32 {

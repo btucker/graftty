@@ -29,7 +29,7 @@ public final class AppStatePersister {
     private let delay: Duration
     private let write: Write
     private let schedule: Schedule
-    private let queue = DispatchQueue(label: "com.graftty.app-state-persister", qos: .utility)
+    let queue = DispatchQueue(label: "com.graftty.app-state-persister", qos: .utility)
     private let snapshots = Snapshots()
     private var cancelTimer: (@MainActor () -> Void)?
 
