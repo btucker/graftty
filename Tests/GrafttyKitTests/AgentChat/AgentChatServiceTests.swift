@@ -153,10 +153,16 @@ struct AgentChatServiceTests {
         let connection = fixture.service.connection(worktreePath: fixture.path, agentID: binding.agentID, features: [])
         #expect(attached(await connection.open()) != nil)
         let question = AgentChatWhy(binding: binding, passage: "Result", evidence: ["Test"], previous: ["Cause"])
-        let task = Task { await connection.explain(question) }
+        var earlyResult: AgentChatWhy.Result?
+        let task = Task {
+            let result = await connection.explain(question)
+            earlyResult = result
+            return result
+        }
         defer { task.cancel() }
         let server = try #require(fixture.servers.all.first)
-        for _ in 0..<100 where server.sent("turn/start").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        while server.sent("turn/start").isEmpty, earlyResult == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(earlyResult == nil)
         let params = try #require(server.sent("turn/start").first?["params"] as? [String: Any])
         let input = try #require(params["input"] as? [[String: Any]])
         let prompt = try #require(input.first?["text"] as? String)

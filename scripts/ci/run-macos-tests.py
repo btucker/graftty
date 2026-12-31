@@ -157,8 +157,8 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             os.set_blocking(output_fd, output_was_blocking)
 
 
-# Unlimited width starves tests that check short deadlines.
-PARALLEL_WIDTH = 4
+# A higher width starves tests that check short deadlines on a three-core runner.
+PARALLEL_WIDTH = 2
 
 
 def parallelism(lane):
