@@ -1,4 +1,6 @@
+#ifdef __APPLE__
 #import <TargetConditionals.h>
+#endif
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>

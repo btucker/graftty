@@ -317,7 +317,7 @@ let package = Package(
         .target(name: "GrafttyTestWindows", path: "Tests/GrafttyTestWindows"),
         .target(
             name: "GrafttyTestSupport",
-            dependencies: isLinux ? [] : [.target(name: "GrafttyTestWindows", condition: .when(platforms: [.macOS]))],
+            dependencies: [.target(name: "GrafttyTestWindows", condition: .when(platforms: [.macOS]))],
             path: "Tests/GrafttyTestSupport",
             swiftSettings: strictWarnings
         ),
