@@ -30,12 +30,15 @@ struct RemoteMacsSidebarTests {
         window.contentView = hosting
         window.orderFront(nil)
         defer { window.orderOut(nil) }
+        func waitForSelections(reach count: Int) async throws {
+            for _ in 0..<500 where selections.count < count { try await Task.sleep(for: .milliseconds(20)) }
+        }
         try await Task.sleep(for: .milliseconds(100))
         hosting.rootView = content(second)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForSelections(reach: 1)
         #expect(selections == [RemoteMacSidebarSelection(identity: second, worktreePath: path)])
         hosting.rootView = content(nil)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForSelections(reach: 2)
         #expect(selections.count == 2)
         #expect(selections.last == .some(nil))
     }

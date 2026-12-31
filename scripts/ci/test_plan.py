@@ -21,8 +21,8 @@ IOS_INTEGRATION_GROUPS = (
 IOS_INTEGRATION_SUITES = tuple(suite for group in IOS_INTEGRATION_GROUPS for suite in group)
 
 # Run these after all ordinary helpers exit. Process-local AppKit objects and
-# listeners bound to port 0 normally need no host-wide lock. Each lane runs one
-# suite at a time. The lanes share no resource, so they can overlap.
+# listeners bound to port 0 normally need no host-wide lock. Lanes share no
+# resource, so they overlap; suites within a lane do not.
 MAC_LANES = {
     "screen": {
         # Application activation, key windows, focus and system pasteboard.
@@ -48,7 +48,6 @@ MAC_LANES = {
 }
 
 
-# Suites that get their own batch at the front of the parallel worker queue.
 MAC_HEAVY_SUITES = {
     # Slow enough to turn a regular batch into a tail bottleneck.
     "LinuxHostPackagingTests",

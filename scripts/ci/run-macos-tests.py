@@ -60,7 +60,7 @@ def capture_timeout_sample(pid, command):
     path = directory / f"runner-timeout-{pid}.sample.txt"
     try:
         subprocess.run(["/usr/bin/sample", str(pid), "1", "1", "-file", str(path)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=10, check=True)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=60, check=True)
     except (OSError, subprocess.SubprocessError) as error:
         if not path.exists():
             path.write_text(f"Could not sample timed-out helper: {error}\n")
@@ -157,9 +157,7 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             os.set_blocking(output_fd, output_was_blocking)
 
 
-# Most slow tests wait on timers, windows or child processes. Overlapping a few
-# of them hides that waiting. Without a limit Swift Testing starts every test
-# at once, and tests that check short deadlines fail for want of a core.
+# Unlimited width starves tests that check short deadlines.
 PARALLEL_WIDTH = 4
 
 
@@ -267,8 +265,7 @@ def main():
     verified = verify_swift_results(inventory, result_paths)
     (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
     with open(os.devnull) as stdin:
-        # SwiftPM starts one process per target. Select them all in one command:
-        # each "swift test" spends about 10 seconds loading the package first.
+        # Every "swift test" command reloads the package, which takes about 10 seconds.
         transcript = evidence / "xctest.log"
         print(f"::group::XCTest {' '.join(targets)}", flush=True)
         subprocess.run(["/usr/bin/script", "-q", str(transcript), *swift, "--disable-swift-testing",

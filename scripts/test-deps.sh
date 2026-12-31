@@ -350,8 +350,6 @@ test_zig_checksums_cover_ci_hosts() {
   done
 }
 
-# Every test has its own sandbox under $WORK, so four shards can overlap. Each
-# subshell counts its own failures and reports them through its exit status.
 tests=($(declare -F | awk '{print $3}' | grep '^test_'))
 SHARDS=4
 pids=()

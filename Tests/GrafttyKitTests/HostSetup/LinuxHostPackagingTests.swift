@@ -74,8 +74,6 @@ struct LinuxHostPackagingTests {
             def run(shard):
                 result = unittest.TextTestRunner(resultclass=Results).run(unittest.TestSuite(cases[shard::4]))
                 return result.wasSuccessful(), result.successes
-            # Each case has its own temporary directory and mostly waits for
-            # child processes, so four processes can share the cases.
             with multiprocessing.get_context("fork").Pool(4) as pool:
                 shards = pool.map(run, range(4), chunksize=1)
             print(json.dumps([name for _, names in shards for name in names]))
