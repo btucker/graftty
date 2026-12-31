@@ -459,6 +459,16 @@ struct SocketRouterCharacterizationTests {
         #expect(notice(.claude, project: "app").isEmpty)
     }
 
+    @Test func launchApprovalNamesSharedGitAccess() {
+        func notice(project: String?) -> String {
+            SocketRequestRouter.gitRelayNotice(for: .init(callerWorktree: Self.worktreePath, project: project,
+                worktreeName: "new", branchName: "topic", existing: false, base: nil, command: nil,
+                agentRuntime: .codex, agentPrompt: nil, operationID: "one"))
+        }
+        #expect(notice(project: nil).contains("push branch") && notice(project: nil).contains("topic"))
+        #expect(notice(project: "app").isEmpty)
+    }
+
     @Test func launchApprovalDistinguishesAbsoluteAndHomeRelativeSSHOrigins() throws {
         let connection = UUID()
         func operation(_ url: String) throws -> RemoteSocketApprovals.Operation {

@@ -440,6 +440,12 @@ public extension HeadlessHostRuntime {
             return await RemoteCLIWorktreeService.handle(operation, from: deviceID, repos: state.repos,
                 platform: HeadlessWorktreeLifecycle(runtime: self))
         }
+        if case .offerGitRelay(let origin) = request {
+            guard PairedHostRequest.canManageWorktrees(from: deviceID, in: TrustedPeerStore(directory: configuration.identityDirectory)) else {
+                return .error("Worktree management requires a currently authorized computer.")
+            }
+            return GitRelayCheckout.accept(origin, repos: state.repos, parent: deviceID, cliPath: HostSetup.cliPath)
+        }
         let repos = state.repos
         let inbox = inbox
         let presence = presence

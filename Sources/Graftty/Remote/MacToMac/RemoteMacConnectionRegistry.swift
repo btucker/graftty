@@ -187,6 +187,7 @@ final class RemoteMacConnectionRegistry {
     var canReconnectFromHost: @MainActor (RemoteMacIdentity) -> Bool = { _ in false }
     var onReconnectFromHost: @MainActor (Entry) async -> Void = { _ in }
     weak var teamRouter: RemoteTeamRouter?
+    var gitRelay: ParentGitRelay?
     private var inFlight: [RemoteMacIdentity: InFlightAttempt] = [:]
     private var legacyFactory: WakeAwareConnectionFactory?
     private let identityProvider: IdentityProvider
@@ -911,6 +912,7 @@ final class RemoteMacConnectionRegistry {
     func teamChannelClosed(_ entry: Entry) async {
         let reconnect = reconnectOnTeamClose.remove(entry.id) != nil
         teamClients[entry.id] = nil
+        await gitRelay?.closeConnection(entry.id)
         teamRouter?.unregister(deviceID: entry.identity.id, connectionID: entry.id)
         guard reconnect, isCurrentConnection(entry) else { return }
         await onReconnectFromHost(entry)
@@ -927,6 +929,13 @@ final class RemoteMacConnectionRegistry {
                 response = .error("This host connection is no longer ready to reconnect; check the Remote Hosts sidebar")
             }
             return (try? JSONEncoder().encode(response)) ?? Data()
+        }
+        // Only a host this Mac dialed can use its Git access, and the dial verified the host's key.
+        if case .gitRelay(let request) = try? JSONDecoder().decode(RemoteTeamRequest.self, from: data), let gitRelay {
+            let response = isCurrentConnection(entry)
+                ? await gitRelay.handle(request, from: .init(deviceID: entry.identity.id, fingerprint: entry.identity.fingerprint), connection: entry.id)
+                : .error("The connection to the Mac was replaced.")
+            return (try? JSONEncoder().encode(RemoteTeamResponse.gitRelay(response))) ?? Data()
         }
         return await teamRouter?.receive(from: entry.identity.id, data: data) ?? Data()
     }

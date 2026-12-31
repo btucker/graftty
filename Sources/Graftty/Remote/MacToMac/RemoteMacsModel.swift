@@ -256,8 +256,28 @@ final class RemoteMacsModel: ObservableObject {
         }
     }
 
-    func setTeamRouter(_ router: RemoteTeamRouter) {
+    func setTeamRouter(_ router: RemoteTeamRouter, gitRelay: ParentGitRelay? = nil) {
         connectionRegistry.teamRouter = router
+        connectionRegistry.gitRelay = gitRelay
+        router.allowGitRelay = gitRelay.map { relay in
+            { [weak self] device, source, creation in
+                // The grant names the verified key, so it needs a host this Mac connected to.
+                let hosts = self?.savedRemoteMacs.filter { $0.id == device && self?.connectionState(for: RemoteMacIdentity($0)) == .connected } ?? []
+                guard hosts.count == 1, let origin = creation.origin,
+                      let added = try? await relay.allow(branch: creation.branchName, origin: origin.identityKey, repositoryPath: source,
+                                               host: .init(deviceID: device, fingerprint: hosts[0].fingerprint)) else { return .unavailable }
+                return added ? .added : .existing
+            }
+        }
+        router.withdrawGitRelay = gitRelay.map { relay in
+            { [weak self] device, creation in
+                guard let origin = creation.origin else { return }
+                for remote in self?.savedRemoteMacs ?? [] where remote.id == device {
+                    try? await relay.withdraw(branch: creation.branchName, origin: origin.identityKey,
+                                              host: .init(deviceID: device, fingerprint: remote.fingerprint))
+                }
+            }
+        }
         router.savedHostName = { [weak self] device in
             let matches = self?.savedRemoteMacs.filter { $0.id == device } ?? []
             return matches.count == 1 ? matches[0].customLabel : nil
@@ -707,6 +727,7 @@ final class RemoteMacsModel: ObservableObject {
     func removeSavedHost(_ remote: RemoteMac) async throws {
         let identity = RemoteMacIdentity(remote)
         disconnect(identity: identity)
+        try await connectionRegistry.gitRelay?.revoke(host: .init(deviceID: remote.id, fingerprint: remote.fingerprint))
         await store.loadIfNeeded()
         let sharesDeviceID = store.remoteMacs.contains {
             $0.id == remote.id && $0.fingerprint != remote.fingerprint

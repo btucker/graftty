@@ -93,6 +93,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case listPanes(path: String)
     case listRemoteHosts
     case mcpBridge(MCPBridgeRequest)
+    case gitRelay(parent: String, request: GitRelayRequest)
     case mcpConnection(MCPConnectionRequest)
     case hostFile(host: RemoteMacConnectionSummary.ID, request: HostFileRequest)
     case remoteSkills(host: RemoteMacConnectionSummary.ID, request: RemoteSkillTransferRequest)
@@ -339,6 +340,10 @@ extension NotificationMessage: Codable {
             try container.encode(request, forKey: .request)
         case .mcpBridge(let request):
             try container.encode("mcp_bridge", forKey: .type)
+            try container.encode(request, forKey: .request)
+        case .gitRelay(let parent, let request):
+            try container.encode("git_relay", forKey: .type)
+            try container.encode(parent, forKey: .host)
             try container.encode(request, forKey: .request)
         case .hostFile(let host, let request):
             try container.encode("host_file", forKey: .type)
@@ -592,6 +597,8 @@ extension NotificationMessage: Codable {
             self = .mcpConnection(try container.decode(MCPConnectionRequest.self, forKey: .request))
         case "mcp_bridge":
             self = .mcpBridge(try container.decode(MCPBridgeRequest.self, forKey: .request))
+        case "git_relay":
+            self = .gitRelay(parent: try container.decode(String.self, forKey: .host), request: try container.decode(GitRelayRequest.self, forKey: .request))
         case "host_file":
             self = .hostFile(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(HostFileRequest.self, forKey: .request))
         case "remote_skills":
@@ -1144,6 +1151,7 @@ public enum ResponseMessage: Sendable, Equatable {
 
     case linuxSetupIdentity(LinuxHostTrustRequest)
     case mcpProxy(MCPProxyResponse)
+    case gitRelay(GitRelayResponse)
     case mcpConnections([MCPConnectionStatus])
     case hostFile(HostFileReply)
     case agentSkills(RemoteSkillTransferStatus)
@@ -1178,6 +1186,7 @@ public extension ResponseMessage {
         switch self {
         case .mcpConnections: "mcp_connections"
         case .mcpProxy: "mcp_proxy"
+        case .gitRelay: "git_relay"
         case .hostFile: "host_file"
         case .agentSkills: "agent_skills"
         case .compute: "compute"
@@ -1208,7 +1217,7 @@ public extension ResponseMessage {
 
 extension ResponseMessage: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, compute, placement, hostFile, agentSkills, mcpProxy, mcpConnections
+        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, compute, placement, hostFile, agentSkills, mcpProxy, mcpConnections, gitRelay
         case operationID = "operation_id"
         case teamName = "team_name"
         case members, agents, state
@@ -1228,6 +1237,8 @@ extension ResponseMessage: Codable {
             try container.encode(statuses, forKey: .mcpConnections)
         case .mcpProxy(let response):
             try container.encode(response, forKey: .mcpProxy)
+        case .gitRelay(let response):
+            try container.encode(response, forKey: .gitRelay)
         case .hostFile(let reply):
             try container.encode(reply, forKey: .hostFile)
         case .agentSkills(let status):
@@ -1294,6 +1305,8 @@ extension ResponseMessage: Codable {
             self = .mcpConnections(try container.decode([MCPConnectionStatus].self, forKey: .mcpConnections))
         case "mcp_proxy":
             self = .mcpProxy(try container.decode(MCPProxyResponse.self, forKey: .mcpProxy))
+        case "git_relay":
+            self = .gitRelay(try container.decode(GitRelayResponse.self, forKey: .gitRelay))
         case "host_file":
             self = .hostFile(try container.decode(HostFileReply.self, forKey: .hostFile))
         case "agent_skills":

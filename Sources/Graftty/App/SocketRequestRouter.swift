@@ -485,6 +485,12 @@ final class SocketRequestRouter {
         return " If the host does not have this project, Graftty first copies its committed branches and tags there, including unpushed commits, with your Git author, agent skills and plugins\(claude), and installs the selected agent."
     }
 
+    /// The relay follows the same origin match as project setup.
+    static func gitRelayNotice(for creation: RemoteWorktreeCreation) -> String {
+        guard creation.project == nil else { return "" }
+        return " While connected, a host without its own Git sign-in can fetch this repository and push branch \(quoted(creation.branchName)) with this Mac's Git access. No keys are copied."
+    }
+
     private func authorizeLaunch(
         _ request: RemoteWorktreeRequest, device: RemoteDeviceID, connection: UUID, label: String,
         peer: SocketServer.RequestPeer
@@ -523,8 +529,8 @@ final class SocketRequestRouter {
         let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
         let setup = Self.projectSetupNotice(for: creation)
         let approved = await authorizeRemembered(peer: peer, caller: caller, operation: operation,
-            scope: "create worktrees in \(destination) with this launch" + (setup.isEmpty ? "" : ", setting up the project there if needed,"),
-            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).\(setup)")
+            scope: "create worktrees in \(destination) with this launch" + (setup.isEmpty ? "" : ", setting up the project there and sharing Git access for each new branch if needed,"),
+            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).\(setup)\(Self.gitRelayNotice(for: creation))")
         return approved ? nil : approvalRefusal()
     }
 
@@ -736,6 +742,8 @@ extension SocketRequestRouter {
             } catch { return .error(error.localizedDescription) }
         case .remoteSkills(let host, let request):
             return await remoteMacsModel.transferSkills(on: host, request: request)
+        case .gitRelay(let parent, let request):
+            return await remoteTeamRouter.relayGit(request, to: RemoteDeviceID(value: parent))
         case .remotePlacement(let host, let request):
             return await remoteMacsModel.place(on: host, request: request)
         case .listRemoteHosts:

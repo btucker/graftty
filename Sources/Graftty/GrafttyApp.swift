@@ -983,6 +983,13 @@ struct GrafttyApp: App {
                         platform: worktreeManagement)
                     return try JSONEncoder().encode(response)
                 }
+                if case .offerGitRelay(let origin) = request {
+                    guard PairedHostRequest.canManageWorktrees(from: deviceID, in: services.trustedPeerStore) else {
+                        return try JSONEncoder().encode(RemoteTeamResponse.error("Worktree management requires a currently authorized computer."))
+                    }
+                    return try JSONEncoder().encode(GitRelayCheckout.accept(origin, repos: binding.wrappedValue.repos, parent: deviceID,
+                        cliPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/graftty").path))
+                }
                 let repos = binding.wrappedValue.repos
                 let reviews = services.prStatusStore.infos
                 let branches = services.remoteBranchStore.branchesByRepo
