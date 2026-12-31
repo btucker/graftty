@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import GrafttyKit
 import GrafttyProtocol
+import GrafttyRemoteClient
 import GrafttyCommandUI
 @testable import Graftty
 
@@ -32,14 +33,25 @@ private final class SidebarScrollHarness: ObservableObject {
     @Published var state: AppState
     var selections: [String] = []
     var remoteSelections: [String] = []
+    /// The paired Mac's worktree on screen, as `MainWindow` tracks it.
+    @Published var selectedRemote: (identity: RemoteMacIdentity, path: String)?
+    @Published var columnVisibility = NavigationSplitViewVisibility.all
+    let navigation = SidebarNavigationState(prefix: "sidebar.mac")
+    /// Runs at a quarter speed, so a slow render cannot end the pause a test is looking at.
+    let stepController: SidebarStepController = {
+        let start = ContinuousClock.now
+        return SidebarStepController(now: { start + start.duration(to: .now) / 4 }, sleep: { try await Task.sleep(for: $0 * 4) })
+    }()
     @Published var pendingAddWorktree: AddWorktreeRequest?
     /// SwiftUI builds its accessibility tree only when this is on.
     @Published var buildsAccessibilityTree = false
     var deleteRequests: [(path: String, window: NSWindow)] = []
     let manager = TerminalManager(socketPath: "/tmp/sidebar-test-unused.sock")
     let remoteStore = RemoteMacStore(storeURL: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-    /// The remote host only reports rows, so nothing needs to connect to it.
-    let remoteRegistry = RemoteMacConnectionRegistry { _, _ in throw CancellationError() }
+    /// The remote host only reports rows, so its connection carries nothing.
+    let remoteRegistry = RemoteMacConnectionRegistry { remote, identity in
+        .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(), connection: SilentRemoteHost(), paneEnvironment: .empty)
+    }
     lazy var remotes = RemoteMacsModel(store: remoteStore, connectionRegistry: remoteRegistry)
     let voice = VoiceDictationController()
     let stats = WorktreeStatsStore()
@@ -62,35 +74,59 @@ private final class SidebarScrollHarness: ObservableObject {
     }
 
     /// Lists rows as if a paired Mac had just reported them.
-    func addRemoteHost(rows: [WorktreePanes]) async throws {
+    func addRemoteHost(rows: [WorktreePanes], connected: Bool = false) async throws {
         let remote = RemoteMac(id: .init(value: UUID().uuidString), label: "Test Mac",
             fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x22, count: 32)),
             lastKnownBaseURL: nil, addedAt: Date())
         try remoteStore.add(remote)
         await remotes.loadSavedRemotes()
+        if connected { try await remotes.connectHost(remote) }
         remoteRegistry.onPaneSnapshot(RemoteMacIdentity(remote), rows)
     }
+}
+
+private struct SilentRemoteHost: RemoteHostLinkFake {
+    var state: RemoteHostConnectionState { .connected }
+    func setOnStateChange(_ handler: (@Sendable (RemoteHostConnectionState) -> Void)?) {}
+    func makePanesStateDriver(originAware _: Bool) async throws -> any PanesStateSubscriptionDriver {
+        throw RemoteHostLinkChannelUnavailable()
+    }
+    func makePaneControlDriver() async throws -> any PaneControlChannelDriver { throw RemoteHostLinkChannelUnavailable() }
+    func openTerminalClient(sessionName: String, preferPaged: Bool) async throws -> any WebSocketClient & Sendable {
+        throw RemoteHostLinkChannelUnavailable()
+    }
+    func close() async {}
 }
 
 private struct HostedSidebarScrollView: View {
     @ObservedObject var harness: SidebarScrollHarness
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $harness.columnVisibility) {
             SidebarView(appState: $harness.state, terminalManager: harness.manager,
                 paneTitleInvalidations: PaneTitleInvalidationSource(), voiceDictation: harness.voice,
                 selectedVoicePaneID: nil, theme: .fallback, statsStore: harness.stats, prStatusStore: harness.prs,
                 claudeSessionRegistry: harness.registry, remoteBranchStore: harness.branches,
                 remoteMacsModel: harness.remotes,
-                selectedLocalWorktreePath: harness.state.selectedWorktreePath, selectedRemoteIdentity: nil, selectedRemoteWorktreePath: nil,
+                selectedLocalWorktreePath: harness.state.selectedWorktreePath,
+                selectedRemoteIdentity: harness.selectedRemote?.identity, selectedRemoteWorktreePath: harness.selectedRemote?.path,
                 selectedRemotePaneSessionName: nil, onSelect: {
+                    // MainWindow cancels stepping whenever it opens a worktree.
+                    harness.stepController.cancel()
                     harness.selections.append($0)
+                    harness.selectedRemote = nil
                     harness.state.selectedWorktreePath = $0
                 },
-                onSelectRemoteMac: { _ in }, onSelectRemoteWorktree: { harness.remoteSelections.append($1) }, onWakeRemoteWorktree: { _, _ in },
+                onSelectRemoteMac: { _ in }, onSelectRemoteWorktree: {
+                    harness.stepController.cancel()
+                    harness.remoteSelections.append($1)
+                    harness.state.selectedWorktreePath = nil
+                    harness.selectedRemote = (RemoteMacIdentity($0), $1)
+                }, onWakeRemoteWorktree: { _, _ in },
                 onDeleteRemoteWorktree: { _, _ in },
                 onAddRemoteMac: {}, onAddRepo: {}, onAddPath: { _ in }, onRemoveRepo: { _ in }, onInitializeGit: { _ in },
                 onStopWorktree: { _ in }, onDeleteWorktree: { harness.deleteRequests.append(($0, $1)) },
-                onAddWorktree: { _, _, _, _ in nil }, pendingAddWorktree: $harness.pendingAddWorktree)
+                onAddWorktree: { _, _, _, _ in nil }, pendingAddWorktree: $harness.pendingAddWorktree,
+                navigation: harness.navigation, stepController: harness.stepController)
                 .environmentObject(harness.web)
                 .environmentObject(PortBindingsModel())
                 // GrafttyApp refreshes the shared host data on every state change.
@@ -326,14 +362,9 @@ final class SidebarScrollLayoutTests: XCTestCase {
 
     private func waitUntil(
         in hosted: Hosted,
-        timeout: Duration = .seconds(4),
         condition: () -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() && ContinuousClock.now < deadline {
-            hosted.hosting.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(25))
-        }
+        try await hosted.waitUntil(condition)
         hosted.hosting.layoutSubtreeIfNeeded()
     }
 
@@ -557,10 +588,11 @@ final class SidebarScrollLayoutTests: XCTestCase {
                 throw error
             }
         }
-        init(pinnedCount: Int, taskCount: Int = 30, rail: Bool) throws {
+        init(pinnedCount: Int, taskCount: Int = 30, rail: Bool, sidebarHidden: Bool = false) throws {
             oldRail = UserDefaults.standard.object(forKey: SidebarLayoutPolicy.projectRailSettingKey)
             UserDefaults.standard.set(rail, forKey: SidebarLayoutPolicy.projectRailSettingKey)
             harness = try SidebarScrollHarness(pinnedCount: pinnedCount, taskCount: taskCount)
+            if sidebarHidden { harness.columnVisibility = .detailOnly }
             hosting = NSHostingView(rootView: HostedSidebarScrollView(harness: harness))
             window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 900, height: 540),
                 styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -611,6 +643,15 @@ final class SidebarScrollLayoutTests: XCTestCase {
                 let rows = visibleRows
                 guard !rows.isEmpty, ready() else { return nil }
                 return rows.map { $0.convert($0.bounds, to: hosting) }
+            }
+        }
+
+        /// Stops waiting after a few seconds; assert the condition afterwards.
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(4)
+            while !condition(), ContinuousClock.now < deadline {
+                hosting.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
             }
         }
 
@@ -802,6 +843,254 @@ final class SidebarDeleteMenuNativeTests: XCTestCase {
             XCTAssertEqual(hosted.harness.state.selectedWorktreePath, "/sidebar-test")
             XCTAssertTrue(hosted.harness.selections.isEmpty)
         }
+    }
+}
+
+/// Command+Up and Command+Down through the sidebar the window really mounts.
+@MainActor
+final class SidebarSteppingTests: XCTestCase {
+    private typealias Hosted = SidebarScrollLayoutTests.Hosted
+
+    /// Adds a project below the first, whose rows are its main checkout's tile and `names`.
+    private func addProject(_ names: [String], to hosted: Hosted) async throws {
+        let repo = RepoEntry(path: "/sidebar-below", displayName: "Below",
+            worktrees: [WorktreeEntry(path: "/sidebar-below", branch: "main")]
+                + names.map { WorktreeEntry(path: "/sidebar-below/.worktrees/\($0)", branch: $0) })
+        hosted.harness.state.repos.append(repo)
+        try await hosted.settle { SidebarHostController.shared.projects.contains { $0.id.hasSuffix(repo.id.uuidString) } }
+    }
+
+    private func stepRows(_ hosted: Hosted) -> [WorktreeStepRow] {
+        hosted.harness.stepController.source?.rows() ?? []
+    }
+
+    private func press(_ count: Int = 1, forward: Bool = true, in hosted: Hosted) {
+        for _ in 0..<count { hosted.harness.stepController.step(forward: forward) }
+    }
+
+    private func source(at path: String, in hosted: Hosted) -> WorktreeDragSourceView? {
+        hosted.visibleRows.first { $0.reference?.path == path }
+    }
+
+    /// The paths of the rows and tiles drawn with a selection behind them.
+    private func drawnSelected(in hosted: Hosted) throws -> [String] {
+        hosted.window.displayIfNeeded()
+        let view = hosted.hosting
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        let rows = hosted.visibleRows.compactMap { row -> (path: String, red: CGFloat)? in
+            let frame = row.convert(row.bounds, to: view)
+            guard let path = row.reference?.path,
+                  let color = bitmap.colorAt(x: Int((frame.minX + 5) * scale), y: Int(frame.midY * scale))?.usingColorSpace(.sRGB)
+            else { return nil }
+            return (path, color.redComponent)
+        }
+        // The selection is lighter than the sidebar behind every other row.
+        guard let background = rows.map(\.red).min() else { return [] }
+        return rows.filter { $0.red > background + 0.08 }.map(\.path)
+    }
+
+    func testStepsWhileTheSidebarIsHidden() async throws {
+        let hosted = try Hosted(pinnedCount: 0, taskCount: 3, rail: true)
+        defer { hosted.tearDown() }
+        let harness = hosted.harness
+        harness.columnVisibility = .detailOnly
+        try await selectMainCheckout(hosted, rowCount: 4)
+        let rows = stepRows(hosted).map(\.row.row.path)
+        press(in: hosted)
+        XCTAssertEqual(harness.selections, [rows[1]])
+        press(2, in: hosted)
+        try await hosted.waitUntil { harness.selections.count == 2 }
+        XCTAssertEqual(harness.selections, [rows[1], rows[3]])
+    }
+
+    /// The window can open with its sidebar hidden, before it was ever on screen.
+    func testStartsHiddenFromTheFirstRender() async throws {
+        let hosted = try Hosted(pinnedCount: 0, taskCount: 2, rail: true, sidebarHidden: true)
+        defer { hosted.tearDown() }
+        try await selectMainCheckout(hosted, rowCount: 3)
+        XCTAssertTrue(hosted.visibleRows.isEmpty, "The sidebar must be hidden for this test to mean anything")
+        press(in: hosted)
+        XCTAssertEqual(hosted.harness.selections, [stepRows(hosted)[1].row.row.path])
+    }
+
+    private func selectMainCheckout(_ hosted: Hosted, rowCount: Int) async throws {
+        hosted.harness.state.selectedWorktreePath = "/sidebar-test"
+        try await hosted.waitUntil {
+            let rows = self.stepRows(hosted)
+            return rows.count == rowCount && hosted.harness.stepController.source?.selectedID() == rows[0].row.id
+        }
+        XCTAssertEqual(stepRows(hosted).count, rowCount)
+    }
+
+    func testHighlightCrossesIntoTheNextProjectWithoutOpeningIt() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 2, rail: true)
+        defer { hosted.tearDown() }
+        let harness = hosted.harness
+        try await addProject((0..<25).map { "below-\($0)" }, to: hosted)
+        let rows = stepRows(hosted)
+        XCTAssertEqual(rows.count, 29)
+        harness.state.selectedWorktreePath = rows[1].row.row.path
+        try await hosted.settle { harness.navigation.selectedProjectID == rows[1].projectID }
+        harness.navigation.rememberedWorktrees = [:]
+        let history = harness.navigation.history
+
+        press(2, in: hosted)
+        XCTAssertEqual(harness.selections, [rows[2].row.row.path])
+        XCTAssertEqual(harness.stepController.highlightedID, rows[3].row.id)
+        // The next press comes after the other project is on screen.
+        try await Task.sleep(for: .milliseconds(100))
+        press(20, in: hosted)
+        XCTAssertEqual(harness.stepController.highlightedID, rows[23].row.id)
+        try await hosted.waitUntil { self.isInView(rows[23], in: hosted) }
+        XCTAssertTrue(isInView(rows[23], in: hosted))
+        XCTAssertEqual(harness.selections, [rows[2].row.row.path])
+        XCTAssertNil(harness.navigation.rememberedWorktrees[rows[3].projectID])
+        XCTAssertEqual(harness.navigation.history, history)
+
+        try await hosted.waitUntil { harness.selections.count == 2 }
+        XCTAssertEqual(harness.selections, [rows[2].row.row.path, rows[23].row.row.path])
+        XCTAssertNil(harness.stepController.highlightedID)
+        XCTAssertNotNil(harness.stepController.hold, "Opening the row must not end the hold")
+        // Back up across the boundary.
+        press(21, forward: false, in: hosted)
+        try await hosted.waitUntil {
+            harness.selections.last == rows[2].row.row.path && self.source(at: rows[2].row.row.path, in: hosted) != nil
+        }
+        XCTAssertEqual(harness.selections.last, rows[2].row.row.path)
+        XCTAssertNotNil(source(at: rows[2].row.row.path, in: hosted))
+    }
+
+    /// The first press's selection arrives a render later, or once a paired Mac answers.
+    func testAnEarlierSelectionDoesNotLeaveTheHighlightedProject() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 2, rail: true)
+        defer { hosted.tearDown() }
+        try await addProject(["below"], to: hosted)
+        try await selectMainCheckout(hosted, rowCount: 5)
+        let rows = stepRows(hosted)
+        press(3, in: hosted)
+        try await Task.sleep(for: .milliseconds(100))
+        hosted.hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosted.harness.state.selectedWorktreePath, rows[1].row.row.path)
+        XCTAssertEqual(hosted.harness.stepController.highlightedID, rows[3].row.id)
+        XCTAssertEqual(hosted.harness.navigation.selectedProjectID, rows[3].projectID)
+    }
+
+    /// After this the next press opens at once.
+    private func waitOutPause() async throws { try await Task.sleep(for: WorktreeStepper.settleDelay * 4 + .milliseconds(100)) }
+
+    private func isInView(_ step: WorktreeStepRow, in hosted: Hosted) -> Bool {
+        guard let view = source(at: step.row.row.path, in: hosted), let scroll = hosted.enclosingScroll(view) else { return false }
+        return scroll.contentView.convert(scroll.contentView.bounds, to: nil).insetBy(dx: 0, dy: -1)
+            .contains(view.convert(view.bounds, to: nil))
+    }
+
+    func testOnlyTheHighlightedRowLooksSelected() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 5, rail: true)
+        defer { hosted.tearDown() }
+        let rows = stepRows(hosted).map(\.row.row.path)
+        hosted.harness.state.selectedWorktreePath = rows[1]
+        try await hosted.waitUntil { (try? self.drawnSelected(in: hosted)) == [rows[1]] }
+        XCTAssertEqual(try drawnSelected(in: hosted), [rows[1]])
+        press(3, in: hosted)
+        // Draws before the pause ends.
+        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(25)); hosted.hosting.layoutSubtreeIfNeeded() }
+        XCTAssertEqual(hosted.harness.state.selectedWorktreePath, rows[2])
+        XCTAssertNotNil(hosted.harness.stepController.highlightedID)
+        XCTAssertEqual(try drawnSelected(in: hosted), [rows[4]])
+    }
+
+    func testOnlyTheHighlightedTileIsSelected() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 2, taskCount: 1, rail: false)
+        defer { hosted.tearDown() }
+        hosted.harness.buildsAccessibilityTree = true
+        hosted.harness.state.selectedWorktreePath = "/sidebar-test"
+        try await hosted.waitUntil { self.selectedTiles(in: hosted) == ["main"] }
+        XCTAssertEqual(selectedTiles(in: hosted), ["main"])
+        press(2, in: hosted)
+        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(25)); hosted.hosting.layoutSubtreeIfNeeded() }
+        XCTAssertNotNil(hosted.harness.stepController.highlightedID)
+        XCTAssertEqual(selectedTiles(in: hosted), ["pinned-1"])
+    }
+
+    private func selectedTiles(in hosted: Hosted) -> Set<String> {
+        var names: Set<String> = [], seen: Set<ObjectIdentifier> = [], pending: [NSObject] = [hosted.hosting]
+        while let object = pending.popLast(), seen.count < 8192 {
+            guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
+            // SwiftUI's elements answer the selectors without adopting the protocol.
+            func value<T>(_ name: String) -> T? {
+                object.responds(to: NSSelectorFromString(name)) ? object.perform(NSSelectorFromString(name))?.takeUnretainedValue() as? T : nil
+            }
+            if object.responds(to: NSSelectorFromString("isAccessibilitySelected")),
+               object.value(forKey: "accessibilitySelected") as? Bool == true, let label: String = value("accessibilityLabel") {
+                names.insert(label)
+            }
+            pending += value("accessibilityChildren") ?? [NSObject]()
+            if let view = object as? NSView { pending += view.subviews }
+        }
+        return names
+    }
+
+    func testCollapsedProjectsAreSkippedWithoutTheRail() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 2, rail: false)
+        defer { hosted.tearDown() }
+        try await addProject(["below"], to: hosted)
+        XCTAssertEqual(stepRows(hosted).count, 5)
+        hosted.harness.state.repos[1].isCollapsed = true
+        try await hosted.settle()
+        XCTAssertEqual(stepRows(hosted).count, 3)
+        hosted.harness.state.repos[1].isCollapsed = false
+        hosted.harness.state.repos[0].isCollapsed = true
+        XCTAssertEqual(stepRows(hosted).map(\.row.row.path), ["/sidebar-below", "/sidebar-below/.worktrees/below"])
+    }
+
+    func testStepsScrollALongListWithoutTheRail() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 30, rail: false)
+        defer { hosted.tearDown() }
+        let rows = stepRows(hosted)
+        press(29, in: hosted)
+        try await hosted.waitUntil { self.isInView(rows[28], in: hosted) }
+        XCTAssertTrue(isInView(rows[28], in: hosted))
+    }
+
+    func testStepsThroughAPairedMacsWorktrees() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: true)
+        defer { hosted.tearDown() }
+        let harness = hosted.harness
+        try await harness.addRemoteHost(rows: ["far-1", "far-2"].map {
+            WorktreePanes(path: "/remote/" + $0, displayName: $0, repoDisplayName: "Remote repo", repositoryID: "repo",
+                          displayBranch: $0, state: .closed, isMainCheckout: false, prBadge: nil, stats: nil,
+                          attentionText: nil, layout: nil, sidebar: .init(id: $0, projectID: "far:repo"))
+        }, connected: true)
+        await SidebarHostController.shared.refreshHostData(state: .constant(harness.state), remoteMacsModel: harness.remotes)
+        try await hosted.waitUntil { self.stepRows(hosted).count == 4 }
+        let rows = stepRows(hosted)
+        guard rows.count == 4 else { return XCTFail("The paired Mac's rows never arrived") }
+        XCTAssertEqual(rows.map(\.row.row.path).suffix(2), ["/remote/far-1", "/remote/far-2"])
+
+        harness.state.selectedWorktreePath = rows[1].row.row.path
+        try await hosted.settle()
+        press(in: hosted)
+        XCTAssertEqual(harness.remoteSelections, ["/remote/far-1"])
+        try await waitOutPause()
+        // The paired Mac's selected row is found again by its identity.
+        XCTAssertEqual(harness.stepController.source?.selectedID(), rows[2].row.id)
+        press(in: hosted)
+        XCTAssertEqual(harness.remoteSelections, ["/remote/far-1", "/remote/far-2"])
+        try await waitOutPause()
+        press(2, forward: false, in: hosted)
+        try await hosted.waitUntil { harness.selections.count == 1 }
+        XCTAssertEqual(harness.remoteSelections, ["/remote/far-1", "/remote/far-2", "/remote/far-1"])
+        XCTAssertEqual(harness.selections, [rows[1].row.row.path])
+    }
+
+    func testClosedWindowLetsGoOfTheSidebar() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: true)
+        XCTAssertNotNil(hosted.harness.stepController.source)
+        hosted.tearDown()
+        try await hosted.waitUntil { hosted.harness.stepController.source == nil }
+        XCTAssertNil(hosted.harness.stepController.source)
     }
 }
 

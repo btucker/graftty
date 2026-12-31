@@ -1,0 +1,114 @@
+import Foundation
+import Observation
+import GrafttyProtocol
+
+/// Runs Command+Up and Command+Down for one window's sidebar: what a press
+/// opens or highlights, and how long the rows stay in place while stepping.
+@MainActor
+@Observable
+public final class SidebarStepController {
+    /// What the sidebar shows, read when a key is pressed and when a pause ends.
+    public struct Source {
+        public var rows: () -> [WorktreeStepRow]
+        public var selectedID: () -> String?
+        public var currentHold: () -> WorktreeActivitySections.Hold
+        /// Shows the row without opening it: its project, scrolled into view.
+        public var highlight: (WorktreeStepRow) -> Void
+        public var open: (WorktreeStepRow) -> Void
+
+        public init(rows: @escaping () -> [WorktreeStepRow], selectedID: @escaping () -> String?,
+                    currentHold: @escaping () -> WorktreeActivitySections.Hold,
+                    highlight: @escaping (WorktreeStepRow) -> Void, open: @escaping (WorktreeStepRow) -> Void) {
+            self.rows = rows
+            self.selectedID = selectedID
+            self.currentHold = currentHold
+            self.highlight = highlight
+            self.open = open
+        }
+    }
+
+    /// The row that opens after the pause. While set, only it draws as selected.
+    public private(set) var highlightedID: String?
+    /// Keeps the rows in place from the first press until the stepping ends.
+    public private(set) var hold: WorktreeActivitySections.Hold?
+    @ObservationIgnored public var source: Source?
+
+    @ObservationIgnored private var stepper = WorktreeStepper()
+    /// The row last opened here, and the selection it replaces. A paired Mac's
+    /// worktree is only selected once its host answers.
+    @ObservationIgnored private var opened: (id: String, replacing: String?)?
+    @ObservationIgnored private var isOpening = false
+    @ObservationIgnored private var settling: Task<Void, Never>?
+    @ObservationIgnored private var releasing: Task<Void, Never>?
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    @ObservationIgnored private let sleep: (Duration) async throws -> Void
+
+    public init(now: @escaping () -> ContinuousClock.Instant = { .now },
+                sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// The row the next press starts from.
+    public var currentID: String? {
+        if let highlightedID { return highlightedID }
+        let selected = source?.selectedID()
+        if let opened, opened.replacing == selected { return opened.id }
+        return selected
+    }
+
+    public func step(forward: Bool) {
+        guard let source else { return }
+        if hold == nil { hold = source.currentHold() }
+        let rows = source.rows()
+        let outcome = stepper.press(forward: forward, ids: rows.map(\.row.id), selectedID: currentID, at: now())
+        switch outcome {
+        case .open(let id):
+            open(id, in: rows)
+        case .highlight(let id):
+            highlightedID = id
+            rows.first { $0.row.id == id }.map(source.highlight)
+        case .stay:
+            break
+        }
+        settling?.cancel()
+        settling = after(WorktreeStepper.settleDelay) { $0.settle() }
+        releasing?.cancel()
+        releasing = after(WorktreeStepper.holdDelay) { $0.hold = nil }
+    }
+
+    /// The user opened something another way. Does nothing while this
+    /// controller opens a row, because that runs the same code as a click.
+    public func cancel() {
+        guard !isOpening else { return }
+        settling?.cancel()
+        releasing?.cancel()
+        stepper.cancel()
+        opened = nil
+        highlightedID = nil
+        hold = nil
+    }
+
+    private func settle() {
+        // The rows can depend on the pending row, so read them while it is current.
+        let rows = highlightedID == nil ? [] : source?.rows() ?? []
+        guard let id = stepper.settle() else { return }
+        open(id, in: rows)
+    }
+
+    private func open(_ id: String, in rows: [WorktreeStepRow]) {
+        highlightedID = nil
+        guard let source, let row = rows.first(where: { $0.row.id == id }) else { return }
+        opened = (id, source.selectedID())
+        isOpening = true
+        defer { isOpening = false }
+        source.open(row)
+    }
+
+    private func after(_ delay: Duration, _ action: @escaping (SidebarStepController) -> Void) -> Task<Void, Never> {
+        Task { [weak self, sleep] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self else { return }
+            action(self)
+        }
+    }
+}

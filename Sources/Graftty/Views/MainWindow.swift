@@ -41,6 +41,7 @@ struct MainWindow: View {
     @State private var requestedRemoteAgent: String?
     @State private var cloudSelection = CloudAgentSelection()
     @State private var sidebarNavigation: SidebarNavigationState
+    @State private var stepController = SidebarStepController()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
     @State private var chatModels = WorkspaceChatTab.makeStore()
 
@@ -196,6 +197,7 @@ struct MainWindow: View {
                 onOpenAttention: openAttentionTarget,
                 onSelectAgent: selectAgent,
                 onNavigationIntent: {
+                    stepController.cancel()
                     pendingRemoteNotificationActivation = nil
                     attentionOpenGeneration &+= 1
                     routeSelector.cancel()
@@ -214,7 +216,8 @@ struct MainWindow: View {
                 onDeleteWorktree: deleteWorktreeWithConfirmation,
                 onAddWorktree: addWorktree,
                 pendingAddWorktree: $pendingAddWorktree,
-                navigation: sidebarNavigation
+                navigation: sidebarNavigation,
+                stepController: stepController
             )
             .trackSidebarWidth(to: Binding(
                 get: { appState.sidebarWidth },
@@ -406,6 +409,7 @@ struct MainWindow: View {
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
         .focusedSceneValue(\.worktreeHistoryAction, navigateWorktreeHistory)
+        .focusedSceneValue(\.worktreeStepAction, stepThroughWorktrees)
         .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })
@@ -465,6 +469,7 @@ struct MainWindow: View {
         }
         .onChange(of: appState.selectedWorktreePath) { _, path in
             guard isActiveWorkspaceWindow, path != selectedLocalWorktreePath else { return }
+            stepController.cancel()
             if let path {
                 guard let worktree = appState.worktree(forPath: path), showLocalWorktree(worktree) else { return }
                 ensureVisibleSurfaces(for: path)
@@ -735,7 +740,14 @@ struct MainWindow: View {
         }
     }
 
+    private func stepThroughWorktrees(forward: Bool) {
+        // Search results are not the worktree list.
+        if !sidebarNavigation.query.isEmpty { sidebarNavigation.query = "" }
+        stepController.step(forward: forward)
+    }
+
     private func navigateWorktreeHistory(forward: Bool) {
+        stepController.cancel()
         worktreeHistory.record(currentNavigationTarget)
         guard let target = worktreeHistory.navigate(forward: forward, isAvailable: isHistoryTargetAvailable) else { return }
         selectHistoryTarget(target)
@@ -1089,6 +1101,7 @@ struct MainWindow: View {
     /// the sidebar's per-pane title rows so clicking "claude" under a
     /// worktree both activates that worktree and focuses Claude's pane.
     private func openAttentionTarget(_ item: SidebarActivityItem) async -> Bool {
+        stepController.cancel()
         attentionOpenGeneration &+= 1
         let generation = attentionOpenGeneration
         routeSelector.cancel()
@@ -1234,6 +1247,7 @@ struct MainWindow: View {
     @discardableResult
     private func selectWorktree(_ path: String, acknowledging: Bool, inspectingCreation: Bool = true,
                                 openingTerminal: Bool = false) -> Bool {
+        stepController.cancel()
         pendingRemoteNotificationActivation = nil
         guard workspaceWindow.window != nil,
               let worktree = appState.worktree(forPath: path) else { return false }
@@ -1341,6 +1355,7 @@ struct MainWindow: View {
     }
 
     private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
+        stepController.cancel()
         routeSelector.cancel()
         attentionOpenGeneration &+= 1
         leaveLocalSelectionForRemote()
@@ -1366,6 +1381,7 @@ struct MainWindow: View {
     /// Opens a remote worktree. A sleeping host takes a moment to wake and
     /// may not be on this network, so the wait and any failure show on screen.
     private func selectRemoteWorktree(_ remoteMac: RemoteMac, worktreePath: String) {
+        stepController.cancel()
         pendingRemoteNotificationActivation = nil
         attentionOpenGeneration &+= 1
         routeSelector.select(
@@ -1392,6 +1408,7 @@ struct MainWindow: View {
     }
 
     private func selectCloudAgent(_ rowID: String) {
+        stepController.cancel()
         attentionOpenGeneration &+= 1
         pendingRemoteNotificationActivation = nil
         routeSelector.cancel()
@@ -1463,6 +1480,7 @@ struct MainWindow: View {
     }
 
     private func selectRemotePane(_ remoteMac: RemoteMac, worktreePath: String, sessionName: String) {
+        stepController.cancel()
         pendingRemoteNotificationActivation = nil
         attentionOpenGeneration &+= 1
         routeSelector.select(

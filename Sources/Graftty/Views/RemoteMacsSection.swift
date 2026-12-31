@@ -308,6 +308,8 @@ struct RemoteMacsSection: View {
     let selectedRemoteIdentity: RemoteMacIdentity?
     var selectedRemoteWorktreePath: String?
     var selectedRemotePaneSessionName: String?
+    /// The row keyboard stepping highlights. While set, only it draws as selected (KBD-6.4).
+    var highlightedRowID: String? = nil
     let theme: GhosttyTheme
     let onSelectRemoteMac: (RemoteMac) -> Void
     var onSelectRemoteWorktree: (RemoteMac, String) -> Void = { _, _ in }
@@ -703,7 +705,8 @@ struct RemoteMacsSection: View {
         return HostedWorktree(
             worktree: worktree, context: contextForWorktree(worktree), displayName: displayName, hostLabel: hostLabel, project: project,
             projectIconData: projectIcons[.init(worktree)], drawingData: drawingData(for: worktree),
-            isActive: selectedRemoteIdentity == RemoteMacIdentity(remoteMac) && selectedRemoteWorktreePath == worktree.path,
+            isActive: highlightedRowID.map { $0 == MergedWorktreeList.identity(worktree) }
+                ?? (selectedRemoteIdentity == RemoteMacIdentity(remoteMac) && selectedRemoteWorktreePath == worktree.path),
             isCached: isCached, theme: theme)
     }
 

@@ -1,0 +1,154 @@
+import Foundation
+import Testing
+import GrafttyProtocol
+@testable import GrafttyCommandUI
+
+/// A clock the test moves by hand. Sleeps poll it and give up after a few real
+/// seconds, so a failing test cannot hold the build lock.
+@MainActor
+private final class ManualClock {
+    private(set) var now = ContinuousClock.now
+    private var deadlines: [UUID: ContinuousClock.Instant] = [:]
+
+    func sleep(for duration: Duration) async throws {
+        let id = UUID(), deadline = now + duration, limit = ContinuousClock.now + .seconds(5)
+        deadlines[id] = deadline
+        defer { deadlines[id] = nil }
+        while now < deadline {
+            guard ContinuousClock.now < limit else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    /// Moves time on, then waits for the sleeps that end by then.
+    func advance(_ milliseconds: Int) async throws {
+        // A new task registers its sleep on its first turn.
+        try await Task.sleep(for: .milliseconds(10))
+        now += .milliseconds(milliseconds)
+        let limit = ContinuousClock.now + .seconds(5)
+        while deadlines.values.contains(where: { $0 <= now }), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct SidebarStepControllerTests: WorktreeRowBuilders {
+    @MainActor
+    private final class Sidebar {
+        let clock = ManualClock()
+        let controller: SidebarStepController
+        var rows: [WorktreeStepRow]
+        var selected: String?
+        var opened: [String] = []
+        var highlighted: [String] = []
+        var opensSelect = true
+
+        init(_ rows: [WorktreeStepRow]) {
+            self.rows = rows
+            selected = rows[0].row.id
+            controller = SidebarStepController(now: { [clock] in clock.now },
+                                               sleep: { [clock] in try await clock.sleep(for: $0) })
+            controller.source = .init(
+                rows: { [unowned self] in self.rows },
+                selectedID: { [unowned self] in selected },
+                currentHold: { WorktreeActivitySections().hold },
+                highlight: { [unowned self] in highlighted.append($0.row.row.displayName) },
+                open: { [unowned self] in
+                    opened.append($0.row.row.displayName)
+                    if opensSelect { selected = $0.row.id }
+                    // The window cancels whenever a worktree opens, however it was asked to.
+                    controller.cancel()
+                })
+        }
+    }
+
+    private func sidebar() -> Sidebar {
+        Sidebar(["a", "b", "c", "d"].map { WorktreeStepRow(projectID: "p", row: row(worktree($0))) })
+    }
+
+    @Test func firstPressOpensAtOnce() {
+        let sidebar = sidebar()
+        sidebar.controller.step(forward: true)
+        #expect(sidebar.opened == ["b"])
+        #expect(sidebar.highlighted.isEmpty)
+        #expect(sidebar.controller.highlightedID == nil)
+    }
+
+    @Test func quickPressesOpenOnlyTheLastRow() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<3 { sidebar.controller.step(forward: true) }
+        #expect(sidebar.opened == ["b"])
+        #expect(sidebar.highlighted == ["c", "d"])
+        #expect(sidebar.controller.highlightedID == sidebar.rows[3].row.id)
+
+        try await sidebar.clock.advance(299)
+        #expect(sidebar.opened == ["b"])
+        try await sidebar.clock.advance(1)
+        #expect(sidebar.opened == ["b", "d"])
+        #expect(sidebar.controller.highlightedID == nil)
+    }
+
+    @Test func cancelPreventsPendingOpen() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.controller.cancel()
+        #expect(sidebar.controller.highlightedID == nil)
+        #expect(sidebar.controller.hold == nil)
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b"])
+    }
+
+    @Test func removedPendingRowDoesNotOpen() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.rows.remove(at: 2)
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b"])
+        #expect(sidebar.controller.highlightedID == nil)
+    }
+
+    /// Also shows that the controller's own opens, which reach `cancel()`, keep the hold.
+    @Test func holdLastsUntilTwoSecondsAfterLastPress() async throws {
+        let sidebar = sidebar()
+        #expect(sidebar.controller.hold == nil)
+        sidebar.controller.step(forward: true)
+        #expect(sidebar.controller.hold != nil)
+        try await sidebar.clock.advance(1500)
+        sidebar.controller.step(forward: true)
+        #expect(sidebar.opened == ["b", "c"])
+        try await sidebar.clock.advance(1999)
+        #expect(sidebar.controller.hold != nil)
+        try await sidebar.clock.advance(1)
+        #expect(sidebar.controller.hold == nil)
+    }
+
+    /// A paired Mac's worktree is selected only once its host answers.
+    @Test func nextPressContinuesFromARowThatIsStillOpening() async throws {
+        let sidebar = sidebar()
+        sidebar.opensSelect = false
+        sidebar.controller.step(forward: true)
+        try await sidebar.clock.advance(400)
+        sidebar.controller.step(forward: true)
+        #expect(sidebar.opened == ["b", "c"])
+        // Opening something else means the next press starts there.
+        sidebar.selected = sidebar.rows[3].row.id
+        try await sidebar.clock.advance(400)
+        sidebar.controller.step(forward: false)
+        #expect(sidebar.opened == ["b", "c", "c"])
+    }
+
+    /// A collapsed pile's stop is the host being stepped to, so its rows depend on `currentID`.
+    @Test func pendingRowIsStillCurrentWhenItsRowsAreReadToOpenIt() async throws {
+        let sidebar = sidebar()
+        let all = sidebar.rows
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.controller.source?.rows = { [unowned sidebar] in
+            all.filter { $0.row.id == sidebar.controller.currentID }
+        }
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b", "c"])
+    }
+}

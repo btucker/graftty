@@ -100,6 +100,10 @@ struct SidebarView: View {
 
     @AppStorage(SidebarLayoutPolicy.projectRailSettingKey) private var showsProjectRail = true
     @State var navigation = SidebarNavigationState(prefix: "sidebar.mac")
+    /// Moves through these rows with Command+Up and Command+Down.
+    let stepController: SidebarStepController
+    /// The scroll identity a step moved to, until the list has scrolled there.
+    @State private var stepScrollID: String?
     /// The row last selected in each merged project. Paths alone can repeat across hosts.
     @State private var rememberedRowIDs: [String: String] = [:]
     @State private var collapsedMergedFolders: Set<String> = []
@@ -211,6 +215,8 @@ struct SidebarView: View {
     /// Set while the pointer reaches for a row (LAYOUT-2.340).
     @State private var rowHold: WorktreeActivitySections.Hold?
     @State private var rowHoldRelease: Task<Void, Never>?
+    /// Keyboard stepping keeps the rows in place even once the pointer leaves (KBD-6.3).
+    private var heldRows: WorktreeActivitySections.Hold? { stepController.hold ?? rowHold }
     /// Open queue sections and archive filter, by merged project ID.
     @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
     @State private var pinnedTileCache = PinnedTileShelfCache()
@@ -313,6 +319,12 @@ struct SidebarView: View {
         if navigation.selectedProjectID != next { navigation.selectedProjectID = next }
         write(iconStore.dueRankRepairs(ProjectMerge.repairs(merged.projects, isReachable: { $0.isAvailable && isReachable(host: $0.owner?.deviceID) })))
     }
+    /// A selection can arrive after a newer key press has moved on to another project's row.
+    private func showSelection(inProject projectID: String) {
+        guard stepController.highlightedID == nil else { return }
+        navigation.selectedProjectID = mergedSidebar.mergedID(forMember: projectID)
+    }
+
     private func rememberSelection(_ path: String?) {
         guard let path, let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == path } }),
               let row = localWorktrees.first(where: { $0.path == path }) else { return }
@@ -356,6 +368,74 @@ struct SidebarView: View {
         }
     }
 
+    // MARK: Command+Up and Command+Down
+
+    private var stepSource: SidebarStepController.Source {
+        .init(rows: { stepRows }, selectedID: { selectedRowID },
+              currentHold: { rowHold ?? projection.list.sections().hold },
+              highlight: { step in
+                  if !isShowing(step.projectID) { navigation.showProject(step.projectID) }
+                  scroll(to: step)
+              },
+              open: { step in
+                  if !isShowing(step.projectID) {
+                      // Showing a project scrolls to its remembered row.
+                      rememberedRowIDs[step.projectID] = step.row.id
+                      navigation.showProject(step.projectID)
+                  }
+                  scroll(to: step)
+                  openMergedRow(step.row)
+              })
+    }
+
+    /// Every row on screen or reachable through the rail, in displayed order.
+    private var stepRows: [WorktreeStepRow] {
+        let list = projection.list
+        let currentID = stepController.currentID
+        return list.merged.projects.filter { !isCollapsed($0) }.flatMap { project in
+            list.sections(projectID: project.id, holding: heldRows)
+                .stepRows(projectID: project.id, disclosure: queueDisclosure[project: project.id],
+                          expandedPileID: expandedPinnedPile?.expandedPileID(for: project.id),
+                          selectedRowID: currentID, localDeviceID: owner.deviceID, dirty: hasLocalEdits)
+        }.filter {
+            // The list doesn't draw a row it has no route to.
+            if case .unreachable = rowOwner($0.row) { return false }
+            return true
+        }
+    }
+
+    /// The selected worktree's `MergedWorktreeRow.id`.
+    private var selectedRowID: String? {
+        if let selectedCloudAgentID { return selectedCloudAgentID }
+        let rows = selectedRemoteIdentity.map { remoteMacsModel.worktreePanesByRemote[$0] ?? [] } ?? localWorktrees
+        let path = selectedRemoteIdentity == nil ? selectedLocalWorktreePath : selectedRemoteWorktreePath
+        return rows.first { $0.path == path }.map(MergedWorktreeList.identity)
+    }
+
+    private func isShowing(_ projectID: String) -> Bool {
+        mergedSidebar.selectedProjectID(for: navigation.selectedProjectID) == projectID
+    }
+
+    /// The rail's shelf sits above the list and never scrolls.
+    private func scroll(to step: WorktreeStepRow) {
+        stepScrollID = step.row.row.hasPinnedTile ? Self.shelfID(projectID: step.projectID) : step.row.id
+    }
+
+    private static func shelfID(projectID: String) -> String { "pinned:" + projectID }
+
+    /// Only the list without the rail can collapse a project.
+    private func isCollapsed(_ project: MergedProject) -> Bool {
+        guard !showsProjectRail else { return false }
+        return localRepo(in: project)?.isCollapsed ?? collapsedMergedFolders.contains(Self.folderKey(project))
+    }
+
+    private static func folderKey(_ project: MergedProject) -> String { "project:" + project.id }
+
+    private func hasLocalEdits(_ item: MergedWorktreeRow) -> Bool {
+        if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
+        return item.row.stats?.hasUncommittedChanges == true
+    }
+
     /// Who a merged row's requests go to.
     private enum SidebarRowOwner { case local, pairedMac(RemoteMac), cloud, unreachable }
 
@@ -371,7 +451,7 @@ struct SidebarView: View {
             worktree: row.row, context: projection.list.context(for: row.row), displayName: row.relativeName, hostLabel: hostLabel,
             project: projection.projectsByID[projectID]
                 ?? SidebarProject(id: projectID, repositoryID: row.row.repositoryID ?? projectID, name: row.row.repoDisplayName),
-            isActive: selectedCloudAgentID == row.id, isCached: row.availability == .wakeable, theme: theme)
+            isActive: drawsSelected(row.id, isSelected: selectedCloudAgentID == row.id), isCached: row.availability == .wakeable, theme: theme)
     }
     private func moveProject(_ id: String, _ target: String, _ after: Bool) {
         let merged = mergedSidebar
@@ -485,7 +565,7 @@ struct SidebarView: View {
         // One row only reads its own worktree, and every row builds this view.
         RemoteMacsSection(model: remoteMacsModel, expansion: $remoteSectionExpansion, worktreePanesByRemote: singleRow == nil ? remoteMacsModel.worktreePanesByRemote : [:],
                           selectedRemoteIdentity: selectedRemoteIdentity, selectedRemoteWorktreePath: selectedRemoteWorktreePath,
-                          selectedRemotePaneSessionName: selectedRemotePaneSessionName, theme: theme,
+                          selectedRemotePaneSessionName: selectedRemotePaneSessionName, highlightedRowID: stepController.highlightedID, theme: theme,
                           onSelectRemoteMac: onSelectRemoteMac,
                           onSelectRemoteWorktree: { mac, path in ifSettled { onSelectRemoteWorktree(mac, path) } },
                           onSelectRemoteAgent: { mac, path, agentID in
@@ -503,7 +583,7 @@ struct SidebarView: View {
                           section: section, singleRow: singleRow,
                           onDismissRequest: { navigation.dismissRequest(in: $0) },
                           ifSettled: ifSettled,
-                          keepsOutOfNeedsYou: { rowHold?.keepsOutOfNeedsYou(projection.routes.reportRow(for: $0)) == true },
+                          keepsOutOfNeedsYou: { heldRows?.keepsOutOfNeedsYou(projection.routes.reportRow(for: $0)) == true },
                           contextForWorktree: projection.remoteContext,
                           moveDestinations: { worktree, remoteMac in
                               remoteWorktreeMigrationDestinations(worktree, on: remoteMac, merged: projection.list.merged)
@@ -546,6 +626,8 @@ struct SidebarView: View {
         // Explicit dependency: the titles live on TerminalManager, while this
         // lightweight observable scopes invalidation to the sidebar.
         let _ = paneTitleInvalidations.generation
+        // Each render replaces the last one's copies of the selection and actions.
+        let _ = stepController.source = stepSource
         let projection = projection
         let merged = projection.list.merged
         let selectedMergedID = merged.selectedProjectID(for: navigation.selectedProjectID)
@@ -615,6 +697,8 @@ struct SidebarView: View {
                                 ProjectWorktreeColumn(onDoubleClickEmptySpace: addWorktreeToSelectedProject) {
                                     worktreeRows(section: .tasks, projection: projection, merged: merged)
                                 }
+                                // A list scrolled past the end of the next project's rows would stay blank.
+                                .id(selectedMergedID)
                                 .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview.unpin)
                                 .modifier(UnpinWorktreeDropTarget(
                                     projectID: selectedMergedID,
@@ -647,9 +731,15 @@ struct SidebarView: View {
                             // Only the rail swaps one project's sections for another's.
                             if showsProjectRail { queueDisclosure = queueDisclosure.keeping(selected: selected, in: merged) }
                             // Rows are identified by host and worktree (LAYOUT-2.233).
-                            if let id = navigation.selectedProjectID.flatMap({ rememberedRowIDs[$0] ?? navigation.rememberedWorktrees[$0] }) {
+                            if let id = stepController.highlightedID
+                                ?? navigation.selectedProjectID.flatMap({ rememberedRowIDs[$0] ?? navigation.rememberedWorktrees[$0] }) {
                                 proxy.scrollTo(id, anchor: .center)
                             }
+                        }
+                        .onChange(of: stepScrollID) { _, id in
+                            guard let id else { return }
+                            proxy.scrollTo(id)
+                            stepScrollID = nil
                         }
                         .onChange(of: navigation.query) { _, query in
                             if !query.isEmpty {
@@ -663,7 +753,7 @@ struct SidebarView: View {
                         if case .active = phase { holdRows(projection) } else { releaseRows() }
                     }
                     // This runs with the rows that replace the held ones.
-                    .onChange(of: rowHold) { held, hold in
+                    .onChange(of: heldRows) { held, hold in
                         if hold == nil, let held, held.isMissingCard(in: projection.list.sections(projectID: listedProjectID)) {
                             pointerGuard.cardArrived()
                         }
@@ -699,13 +789,15 @@ struct SidebarView: View {
                 return Self.paneWebURL(terminalID: terminalID, repos: appState.wrappedValue.repos, host: host, port: port)
             }
         }
+        // The source holds this view, which holds the controller.
+        .onDisappear { stepController.source = nil }
         .onChange(of: selectedLocalWorktreePath) { old, new in
             rememberSelection(old)
             // STATE-2.13: leaving a worktree means its finished turn was seen.
             if let old, old != new { _ = appState.mutateWorktrees(atPath: old) { $0.leaveAttention() } }
             if let new,
                let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == new } }) {
-                navigation.selectedProjectID = mergedSidebar.mergedID(forMember: localProjectID(repo))
+                showSelection(inProject: localProjectID(repo))
                 rememberSelection(new)
             }
         }
@@ -717,13 +809,13 @@ struct SidebarView: View {
             rememberRemoteSelection()
             if let identity = selectedRemoteIdentity, let path = selectedRemoteWorktreePath,
                let row = remoteMacsModel.worktreePanesByRemote[identity]?.first(where: { $0.path == path }) {
-                navigation.selectedProjectID = mergedSidebar.mergedID(forMember: SidebarProjection.projectID(row))
+                showSelection(inProject: SidebarProjection.projectID(row))
             }
         }
         .onChange(of: selectedCloudAgentID) { _, id in
             guard let id, let row = iconStore.cloudAgents.rows.first(where: { MergedWorktreeList.identity($0) == id }) else { return }
             let projectID = SidebarProjection.projectID(row)
-            navigation.selectedProjectID = mergedSidebar.mergedID(forMember: projectID)
+            showSelection(inProject: projectID)
             remember(row, projectID: projectID)
         }
         .onChange(of: showsProjectRail) { _, enabled in
@@ -771,7 +863,7 @@ struct SidebarView: View {
 
     private func holdRows(_ projection: Projection) {
         guard pointerGuard.moved() else { return }
-        rowHold = projection.list.sections().hold
+        rowHold = stepController.hold ?? projection.list.sections().hold
         rowHoldRelease?.cancel()
         rowHoldRelease = Task { @MainActor in
             while let remaining = pointerGuard.remainingHold() {
@@ -831,7 +923,7 @@ struct SidebarView: View {
                     .padding(.leading, SidebarWorktreeListStyle.contentInset).padding(.top, 6)
                 ForEach(match.rows) { row in
                     CloudAgentSidebarRow(hosted: hostedCloudAgent(row, hostLabel: SidebarMergedRows.hostText(row, isLocal: false), projection: projection),
-                                         canBecomeCard: rowHold?.keepsOutOfNeedsYou(row.row) != true,
+                                         canBecomeCard: heldRows?.keepsOutOfNeedsYou(row.row) != true,
                                          onOpen: { ifSettled { openMergedRow(row) } })
                 }
             }
@@ -845,7 +937,7 @@ struct SidebarView: View {
                     .padding(.leading, SidebarWorktreeListStyle.contentInset).padding(.top, 6)
                 ForEach(results[repo.id] ?? []) { match in
                     worktreeBlock(match.entry, repo: repo, displayName: match.row.displayName,
-                        isHeldOutsideNeedsYou: rowHold?.keepsOutOfNeedsYou(match.row) == true,
+                        isHeldOutsideNeedsYou: heldRows?.keepsOutOfNeedsYou(match.row) == true,
                         context: projection.list.context(for: match.row),
                         projectsByID: projection.projectsByID,
                         reportContext: {
@@ -968,7 +1060,7 @@ struct SidebarView: View {
                 .rightClickMenu { buildProjectMenu(project.representative, merged: merged) }
             }
         } else {
-            let key = "project:" + project.id
+            let key = Self.folderKey(project)
             DisclosureGroup(isExpanded: Binding(
                 get: { !collapsedMergedFolders.contains(key) },
                 set: { expanded in
@@ -987,7 +1079,7 @@ struct SidebarView: View {
     }
 
     private func openUnpinPreviewAtTop(for projectID: String, projection: Projection) {
-        let activity = projection.list.sections(projectID: projectID, holding: rowHold)
+        let activity = projection.list.sections(projectID: projectID, holding: heldRows)
         let section: UnpinListDragPreview.Section = if !activity.needsYou.isEmpty {
             .needsYou
         } else if !activity.working.isEmpty {
@@ -1008,7 +1100,7 @@ struct SidebarView: View {
             dragPreview.updateUnpin(existing, liftedRowID: activeLiftedPinnedRowID(for: projectID))
             return
         }
-        let activity = projection.list.sections(projectID: projectID, holding: rowHold)
+        let activity = projection.list.sections(projectID: projectID, holding: heldRows)
         let preview: UnpinListDragPreview = if !activity.recent.isEmpty {
             .init(projectID: projectID, section: .recent, insertionIndex: activity.recent.count)
         } else if !activity.working.isEmpty {
@@ -1095,7 +1187,7 @@ struct SidebarView: View {
     @ViewBuilder
     private func mergedProjectRows(_ project: MergedProject, merged: SidebarMergedRows, section: SidebarWorktreeSection,
                                    projection: Projection) -> some View {
-        let projectSections = projection.list.sections(projectID: project.id, holding: rowHold)
+        let projectSections = projection.list.sections(projectID: project.id, holding: heldRows)
         let activity = projectSections.placed(in: section)
         if section != .tasks {
             pinnedTiles(activity.pinned, project: project, projection: projection)
@@ -1148,10 +1240,7 @@ struct SidebarView: View {
             }
             // Branch restoration needs occupied names from the separate pin shelf too.
             WorktreeQueueSections(sections: projectSections, color: theme.sidebarDimIcon,
-                                  disclosure: $queueDisclosure[project: project.id], dirty: { item in
-                if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
-                return item.row.stats?.hasUncommittedChanges == true
-            }) { item in
+                                  disclosure: $queueDisclosure[project: project.id], dirty: hasLocalEdits) { item in
                 mergedRow(item, projectID: project.id, section: .recent, rowIndex: 0, sectionCount: 1, projection: projection)
             } branches: { parent in
                 await unmountedBranches(on: parent)
@@ -1254,6 +1343,7 @@ struct SidebarView: View {
         .contentShape(Rectangle())
         .listRowInsets(EdgeInsets(top: 0, leading: showsProjectRail ? 0 : -12, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
+        .id(Self.shelfID(projectID: project.id))
     }
 
     private func pinnedPlaceholderTile(
@@ -1304,7 +1394,13 @@ struct SidebarView: View {
         return handlePinnedDrop(drop, targetRowID: nil, after: true, projectID: projectID)
     }
 
+    /// While stepping only highlights a row, that row looks selected instead of the open one (KBD-6.4).
+    private func drawsSelected(_ rowID: String, isSelected: Bool) -> Bool {
+        stepController.highlightedID.map { $0 == rowID } ?? isSelected
+    }
+
     private func isSelectedPinnedRow(_ row: MergedWorktreeRow) -> Bool {
+        if let highlightedID = stepController.highlightedID { return highlightedID == row.id }
         if let selectedCloudAgentID { return selectedCloudAgentID == row.id }
         if row.hostID == owner.deviceID {
             return selectedRemoteIdentity == nil && selectedLocalWorktreePath == row.row.path
@@ -1472,7 +1568,7 @@ struct SidebarView: View {
                                  hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                                  context: SidebarWorktreeContext,
                                  projectsByID: [String: SidebarProject]) -> some View {
-        let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
+        let isActive = drawsSelected(row.id, isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let state = PinnedTileState.resolve(context: context, isCached: false)
         let isMain = worktree.path == repo.path
@@ -1555,14 +1651,14 @@ struct SidebarView: View {
         }
         if case .cloud = rowOwner(row) {
             CloudAgentSidebarRow(hosted: hostedCloudAgent(row, hostLabel: SidebarMergedRows.hostText(row, isLocal: false), projection: projection),
-                                 canBecomeCard: rowHold == nil || section == .needsYou,
+                                 canBecomeCard: heldRows == nil || section == .needsYou,
                                  onOpen: { ifSettled { openMergedRow(row) } })
                 .modifier(MergedRowInsets(projectColumn: showsProjectRail))
         } else if row.hostID == owner.deviceID,
            let local = localWorktreesByPath[row.row.path] {
             worktreeBlock(local.worktree, repo: local.repo, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: true), scrollID: row.id,
-                          isHeldOutsideNeedsYou: rowHold != nil && section != .needsYou,
+                          isHeldOutsideNeedsYou: heldRows != nil && section != .needsYou,
                           dragProjectID: projectID,
                           dragRowID: row.id,
                           onUnpinHover: onUnpinHover,
@@ -1574,7 +1670,7 @@ struct SidebarView: View {
         } else if let mac = remoteMacsModel.remoteMac(delivering: row.row) {
             remoteSection(projection: projection, projectFilter: nil, singleRow: .init(worktree: row.row, remoteMac: mac, displayName: row.relativeName,
                           hostLabel: SidebarMergedRows.hostText(row, isLocal: false), isCached: row.availability == .wakeable,
-                          projectID: projectID, rowID: row.id, isHeldOutsideNeedsYou: rowHold != nil && section != .needsYou,
+                          projectID: projectID, rowID: row.id, isHeldOutsideNeedsYou: heldRows != nil && section != .needsYou,
                           onOpen: { ifSettled { openMergedRow(row) } },
                           onOpenPane: { context in ifSettled { Task { _ = await openReport(context) } } },
                           onDrop: { drop, after in
@@ -2153,7 +2249,8 @@ struct SidebarView: View {
         projectsByID: [String: SidebarProject]? = nil,
         reportContext: (() -> SidebarWorktreeContext)? = nil
     ) -> some View {
-        let isActive = selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil
+        let isActive = drawsSelected(MergedWorktreeList.identity(context.worktree),
+                                     isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let projectID = localProjectID(repo)
         let project = projectsByID?[projectID]
