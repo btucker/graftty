@@ -624,6 +624,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
+**LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -2934,7 +2936,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
 
-**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step.
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.
 
 **KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
 
@@ -2943,6 +2945,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
 
 **KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
+**KBD-6.10** While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.
+
+**KBD-6.11** If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
 
 ## PR — PR/MR Status Display
 

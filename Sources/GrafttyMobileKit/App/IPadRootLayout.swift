@@ -405,7 +405,7 @@ public struct IPadRootLayout: View {
     }
 
     private func selectPane(sessionName: String) {
-        stepController.cancel()
+        stepController.cancel(openingNothing: true)
         showPane(sessionName: sessionName)
     }
 
@@ -458,11 +458,11 @@ public struct IPadRootLayout: View {
 
     /// IPAD-1.32: steps through visited worktrees that still exist.
     private func navigateHistory(forward: Bool) {
-        stepController.cancel()
         let worktrees = appState.latestWorktrees
         guard let path = appState.worktreeHistory.navigate(forward: forward, isAvailable: { path in
             worktrees.contains { $0.path == path }
-        }) else { return }
+        }) else { return stepController.cancel(openingNothing: true) }
+        stepController.cancel()
         selectWorktree(path: path)
     }
 
@@ -484,14 +484,14 @@ public struct IPadRootLayout: View {
     }
 
     private func navigateWorktree(forward: Bool) {
-        stepController.cancel()
         guard let path = IPadWorktreeNavigation.nextPath(
             in: appState.latestWorktrees,
             selectedPath: appState.selectedWorktreePath,
             forward: forward
         ) else {
-            return
+            return stepController.cancel(openingNothing: true)
         }
+        stepController.cancel()
         selectWorktree(path: path)
     }
 
@@ -626,7 +626,7 @@ public struct IPadRootLayout: View {
         })?.sessionName {
             queueSplitFocusedPane(.down, target: target)
         } else if let host = selectedHost, let path = appState.selectedWorktreePath {
-            stepController.cancel()
+            stepController.cancel(openingNothing: true)
             guard let coordinator else { return }
             Task { @MainActor in
                 do {
@@ -641,7 +641,7 @@ public struct IPadRootLayout: View {
         _ direction: PaneControlRequest.SplitDirection, target explicitTarget: String? = nil
     ) {
         guard let target = explicitTarget ?? appState.focusedPaneId else { return }
-        stepController.cancel()
+        stepController.cancel(openingNothing: true)
         queuePaneMutation(.split(direction), target: target, followingFocus: explicitTarget == nil)
     }
 

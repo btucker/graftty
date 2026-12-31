@@ -4,6 +4,7 @@ import XCTest
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
+import GrafttyTestSupport
 @testable import GrafttyCommandUI
 @testable import Graftty
 
@@ -37,11 +38,9 @@ private final class SidebarScrollHarness: ObservableObject {
     @Published var selectedRemote: (identity: RemoteMacIdentity, path: String)?
     @Published var columnVisibility = NavigationSplitViewVisibility.all
     let navigation = SidebarNavigationState(prefix: "sidebar.mac")
-    /// Runs at a quarter speed, so a slow render cannot end the pause a test is looking at.
-    let stepController: SidebarStepController = {
-        let start = ContinuousClock.now
-        return SidebarStepController(now: { start + start.duration(to: .now) / 4 }, sleep: { try await Task.sleep(for: $0 * 4) })
-    }()
+    /// Ends a step's pause only when the test moves it on.
+    let clock: ManualStepClock
+    let stepController: SidebarStepController
     /// While set, each worktree opens a chat composer holding this draft.
     @Published var chatDraft: String?
     @Published var pendingAddWorktree: AddWorktreeRequest?
@@ -65,6 +64,9 @@ private final class SidebarScrollHarness: ObservableObject {
     let web: WebServerController
 
     init(pinnedCount: Int, taskCount: Int = 30) throws {
+        let clock = ManualStepClock()
+        self.clock = clock
+        stepController = SidebarStepController(now: { clock.pressTime() }, sleep: { try await clock.sleep(for: $0) })
         let settings = WebAccessSettings()
         web = WebServerController(settings: settings, zmxExecutable: URL(fileURLWithPath: "/unused"), zmxDir: .temporaryDirectory)
         var rows = [WorktreeEntry(path: "/sidebar-test", branch: "main")]
@@ -672,6 +674,7 @@ final class SidebarScrollLayoutTests: XCTestCase {
             try bitmap.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent(name + ".png"))
         }
         func tearDown() {
+            harness.stepController.cancel()
             window.orderOut(nil)
             window.contentView = nil
             harness.web.stop()
@@ -685,9 +688,9 @@ final class SidebarScrollLayoutTests: XCTestCase {
             }
         }
 
-        /// Stops waiting after a few seconds; assert the condition afterwards.
+        /// Stops waiting after a while; assert the condition afterwards.
         func waitUntil(_ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(4)
+            let deadline = ContinuousClock.now + .seconds(10)
             while !condition(), ContinuousClock.now < deadline {
                 hosting.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
@@ -755,7 +758,9 @@ final class SidebarSearchNativeTests: XCTestCase {
                     editor.selectAll(nil)
                     editor.insertText("", replacementRange: editor.selectedRange())
                     try await hosted.settle { hosted.visibleRows.count > 1 }
-                    _ = try hosted.dragView(named: "pinned-0")
+                    // The whole list is back, at the row just opened (LAYOUT-2.377).
+                    try await hosted.waitUntil { (try? hosted.dragView(named: "task-29")) != nil }
+                    _ = try hosted.dragView(named: "task-29")
                     XCTAssertTrue(hosted.harness.selections.isEmpty)
                 }
             }
@@ -973,6 +978,7 @@ final class SidebarSteppingTests: XCTestCase {
         press(in: hosted)
         XCTAssertEqual(harness.selections, [rows[1]])
         press(2, in: hosted)
+        try await endPause(in: hosted)
         try await hosted.waitUntil { harness.selections.count == 2 }
         XCTAssertEqual(harness.selections, [rows[1], rows[3]])
     }
@@ -1012,7 +1018,7 @@ final class SidebarSteppingTests: XCTestCase {
         XCTAssertEqual(harness.selections, [rows[2].row.row.path])
         XCTAssertEqual(harness.stepController.highlightedID, rows[3].row.id)
         // The next press comes after the other project is on screen.
-        try await Task.sleep(for: .milliseconds(100))
+        try await hosted.waitUntil { self.source(at: rows[4].row.row.path, in: hosted) != nil }
         press(20, in: hosted)
         XCTAssertEqual(harness.stepController.highlightedID, rows[23].row.id)
         try await hosted.waitUntil { self.isInView(rows[23], in: hosted) }
@@ -1021,12 +1027,15 @@ final class SidebarSteppingTests: XCTestCase {
         XCTAssertNil(harness.navigation.rememberedWorktrees[rows[3].projectID])
         XCTAssertEqual(harness.navigation.history, history)
 
+        try await endPause(in: hosted)
         try await hosted.waitUntil { harness.selections.count == 2 }
         XCTAssertEqual(harness.selections, [rows[2].row.row.path, rows[23].row.row.path])
         XCTAssertNil(harness.stepController.highlightedID)
         XCTAssertNotNil(harness.stepController.hold, "Opening the row must not end the hold")
+        XCTAssertEqual(harness.navigation.selectedProjectID, rows[23].projectID)
         // Back up across the boundary.
         press(21, forward: false, in: hosted)
+        try await endPause(in: hosted)
         try await hosted.waitUntil {
             harness.selections.last == rows[2].row.row.path && self.source(at: rows[2].row.row.path, in: hosted) != nil
         }
@@ -1042,15 +1051,65 @@ final class SidebarSteppingTests: XCTestCase {
         try await selectMainCheckout(hosted, rowCount: 5)
         let rows = stepRows(hosted)
         press(3, in: hosted)
-        try await Task.sleep(for: .milliseconds(100))
-        hosted.hosting.layoutSubtreeIfNeeded()
+        // Long enough for the first press's selection to be drawn.
+        for _ in 0..<5 { try await Task.sleep(for: .milliseconds(40)); hosted.hosting.layoutSubtreeIfNeeded() }
         XCTAssertEqual(hosted.harness.state.selectedWorktreePath, rows[1].row.row.path)
         XCTAssertEqual(hosted.harness.stepController.highlightedID, rows[3].row.id)
         XCTAssertEqual(hosted.harness.navigation.selectedProjectID, rows[3].projectID)
     }
 
-    /// After this the next press opens at once.
-    private func waitOutPause() async throws { try await Task.sleep(for: WorktreeStepper.settleDelay * 4 + .milliseconds(100)) }
+    /// @spec KBD-6.11: If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
+    func testAHighlightThatOpensNothingReturnsToTheOpenProject() async throws {
+        for rowDisappears in [false, true] {
+            let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 2, rail: true)
+            defer { hosted.tearDown() }
+            let harness = hosted.harness
+            try await addProject(["below"], to: hosted)
+            try await selectMainCheckout(hosted, rowCount: 5)
+            let rows = stepRows(hosted)
+            press(4, in: hosted)
+            try await hosted.waitUntil {
+                harness.state.selectedWorktreePath == rows[1].row.row.path && self.source(at: rows[4].row.row.path, in: hosted) != nil
+            }
+            XCTAssertEqual(harness.stepController.highlightedID, rows[4].row.id)
+            XCTAssertEqual(harness.navigation.selectedProjectID, rows[4].projectID)
+            if rowDisappears {
+                harness.state.repos[1].worktrees.removeLast()
+                try await hosted.waitUntil { self.stepRows(hosted).count == 4 }
+                XCTAssertEqual(harness.navigation.selectedProjectID, rows[4].projectID)
+                try await endPause(in: hosted)
+            } else {
+                // As Back does with nowhere to go.
+                harness.stepController.cancel(openingNothing: true)
+            }
+            try await hosted.waitUntil { self.source(at: rows[1].row.row.path, in: hosted) != nil }
+            XCTAssertNil(harness.stepController.highlightedID)
+            XCTAssertEqual(harness.navigation.selectedProjectID, rows[1].projectID, "rowDisappears: \(rowDisappears)")
+            XCTAssertNotNil(source(at: rows[1].row.row.path, in: hosted))
+            XCTAssertEqual(harness.selections, [rows[1].row.row.path])
+        }
+    }
+
+    /// @spec LAYOUT-2.377: When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
+    func testClearingASearchShowsTheSelectedRow() async throws {
+        for rail in [false, true] {
+            let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 40, rail: rail)
+            defer { hosted.tearDown() }
+            let harness = hosted.harness
+            let row = try XCTUnwrap(stepRows(hosted).last)
+            harness.state.selectedWorktreePath = row.row.row.path
+            try await hosted.waitUntil { harness.stepController.currentID == row.row.id }
+            XCTAssertFalse(isInView(row, in: hosted), "The row must start off screen for this test to mean anything")
+            harness.navigation.query = "task-3"
+            try await hosted.settle { hosted.visibleRows.allSatisfy { $0.reference?.path.contains("task-3") == true } }
+            harness.navigation.query = ""
+            try await hosted.waitUntil { self.isInView(row, in: hosted) }
+            XCTAssertTrue(isInView(row, in: hosted), "rail: \(rail)")
+        }
+    }
+
+    /// Opens the highlighted row, if any. The next press then opens at once.
+    private func endPause(in hosted: Hosted) async throws { try await hosted.harness.clock.advance(300) }
 
     private func isInView(_ step: WorktreeStepRow, in hosted: Hosted) -> Bool {
         guard let view = source(at: step.row.row.path, in: hosted), let scroll = hosted.enclosingScroll(view) else { return false }
@@ -1066,8 +1125,7 @@ final class SidebarSteppingTests: XCTestCase {
         try await hosted.waitUntil { (try? self.drawnSelected(in: hosted)) == [rows[1]] }
         XCTAssertEqual(try drawnSelected(in: hosted), [rows[1]])
         press(3, in: hosted)
-        // Draws before the pause ends.
-        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(25)); hosted.hosting.layoutSubtreeIfNeeded() }
+        try await hosted.waitUntil { (try? self.drawnSelected(in: hosted)) == [rows[4]] }
         XCTAssertEqual(hosted.harness.state.selectedWorktreePath, rows[2])
         XCTAssertNotNil(hosted.harness.stepController.highlightedID)
         XCTAssertEqual(try drawnSelected(in: hosted), [rows[4]])
@@ -1081,7 +1139,7 @@ final class SidebarSteppingTests: XCTestCase {
         try await hosted.waitUntil { self.selectedTiles(in: hosted) == ["main"] }
         XCTAssertEqual(selectedTiles(in: hosted), ["main"])
         press(2, in: hosted)
-        for _ in 0..<4 { try await Task.sleep(for: .milliseconds(25)); hosted.hosting.layoutSubtreeIfNeeded() }
+        try await hosted.waitUntil { self.selectedTiles(in: hosted) == ["pinned-1"] }
         XCTAssertNotNil(hosted.harness.stepController.highlightedID)
         XCTAssertEqual(selectedTiles(in: hosted), ["pinned-1"])
     }
@@ -1145,13 +1203,16 @@ final class SidebarSteppingTests: XCTestCase {
         try await hosted.settle()
         press(in: hosted)
         XCTAssertEqual(harness.remoteSelections, ["/remote/far-1"])
-        try await waitOutPause()
+        try await endPause(in: hosted)
+        try await hosted.waitUntil { harness.stepController.source?.selectedID() == rows[2].row.id }
         // The paired Mac's selected row is found again by its identity.
         XCTAssertEqual(harness.stepController.source?.selectedID(), rows[2].row.id)
         press(in: hosted)
         XCTAssertEqual(harness.remoteSelections, ["/remote/far-1", "/remote/far-2"])
-        try await waitOutPause()
+        try await endPause(in: hosted)
+        try await hosted.waitUntil { harness.stepController.source?.selectedID() == rows[3].row.id }
         press(2, forward: false, in: hosted)
+        try await endPause(in: hosted)
         try await hosted.waitUntil { harness.selections.count == 1 }
         XCTAssertEqual(harness.remoteSelections, ["/remote/far-1", "/remote/far-2", "/remote/far-1"])
         XCTAssertEqual(harness.selections, [rows[1].row.row.path])
@@ -1182,7 +1243,7 @@ final class SidebarSteppingTests: XCTestCase {
             for expected in 2...3 {
                 try await waitForNewComposer()
                 // The pause ends, so the next press opens rather than highlights.
-                try await waitOutPause()
+                try await endPause(in: hosted)
                 try pressNextKey(in: hosted)
                 XCTAssertEqual(harness.selections, Array(rows[1...expected]), "draft: \(draft)")
             }
@@ -1195,7 +1256,7 @@ final class SidebarSteppingTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: hosted.window.windowNumber,
             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         CursorKeyHandback.route(.next, triggeredBy: event, in: hosted.window,
-                                isStepping: hosted.harness.stepController.hold != nil) { press(in: hosted) }
+                                isStepping: hosted.harness.stepController.isStepping) { press(in: hosted) }
     }
 
     /// The same main checkout on two Macs shares one pile.

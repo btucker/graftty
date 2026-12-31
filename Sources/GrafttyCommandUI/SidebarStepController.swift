@@ -14,15 +14,19 @@ public final class SidebarStepController {
         public var currentHold: () -> WorktreeActivitySections.Hold
         /// Shows the row without opening it: its project, scrolled into view.
         public var highlight: (WorktreeStepRow) -> Void
+        /// Shows the project of the open row, given by ID, after a highlight has left it and opened nothing.
+        public var returnTo: (String) -> Void
         public var open: (WorktreeStepRow) -> Void
 
         public init(rows: @escaping () -> [WorktreeStepRow], selectedID: @escaping () -> String?,
                     currentHold: @escaping () -> WorktreeActivitySections.Hold,
-                    highlight: @escaping (WorktreeStepRow) -> Void, open: @escaping (WorktreeStepRow) -> Void) {
+                    highlight: @escaping (WorktreeStepRow) -> Void, returnTo: @escaping (String) -> Void,
+                    open: @escaping (WorktreeStepRow) -> Void) {
             self.rows = rows
             self.selectedID = selectedID
             self.currentHold = currentHold
             self.highlight = highlight
+            self.returnTo = returnTo
             self.open = open
         }
     }
@@ -93,20 +97,25 @@ public final class SidebarStepController {
 
     /// The user opened something another way. Does nothing while this
     /// controller opens a row, because that runs the same code as a click.
-    public func cancel() {
+    /// Pass `openingNothing` when no other selection follows, so the sidebar goes
+    /// back to the open worktree from wherever the highlight had led it (KBD-6.11).
+    public func cancel(openingNothing: Bool = false) {
         guard !isOpening else { return }
         settling?.cancel()
         releasing?.cancel()
         stepper.cancel()
-        opened = nil
+        let leavesHighlight = highlightedID != nil
         highlightedID = nil
+        let openID = currentID
+        opened = nil
         hold = nil
+        if openingNothing, leavesHighlight, let openID { source?.returnTo(openID) }
     }
 
     /// Gives up a row waiting to open, if there is one. Runs on every key typed
     /// in a terminal, so it leaves the hold alone otherwise.
     public func cancelHighlight() {
-        if highlightedID != nil { cancel() }
+        if highlightedID != nil { cancel(openingNothing: true) }
     }
 
     private func settle() {
@@ -118,7 +127,12 @@ public final class SidebarStepController {
 
     private func open(_ id: String, in rows: [WorktreeStepRow]) {
         highlightedID = nil
-        guard let source, let row = rows.first(where: { $0.row.id == id }) else { return }
+        guard let source else { return }
+        guard let row = rows.first(where: { $0.row.id == id }) else {
+            // The highlighted row left the sidebar during the pause.
+            if let currentID { source.returnTo(currentID) }
+            return
+        }
         opened = (id, source.selectedID())
         isOpening = true
         defer { isOpening = false }

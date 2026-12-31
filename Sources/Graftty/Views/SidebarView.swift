@@ -377,6 +377,11 @@ struct SidebarView: View {
                   if !isShowing(step.projectID) { navigation.showProject(step.projectID) }
                   scroll(to: step)
               },
+              returnTo: { id in
+                  if let projectID = mergedSidebar.projectID(listing: id), !isShowing(projectID) {
+                      navigation.selectedProjectID = projectID
+                  }
+              },
               open: { step in
                   if !isShowing(step.projectID) {
                       // Showing a project scrolls to its remembered row.
@@ -746,6 +751,9 @@ struct SidebarView: View {
                             if !query.isEmpty {
                                 expandedPinnedPile = nil
                                 queueDisclosure = [:]
+                            } else if let id = stepController.currentID, let step = stepRows.first(where: { $0.row.id == id }) {
+                                // The project's list is drawn anew, from its top.
+                                scroll(to: step)
                             }
                         }
                     }

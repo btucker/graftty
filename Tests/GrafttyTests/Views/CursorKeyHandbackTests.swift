@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 @Suite("Cursor key hand-back", .timeLimit(.minutes(1)))
 struct CursorKeyHandbackTests {
-    @Test("@spec KBD-6.5: While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step.")
+    @Test("@spec KBD-6.5: While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.")
     func editableTextKeepsCursorKeys() throws {
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         textView.string = "one two"
@@ -76,6 +76,28 @@ struct CursorKeyHandbackTests {
         #expect(CursorKeyHandback.perform(.back, in: window))
     }
 
+    @Test("@spec KBD-6.10: While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.")
+    func sheetKeepsKeysFromTheWindowBehindIt() throws {
+        let parent = hostWindow(FocusableView())
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100)), button = FocusableView()
+        let sheet = hostWindow(editor)
+        sheet.contentView?.addSubview(button)
+        parent.beginSheet(sheet)
+        defer { parent.endSheet(sheet); parent.orderOut(nil) }
+        #expect(sheet.isSheet)
+        for isStepping in [false, true] {
+            for responder in [button, editor] {
+                #expect(sheet.makeFirstResponder(responder))
+                #expect(try navigations(in: sheet, isStepping: isStepping).isEmpty)
+            }
+        }
+        // A step in progress is behind the sheet, so the editor gets even those keys.
+        editor.string = "one two"
+        editor.setSelectedRange(NSRange(location: 3, length: 0))
+        #expect(try navigations(in: sheet, isStepping: true).isEmpty)
+        #expect(editor.selectedRange().location == 7)
+    }
+
     @Test func cursorKeysReachAFieldInAWebPage() async throws {
         let (web, window) = try await loadPage()
         defer { window.orderOut(nil) }
@@ -86,8 +108,23 @@ struct CursorKeyHandbackTests {
             try await expect("i.selectionStart", in: web, equals: caret)
         }
         // Moving a field's cursor must not also scroll the page under it.
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(try await web.evaluateJavaScript("window.scrollY") as? Int == 0)
+        for field in ["i", "t", "e"] {
+            _ = try await web.evaluateJavaScript("\(field).focus()")
+            try await expect("document.activeElement.id", in: web, equals: field)
+            #expect(CursorKeyHandback.perform(.next, in: window))
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(try await web.evaluateJavaScript("window.scrollY") as? Int == 0, "\(field)")
+        }
+    }
+
+    /// A checkbox is an input too, but has no cursor.
+    @Test func upAndDownScrollAWebPageWhoseCheckboxHasFocus() async throws {
+        let (web, window) = try await loadPage()
+        defer { window.orderOut(nil) }
+        _ = try await web.evaluateJavaScript("c.focus()")
+        try await expect("document.activeElement.id", in: web, equals: "c")
+        #expect(CursorKeyHandback.perform(.next, in: window))
+        try await expect("window.scrollY + window.innerHeight >= document.body.scrollHeight", in: web, equals: true)
     }
 
     @Test func upAndDownScrollAReadOnlyWebPage() async throws {
@@ -170,7 +207,7 @@ struct CursorKeyHandbackTests {
         return window
     }
 
-    /// A tall page with one text field, shown so that WebKit scrolls it.
+    /// A tall page with a text field, a text area, editable text and a checkbox, shown so that WebKit scrolls it.
     private func loadPage() async throws -> (WKWebView, NSWindow) {
         let configuration = WKWebViewConfiguration()
         // As in file previews.
@@ -178,7 +215,7 @@ struct CursorKeyHandbackTests {
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
         let window = hostWindow(web, as: UncoveredWindow.self)
         window.orderFrontRegardless()
-        web.loadHTMLString("<input id='i' value='one two'><div style='height: 5000px'></div>", baseURL: nil)
+        web.loadHTMLString("<input id='i' value='one two'><textarea id='t'>one two</textarea><div id='e' contenteditable>one two</div><input id='c' type='checkbox'><div style='height: 5000px'></div>", baseURL: nil)
         try await expect("document.readyState === 'complete' && !!document.getElementById('i')", in: web, equals: true)
         #expect(window.makeFirstResponder(web))
         return (web, window)

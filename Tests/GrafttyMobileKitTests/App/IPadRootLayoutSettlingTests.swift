@@ -336,9 +336,9 @@ struct IPadRootLayoutSettlingTests {
         let rows = MergedWorktreeList.build(rows: worktrees, availability: { _ in .reachable }, projectIsOnSeveralHosts: false)
             .temporary.map { WorktreeStepRow(projectID: "p", row: $0) }
         try #require(rows.count == 3)
-        let controller = SidebarStepController(sleep: { try await Task.sleep(for: $0 * 100) })
+        let controller = SidebarStepController(clock: VirtualClock())
         controller.source = .init(rows: { rows }, selectedID: { rows[0].row.id }, currentHold: { WorktreeActivitySections().hold },
-                                  highlight: { _ in }, open: { _ in })
+                                  highlight: { _ in }, returnTo: { _ in }, open: { _ in })
         fixture.state.stepController = controller
         for _ in 0..<2 { controller.step(forward: true) }
         #expect(controller.highlightedID == rows[2].row.id)

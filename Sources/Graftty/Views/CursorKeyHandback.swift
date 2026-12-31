@@ -40,7 +40,11 @@ enum CursorKeyHandback {
         isStepping: Bool,
         otherwise navigate: () -> Void
     ) {
-        if event?.type == .keyDown, perform(command, in: window, isStepping: isStepping) { return }
+        if event?.type == .keyDown {
+            // Nothing a sheet has no use for may reach the worktrees behind it (KBD-6.10).
+            let isInSheet = window?.isSheet == true
+            if perform(command, in: window, isStepping: isStepping && !isInSheet) || isInSheet { return }
+        }
         navigate()
     }
 
@@ -54,7 +58,7 @@ enum CursorKeyHandback {
         case .next: scroll = #selector(NSResponder.scrollToEndOfDocument(_:))
         case .back, .forward: return
         }
-        let isEditing = "!!document.activeElement?.matches('input, textarea, :read-write')"
+        let isEditing = "!!document.activeElement?.matches(':read-write')"
         page.evaluateJavaScript(isEditing, in: nil, in: .defaultClient) { [weak page] result in
             guard case .success(let value) = result, value as? Bool == false else { return }
             page?.doCommand(by: scroll)

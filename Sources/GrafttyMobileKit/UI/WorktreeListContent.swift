@@ -420,6 +420,12 @@ public struct WorktreeListContent: View {
         .init(rows: { stepRows }, selectedID: { feed.state.rows.first(where: isSelected).map(MergedWorktreeList.identity) },
               currentHold: { rowHold ?? projection.sections().hold },
               highlight: { reveal($0) },
+              returnTo: { id in
+                  guard let projectID = merged.projectID(listing: id), selectedMergedID != projectID else { return }
+                  // Its list goes back to where it was scrolled, not to the row that was highlighted.
+                  stepScrollID = nil
+                  navigation.selectedProjectID = projectID
+              },
               open: { step in
                   reveal(step)
                   beginSelectingWorktree(step.row.row)

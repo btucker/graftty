@@ -20,22 +20,28 @@ struct RemoteMacsSidebarTests {
         let second = RemoteMacIdentity(try makeRemoteMac(id: .init(value: "second")))
         let path = "/repo/feature"
         var selections: [RemoteMacSidebarSelection?] = []
+        var hasAppeared = false
         func content(_ identity: RemoteMacIdentity?) -> some View {
             Color.clear.onRemoteWorktreeSelectionChange(identity: identity, path: path) { _, current in
                 selections.append(current)
             }
+            .onAppear { hasAppeared = true }
+        }
+        /// Other suites share the main actor, so a change can take a while to be drawn.
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
         }
         let hosting = NSHostingView(rootView: content(first))
         let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = hosting
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { hasAppeared }
         hosting.rootView = content(second)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { selections.count == 1 }
         #expect(selections == [RemoteMacSidebarSelection(identity: second, worktreePath: path)])
         hosting.rootView = content(nil)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { selections.count == 2 }
         #expect(selections.count == 2)
         #expect(selections.last == .some(nil))
     }

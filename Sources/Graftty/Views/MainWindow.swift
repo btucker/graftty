@@ -129,7 +129,7 @@ struct MainWindow: View {
                 worktree: snapshot, identity: RemoteMacIdentity(remote), focused: focusedRemoteTerminalID,
                 onFocus: { terminalID in
                     if let terminalID {
-                        supersedePendingOpens()
+                        supersedePendingOpens(openingNothing: true)
                         remoteViewer.focusTerminal(terminalID)
                     } else if isActiveWorkspaceWindow {
                         terminalManager.clearFocus()
@@ -303,7 +303,7 @@ struct MainWindow: View {
                         onFocusTerminal: { terminalID in
                             guard selectedWorktree?.id == worktreeID,
                                   worktree.wrappedValue.splitTree.containsLeaf(terminalID) else { return }
-                            supersedePendingOpens()
+                            supersedePendingOpens(openingNothing: true)
                             // A remote pane selection shows no connecting
                             // screen, so this terminal can be focused while
                             // one resolves; the focus supersedes it.
@@ -756,16 +756,19 @@ struct MainWindow: View {
     }
 
     /// The user opened something else, so neither a stepped-to row waiting to
-    /// open nor a report still loading may take over later.
-    private func supersedePendingOpens() {
-        stepController.cancel()
+    /// open nor a report still loading may take over later. With `openingNothing`,
+    /// they only returned to the worktree already open.
+    private func supersedePendingOpens(openingNothing: Bool = false) {
+        stepController.cancel(openingNothing: openingNothing)
         attentionOpenGeneration &+= 1
     }
 
     private func navigateWorktreeHistory(forward: Bool) {
-        stepController.cancel()
         worktreeHistory.record(currentNavigationTarget)
-        guard let target = worktreeHistory.navigate(forward: forward, isAvailable: isHistoryTargetAvailable) else { return }
+        guard let target = worktreeHistory.navigate(forward: forward, isAvailable: isHistoryTargetAvailable) else {
+            return stepController.cancel(openingNothing: true)
+        }
+        stepController.cancel()
         selectHistoryTarget(target)
     }
 

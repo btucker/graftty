@@ -138,7 +138,7 @@ struct TerminalClickFocusTests {
         }, availability: { _ in .reachable }, projectIsOnSeveralHosts: false).temporary
             .map { WorktreeStepRow(projectID: "p", row: $0) }
         steps.source = .init(rows: { rows }, selectedID: { rows[0].row.id }, currentHold: { WorktreeActivitySections().hold },
-                             highlight: { _ in }, open: { _ in })
+                             highlight: { _ in }, returnTo: { _ in }, open: { _ in })
         steps.step(forward: true)
         steps.step(forward: true)
         try #require(steps.highlightedID != nil)

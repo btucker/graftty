@@ -1,61 +1,34 @@
 import Foundation
 import Testing
 import GrafttyProtocol
+import GrafttyTestSupport
 @testable import GrafttyCommandUI
-
-/// A clock the test moves by hand. Sleeps poll it and give up after a few real
-/// seconds, so a failing test cannot hold the build lock.
-@MainActor
-private final class ManualClock {
-    private(set) var now = ContinuousClock.now
-    private var deadlines: [UUID: ContinuousClock.Instant] = [:]
-
-    func sleep(for duration: Duration) async throws {
-        let id = UUID(), deadline = now + duration, limit = ContinuousClock.now + .seconds(5)
-        deadlines[id] = deadline
-        defer { deadlines[id] = nil }
-        while now < deadline {
-            guard ContinuousClock.now < limit else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(1))
-        }
-    }
-
-    /// Moves time on, then waits for the sleeps that end by then.
-    func advance(_ milliseconds: Int) async throws {
-        // A new task registers its sleep on its first turn.
-        try await Task.sleep(for: .milliseconds(10))
-        now += .milliseconds(milliseconds)
-        let limit = ContinuousClock.now + .seconds(5)
-        while deadlines.values.contains(where: { $0 <= now }), ContinuousClock.now < limit {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-}
 
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct SidebarStepControllerTests: WorktreeRowBuilders {
     @MainActor
     private final class Sidebar {
-        let clock = ManualClock()
+        let clock = ManualStepClock()
         let controller: SidebarStepController
         var rows: [WorktreeStepRow]
         var selected: String?
         var opened: [String] = []
         var highlighted: [String] = []
+        var returnedTo: [String] = []
         var opensSelect = true
 
         init(_ rows: [WorktreeStepRow]) {
             self.rows = rows
             selected = rows[0].row.id
-            controller = SidebarStepController(now: { [clock] in clock.now },
+            controller = SidebarStepController(now: { [clock] in clock.pressTime() },
                                                sleep: { [clock] in try await clock.sleep(for: $0) })
             controller.source = .init(
                 rows: { [unowned self] in self.rows },
                 selectedID: { [unowned self] in selected },
                 currentHold: { WorktreeActivitySections().hold },
                 highlight: { [unowned self] in highlighted.append($0.row.row.displayName) },
+                returnTo: { [unowned self] id in returnedTo += self.rows.filter { $0.row.id == id }.map(\.row.row.displayName) },
                 open: { [unowned self] in
                     opened.append($0.row.row.displayName)
                     if opensSelect { selected = $0.row.id }
@@ -108,6 +81,38 @@ struct SidebarStepControllerTests: WorktreeRowBuilders {
         try await sidebar.clock.advance(300)
         #expect(sidebar.opened == ["b"])
         #expect(sidebar.controller.highlightedID == nil)
+        #expect(sidebar.returnedTo == ["b"])
+    }
+
+    @Test func givingUpAHighlightReturnsToTheOpenRow() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.controller.cancelHighlight()
+        #expect(sidebar.returnedTo == ["b"])
+        // With nothing highlighted, the sidebar never left the open row.
+        sidebar.controller.cancelHighlight()
+        sidebar.controller.cancel(openingNothing: true)
+        #expect(sidebar.returnedTo == ["b"])
+    }
+
+    @Test func openingARowDoesNotReturn() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b", "c"])
+        for _ in 0..<2 { sidebar.controller.step(forward: false) }
+        // Something else is opening, and shows its own project.
+        sidebar.controller.cancel()
+        #expect(sidebar.returnedTo.isEmpty)
+    }
+
+    /// Returning to the row being replaced would fight the selection on its way.
+    @Test func givingUpAHighlightReturnsToARowThatIsStillOpening() async throws {
+        let sidebar = sidebar()
+        sidebar.opensSelect = false
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.controller.cancelHighlight()
+        #expect(sidebar.returnedTo == ["b"])
     }
 
     /// Also shows that the controller's own opens, which reach `cancel()`, keep the hold.

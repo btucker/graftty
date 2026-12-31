@@ -1111,8 +1111,7 @@ struct WorktreeListContentTests {
         var columnVisibility = NavigationSplitViewVisibility.all
     }
 
-    /// The iPad sidebar beside its detail column, stepping at quarter speed so
-    /// a slow render cannot end the pause early.
+    /// The iPad sidebar beside its detail column.
     @MainActor
     private final class SteppingSidebar: SteppingHost {
         struct Root: View {
@@ -1138,7 +1137,8 @@ struct WorktreeListContentTests {
         }
 
         let workspace = Workspace()
-        let controller = SidebarStepController(sleep: { try await Task.sleep(for: $0 * 4) })
+        let clock = VirtualClock()
+        let controller: SidebarStepController
         let navigation: SidebarNavigationState
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
         private let suite = "ipad-stepping-\(UUID())"
@@ -1148,6 +1148,7 @@ struct WorktreeListContentTests {
             defaults = try #require(UserDefaults(suiteName: suite))
             defaults.set(rail, forKey: SidebarLayoutPolicy.projectRailSettingKey)
             navigation = SidebarNavigationState(prefix: "test", defaults: defaults, collapsed: true)
+            controller = SidebarStepController(clock: clock)
             workspace.selected = selected
             window.traitOverrides.horizontalSizeClass = .regular
             window.rootViewController = UIHostingController(rootView: Root(workspace: workspace, feed: feed, navigation: navigation,
@@ -1157,6 +1158,12 @@ struct WorktreeListContentTests {
 
         var rows: [WorktreeStepRow] { controller.source?.rows() ?? [] }
         var names: [String] { rows.map(\.row.row.displayName) }
+
+        /// Opens the highlighted row. The next press then opens at once.
+        func endPause() async throws {
+            try await waitUntil { clock.hasPendingSleep(for: 0.3) }
+            clock.advance(by: 0.31)
+        }
 
         func press(_ count: Int = 1, forward: Bool = true) {
             for _ in 0..<count { controller.step(forward: forward) }
@@ -1209,6 +1216,7 @@ struct WorktreeListContentTests {
         #expect(sidebar.navigation.rememberedWorktrees[sidebar.rows[4].projectID] == nil)
         #expect(sidebar.navigation.history == history)
 
+        try await sidebar.endPause()
         try await sidebar.waitUntil { sidebar.workspace.opened.count == 2 }
         #expect(sidebar.workspace.opened == [names[1], names[24]])
         #expect(sidebar.controller.highlightedID == nil)
@@ -1216,6 +1224,7 @@ struct WorktreeListContentTests {
 
         // Back up into the short project, whose list is not scrolled.
         sidebar.press(23, forward: false)
+        try await sidebar.endPause()
         try await sidebar.waitUntil { sidebar.workspace.opened.last == names[1] && isInView(names[1], in: sidebar.window) }
     }
 
@@ -1227,6 +1236,7 @@ struct WorktreeListContentTests {
         sidebar.workspace.columnVisibility = .detailOnly
         try await sidebar.waitUntil { !isInView(names[0], in: sidebar.window) }
         sidebar.press(3)
+        try await sidebar.endPause()
         try await sidebar.waitUntil { sidebar.workspace.opened.count == 2 }
         #expect(sidebar.workspace.opened == [names[1], names[3]])
 
@@ -1249,9 +1259,9 @@ struct WorktreeListContentTests {
         try #require(renderedObjects(in: sidebar.window)[names[0]]?.accessibilityActivate() == true)
         #expect(sidebar.controller.highlightedID == nil)
         #expect(sidebar.controller.hold == nil)
-        try await Task.sleep(for: WorktreeStepper.settleDelay * 4 + .milliseconds(200))
+        sidebar.clock.advance(by: 1)
+        try await sidebar.waitUntil { sidebar.workspace.opened.last == names[0] }
         #expect(!sidebar.workspace.opened.contains(names[3]))
-        #expect(sidebar.workspace.opened.last == names[0])
     }
 
     @Test("Only the highlighted row looks selected", .timeLimit(.minutes(1)))
@@ -1265,17 +1275,16 @@ struct WorktreeListContentTests {
         try await sidebar.waitUntil { sidebar.workspace.selected?.hasSuffix("tile-1") == true }
         try await sidebar.waitUntil { selectedTiles(in: sidebar.window).isEmpty }
         #expect(filledRows(rows, in: sidebar.window) == [rows[0]])
-        #expect(sidebar.controller.highlightedID != nil, "The rows must be read before the pause ends")
         sidebar.press(forward: false)
         try await sidebar.waitUntil { selectedTiles(in: sidebar.window) == ["tile-1"] }
         #expect(filledRows(rows, in: sidebar.window).isEmpty)
     }
 
-    /// The whole iPad layout over a feed the test fills. The pause is long enough
-    /// for the detail column to draw before it ends.
+    /// The whole iPad layout over a feed the test fills.
     @MainActor
     private final class SteppingLayout: SteppingHost {
         let fixture: SplitLayoutFixture
+        let clock = VirtualClock()
         let feed = MultiHostFeed(coordinator: nil, updates: { _ in AsyncStream { _ in } })
         let host: Host
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
@@ -1283,12 +1292,12 @@ struct WorktreeListContentTests {
         var controller: SidebarStepController { state.stepController }
         var rows: [WorktreeStepRow] { controller.source?.rows() ?? [] }
 
-        init(_ worktrees: [WorktreePanes], pauseScale: Int = 20) throws {
+        init(_ worktrees: [WorktreePanes]) throws {
             fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: true)
             host = try #require(fixture.store.hosts.first)
             feed.setHosts([host])
             feed.receive(.frame(.snapshot(worktrees)), from: host)
-            fixture.state.stepController = SidebarStepController(sleep: { try await Task.sleep(for: $0 * pauseScale) })
+            fixture.state.stepController = SidebarStepController(clock: clock)
             window.traitOverrides.horizontalSizeClass = .regular
             window.traitOverrides.verticalSizeClass = .regular
             window.rootViewController = UIHostingController(rootView: IPadRootLayout(hostStore: fixture.store, appState: fixture.state)
@@ -1331,8 +1340,8 @@ struct WorktreeListContentTests {
         }
     }
 
-    private func steppingLayout(_ worktrees: [WorktreePanes], pauseScale: Int = 20) async throws -> SteppingLayout {
-        let layout = try SteppingLayout(worktrees, pauseScale: pauseScale)
+    private func steppingLayout(_ worktrees: [WorktreePanes]) async throws -> SteppingLayout {
+        let layout = try SteppingLayout(worktrees)
         try await layout.waitUntil { layout.rows.count == worktrees.count && layout.state.latestWorktrees.count == worktrees.count }
         try await layout.select(worktrees[0])
         return layout
@@ -1347,7 +1356,7 @@ struct WorktreeListContentTests {
     func openingFromOutsideTheSidebarGivesUpThePendingRow(link: Bool) async throws {
         let worktrees = (0..<4).map { activityWorktree("row-\($0)", layout: .leaf(sessionName: "s-\($0)", title: "Shell",
             attentionText: nil, isBusy: false, attentionSource: nil)) }
-        let layout = try await steppingLayout(worktrees, pauseScale: 4)
+        let layout = try await steppingLayout(worktrees)
         defer { layout.tearDown() }
         layout.controller.step(forward: true)
         layout.controller.step(forward: true)
@@ -1362,7 +1371,8 @@ struct WorktreeListContentTests {
         }
         #expect(layout.controller.highlightedID == nil)
         #expect(layout.controller.hold == nil)
-        try await Task.sleep(for: WorktreeStepper.settleDelay * 4 + .milliseconds(300))
+        layout.clock.advance(by: 1)
+        try await layout.waitUntil { layout.state.worktreeHistory.recentTargets.contains(target.path) }
         #expect(!layout.state.worktreeHistory.recentTargets.contains(worktrees[2].path))
     }
 
@@ -1428,6 +1438,32 @@ struct WorktreeListContentTests {
         #expect(first.state.selectedWorktreePath == worktrees[0].path)
     }
 
+    @Test("A highlight that opens nothing returns the sidebar to the open project", .timeLimit(.minutes(1)), arguments: [false, true])
+    func highlightThatOpensNothingReturnsToTheOpenProject(rowDisappears: Bool) async throws {
+        var worktrees = (0..<2).map { activityWorktree("above-\($0)", project: "above") }
+            + (0..<2).map { activityWorktree("below-\($0)", project: "below") }
+        let layout = try await steppingLayout(worktrees)
+        defer { layout.tearDown() }
+        let rows = layout.rows, navigation = layout.state.sidebarNavigation
+        try await layout.stepOntoThirdRow()
+        try await layout.waitUntil { renderedObjects(in: layout.window)[rows[2].row.row.displayName] != nil }
+        #expect(navigation.selectedProjectID == rows[2].projectID)
+        if rowDisappears {
+            worktrees.removeAll { $0.path == rows[2].row.row.path }
+            layout.feed.receive(.frame(.snapshot(worktrees)), from: layout.host)
+            try await layout.waitUntil { layout.rows.count == 3 }
+            #expect(navigation.selectedProjectID == rows[2].projectID)
+            try await layout.waitUntil { layout.clock.hasPendingSleep(for: 0.3) }
+            layout.clock.advance(by: 0.31)
+        } else {
+            try layout.press(.forward)
+        }
+        try await layout.waitUntil { renderedObjects(in: layout.window)[rows[1].row.row.displayName] != nil }
+        #expect(navigation.selectedProjectID == rows[1].projectID)
+        #expect(layout.controller.highlightedID == nil)
+        #expect(layout.state.selectedWorktreePath == rows[1].row.row.path)
+    }
+
     private func selectedTiles(in window: UIWindow) -> [String] {
         renderedObjects(in: window).filter { $0.value.accessibilityTraits.contains(.selected) && $0.key.hasPrefix("tile") }
             .map { String($0.key.prefix(6)) }.sorted()
@@ -1470,6 +1506,15 @@ struct WorktreeListContentTests {
 @MainActor
 private protocol SteppingHost {
     var window: UIWindow { get }
+}
+
+extension SidebarStepController {
+    /// Its pauses end only when the test advances `clock`.
+    convenience init(clock: VirtualClock) {
+        let start = ContinuousClock.now, opening = clock.now
+        self.init(now: { start + .seconds(clock.now.timeIntervalSince(opening)) },
+                  sleep: { try await clock.sleep(for: $0 / .seconds(1)) })
+    }
 }
 
 extension SteppingHost {
