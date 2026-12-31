@@ -1064,10 +1064,14 @@ struct HeadlessHostRuntimeTests {
         shell.arguments = ["-c", "set -m; sleep 300 >/dev/null 2>&1 &"]
         shell.currentDirectoryURL = URL(fileURLWithPath: fixture.path)
         try shell.run()
-        shell.waitUntilExit()
-        let chosen = await WorktreeProcesses.detached(worktreePath: fixture.path, sessionNames: [])
+        // Not `waitUntilExit`: on Linux it also waits for the job that the shell leaves behind.
+        var chosen: [DetachedProcess] = []
+        for _ in 0..<250 where chosen.map(\.name) != ["sleep"] {
+            try await Task.sleep(for: .milliseconds(20))
+            chosen = await WorktreeProcesses.detached(worktreePath: fixture.path, sessionNames: [])
+        }
         defer { for process in chosen { kill(process.pid, SIGKILL) } }
-        #expect(chosen.map(\.name) == ["sleep"])
+        try #require(chosen.map(\.name) == ["sleep"])
 
         await #expect(throws: (any Error).self) {
             _ = try await fixture.runtime.removeWorktree(fixture.path, force: false, endProcesses: chosen)

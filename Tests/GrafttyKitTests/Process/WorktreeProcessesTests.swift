@@ -217,7 +217,10 @@ struct WorktreeProcessesTests {
     private func detach(in dir: URL, _ name: String) async throws -> pid_t {
         let parent = try start("set -m; sleep 300 & echo $! > \(name)", in: dir)
         let child = try await pid(in: dir, name)
-        for _ in 0..<250 where parent.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        // Not `parent.isRunning`: on Linux it stays true until the child exits too.
+        for _ in 0..<250 where ProcessAncestryReader.entry(forPID: child)?.parentPID == parent.processIdentifier {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         return child
     }
 
