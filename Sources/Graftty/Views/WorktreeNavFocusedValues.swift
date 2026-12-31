@@ -115,8 +115,14 @@ struct WorktreeHistoryActionKey: FocusedValueKey {
     typealias Value = (_ forward: Bool) -> Void
 }
 
+struct WorktreeStepAction {
+    /// True from a press until two seconds after the last one.
+    let isStepping: () -> Bool
+    let step: (_ forward: Bool) -> Void
+}
+
 struct WorktreeStepActionKey: FocusedValueKey {
-    typealias Value = (_ forward: Bool) -> Void
+    typealias Value = WorktreeStepAction
 }
 
 extension FocusedValues {
@@ -125,7 +131,7 @@ extension FocusedValues {
         set { self[WorktreeHistoryActionKey.self] = newValue }
     }
 
-    var worktreeStepAction: ((Bool) -> Void)? {
+    var worktreeStepAction: WorktreeStepAction? {
         get { self[WorktreeStepActionKey.self] }
         set { self[WorktreeStepActionKey.self] = newValue }
     }
@@ -134,7 +140,7 @@ extension FocusedValues {
 struct WorktreeNavCommandButtons: View {
     @FocusedValue(\.worktreeNavAction) private var action: ((Bool) -> Void)?
     @FocusedValue(\.worktreeHistoryAction) private var historyAction: ((Bool) -> Void)?
-    @FocusedValue(\.worktreeStepAction) private var stepAction: ((Bool) -> Void)?
+    @FocusedValue(\.worktreeStepAction) private var stepAction: WorktreeStepAction?
 
     var body: some View {
         Group {
@@ -157,12 +163,12 @@ struct WorktreeNavCommandButtons: View {
 
     private func arrowButton(_ command: WorktreeArrowCommand) -> some View {
         Button(command.label) {
-            CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow) {
+            CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow, isStepping: stepAction?.isStepping() ?? false) {
                 switch command {
                 case .back: historyAction?(false)
                 case .forward: historyAction?(true)
-                case .previous: stepAction?(false)
-                case .next: stepAction?(true)
+                case .previous: stepAction?.step(false)
+                case .next: stepAction?.step(true)
                 }
             }
         }

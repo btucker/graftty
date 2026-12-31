@@ -129,6 +129,7 @@ struct MainWindow: View {
                 worktree: snapshot, identity: RemoteMacIdentity(remote), focused: focusedRemoteTerminalID,
                 onFocus: { terminalID in
                     if let terminalID {
+                        stepController.cancel()
                         attentionOpenGeneration &+= 1
                         remoteViewer.focusTerminal(terminalID)
                     } else if isActiveWorkspaceWindow {
@@ -304,6 +305,7 @@ struct MainWindow: View {
                         onFocusTerminal: { terminalID in
                             guard selectedWorktree?.id == worktreeID,
                                   worktree.wrappedValue.splitTree.containsLeaf(terminalID) else { return }
+                            stepController.cancel()
                             attentionOpenGeneration &+= 1
                             // A remote pane selection shows no connecting
                             // screen, so this terminal can be focused while
@@ -371,6 +373,7 @@ struct MainWindow: View {
             .environment(inputRequestDismissals)
             .environment(\.workspaceChatModels, chatModels)
             .environment(workspaceWindow.decisionStore)
+            .environment(stepController)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance
@@ -409,7 +412,8 @@ struct MainWindow: View {
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
         .focusedSceneValue(\.worktreeHistoryAction, navigateWorktreeHistory)
-        .focusedSceneValue(\.worktreeStepAction, stepThroughWorktrees)
+        .focusedSceneValue(\.worktreeStepAction, WorktreeStepAction(
+            isStepping: { [stepController] in stepController.hold != nil }, step: stepThroughWorktrees))
         .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })

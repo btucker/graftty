@@ -4,7 +4,7 @@ import XCTest
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
-import GrafttyCommandUI
+@testable import GrafttyCommandUI
 @testable import Graftty
 
 private struct LayoutTimeout: Error {}
@@ -42,6 +42,8 @@ private final class SidebarScrollHarness: ObservableObject {
         let start = ContinuousClock.now
         return SidebarStepController(now: { start + start.duration(to: .now) / 4 }, sleep: { try await Task.sleep(for: $0 * 4) })
     }()
+    /// While set, each worktree opens a chat composer holding this draft.
+    @Published var chatDraft: String?
     @Published var pendingAddWorktree: AddWorktreeRequest?
     /// SwiftUI builds its accessibility tree only when this is on.
     @Published var buildsAccessibilityTree = false
@@ -49,9 +51,11 @@ private final class SidebarScrollHarness: ObservableObject {
     let manager = TerminalManager(socketPath: "/tmp/sidebar-test-unused.sock")
     let remoteStore = RemoteMacStore(storeURL: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     /// The remote host only reports rows, so its connection carries nothing.
-    let remoteRegistry = RemoteMacConnectionRegistry { remote, identity in
-        .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(), connection: SilentRemoteHost(), paneEnvironment: .empty)
+    lazy var remoteRegistry = RemoteMacConnectionRegistry { [remoteFeed] remote, identity in
+        .init(id: UUID(), identity: identity, remoteMac: remote, createdAt: Date(), connection: SilentRemoteHost(),
+              paneEnvironment: .init(worktreePanesStore: remoteFeed.store, paneControlClient: nil))
     }
+    private let remoteFeed = RemoteFeed()
     lazy var remotes = RemoteMacsModel(store: remoteStore, connectionRegistry: remoteRegistry)
     let voice = VoiceDictationController()
     let stats = WorktreeStatsStore()
@@ -74,14 +78,43 @@ private final class SidebarScrollHarness: ObservableObject {
     }
 
     /// Lists rows as if a paired Mac had just reported them.
-    func addRemoteHost(rows: [WorktreePanes], connected: Bool = false) async throws {
+    func addRemoteHost(rows: [WorktreePanes], connected: Bool = false, projects: [SidebarProject]? = nil) async throws {
         let remote = RemoteMac(id: .init(value: UUID().uuidString), label: "Test Mac",
             fingerprint: try RemoteIdentityFingerprint(rawBytes: Data(repeating: 0x22, count: 32)),
             lastKnownBaseURL: nil, addedAt: Date())
         try remoteStore.add(remote)
         await remotes.loadSavedRemotes()
+        if let projects {
+            let store = WorktreePanesStore(driver: ProjectListDriver(projects: projects))
+            await store.applySnapshot(rows)
+            remoteFeed.store = store
+        }
         if connected { try await remotes.connectHost(remote) }
         remoteRegistry.onPaneSnapshot(RemoteMacIdentity(remote), rows)
+    }
+}
+
+private final class RemoteFeed: @unchecked Sendable {
+    var store: WorktreePanesStore?
+}
+
+/// Names a paired Mac's projects, which rows alone cannot match to a local project.
+private final class ProjectListDriver: PanesStateSubscriptionDriver, SidebarSnapshotProviding, @unchecked Sendable {
+    let sidebarSnapshot: SidebarSnapshot?
+    init(projects: [SidebarProject]) { sidebarSnapshot = SidebarSnapshot(projects: projects) }
+    func open() async throws {}
+    func close() {}
+    func setCallbacks(onSnapshot _: @escaping PanesStateChannelClient.OnSnapshot,
+                      onClosed _: @escaping PanesStateChannelClient.OnClosed) {}
+}
+
+/// Chat's own editor, focused as its composer is: once the worktree's view is on screen.
+private struct ChatStandIn: View {
+    @State var draft: String
+    @State private var focused = false
+    var body: some View {
+        AgentChatPasteTextView(text: $draft, focus: $focused, foreground: .primary) { _, _ in false }
+            .onAppear { Task { focused = true } }
     }
 }
 
@@ -134,7 +167,13 @@ private struct HostedSidebarScrollView: View {
                     await SidebarHostController.shared.refreshHostData(state: $harness.state, remoteMacsModel: harness.remotes)
                 }
                 .navigationSplitViewColumnWidth(min: 300, ideal: 440, max: 540)
-        } detail: { Color.clear }
+        } detail: {
+            if let draft = harness.chatDraft {
+                ChatStandIn(draft: draft).id(harness.state.selectedWorktreePath)
+            } else {
+                Color.clear
+            }
+        }
         .transformEnvironment(\.accessibilityEnabled) { if harness.buildsAccessibilityTree { $0 = true } }
     }
 }
@@ -780,6 +819,39 @@ final class SidebarSearchNativeTests: XCTestCase {
         XCTAssertEqual(hosted.harness.remoteSelections, ["/remote/far-task"])
     }
 
+    /// A result in another project changes the selected project, but the results stay on screen.
+    func testSelectingAResultInAnotherProjectKeepsTheScrollPosition() async throws {
+        let hosted = try await SidebarScrollLayoutTests.Hosted.make(pinnedCount: 0, taskCount: 20, rail: true)
+        defer { hosted.tearDown() }
+        let harness = hosted.harness
+        harness.state.repos.append(RepoEntry(path: "/sidebar-below", displayName: "Below",
+            worktrees: (0..<20).map { WorktreeEntry(path: "/sidebar-below/.worktrees/task-\($0)", branch: "task-\($0)") }))
+        harness.state.selectedWorktreePath = "/sidebar-test/.worktrees/task-0"
+        try await hosted.settle()
+        harness.navigation.query = "task"
+        func scroll() -> NSScrollView? { hosted.visibleRows.last.flatMap(hosted.enclosingScroll) }
+        try await hosted.waitUntil { (scroll()?.documentView?.bounds.height ?? 0) > 1000 }
+        func result() -> WorktreeDragSourceView? {
+            hosted.visibleRows.last { $0.reference?.path.hasPrefix("/sidebar-below") == true }
+        }
+        // The lazy list knows its full height only once its end is drawn.
+        for _ in 0..<20 where result() == nil {
+            let clip = try XCTUnwrap(scroll()?.contentView), document = try XCTUnwrap(scroll()?.documentView)
+            clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
+            scroll()?.reflectScrolledClipView(clip)
+            try await hosted.settle()
+        }
+        let row = try XCTUnwrap(result())
+        let project = harness.navigation.selectedProjectID
+        let offset = try XCTUnwrap(scroll()).contentView.bounds.minY
+        XCTAssertGreaterThan(offset, 100)
+        row.onClick?()
+        try await hosted.waitUntil { harness.navigation.selectedProjectID != project }
+        XCTAssertNotEqual(harness.navigation.selectedProjectID, project)
+        for _ in 0..<5 { try await Task.sleep(for: .milliseconds(40)); hosted.hosting.layoutSubtreeIfNeeded() }
+        XCTAssertEqual(try XCTUnwrap(scroll()).contentView.bounds.minY, offset, accuracy: 2)
+    }
+
     /// Both layouts draw the same results. The project rail puts them in a scroll view,
     /// whose text a test can't read, so `readsText` is true only without the rail.
     private func search(
@@ -1083,6 +1155,69 @@ final class SidebarSteppingTests: XCTestCase {
         try await hosted.waitUntil { harness.selections.count == 1 }
         XCTAssertEqual(harness.remoteSelections, ["/remote/far-1", "/remote/far-2", "/remote/far-1"])
         XCTAssertEqual(harness.selections, [rows[1].row.row.path])
+    }
+
+    /// Opening a chat focuses its composer, which must not take the next press.
+    func testStepsThroughChatsThatTakeFocus() async throws {
+        for draft in ["", "restored draft"] {
+            let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
+            defer { hosted.tearDown() }
+            let harness = hosted.harness
+            try await selectMainCheckout(hosted, rowCount: 4)
+            let rows = stepRows(hosted).map(\.row.row.path)
+            harness.chatDraft = draft
+            var composer: AgentChatPasteTextView.Editor?
+            func waitForNewComposer() async throws {
+                try await hosted.waitUntil {
+                    guard let editor = hosted.window.firstResponder as? AgentChatPasteTextView.Editor else { return false }
+                    return editor !== composer && editor.string == draft
+                }
+                let editor = try XCTUnwrap(hosted.window.firstResponder as? AgentChatPasteTextView.Editor)
+                XCTAssertFalse(editor === composer, "Each worktree has its own composer")
+                composer = editor
+            }
+            try await waitForNewComposer()
+            // As from a terminal, since a draft on screen before the first press keeps it.
+            press(in: hosted)
+            for expected in 2...3 {
+                try await waitForNewComposer()
+                // The pause ends, so the next press opens rather than highlights.
+                try await waitOutPause()
+                try pressNextKey(in: hosted)
+                XCTAssertEqual(harness.selections, Array(rows[1...expected]), "draft: \(draft)")
+            }
+        }
+    }
+
+    /// The menu item's own path for a key press.
+    private func pressNextKey(in hosted: Hosted) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: hosted.window.windowNumber,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
+        CursorKeyHandback.route(.next, triggeredBy: event, in: hosted.window,
+                                isStepping: hosted.harness.stepController.hold != nil) { press(in: hosted) }
+    }
+
+    /// The same main checkout on two Macs shares one pile.
+    func testExpandingAPileGivesUpThePendingRow() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
+        defer { hosted.tearDown() }
+        let harness = hosted.harness
+        harness.state.repos[0].originKey = "example.com/app"
+        let main = WorktreePanes(path: "/remote/app", displayName: "main", repoDisplayName: "Sidebar test", repositoryID: "repo",
+                                 displayBranch: "main", state: .closed, isMainCheckout: true, prBadge: nil, stats: nil,
+                                 attentionText: nil, layout: nil, sidebar: .init(id: "far-main", projectID: "far:repo", isPinned: true))
+        try await harness.addRemoteHost(rows: [main], connected: true, projects: [
+            SidebarProject(id: "far:repo", repositoryID: "repo", name: "Sidebar test", originKey: "example.com/app"),
+        ])
+        await SidebarHostController.shared.refreshHostData(state: .constant(harness.state), remoteMacsModel: harness.remotes)
+        func pile() -> WorktreeDragSourceView? { hosted.visibleRows.first { $0.reference == nil } }
+        try await hosted.waitUntil { pile() != nil }
+        let view = try XCTUnwrap(pile(), "The two Macs' main checkouts never became a pile")
+        press(2, in: hosted)
+        XCTAssertNotNil(hosted.harness.stepController.highlightedID)
+        view.onClick?()
+        XCTAssertNil(hosted.harness.stepController.highlightedID)
     }
 
     func testClosedWindowLetsGoOfTheSidebar() async throws {

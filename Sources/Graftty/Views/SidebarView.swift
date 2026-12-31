@@ -215,7 +215,7 @@ struct SidebarView: View {
     /// Set while the pointer reaches for a row (LAYOUT-2.340).
     @State private var rowHold: WorktreeActivitySections.Hold?
     @State private var rowHoldRelease: Task<Void, Never>?
-    /// Keyboard stepping keeps the rows in place even once the pointer leaves (KBD-6.3).
+    /// Keyboard stepping keeps the rows in place even once the pointer leaves (KBD-6.9).
     private var heldRows: WorktreeActivitySections.Hold? { stepController.hold ?? rowHold }
     /// Open queue sections and archive filter, by merged project ID.
     @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
@@ -698,7 +698,8 @@ struct SidebarView: View {
                                     worktreeRows(section: .tasks, projection: projection, merged: merged)
                                 }
                                 // A list scrolled past the end of the next project's rows would stay blank.
-                                .id(selectedMergedID)
+                                // Search results cover every project, so they keep one list.
+                                .id(listedProjectID)
                                 .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: dragPreview.unpin)
                                 .modifier(UnpinWorktreeDropTarget(
                                     projectID: selectedMergedID,
@@ -1461,7 +1462,12 @@ struct SidebarView: View {
             }
         }
 
-        let expand = { ifTileSettled { expandedPinnedPile = PinnedPileSelection(projectID: project.id, pileID: pile.id) } }
+        let expand = {
+            ifTileSettled {
+                stepController.cancel()
+                expandedPinnedPile = PinnedPileSelection(projectID: project.id, pileID: pile.id)
+            }
+        }
         let anchor = pile.slotAnchor
         return PinnedTilePileFace(
             identity: rep.row.iconIdentity,

@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 @Suite("Cursor key hand-back", .timeLimit(.minutes(1)))
 struct CursorKeyHandbackTests {
-    @Test("@spec KBD-6.5: While an editable text field or a web page has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees.")
+    @Test("@spec KBD-6.5: While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step.")
     func editableTextKeepsCursorKeys() throws {
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         textView.string = "one two"
@@ -22,6 +22,32 @@ struct CursorKeyHandbackTests {
         let editor = try #require(fieldWindow.firstResponder as? NSTextView)
         #expect(editor !== textView)
         try expectCursorKeys(on: editor, in: fieldWindow)
+    }
+
+    /// Opening a chat focuses its composer, and an empty one has no cursor to move.
+    @Test func emptyEditorNavigates() throws {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let window = hostWindow(textView)
+        #expect(window.makeFirstResponder(textView))
+        #expect(try navigations(in: window, isStepping: false) == WorktreeArrowCommand.allCases)
+    }
+
+    /// A chat can open with a restored draft, which must not stop a held key.
+    @Test func editorWithTextGivesUpOnlyPreviousAndNextDuringAStep() throws {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        textView.string = "one two"
+        let window = hostWindow(textView)
+        #expect(window.makeFirstResponder(textView))
+        #expect(try navigations(in: window, isStepping: false).isEmpty)
+        #expect(try Set(navigations(in: window, isStepping: true)) == [.previous, .next])
+    }
+
+    @Test func webPageGivesUpOnlyPreviousAndNextDuringAStep() throws {
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let window = hostWindow(web)
+        #expect(window.makeFirstResponder(web))
+        #expect(try navigations(in: window, isStepping: false).isEmpty)
+        #expect(try Set(navigations(in: window, isStepping: true)) == [.previous, .next])
     }
 
     @Test func readOnlyTextDoesNotTakeKeys() {
@@ -99,18 +125,32 @@ struct CursorKeyHandbackTests {
             with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 0
         ))
-        let press = try #require(NSEvent.keyEvent(
+        let press = try keyPress()
+
+        var navigations = 0
+        CursorKeyHandback.route(.back, triggeredBy: click, in: window, isStepping: false) { navigations += 1 }
+        #expect(navigations == 1)
+        #expect(textView.selectedRange().location == 7)
+        CursorKeyHandback.route(.back, triggeredBy: press, in: window, isStepping: false) { navigations += 1 }
+        #expect(navigations == 1)
+        #expect(textView.selectedRange().location == 0)
+    }
+
+    private func keyPress() throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123
         ))
+    }
 
-        var navigations = 0
-        CursorKeyHandback.route(.back, triggeredBy: click, in: window) { navigations += 1 }
-        #expect(navigations == 1)
-        #expect(textView.selectedRange().location == 7)
-        CursorKeyHandback.route(.back, triggeredBy: press, in: window) { navigations += 1 }
-        #expect(navigations == 1)
-        #expect(textView.selectedRange().location == 0)
+    /// The commands that navigate when each key is pressed once.
+    private func navigations(in window: NSWindow, isStepping: Bool) throws -> [WorktreeArrowCommand] {
+        let press = try keyPress()
+        return WorktreeArrowCommand.allCases.filter { command in
+            var navigated = false
+            CursorKeyHandback.route(command, triggeredBy: press, in: window, isStepping: isStepping) { navigated = true }
+            return navigated
+        }
     }
 
     private func expectCursorKeys(on textView: NSTextView, in window: NSWindow) throws {

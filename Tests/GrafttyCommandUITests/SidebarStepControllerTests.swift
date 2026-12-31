@@ -111,7 +111,8 @@ struct SidebarStepControllerTests: WorktreeRowBuilders {
     }
 
     /// Also shows that the controller's own opens, which reach `cancel()`, keep the hold.
-    @Test func holdLastsUntilTwoSecondsAfterLastPress() async throws {
+    @Test("@spec KBD-6.9: While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.")
+    func holdLastsUntilTwoSecondsAfterLastPress() async throws {
         let sidebar = sidebar()
         #expect(sidebar.controller.hold == nil)
         sidebar.controller.step(forward: true)
