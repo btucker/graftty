@@ -167,10 +167,6 @@ def parallelism(lane):
     return ["--experimental-maximum-parallelization-width", str(PARALLEL_WIDTH)]
 
 
-# TEMPORARY. Popped so nested runs of the planner tests do not inherit it.
-KEEP_GOING = os.environ.pop("GRAFTTY_CI_KEEP_GOING", None) == "1"
-
-
 class SwiftBatch(NamedTuple):
     name: str
     command: list[str]
@@ -217,13 +213,13 @@ def run_batches(jobs, evidence, max_workers=4):
                 time.sleep(0.05)
             for process, status in finished:
                 job = running.pop(process)
-                if status and not KEEP_GOING:
+                if status:
                     stop_batches(running)
                 print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
                 with (evidence / f"{job.name}.log").open("rb") as log:
                     shutil.copyfileobj(log, sys.stdout.buffer)
                 print("\n::endgroup::", flush=True)
-                if status and not KEEP_GOING:
+                if status:
                     raise subprocess.CalledProcessError(status, job.command)
     finally:
         stop_batches(running)
