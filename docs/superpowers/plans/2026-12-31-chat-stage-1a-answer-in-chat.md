@@ -226,7 +226,7 @@ Rename `AntigravityAttentionEvent` and `AntigravityAttentionTransition` to `Agen
 **Files:**
 - Create: `Sources/GrafttyProtocol/GrafttyHousekeeping.swift`
 - Modify: `AgentChat.swift` (`AgentChatItem.isHousekeeping: Bool?`, `AgentChatPendingRequest.isHousekeeping: Bool?`), `AgentChatBroadcaster.swift` (where items and requests enter), `AgentChatPresentation.swift` (`rows`), `ManagedAgentPrompt.swift`, `AgentChatView.swift`, web `activity.ts`, `prompt.ts`, `Requests.tsx`
-- Test: new `Tests/GrafttyProtocolTests/GrafttyHousekeepingTests.swift`, `AgentChatPresentationTests.swift`, `AgentChatBroadcasterTests.swift`, web `activity.test.ts`
+- Test: new `Tests/GrafttyProtocolTests/GrafttyHousekeepingTests.swift` and `ManagedAgentPromptTests.swift` beside it, `AgentChatPresentationTests.swift`, `AgentChatBroadcasterTests.swift`, web `activity.test.ts`
 
 **Interfaces — produces:**
 
