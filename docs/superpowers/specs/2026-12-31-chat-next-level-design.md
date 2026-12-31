@@ -1,6 +1,7 @@
 # Chat, next level: design
 
-Date: 2026-12-31. Status: proposed.
+Date: 2026-12-31. Status: proposed, revised after two rounds of trials with a clickable
+prototype. The Mac and iPhone prototypes were accepted. This document awaits approval.
 Applies to Mac, GrafttyMobile and the web client, with Claude Code, Codex and Antigravity.
 
 ## Intent
@@ -81,6 +82,9 @@ run it yet.
 2. You can find the request, the result and the changed files of any turn at a glance.
 3. Text arrives steadily and the page never jumps.
 4. A harness update can't silently remove content.
+5. Coming back to an agent, you can see what it needs, how it got there and what your
+   answer would lead to, without rereading the conversation.
+6. It feels fluid.
 
 ## Non-goals
 
@@ -94,6 +98,8 @@ run it yet.
 - Hiding a real answer to make the page shorter.
 - Dropping something because we don't recognise it.
 - Claiming a message was delivered when we don't know.
+- Making a proposal look as if it were built, or a guess look as if it were checked.
+- Replacing the conversation with a summary.
 
 ## Approaches
 
@@ -107,15 +113,107 @@ B keeps the current connections. It starts with the fixes from A that matter mos
 
 ## Design
 
+### 0. The screen
+
+Needs Attention, previews and Chat become one place. Whatever an agent wants to show
+sits beside the conversation that led to it, and you answer where you would type.
+
+**Mac**
+
+```
+┌────────────┬──────────────────────────────────────────────────┐
+│ Needs you  │ remote-setup  Claude            Chat | Terminal  │
+│  remote-…  ├──────────────────────────────────────────────────┤
+│  main      │ ‹ 3:00 You asked │ 3:16 decided │ … │ Now      › │  key moments
+│            ├────────────────────┬─────────────────────────────┤
+│ Working    │ The conversation   │ The picture                 │
+│  chat-…    │ ▸ 9 steps · nothing│ today, with the proposal    │
+│            │   changed          │ drawn into it               │
+│ Finished   │ ┌────────────────┐ │                             │
+│  …         │ │ The question   │ │ Limits                      │
+│            │ │ choices, note  │ │ Catches                     │
+└────────────┴─┴────────────────┴─┴─────────────────────────────┘
+```
+
+**iPhone.** Attention is the list. An agent opens to its conversation, with the question
+in a sheet over it. Dragged up, the sheet unfolds the picture above the choices. The key
+moments are the Context timeline chosen in the phone design sprint: the same moments
+and words, listed downwards. Swiping the picture sideways steps through them.
+
+An agent with nothing to show gets the whole width for its conversation.
+
+**The conversation** is the real history, in order and in the agent's own words. Long
+messages may fold to their first lines. Nothing is replaced by a summary.
+
+**Key moments** are the few points where the work changed direction: you asked, the agent
+decided, it asked, you answered.
+- Choosing one takes the conversation to the words where it happened, marks them, and
+  redraws the picture as things stood then. "Back to now" returns. The unanswered
+  question folds to one line and is never lost.
+- Scrolling by hand moves the highlight at once. The picture follows after a quarter of
+  a second without scrolling.
+- With only one moment, the row is hidden.
+
+**The question** holds the choices, the catches that matter most, and a note.
+- The suggested choice starts picked, except when an answer deletes something. Then
+  nothing is picked, and it says what goes, what stays and what was not checked.
+- Limits and catches are separate lists. Each links to the words it came from, which
+  moves only the conversation.
+- It says whether an answer publishes, deletes or sends anything outside. If the agent
+  hasn't said, the question says so.
+- The button names the choice and says when a note goes with it. A note alone can be sent.
+- If sending fails, the choice, note and catches stay. It says whether sending again is
+  safe, and after a second failure offers to restart the agent's session.
+- After an answer with a note, the status is "Reading your answer" until the agent acts.
+- The next agent that needs you is offered, never opened by itself.
+- In a small window the question folds itself further, so that at least a third of the
+  column stays conversation. The prototype misses this at 1100x800.
+
+**The picture** shows how things are and what your answer would change, also when the
+decision has nothing to do with looks. Solid is real, dashed is proposed, and words say
+so too. Picking another choice redraws the proposal. One drawing holds both when it can,
+and splits into before and after when it can't.
+- Tapping or clicking it fills the screen, growing from its place. Full screen it zooms
+  and pans like the iPhone's photo viewer, with pinch, double-tap and trackpad, and it
+  stays sharp. A drag down, Close or Escape returns it, with the question untouched.
+- The same full-screen view opens every image, diagram and visual preview in Chat.
+- Files, pages and plans an agent wants reviewed open in this same place beside the
+  conversation, with the question attached. The shelf from the approved Chat and Terminal
+  mode design stays the way to find previews again.
+
+**Colour** follows the Ghostty theme. "Needs you" uses the theme's yellow. *(Our call:
+today's fixed orange, LAYOUT-2.209, changes with it.)*
+
+### Where pictures and moments come from
+
+Both extend what agents already send through `graftty context update`.
+
+| Needed | Exists today | Added |
+|---|---|---|
+| Key moments | `historyEntry` with a headline and detail | Who and what kind (asked, decided, answered), and an anchor to the message. Graftty fills in the time, and adds your answers itself |
+| The picture | `attention.illustration`, one SVG with a description | Named parts, and one state for now, each choice and each moment |
+| Limits and catches | Free text in `background` | Two short lists, each entry with an anchor |
+| Consequences | Nothing | Whether each choice deletes, publishes or sends something outside |
+
+- **Parts have names** that stay the same between states. That is what lets "Your Mac"
+  slide instead of fade. Graftty lays out boxes and lines itself from this list, so the
+  picture suits a narrow phone and a full screen. A free SVG or image still works, but
+  only fades between states.
+- **Everything is optional.** Without a picture the conversation keeps the room. Without
+  moments there is no row. An older agent or a plain question still works.
+- **Links are checked.** An anchor that matches no message is shown without a link.
+- **Graftty never invents these.** It shows what the agent sent, labelled as the agent's.
+  Counts and file changes come from recorded steps and Git, not from the agent.
+
 ### 1. A turn has four parts
 
 ```
                               ┌──────────────────────┐
                               │ Add nextLow          │   request
                               └──────────────────────┘
-▸ Worked for 38s · 5 steps · tests pass                  log
-nextLow is in and follows the approved plan. All 7       answer
-tests pass on Node 22...
+I'll follow the approved plan.                           messages, in order
+▸ 5 steps · changed 2 files                              steps, folded in place
+nextLow is in. All 7 tests pass on Node 22...            answer
 ─────────────────────────────────────────────────
 src/tides.js                                 +9 −9       changed files
 test/tides.test.js                           +5 −1
@@ -123,31 +221,28 @@ test/tides.test.js                           +5 −1
 
 - **Request.** Your words only, in a bubble. Launch instructions become a small
   "Started by Graftty" line you can open.
-- **Log.** One line for the whole turn. Open it to see narration and steps in order.
-- **Answer.** Full width with no bubble, so it is the most prominent thing in the turn.
+- **Messages** stay where they were said. Agent messages have full width and no bubble.
+- **Steps** between two messages fold to one quiet line. It says how many there were and
+  what they did: "20 steps · changed 1 file · 1 failed". Clicking shows the actual
+  commands right there, and clicking a command shows it in full with its output.
 - **Changed files.** Each file once, with total lines changed. Opens the diff.
 
-While the agent works, the log line shows the current step and elapsed time, with
-the latest narration below it. When the turn ends, the line settles in place.
+An earlier version of this design moved short progress notes into one log per turn. The
+trials changed that: the person wants the actual history on screen. Key moments, folded
+steps and folded long messages now do the work of keeping people from getting lost.
 
-**What counts as the answer.** For Codex, use its own label. For the others:
+**What a steps line may claim.** Changes come from Git and recorded edits. "Nothing
+changed" appears only when that is known. When it isn't, the line gives only the count.
+Graftty housekeeping doesn't count as a step.
 
-- Text after the last step is the answer.
-- Earlier text also stays in the main flow if it is over 400 characters or
-  contains a heading, list, table or code block.
-- Other earlier text goes in the log.
-- Text just before a question or plan stays beside it.
-- Graftty housekeeping doesn't count as a step.
-
-We tested this on 698 real Claude turns. Hiding everything before the last step
-would bury a long answer in 15% of them. This rule keeps those and still moves
-60% of messages into the log.
+While the agent works, the line shows the current step and elapsed time, then settles
+in place.
 
 **Steps.** Use the agent's description of a command when there is one, and the
 command itself otherwise. Remove shell wrappers such as `/bin/zsh -lc`. Show
-duration and result on the right. A failed step is marked in the log. The turn
-line mentions failure only if the turn ended with it unresolved: the last run of
-that command failed, or the turn itself failed. Pass or fail comes only from a
+duration and result on the right. A step that changed something is marked with a word,
+and a failed one opens at the lines that explain it. A failure that a later run of the
+same command fixed is marked as fixed. Pass or fail comes only from a
 recorded exit status. A step with no recorded ending says so.
 
 ### 2. Every request can be answered in Chat
@@ -249,6 +344,7 @@ out and redrawn, because then people have to find their place again.
 | | Parts that leave fade out | 80 ms |
 | You jump to a moment or a source | The conversation glides there, then the passage is marked, and the mark fades | 200 ms, mark fades over 200 ms |
 | An agent has something to show | The picture slides in beside the conversation, and the row of moments drops in | 200 ms, from 48 pt and 16 pt away |
+| The picture goes full screen or back | It grows from its place, each part moving to its larger position. A drag down follows the finger | 200 ms, ease-out |
 | The question folds or opens | It moves and fades between one line and the full question | 200 ms |
 | An agent changes group in the list | Its row slides to the new group | 200 ms |
 | A steps line or switch changes | Its arrow or highlight turns or shades | 150 ms |
@@ -311,21 +407,10 @@ web client can't share Swift code.
 
 ### 8. Fit with the phone design sprint
 
-The phone sprint already has a turn model, a worktree recap, message delivery
-states and an agreed composer. This design adopts the recap, delivery states and
-composer. The recap stays the phone's opening view and is optional on Mac.
-
-The turn layouts differ:
-
-| | Phone sprint | This design |
-|---|---|---|
-| Position of the log | End of the turn | Above the answer |
-| Short progress notes | Stay in the conversation | Move into the log |
-| Step names | Kind of step only | The agent's own description |
-
-**Open decision for the user.** We recommend this design's layout on every device,
-so a turn reads the same everywhere. The phone gains most, because it has the
-least room for narration. The cost is reworking the sprint's unfinished turn view.
+The phone keeps that sprint's Attention list, header, composer, square Stop button,
+queued messages and delivery states. Its worktree recap and the Mac's key moments are
+now one feature. Short progress notes stay in the conversation and steps fold in place on
+every device, which settles the earlier difference between the two designs.
 
 ## Delivery
 
@@ -333,32 +418,59 @@ Each stage ships on its own.
 
 1. **Nothing sends you to the terminal.** Plans, Codex in Needs you, the live
    terminal panel, wrapped tables, clear send errors, housekeeping hidden.
-2. **Turns.** Shared model, answer and log, readable steps, changed files.
-3. **Smooth.** Claude streaming, layout of the active turn only, delivery states.
+2. **Smooth enough to move.** Claude streaming, layout of the active turn only, delivery
+   states, and the motion targets measured on a long session. Motion on top of today's
+   stalls would stutter, so this comes before the new screen.
+3. **The new screen.** The question in Chat, folded steps, key moments, the picture with
+   its named parts, and full screen, with their motion, on Mac and iPhone together.
 4. **Complete content.** Diagrams, images, file links, full output, older history,
    subagents.
 5. **Session controls.** Settings line, Claude slash commands, always allow.
+
+The web client gets stages 1, 2 and 4, and a plain version of the question. The row and
+the picture follow there once they have settled. *(Our call.)*
 
 The harness contract starts in stage 1 and grows with each stage.
 
 ### Check first
 
-Two short experiments before stage 1 and stage 3:
+Short experiments before stages 1, 2 and 3:
 
 - Can Claude's permission hook approve a plan, choose the next mode and return
   feedback? The documentation doesn't say. If not, show the plan in Chat and
   answer through the live terminal panel.
 - Does `MessageDisplay` stay fast enough not to slow Claude's terminal? If not,
   show the current paragraph from the terminal screen as a preview.
+- Do agents send useful pictures and moments? Ask all three harnesses to describe ten
+  real past decisions. Count how many a person can follow, and how many state something
+  untrue. If too few hold up, start with moments and leave pictures out.
+- Does the sheet feel right on a physical iPhone, next to iOS's own gestures?
 
 ## How we'll know it worked
 
 - Repeat this trial's script with all three harnesses. No step needs the full terminal.
-- Everything in the terminal's version of a turn is in Chat or its log.
+- Everything in the terminal's version of a turn is in Chat, or one click away in its steps.
 - The targets in section 5 hold with 400 items loaded, and again after loading older history.
 - Shown a finished turn, a person can say within five seconds what was asked,
   what happened and which files changed.
+- Returning to an agent after an hour, a person can say what it wants, what each answer
+  leads to and what the catches are, without scrolling the conversation.
+- The build and the prototype, side by side, move the same way.
 - Repeat on a physical iPhone and in the web client.
+
+### What the trials showed
+
+Three simulated people tried the Mac prototype twice. These are likely problems and
+strengths, not proof. In both rounds all three finished every task.
+
+| Finding | Result |
+|---|---|
+| The key moments answered "why did it do that?" in one click | 3 of 3, both rounds |
+| Limits and catches were buried in an old message | 3 of 3 in round one. Fixed, and all three could then explain what they had agreed to |
+| Folded steps hid a script that changed code | 3 of 3 in round two. Steps lines now say what changed |
+| Nobody could tell whether an answer would publish a website | 3 of 3 in round two. The question now says so |
+
+The last polish, the iPhone version and full screen have been checked by us, not by them.
 
 ## Left to the builder
 
