@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Previews in the agents sidebar</title>
+<style>
+:root{--page:#eceae5;--ink:#22242a;--soft:#5d606a;--rule:#cfccc4;--bg:#282c34;--side:#2f333b;--fg:#eceef2;--dim:#a9aeb9;--line:rgba(255,255,255,.13);--new:#6ba5ff;--teal:#62d3e4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid #6ea2ff;outline-offset:-2px}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 64px}
+h1{font-size:28px;line-height:1.2;letter-spacing:-.015em;margin:0 0 10px;text-wrap:balance}
+h2{font-size:20px;margin:44px 0 6px}p{margin:0 0 10px;max-width:72ch}
+.pick{border-bottom:1px solid var(--rule);padding:8px 0 12px;margin-top:12px}
+.opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.opts button,.seg button{border:1px solid var(--rule);background:#f7f6f3;border-radius:10px;padding:8px 13px;line-height:1.3;min-height:44px}
+.opts b,.opts small{display:block}.opts small{opacity:.75}
+.opts [aria-pressed=true],.seg [aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.seg{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:15px}.seg button{min-height:36px;padding:5px 12px;border-radius:8px}
+.about{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:26px;margin:18px 0 6px;font-size:15px}.about h3{font-size:14px;margin:0 0 3px}.about p{margin:0}
+.shelfrow{display:flex;flex-wrap:wrap;gap:30px;margin-top:20px;align-items:flex-start}
+figure{margin:0}figcaption{font-size:14px;color:var(--soft);margin-bottom:7px}figcaption b{color:var(--ink)}
+.dev{position:relative;background:var(--bg);color:var(--fg);overflow:hidden;font-size:13px;line-height:1.35}
+.phone{width:378px;height:760px;border-radius:44px;border:8px solid #111}
+.mac{width:300px;height:640px;border-radius:0 12px 12px 0;border-left:1px dashed #8b8e96}.ipad{width:340px;height:700px;border-radius:0 22px 22px 0;border:8px solid #111;border-left:1px dashed #8b8e96}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+.head{display:flex;align-items:center;gap:8px;padding:0 10px;height:52px;flex:none}
+.mac .head{height:44px;background:linear-gradient(90deg,#3b3a4d,#4b3b47)}.ipad .head{background:linear-gradient(90deg,#3b3a4d,#4b3b47)}
+.g{display:flex;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px var(--line);border-radius:99px;margin-left:auto}
+.b{width:44px;height:44px;display:grid;place-items:center;position:relative}.mac .b{width:32px;height:30px}
+.dot::after,.nd{content:"";width:8px;height:8px;border-radius:50%;background:var(--new)}.dot::after{position:absolute;right:6px;top:6px}.nd{flex:none}
+.sw{display:flex;padding:4px;color:var(--dim)}.sw i{width:32px;height:36px;display:grid;place-items:center;border-radius:18px}.sw i:first-child{background:rgba(255,255,255,.26);color:#fff}.mac .sw{padding:2px}.mac .sw i{width:28px;height:26px}
+.stage{padding:14px;font-size:14.5px}.bub{background:#363a43;border-radius:14px;padding:9px 12px;margin-bottom:9px;max-width:85%}.bub.me{background:#3b6fd1;margin-left:auto;width:fit-content}
+.sb{background:var(--side);display:flex;flex-direction:column;position:absolute;inset:0}
+.phone .sb{left:36px;padding-top:44px;box-shadow:-20px 0 40px rgba(0,0,0,.4)}
+.mac .sb{top:44px}.ipad .sb{top:52px}
+.st{height:44px;padding:12px 30px;font-weight:600;font-size:15px}
+.ttl{display:flex;align-items:center;padding:0 4px 4px 14px;flex:none}.ttl b{font-size:17px;display:block}.ttl span{font-size:11px;color:var(--dim)}.ttl>div{flex:1}
+.sc{flex:1;overflow-y:auto;padding:10px 12px;min-height:0;scrollbar-width:none}
+.pp{background:rgba(255,255,255,.055);border-radius:10px;padding:11px 12px;margin-bottom:10px}.pp b{font-size:15px;display:block}.pp .n{color:var(--teal);font-size:12.5px;margin-top:4px}
+.pp .m{color:var(--dim);font-size:12px;margin-top:6px}
+.lab{font-size:12px;color:var(--dim);margin:12px 2px 6px;display:flex;justify-content:space-between;align-items:center}
+.card{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden}.card.on{border:1.5px solid rgba(255,255,255,.7);background:rgba(255,255,255,.05)}
+.card>div{padding:8px 11px 9px}.card small{color:var(--dim);font-size:11px;display:block}.card b{display:block;font-weight:600}.card span{font-size:12px;color:#c8ccd4}
+.row{display:flex;align-items:center;gap:11px;width:100%;min-height:48px;padding:5px 11px}.mac .row{min-height:38px;gap:9px}
+.row:hover{background:rgba(255,255,255,.07)}
+.row>span:not(.nd){min-width:0;flex:1}.row b,.row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row b{font-weight:500;font-size:14px}.mac .row b{font-size:12.5px}.row small{color:var(--dim);font-size:11.5px}.mac .row small{font-size:11px}
+.row svg{color:#c8ccd4}.row .live{color:#7fd08a}
+.box{background:rgba(255,255,255,.055);border-radius:10px;overflow:hidden;margin-bottom:10px}
+.more{color:var(--dim);font-size:12.5px;padding:0 12px;min-height:40px;width:100%;display:flex;align-items:center;gap:6px}.mac .more{min-height:32px}
+.card .row{border-top:1px solid var(--line);border-radius:0}
+.dock{flex:none;border-top:1px solid rgba(255,255,255,.2);background:#383d47;display:flex;flex-direction:column;max-height:72%}.phone .dock{padding-bottom:18px}
+.dh{display:flex;align-items:center;width:100%;min-height:44px;padding:0 12px;gap:8px;font-weight:600;font-size:13px}.mac .dh{min-height:34px}.dh em{font-style:normal;font-weight:400;color:var(--dim)}.dh svg{margin-left:auto;width:14px;transition:transform .16s}.dh[aria-expanded=true] svg{transform:rotate(180deg)}
+.dl{overflow-y:auto;min-height:0;scrollbar-width:none}.dl .lab{padding:0 10px}
+.say{position:absolute;left:50%;transform:translateX(-50%);top:110px;background:#f3f3f5;color:#222;border-radius:99px;padding:8px 15px;font-size:13px;font-weight:500;white-space:nowrap;z-index:9;box-shadow:0 5px 20px rgba(0,0,0,.45);max-width:96%;overflow:hidden;text-overflow:ellipsis}
+.vw{position:absolute;inset:44px 0 0;background:#fff;color:#1d1f24;border-radius:16px 16px 0 0;z-index:8;display:flex;flex-direction:column;box-shadow:0 0 0 60px rgba(0,0,0,.45)}.vh{display:flex;align-items:center;padding:6px 16px;gap:10px;border-bottom:1px solid #ddd;min-height:56px;color:#1558c0;font-size:15px}.vt{flex:1;text-align:center;color:#1d1f24;min-width:0;min-height:44px}.vt b,.vt small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.vt small{color:#666;font-size:11px}.vb{padding:22px 24px;font-size:15px;line-height:1.5}.vb h3{font-size:22px;margin:0 0 10px}.fld{border:1px solid #c9ccd3;border-radius:8px;padding:9px 12px;margin-bottom:14px}.vm{position:absolute;top:58px;left:36px;right:36px;background:#f4f4f6;border-radius:13px;box-shadow:0 10px 34px rgba(0,0,0,.35);padding:5px;z-index:2;font-size:14.5px}.vm button,.vm div{display:flex;gap:10px;align-items:center;min-height:42px;padding:0 11px;width:100%}.vm hr{border:0;border-top:1px solid #ccc;margin:4px 0}
+dl.r{display:grid;grid-template-columns:minmax(170px,1fr) 3fr;gap:10px 24px;margin:12px 0 0}dl.r dt{font-weight:600}dl.r dd{margin:0;max-width:68ch}
+@media(max-width:760px){main{padding:20px 12px 48px}.about,.opts,dl.r{grid-template-columns:1fr}dl.r{gap:2px}dl.r dd{margin-bottom:12px}.about{gap:12px}h1{font-size:24px}.phone{width:100%;max-width:378px}}
+@media(prefers-reduced-motion:reduce){.dh svg{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Previews in the agents sidebar</h1>
+<p>Preview and Browser become one thing: a preview is a file or a page, in one list and one viewer. These are three places for that list in the sidebar. On iPhone, tap a row to see the viewer, or close and reopen the sidebar from the header.</p>
+<div class="pick"><div class="opts" id="opts" role="group" aria-label="Sidebar layout"></div>
+<div class="seg" role="group" aria-label="Situation"><span>Show</span><button data-c="0">Nothing to open</button><button data-c="1">One new preview</button><button data-c="2">A busy worktree</button></div></div>
+<div class="about" id="about" aria-live="polite"></div>
+<div class="shelfrow">
+<figure><figcaption><b>iPhone</b></figcaption><div class="dev phone" id="phone"></div></figure>
+<figure><figcaption><b>iPad</b>, right edge of the screen</figcaption><div class="dev ipad" id="ipad"></div></figure>
+<figure><figcaption><b>Mac</b>, right edge of the window</figcaption><div class="dev mac" id="mac"></div></figure>
+</div>
+<h2>The same in all three</h2>
+<dl class="r">
+<dt>What counts as a preview</dt><dd>A file an agent showed you, a page it offered, or a local server that is running now. All in one list, newest first, each naming its agent. A server’s row has a green globe and goes away when it stops.</dd>
+<dt>One viewer</dt><dd>Files and pages open in the same place: the preview sheet on iPhone and iPad, the preview window on Mac. The title is a menu of all the worktree’s previews, so you can go from a plan to the running page without closing anything.</dd>
+<dt>Where it opens</dt><dd>On the device in your hand. “Open on Studio Mac” is in the viewer’s ••• menu, and on a held or right-clicked row.</dd>
+<dt>Pages that need your sign-in</dt><dd>On Mac, local pages open in the preview window. Outside sites such as GitHub open in your default browser, where you’re already signed in.</dd>
+<dt>Blue dots</dt><dd>A dot on the sidebar button means something arrived that you haven’t seen here. It clears when you open the sidebar. The row keeps its own dot until you open it. Previews that opened by themselves count as seen.</dd>
+<dt>New previews still open themselves</dt><dd>As today, when you’re on the agent that made them. The sidebar is for getting back to them.</dd>
+<dt>Nothing to open</dt><dd>The whole section disappears.</dd>
+<dt>Chrome on the host</dt><dd>Today’s “Chrome on Studio Mac” becomes “Add a Chrome tab…”, the last row on iPhone and iPad. The tab you pick opens as a preview like any other.</dd>
+<dt>Mac port chips</dt><dd>:5173 and :8080 leave the Mac header too, because a running server is now a preview. The cost: one more click when the sidebar is hidden.</dd>
+</dl>
+</main>
+<script>
+const P={drawer:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M2 9.6h12M4.5 11.4h7"/>',bubble:'<path d="M2.5 3h11v8H7l-3 2.5V11H2.5z"/>',term:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/>',side:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M10 3v10"/>',doc:'<path d="M4 1.8h5.5L12.5 5v9.2H4zM6 8h4.5M6 11h4.5"/>',img:'<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2.5 11.5L6 8l3 3 2-2 2.5 2.5"/>',globe:'<circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c4 4 4 8.4 0 12.4M8 1.8c-4 4-4 8.4 0 12.4"/>',tabs:'<rect x="1.8" y="4.8" width="9.4" height="8.4" rx="1.5"/><path d="M4.8 4.5V2.8h9.4v7.4h-2.7"/>',up:'<path d="M4 10l4-4 4 4"/>',back:'<path d="M10 3L5 8l5 5"/>'};
+const S=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 16 16" aria-hidden="true">${P[n]}</svg>`;
+const O=[
+{n:'1. A section above the agents',s:'Reads top to bottom',h:'“Previews” sits between the purpose and the agent cards, with the three newest and a row for the rest.',g:'Easy to find and works like every other list. No new kind of control.',c:'It pushes the agents down, and picking an agent is what you open the sidebar for most. A long purpose pushes it down in turn.'},
+{n:'2. On the agent that made it',s:'Previews stay with their maker',h:'Each card ends with that agent’s newest preview. Older ones are behind a count.',g:'You never wonder who made what, and it takes no section of its own.',c:'You have to know which agent to look under. Finished agents are folded away, so their previews are too. Chrome has no agent, so it hangs at the end.'},
+{n:'3. A shelf along the bottom',s:'Suggested',h:'A strip is fixed to the bottom of the sidebar and shows the newest item. Tap its top edge to pull up the full list.',g:'Always in the same place, near your thumb, and the agents never move. However long the list gets, it takes the same room until you ask for more.',c:'Only one item shows until you open it, and it takes about 100 pt from the agent list on iPhone.'}];
+const F=[{k:'file',i:'doc',t:'migration-plan.html',a:0,w:'2 min ago',n:1},{k:'page',i:'globe',t:'localhost:5173',a:1,w:'vite is running',live:1},{k:'file',i:'img',t:'before.png + 2 more',a:1,w:'18 min ago'},{k:'page',i:'globe',t:'localhost:8080',a:0,w:'api-server is running',live:1},{k:'file',i:'doc',t:'fuzz-report.md',a:2,w:'1 hr ago'},{k:'page',i:'globe',t:'Pull request #1250',a:0,w:'3 hr ago'},{k:'file',i:'doc',t:'error-types.md',a:0,w:'Yesterday'},{k:'file',i:'img',t:'flamegraph.svg',a:2,w:'Yesterday'}];
+const A=[['Claude · lead','Parser split','Moving 14 call sites'],['Codex','Settings page','Checking the narrow layout'],['Claude','Fuzz the lexer','Found one crash on empty input'],['Antigravity','Error wording','Waiting for the parser']];
+let o=2,c=2,openSb=true,exp={},seen={},dotSeen=false,msg={},view=null,menu=false;
+const items=()=>c===0?[]:c===1?[F[0]]:F, agents=()=>c===2?A:A.slice(0,2);
+const row=(d,x,who=true)=>`<button class="row" data-d="${d}" data-r="${F.indexOf(x)}">${S(x.i,x.live?'live':'')}<span><b>${x.t}</b><small>${who?A[x.a][1]+' · ':''}${x.w}</small></span>${x.n&&!seen[d+x.t]?'<i class="nd" role="img" aria-label="New"></i>':''}</button>`;
+const chrome=d=>d==='mac'?'':`<button class="row" data-d="${d}" data-r="chrome">${S('tabs')}<span><b>Add a Chrome tab…</b><small>From the tabs open on Studio Mac</small></span></button>`;
+const pp=`<div class="pp"><b>Clearer parser errors</b><div class="n">Next → Pick the error type.</div><div class="m">+412 -96 · #1250</div></div>`;
+function cards(d){return agents().map((a,i)=>{let x='';if(o===1){const m=items().filter(f=>f.a===i);if(m.length)x=row(d,m[0],false)+(m.length>1?(exp[d+i]?m.slice(1).map(f=>row(d,f,false)).join(''):`<button class="more" data-d="${d}" data-e="${i}">${m.length-1} more</button>`):'')}
+ return `<div class="card ${i?'':'on'}"><div><small>${a[0]}</small><b>${a[1]}</b><span>${a[2]}</span></div>${x}</div>`}).join('')}
+function sidebar(d){const it=items(),e=exp[d+'all'];let mid='',end='',dock='';
+ if(o===0&&it.length){mid=`<div class="lab"><span>Previews</span></div><div class="box">${(e?it:it.slice(0,3)).map(x=>row(d,x)).join('')}${it.length>3&&!e?`<button class="more" data-d="${d}" data-e="all">${it.length-3} more</button>`:''}${e||it.length<=3?chrome(d):''}</div>`}
+ if(o===1&&it.length)end=`<div class="box">${chrome(d)}</div>`;
+ if(o===2&&it.length){const many=it.length>1||d!=='mac';
+  dock=`<div class="dock"><button class="dh" data-d="${d}" data-e="all" aria-expanded="${!!e}">Previews <em>${it.length}</em>${many?S('up'):''}</button><div class="dl">${e?`${it.map(x=>row(d,x)).join('')}${chrome(d)}`:row(d,it[0])}</div></div>`}
+ const title=d==='phone'?`<div class="ttl"><div><b>Agents</b><span>parser-errors · Studio Mac</span></div><span class="b">${S('drawer')}</span><button class="b" data-d="phone" data-sb="0" aria-label="Hide agents and context">${S('side')}</button></div>`:'';
+ return `<div class="sb">${title}<div class="sc">${pp}${mid}<div class="lab"><span>${agents().length} agents</span></div>${cards(d)}<div class="card" style="border-style:dashed"><div style="color:var(--dim)">+ New agent</div></div>${end}</div>${dock}</div>`}
+const sw=`<span class="sw"><i>${S('bubble')}</i><i>${S('term')}</i></span>`;
+function head(d){const dot=items().some(x=>x.n)&&!dotSeen&&!openSb&&d==='phone';return `<div class="head">${d==='phone'?`<span class="b" style="background:rgba(255,255,255,.12);border-radius:50%">${S('back')}</span><b style="font-size:15px">Parser split</b>`:''}<div class="g">${d==='phone'?sw:sw}<${d==='phone'?'button data-d="phone" data-sb="1" aria-label="Show agents and context"':'span'} class="b ${dot?'dot':''}">${S('side')}</${d==='phone'?'button':'span'}></div></div>`}
+function dev(d){const m=msg[d]?`<div class="say" role="status">${msg[d]}</div>`:'';
+ if(d!=='phone')return head(d)+sidebar(d)+m;
+ return `<div class="st">9:41</div>${head(d)}<div class="stage"><div class="bub me">Write up the migration plan.</div><div class="bub">The plan is ready to read. It moves 14 call sites in two steps.</div></div>${openSb?sidebar(d):''}${view?viewer():''}${m}`}
+function viewer(){const v=view,page=v.k==='page';return `<div class="vw"><div class="vh"><button data-v="">Done</button><button class="vt" data-m="1" aria-expanded="${menu}"><b>${v.t} ⌄</b><small>${A[v.a][1]} · ${v.w}</small></button><span aria-label="More">•••</span></div>${menu?`<div class="vm">${items().map(x=>`<button data-v="${F.indexOf(x)}">${S(x.i)}<span>${x.t}</span></button>`).join('')}</div>`:''}<div class="vb">${page?'<div style="height:38px;background:#dfe5ee;border-radius:7px;margin-bottom:14px"></div><h3>Settings</h3><p>Name</p><div class="fld">parser-errors</div><p>Notify me</p><div class="fld">When tests fail</div>':'<h3>Migration plan</h3><p>Move 14 call sites in two steps, keeping the old names until both are done.</p><p><b>Step 1.</b> Add the new error type beside the old one.</p><p><b>Step 2.</b> Switch the callers, then delete the old type.</p>'}</div></div>`}
+function draw(){const top={};document.querySelectorAll('.dev').forEach(e=>{const s=e.querySelector('.sc'),l=e.querySelector('.dl');top[e.id]=[s?s.scrollTop:0,l?l.scrollTop:0]});
+ opts.innerHTML=O.map((x,i)=>`<button data-o="${i}" aria-pressed="${o===i}"><b>${x.n}</b><small>${x.s}</small></button>`).join('');
+ document.querySelectorAll('[data-c]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.c===c));
+ const x=O[o];about.innerHTML=`<div><h3>How it works</h3><p>${x.h}</p></div><div><h3>Good at</h3><p>${x.g}</p></div><div><h3>Costs</h3><p>${x.c}</p></div>`;
+ ['phone','ipad','mac'].forEach(d=>{const e=document.getElementById(d);e.innerHTML=dev(d);const s=e.querySelector('.sc'),l=e.querySelector('.dl');if(s)s.scrollTop=top[d][0];if(l)l.scrollTop=top[d][1]})}
+const opts=document.getElementById('opts'),about=document.getElementById('about');
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const x=b.dataset,d=x.d;
+ if(x.o){o=+x.o;exp={};view=null}else if(x.c){view=null;c=+x.c;exp={};seen={};dotSeen=false}
+ else if(x.sb){openSb=x.sb==='1';if(openSb)dotSeen=true}
+ else if(x.e)exp[d+x.e]=!exp[d+x.e];
+ else if('v' in x){view=x.v===''?null:F[x.v];menu=false;if(view)seen['phone'+view.t]=1}
+ else if('m' in x)menu=!menu;
+ else if(x.r&&d==='phone'&&F[x.r]){view=F[x.r];menu=false;seen[d+view.t]=1}
+ else if(x.r){const f=F[x.r];if(f)seen[d+f.t]=1;msg[d]=f?'Opens '+f.t:'Lists tabs on Studio Mac';const m=msg[d];setTimeout(()=>{if(msg[d]===m){msg[d]='';draw()}},1600)}
+ else return;draw()});
+draw();
+</script>
+</body>
+</html>
