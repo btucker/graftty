@@ -333,6 +333,9 @@ public final class WebServer {
     public let auth: AuthPolicy
     public let bindAddresses: [String]
     public let tlsProvider: WebTLSContextProvider
+    public let browserApproval: WebBrowserApproval?
+    public let browsers: WebBrowserConnections
+    private var externalPort: Int?
 
     /// Test-only hook: when non-nil, applied as `SO_SNDBUF` on every child
     /// (accepted) channel. Exists to simulate buffer-constrained network
@@ -357,12 +360,29 @@ public final class WebServer {
         config: Config,
         auth: AuthPolicy,
         bindAddresses: [String],
-        tlsProvider: WebTLSContextProvider
+        tlsProvider: WebTLSContextProvider,
+        localApproval: WebBrowserApproval? = nil,
+        browsers: WebBrowserConnections = .init()
     ) {
         self.config = config
         self.auth = auth
         self.bindAddresses = bindAddresses
         self.tlsProvider = tlsProvider
+        self.browserApproval = localApproval
+        self.browsers = browsers
+    }
+
+    /// A separate TLS endpoint. The transport is loopback only. Only the
+    /// browser grant authorizes data, regardless of forwarded headers.
+    public func temporaryGateway(externalPort: Int, browsers: WebBrowserConnections = .init()) -> WebServer? {
+        guard self.externalPort == nil, [443, 8443, 10000].contains(externalPort),
+              externalPort != config.port else { return nil }
+        if case let .listening(_, port) = status, port == externalPort { return nil }
+        let gateway = WebServer(config: config, auth: .init { $0 == "127.0.0.1" },
+                                bindAddresses: ["127.0.0.1"], tlsProvider: tlsProvider,
+                                localApproval: WebBrowserApproval(), browsers: browsers)
+        gateway.externalPort = externalPort
+        return gateway
     }
 
     /// Synchronous compatibility entry point for non-async clients. App
@@ -402,6 +422,10 @@ public final class WebServer {
         let capturedConfig = config
         let capturedAuth = auth
         let capturedTLS = tlsProvider
+        let approval = browserApproval
+        let externalPort = self.externalPort
+        let browsers = self.browsers
+        let localAddresses = Set(bindAddresses.compactMap { try? SocketAddress(ipAddress: $0, port: 0).ipAddress })
         let credential = WebSocketCredential()
         let connections = connectionLimitForTests ?? ConnectionLimit(maximum: 128, pendingPerPeer: 16)
         let preAuthDeadline = preAuthDeadlineForTests ?? .seconds(20)
@@ -425,12 +449,18 @@ public final class WebServer {
                     return channel.eventLoop.makeFailedFuture(ConnectionLimitReached())
                 }
                 channel.closeFuture.whenComplete { _ in connections.release(id) }
+                // A proxy on this Mac can pass whois as the owner. Require the
+                // separate private grant as well for any connection from self.
+                let local = localAddresses.contains(peer) || peer == "127.0.0.1" || peer == "::1"
+                let gate = externalPort != nil || local ? approval : nil
                 let handler = HTTPHandler(
-                    config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost, credential: credential
+                    config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost, credential: credential,
+                    approval: gate, externalPort: externalPort
                 )
                 let upgrader = Self.makeWSUpgrader(
                     config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost,
-                    credential: credential, eventLoop: channel.eventLoop
+                    credential: credential, approval: gate, externalPort: externalPort, browsers: browsers,
+                    eventLoop: channel.eventLoop
                 )
                 // After a successful WebSocket upgrade, the HTTP encoder/decoder
                 // are removed by NIO, but our `HTTPHandler` (added below) stays
@@ -484,7 +514,7 @@ public final class WebServer {
             bound = bound.flatMap {
                 let ready = self.beforeBindForTests?() ?? loop.makeSucceededVoidFuture()
                 return ready.hop(to: loop).flatMap {
-                    configuredBootstrap.bind(host: address, port: self.config.port).hop(to: loop)
+                    configuredBootstrap.bind(host: address, port: externalPort == nil ? self.config.port : 0).hop(to: loop)
                 }.map { channel in
                     self.channels.append(channel)
                 }
@@ -512,6 +542,7 @@ public final class WebServer {
     }
 
     private func stopFuture() -> EventLoopFuture<Void> {
+        browserApproval?.revoke()
         guard let group else {
             status = .stopped
             return shutdownFuture ?? MultiThreadedEventLoopGroup.singleton.next().makeSucceededVoidFuture()
@@ -556,10 +587,12 @@ public final class WebServer {
         case terminal(session: String, spawn: ZmxSpawnConfiguration?)
         case remoteTerminal(session: String)
         case chat(AgentChatChannelHandler.Opener)
+        case presence
     }
 
     private static func makeWSUpgrader(
         config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential,
+        approval: WebBrowserApproval?, externalPort: Int?, browsers: WebBrowserConnections,
         eventLoop: EventLoop
     ) -> NIOWebSocketServerUpgrader {
         let attachment = NIOLoopBoundBox<AuthorizedAttachment?>(nil, eventLoop: eventLoop)
@@ -569,9 +602,10 @@ public final class WebServer {
             shouldUpgrade: { channel, head in
                 guard head.method == .GET,
                       let target = webSocketTarget(in: head.uri),
-                      let origin = requestOrigin(host: expectedHost, channel: channel),
+                      let origin = requestOrigin(host: expectedHost, channel: channel, externalPort: externalPort),
                       origin.matchesHost(in: head.headers), origin.matchesOrigin(in: head.headers),
-                      credential.matchesProtocol(in: head.headers) else {
+                      approval?.authorizeUpgrade(head.headers, channel: channel)
+                        ?? credential.matchesProtocol(in: head.headers) else {
                     return channel.eventLoop.makeSucceededFuture(nil)
                 }
 
@@ -581,8 +615,12 @@ public final class WebServer {
                 let peer = channel.remoteAddress?.ipAddress ?? "unknown"
                 let promise = channel.eventLoop.makePromise(of: AuthorizedAttachment?.self)
                 let authTask = Task {
-                    guard await auth.isAllowed(peer), !Task.isCancelled else {
+                    guard await auth.isAllowed(peer), !Task.isCancelled, approval?.isActive(channel) != false else {
                         promise.succeed(nil)
+                        return
+                    }
+                    if case .presence = target {
+                        promise.succeed(.presence)
                         return
                     }
                     guard case .terminal(let session) = target else {
@@ -613,13 +651,13 @@ public final class WebServer {
                 }
                 channel.closeFuture.whenComplete { _ in authTask.cancel() }
                 return promise.futureResult.map { authorized in
-                    guard channel.isActive, let authorized else { return nil }
+                    guard channel.isActive, approval?.isActive(channel) != false, let authorized else { return nil }
                     attachment.value = authorized
                     return HTTPHeaders([("Sec-WebSocket-Protocol", WebSocketCredential.protocolName)])
                 }
             },
             upgradePipelineHandler: { channel, _ in
-                guard channel.isActive, let authorized = attachment.value else { return channel.close() }
+                guard channel.isActive, approval?.isActive(channel) != false, let authorized = attachment.value else { return channel.close() }
                 attachment.value = nil
                 // A browser may split any message into frames, as Chromium does for a large paste.
                 // The handlers below take whole messages, and close the channel on this one's errors.
@@ -629,6 +667,19 @@ public final class WebServer {
                         maxAccumulatedFrameSize: AgentChatClientMessage.maximumEncodedBytes))
                 } catch {
                     return channel.eventLoop.makeFailedFuture(error)
+                }
+                let presenceOnly: Bool
+                if case .presence = authorized { presenceOnly = true } else { presenceOnly = false }
+                do {
+                    try channel.pipeline.syncOperations.addHandler(
+                        WebBrowserHeartbeat(approval: approval, presenceOnly: presenceOnly))
+                } catch {
+                    return channel.eventLoop.makeFailedFuture(error)
+                }
+                browsers.connected(channel)
+                if presenceOnly {
+                    PreAuthTimeout.remove(from: channel)
+                    return channel.eventLoop.makeSucceededVoidFuture()
                 }
                 if case .remoteTerminal(let session) = authorized {
                     PreAuthTimeout.remove(from: channel)
@@ -655,7 +706,7 @@ public final class WebServer {
                 }
                 channel.closeFuture.whenComplete { _ in registrationTask.cancel() }
                 return promise.futureResult.flatMap { registration in
-                    guard channel.isActive, let registration else { return channel.close() }
+                    guard channel.isActive, approval?.isActive(channel) != false, let registration else { return channel.close() }
                     let workingDirectory = registration.worktreePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     let wsHandler = WebSocketBridgeHandler(
                         sessionName: session,
@@ -691,8 +742,8 @@ public final class WebServer {
         (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 46
     }
 
-    private static func requestOrigin(host: String, channel: Channel) -> RequestOrigin? {
-        channel.localAddress?.port.map { RequestOrigin(host: host, port: $0) }
+    private static func requestOrigin(host: String, channel: Channel, externalPort: Int?) -> RequestOrigin? {
+        (externalPort ?? channel.localAddress?.port).map { RequestOrigin(host: host, port: $0) }
     }
 
     struct RequestOrigin {
@@ -754,12 +805,20 @@ public final class WebServer {
         }
 
         func matchesProtocol(in headers: HTTPHeaders) -> Bool {
+            guard let candidate = Self.protocolToken(in: headers) else { return false }
+            return matches(candidate)
+        }
+
+        static func protocolToken(in headers: HTTPHeaders) -> Substring? {
             let protocols = headers["Sec-WebSocket-Protocol"].flatMap { line in
                 line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
             let credentials = protocols.filter { $0.hasPrefix(Self.credentialPrefix) }
-            guard protocols.contains(Self.protocolName), credentials.count == 1 else { return false }
-            let candidate = credentials[0].dropFirst(Self.credentialPrefix.count)
+            guard protocols.contains(Self.protocolName), credentials.count == 1 else { return nil }
+            return credentials[0].dropFirst(Self.credentialPrefix.count)
+        }
+
+        func matches(_ candidate: Substring) -> Bool {
             guard candidate.utf8.count == 43,
                   let bytes = Data(base64Encoded: candidate
                     .replacingOccurrences(of: "-", with: "+")
@@ -879,17 +938,23 @@ public final class WebServer {
         let auth: AuthPolicy
         let expectedHost: String
         let credential: WebSocketCredential
+        let approval: WebBrowserApproval?
+        let externalPort: Int?
         var currentRequestHead: HTTPRequestHead?
         /// Accumulated request body for the current in-flight request.
         /// Cleared on `.end`. Short-circuited to "body too large" once
         /// we cross `WebServer.maxBodyBytes`.
         var currentRequestBody: Data = Data()
         var bodyTooLarge: Bool = false
+        private var bodyLimit = WebServer.maxBodyBytes(path: nil)
         /// Whether the peer of the current request may be served, asked when its head arrives.
         private var authorization: EventLoopFuture<Bool>?
         private var isAuthorized = false
 
-        init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential) {
+        init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential,
+             approval: WebBrowserApproval? = nil, externalPort: Int? = nil) {
+            self.approval = approval
+            self.externalPort = externalPort
             self.config = config
             self.auth = auth
             self.expectedHost = expectedHost
@@ -901,13 +966,17 @@ public final class WebServer {
             switch part {
             case .head(let head):
                 currentRequestHead = head
+                // Register before lifting upload limits, so revocation also
+                // disconnects a client partway through a large POST.
+                let authorized = approval?.beginRequest(head.headers, channel: context.channel) != false
+                bodyLimit = WebServer.maxBodyBytes(path: authorized ? head.uri : nil)
                 currentRequestBody.removeAll(keepingCapacity: true)
                 bodyTooLarge = false
-                authorize(context: context)
+                authorize(context: context, browserAllowed: authorized)
             case .body(var buf):
                 guard !bodyTooLarge else { return }
                 if let bytes = buf.readBytes(length: buf.readableBytes) {
-                    if currentRequestBody.count + bytes.count > WebServer.maxBodyBytes(path: currentRequestHead?.uri) {
+                    if currentRequestBody.count + bytes.count > bodyLimit {
                         bodyTooLarge = true
                         currentRequestBody.removeAll(keepingCapacity: false)
                     } else {
@@ -933,9 +1002,9 @@ public final class WebServer {
                         Self.respond(context: context, .text("forbidden\n", status: .forbidden))
                         return
                     }
-                    PreAuthTimeout.remove(from: context.channel)
+                    if self.approval == nil { PreAuthTimeout.remove(from: context.channel) }
                     if wasTooLarge {
-                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(WebServer.maxBodyBytes(path: head.uri)) bytes"))
+                        Self.respond(context: context, .error(.payloadTooLarge, "request body exceeds \(self.bodyLimit) bytes"))
                         return
                     }
                     self.serveRequest(context: context, head: head, body: body)
@@ -943,7 +1012,7 @@ public final class WebServer {
             }
         }
 
-        private func authorize(context: ChannelHandlerContext) {
+        private func authorize(context: ChannelHandlerContext, browserAllowed: Bool) {
             let peer = context.channel.remoteAddress?.ipAddress ?? "unknown"
             let promise = context.eventLoop.makePromise(of: Bool.self)
             let auth = self.auth
@@ -960,6 +1029,9 @@ public final class WebServer {
             promise.futureResult.whenComplete { [weak self] result in
                 guard let self, context.channel.isActive else { return }
                 if (try? result.get()) == true {
+                    // Do not lift the body limit or absolute timeout for
+                    // anonymous gateway traffic, even though it is local.
+                    guard browserAllowed else { return }
                     isAuthorized = true
                     PreAuthTimeout.endDeadline(on: context.channel)
                 } else {
@@ -997,9 +1069,59 @@ public final class WebServer {
             "/host/previews/read": { $0.servePreviewRead },
         ]
 
+        private static func isBrowserPage(_ path: String) -> Bool {
+            ["/", "/index.html", "/new"].contains(path) || path.hasPrefix("/worktree/") || path.hasPrefix("/session/")
+        }
+
+        private static func approvalPage(context: ChannelHandlerContext, origin: RequestOrigin) {
+            guard let index = try? WebStaticResources.indexHTML() else {
+                Self.respond(context: context, .text("unavailable", status: .serviceUnavailable))
+                return
+            }
+            let page = String(decoding: index.data, as: UTF8.self)
+                .replacingOccurrences(of: "<head>", with: "<head><meta name=browser-approval>")
+            writeHTTPResponse(context: context, status: .ok, body: Data(page.utf8),
+                              contentType: index.contentType, clientOrigin: origin)
+        }
+
         private func serveRequest(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let path = head.uri.split(separator: "?").first.map(String.init) ?? "/"
-            let origin = WebServer.requestOrigin(host: expectedHost, channel: context.channel)
+            let origin = WebServer.requestOrigin(host: expectedHost, channel: context.channel, externalPort: externalPort)
+            if let approval {
+                guard let origin, origin.matchesHost(in: head.headers),
+                      !head.headers.contains(name: "Origin") || origin.matchesOrigin(in: head.headers) else {
+                    Self.respond(context: context, .text("forbidden", status: .forbidden))
+                    return
+                }
+                if head.method == .GET, Self.isBrowserPage(path) {
+                    Self.approvalPage(context: context, origin: origin)
+                    return
+                }
+                if head.method == .POST, head.uri == "/browser/redeem" {
+                    guard origin.permitsMutation(head.headers), RequestOrigin.isJSON(head.headers),
+                          body.count <= 128, let code = try? JSONDecoder().decode(String.self, from: body),
+                          let session = approval.redeem(code) else {
+                        Self.respond(context: context, .text("forbidden", status: .forbidden))
+                        return
+                    }
+                    Self.respond(context: context, .json(session))
+                    return
+                }
+                // The preview iframe is an empty sandbox. All file bytes
+                // come from authenticated POSTs in the parent document.
+                let bundled = head.method == .GET && ["/app.js", "/app.css", WebPreviewFrame.path].contains(path)
+                if !bundled {
+                    guard let session = approval.session(head.headers, channel: context.channel) else {
+                        Self.respond(context: context, .text("approval required", status: .unauthorized))
+                        return
+                    }
+                    PreAuthTimeout.remove(from: context.channel)
+                    if head.method == .GET, head.uri == "/browser/session" {
+                        Self.respond(context: context, .json(["expires": session.expires, "remaining": session.remaining]))
+                        return
+                    }
+                }
+            }
             if head.method == .POST {
                 guard origin?.permitsMutation(head.headers) == true else {
                     Self.respond(context: context, .error(.forbidden, "forbidden"))
@@ -1025,7 +1147,15 @@ public final class WebServer {
                     Self.respond(context: context, .text("forbidden\n", status: .forbidden))
                     return
                 }
-                Self.respond(context: context, .text(credential.token))
+                if let approval {
+                    guard let ticket = approval.ticket(for: context.channel) else {
+                        Self.respond(context: context, .text("unavailable", status: .serviceUnavailable))
+                        return
+                    }
+                    Self.respond(context: context, .text(ticket))
+                } else {
+                    Self.respond(context: context, .text(credential.token))
+                }
                 return
             }
             if path == WebPreviewFrame.path {
@@ -1261,10 +1391,19 @@ public final class WebServer {
         ) {
             let acceptsGzip = head.map(Self.acceptsGzip) ?? false
             let promise = context.eventLoop.makePromise(of: RESTResponse.self)
+            let channel = context.channel
+            let approval = self.approval
             promise.futureResult.whenSuccess { response in
+                guard channel.isActive, approval?.isActive(channel) != false else { return }
                 Self.respond(context: context, response, acceptsGzip: acceptsGzip)
             }
-            Task { promise.succeed(await produce()) }
+            Task {
+                guard approval?.isActive(channel) != false else {
+                    promise.succeed(.text("forbidden", status: .forbidden))
+                    return
+                }
+                promise.succeed(await produce())
+            }
         }
 
         private static func acceptsGzip(_ head: HTTPRequestHead) -> Bool {

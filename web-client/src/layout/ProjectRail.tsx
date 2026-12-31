@@ -1,3 +1,4 @@
+import { preferences } from '../preferences';
 import { useState } from 'react';
 import { Icon } from '../theme/Icon';
 import { ResizeHandle } from '../worktree/ResizeHandle';
@@ -11,7 +12,7 @@ interface RailSize { width: number; collapsed: boolean }
 
 function savedSize(): RailSize {
   try {
-    const saved = JSON.parse(localStorage.getItem(RAIL_KEY) ?? '{}') as Partial<RailSize> | null;
+    const saved = JSON.parse(preferences().getItem(RAIL_KEY) ?? '{}') as Partial<RailSize> | null;
     const width = typeof saved?.width === 'number' ? Math.min(RAIL.max, Math.max(RAIL.min, saved.width)) : RAIL.initial;
     return { width, collapsed: saved?.collapsed === true };
   } catch { return { width: RAIL.initial, collapsed: false }; }
@@ -30,7 +31,7 @@ export function ProjectRail({ projects, counts, selectedID, onSelect }: {
   const [{ width, collapsed }, setSize] = useState(savedSize);
   const resize = (size: RailSize) => {
     setSize(size);
-    try { localStorage.setItem(RAIL_KEY, JSON.stringify(size)); } catch { /* Private browsing: the size lasts for this visit. */ }
+    try { preferences().setItem(RAIL_KEY, JSON.stringify(size)); } catch { /* Private browsing: the size lasts for this visit. */ }
   };
   const shownWidth = collapsed ? RAIL.collapsed : width;
   const toggle = collapsed ? 'Expand projects' : 'Collapse projects';

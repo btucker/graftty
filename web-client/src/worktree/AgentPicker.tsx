@@ -1,3 +1,4 @@
+import { preferences } from '../preferences';
 import { useEffect, useState } from 'react';
 import { worktreeCommand, type TeamProvider } from '../host';
 import { Icon, ProviderIcon } from '../theme/Icon';
@@ -8,7 +9,7 @@ const lastModelKey = (provider: string) => `graftty.lastModel.${provider}`;
 const CUSTOM = 'custom:';
 
 function lastModel(provider: string): string | null {
-  try { return localStorage.getItem(lastModelKey(provider)); } catch { return null; }
+  try { return preferences().getItem(lastModelKey(provider)); } catch { return null; }
 }
 
 /** The agent, and then its model, in the capsules the Mac's sheet uses. */
@@ -52,8 +53,8 @@ function ModelPicker({ provider, model, target, disabled, onChange }: {
   const choose = (next: string) => {
     onChange(next);
     try {
-      if (next) localStorage.setItem(lastModelKey(provider), next);
-      else localStorage.removeItem(lastModelKey(provider));
+      if (next) preferences().setItem(lastModelKey(provider), next);
+      else preferences().removeItem(lastModelKey(provider));
     } catch { /* Private browsing: the choice lasts for this form. */ }
   };
   if (custom) {
