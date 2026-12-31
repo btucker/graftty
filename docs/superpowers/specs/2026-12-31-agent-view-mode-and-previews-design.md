@@ -53,9 +53,9 @@ anywhere flips it. It is 72 × 44 pt on iPhone and iPad, 60 × 28 pt on Mac.
 - **iPad:** in its own toolbar group, before the group with the sidebar button.
 - **Mac:** in its own capsule in the header, before the sidebar button.
 - **Mac View menu:** "Show Agents as Chat" and "Show Agents as Terminal", with a
-  check on the current one. One shortcut flips the mode, on Mac and on an iPad
-  keyboard. Use ⌥⌘T unless Ghostty's defaults or a fixed Graftty shortcut
-  already use it.
+  check on the current one. ⌃⌘T flips the mode, on Mac and on an iPad keyboard.
+  (⌥⌘T is the system's Show Toolbar.) A shortcut the person has set in Ghostty
+  wins over it.
 - **VoiceOver:** a switch named "Agent view" with the value "Chat" or
   "Terminal".
 
@@ -102,8 +102,11 @@ ready. Other agents are in Chat." with the same button.
 The visit ends when the person taps Back to Chat, flips the switch, or takes the
 agent off stage. If it began from a prompt, it also ends once the agent has
 stopped needing input for two seconds, judged by the same signal as its orange
-dot. A second prompt inside that time keeps the visit going, and so does unsent
-text in the terminal. Visits are kept in memory, per window, and never saved.
+dot. A second prompt inside that time keeps the visit going. Typing in the
+terminal after the prompt has cleared also keeps it, until Back to Chat.
+
+Visits are kept in memory and never saved. An agent is off stage when no window
+shows it, so going to another worktree ends its visit.
 
 ### How it fits the code
 
@@ -183,12 +186,30 @@ browser, and "Open on Studio Mac".
 | Mac | Preview window | Default browser | Default browser |
 | iPhone, iPad | Preview sheet | Safari, inside Graftty | Safari, inside Graftty |
 
-**To confirm:** the first cell for iPhone and iPad changes the design of
-2026-12-27, which put localhost pages in Safari's viewer. Apple allows no menu of
-ours there, so a page in Safari can't switch to another preview. The preview
-sheet's own web view can, but it has no saved passwords and doesn't share
-sign-ins with Safari. The other choice is to keep Safari: still one list, but
-Done returns to the shelf and there is no title menu on pages.
+Localhost pages on iPhone and iPad move out of Safari's viewer, which the design
+of 2026-12-27 chose. Apple allows no menu of ours there, so a page in Safari
+can't switch to another preview. The cost is that these pages have no saved
+passwords and don't share sign-ins with Safari.
+
+#### Localhost pages load through the host
+
+A page at `localhost`, a name ending in `.localhost`, `127.0.0.0/8` or `::1`
+means the machine the agent runs on. On any other device it must be proxied to
+that machine, and never load from the device itself.
+
+- WebKit ignores a SOCKS proxy for these addresses. The device must hold the
+  page's port itself and forward it through the paired connection, as
+  `HostBrowserNetwork` and `LoopbackForwards` do now. The web view gets no
+  address until the forward is ready.
+- The host checks that the listener belongs to the worktree before each open.
+- If the port is taken on the device, the viewer names the port and offers "Open
+  on Studio Mac". It never shows whatever else is on that port.
+- If the connection drops, the page stays, and says it is reconnecting. A reload
+  waits for the forward.
+- Requests the page makes to other localhost ports follow today's rules for the
+  in-app browser. They are never answered by the device.
+- The address shown is the one the agent gave, with "localhost via Studio Mac".
+- On the Mac the agent runs on, the page loads directly.
 
 On Mac, a localhost page on another host moves from a Chrome window to the preview
 window. It no longer needs Google Chrome.
