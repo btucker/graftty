@@ -16,6 +16,14 @@ struct LinuxProcessStatTests {
         #expect(value.startTicks == 123456)
     }
 
+    /// A container's first process may never reap an orphan that has exited.
+    @Test func recognizesAnExitedProcess() throws {
+        let fields = " 1 42 43 0" + String(repeating: " 0", count: 15)
+        #expect(try #require(LinuxProcessStat("42 (sleep) Z" + fields)).hasExited)
+        #expect(try #require(LinuxProcessStat("42 (sleep) X" + fields)).hasExited)
+        #expect(try !#require(LinuxProcessStat("42 (sleep) S" + fields)).hasExited)
+    }
+
     @Test("@spec REMOTE-23.2: If Linux process metadata is missing or malformed, then the application shall report no process identity.")
     func rejectsMalformedStat() {
         for value in ["", "42 worker S 1", "42 (worker) S 1", "-1 (worker) S 1"] {

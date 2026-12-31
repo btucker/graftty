@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import GrafttyKit
+import GrafttyProtocol
 
 /// The Mac sidebar, CLI, web endpoint, and paired clients share this flow.
 /// They need the same sequence: `git worktree remove` (with
@@ -26,6 +27,7 @@ enum DeleteWorktreeFlow {
         worktreePath: String,
         force: Bool,
         allowPinned: Bool = true,
+        endProcesses: [DetachedProcess] = [],
         beforeGitRemove: (@MainActor () async -> FlowError?)? = nil,
         appState: Binding<AppState>,
         terminalManager: TerminalManager,
@@ -70,6 +72,9 @@ enum DeleteWorktreeFlow {
         GrafttyApp.persistAppState(appState.wrappedValue)
         before = appState.wrappedValue.persistenceRevision
 
+        let detached = await WorktreeProcesses.DetachedCleanup(
+            worktreePath: worktreePath, sessionNames: Set(wt.paneSessions.values.map(ZmxLauncher.sessionName(for:))),
+            ending: endProcesses)
         do {
             try await GitWorktreeRemove.remove(
                 repoPath: repoPath,
@@ -92,7 +97,7 @@ enum DeleteWorktreeFlow {
                     prStatusStore: prStatusStore,
                     teamEventDispatcher: teamEventDispatcher
                 )
-                return .success(Outcome(dismissed: true))
+                return .success(Outcome(dismissed: true, remainingProcesses: await detached.finish()))
             }
             restoreState(priorState, worktreePath: worktreePath, appState: appState)
             if force {
@@ -117,7 +122,7 @@ enum DeleteWorktreeFlow {
             prStatusStore: prStatusStore,
             teamEventDispatcher: teamEventDispatcher
         )
-        return .success(Outcome(dismissed: false))
+        return .success(Outcome(dismissed: false, remainingProcesses: await detached.finish()))
     }
 
     /// Restores the worktree's pre-`.deleting` state after a failed
@@ -150,7 +155,7 @@ enum DeleteWorktreeFlow {
         teamEventDispatcher: TeamEventDispatcher
     ) async {
         if wt.state == .running || wt.state == .stale {
-            terminalManager.destroySurfaces(terminalIDs: wt.splitTree.allLeaves)
+            terminalManager.destroySurfaces(terminalIDs: wt.splitTree.allLeaves, endingProcesses: true)
         }
         appState.wrappedValue.recordDeletion(wt, repository: repoPath, pr: prStatusStore.infos[wt.path]?.state)
         prStatusStore.clear(worktreePath: wt.path)

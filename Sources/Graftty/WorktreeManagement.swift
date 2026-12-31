@@ -158,12 +158,14 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
         worktreePath: String,
         force: Bool,
         allowPinned: Bool = true,
+        endProcesses: [DetachedProcess] = [],
         beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)? = nil
     ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
         await DeleteWorktreeFlow.delete(
             worktreePath: worktreePath,
             force: force,
             allowPinned: allowPinned,
+            endProcesses: endProcesses,
             beforeGitRemove: beforeGitRemove,
             appState: appState,
             terminalManager: terminalManager,
@@ -171,6 +173,10 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
             prStatusStore: prStatusStore,
             teamEventDispatcher: teamEventDispatcher
         )
+    }
+
+    func deletionPreview(worktreePath: String) async -> WorktreeDeletionPreview {
+        await appState.wrappedValue.deletionPreview(worktreePath: worktreePath)
     }
 
     /// Why a default-branch pull did not run or failed.
@@ -325,9 +331,10 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
     func removeWorktree(
         _ path: String,
         force: Bool,
+        endProcesses: [DetachedProcess],
         beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
     ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
-        await delete(worktreePath: path, force: force, beforeGitRemove: beforeGitRemove)
+        await delete(worktreePath: path, force: force, endProcesses: endProcesses, beforeGitRemove: beforeGitRemove)
     }
 
     func prInfo(for worktreePath: String) -> PRInfo? {

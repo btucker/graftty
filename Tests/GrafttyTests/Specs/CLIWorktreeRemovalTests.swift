@@ -300,6 +300,24 @@ struct CLIWorktreeRemovalTests {
     }
 }
 
+@Test("@spec GIT-4.39: When `graftty worktree remove` leaves detached processes running, the application shall print the PID, name and listening ports of each, and with `--dry-run` it shall print them before removing anything.")
+@MainActor func worktreeRemoveReportsDetachedProcesses() throws {
+    let processes = [DetachedProcess(pid: 42, startTime: 1, name: "node server.ts", ports: [8742]),
+                     DetachedProcess(pid: 43, startTime: 1, name: "idb_companion")]
+    let dryRun = WorktreeRemove.dryRunLines(.init(worktreePath: "/w", wouldRemove: true, blockers: [], isDirty: false,
+                                                  isPinned: false, detachedProcesses: processes))
+    #expect(dryRun.suffix(2) == ["  pid=42  node server.ts  port=8742", "  pid=43  idb_companion"])
+
+    var output: [String] = []
+    let store = CLIWorktreeRemovalStore()
+    let status = store.begin(worktreePath: "/w")
+    store.markRemoved(operationID: status.operationID, remainingProcesses: processes)
+    try WorktreeRemove.parse(["w"]).waitForRemoval(
+        response: .worktreeRemove(try #require(store.status(operationID: status.operationID))), deadline: .distantFuture,
+        writeLine: { output.append($0) })
+    #expect(output.suffix(3) == ["Detached processes still running:", "  pid=42  node server.ts  port=8742", "  pid=43  idb_companion"])
+}
+
 @Suite("@spec GIT-4.33: When `graftty worktree remove` is invoked with `--dry-run` or `--if-merged`, the application shall require the `worktree_remove_preflight` capability and dispatch the distinct `remove_worktree_guarded` wire request; evaluate main-checkout, pin, in-flight, dirty-tree (using porcelain status with untracked files enabled), and optional merge guards (cached `PRStatusStore` `.merged` whose `headSHA` matches live `HEAD` or `git merge-base --is-ancestor -- HEAD <qualifiedDefaultRef>`, failing closed otherwise); return a structured `WorktreeRemoveDryRunResult` without waking or deleting on `--dry-run`; and enforce pin and `--if-merged` guards at admission and immediately before Git worktree deletion (including after stopping any dev container).")
 struct CLIWorktreeRemovalGuardTests {
     @Test func flagsReachRequestAndRequirePreflightCapability() throws {

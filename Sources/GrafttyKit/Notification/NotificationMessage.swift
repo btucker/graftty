@@ -873,6 +873,8 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
     public let error: String?
     public let forceAllowed: Bool
     public let shortStatus: String?
+    /// Detached processes that the removal left running. Nil from apps that don't look for them.
+    public let remainingProcesses: [DetachedProcess]?
 
     public init(
         operationID: String,
@@ -880,7 +882,8 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         worktreePath: String,
         error: String? = nil,
         forceAllowed: Bool = false,
-        shortStatus: String? = nil
+        shortStatus: String? = nil,
+        remainingProcesses: [DetachedProcess]? = nil
     ) {
         self.operationID = operationID
         self.state = state
@@ -888,6 +891,7 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         self.error = error
         self.forceAllowed = forceAllowed
         self.shortStatus = shortStatus
+        self.remainingProcesses = remainingProcesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -896,6 +900,7 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         case worktreePath = "worktree_path"
         case forceAllowed = "force_allowed"
         case shortStatus = "short_status"
+        case remainingProcesses = "remaining_processes"
     }
 }
 
@@ -911,6 +916,8 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
     public let isMerged: Bool?
     public let activeAgentCount: Int
     public let forceAllowed: Bool
+    /// Processes that the removal would leave running. Nil from apps that don't look for them.
+    public let detachedProcesses: [DetachedProcess]?
 
     public init(
         worktreePath: String,
@@ -921,7 +928,8 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         isPinned: Bool,
         isMerged: Bool? = nil,
         activeAgentCount: Int = 0,
-        forceAllowed: Bool = false
+        forceAllowed: Bool = false,
+        detachedProcesses: [DetachedProcess]? = nil
     ) {
         self.worktreePath = worktreePath
         self.wouldRemove = wouldRemove
@@ -932,6 +940,7 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         self.isMerged = isMerged
         self.activeAgentCount = activeAgentCount
         self.forceAllowed = forceAllowed
+        self.detachedProcesses = detachedProcesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -944,6 +953,7 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         case isMerged = "is_merged"
         case activeAgentCount = "active_agent_count"
         case forceAllowed = "force_allowed"
+        case detachedProcesses = "detached_processes"
     }
 }
 

@@ -219,12 +219,14 @@ enum SheetAlert {
     static func present(
         _ config: Configuration,
         on window: NSWindow,
+        accessory: NSView? = nil,
         completion: @escaping @MainActor (Response) -> Void = { _ in }
     ) {
         let alert = NSAlert()
         alert.messageText = config.messageText
         alert.informativeText = config.informativeText
         alert.alertStyle = config.style
+        alert.accessoryView = accessory
         for title in buttonTitles(for: config) {
             alert.addButton(withTitle: title)
         }
