@@ -1301,7 +1301,7 @@ struct GrafttyApp: App {
                         return try await WorktreeDiscovery.discover(repo: repo)
                     },
                     destroySurfaces: {
-                        tm.destroySurfaces(terminalIDs: $0)
+                        tm.destroySurfaces(terminalIDs: $0, endingProcesses: true)
                     },
                     clearPRStatus: {
                         autoDismissPRStatusStore.clear(worktreePath: $0)

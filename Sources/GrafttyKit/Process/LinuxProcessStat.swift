@@ -11,6 +11,8 @@ struct LinuxProcessStat {
     let foregroundGroup: Int32
     let terminalDevice: UInt32
     let startTicks: UInt64
+    /// Exited but not yet reaped by its parent.
+    let hasExited: Bool
 
     init?(_ text: String) {
         guard let open = text.firstIndex(of: "("), let end = text.lastIndex(of: ")"),
@@ -30,6 +32,7 @@ struct LinuxProcessStat {
         foregroundGroup = foreground
         terminalDevice = UInt32(bitPattern: tty)
         startTicks = start
+        hasExited = fields[0] == "Z" || fields[0] == "X"
     }
 
     static func read(pid: Int32) -> Self? {

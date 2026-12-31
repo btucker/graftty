@@ -646,6 +646,11 @@ struct WorktreeRemove: ParsableCommand {
         or HEAD is an ancestor of the repository's default branch.
         Pass --json for machine-readable output.
 
+        Removal ends everything running under the worktree's terminals. It leaves
+        processes that detached from them, such as background servers, and prints
+        their PIDs. One can be a service that other worktrees use, so check it
+        before ending it with `kill`.
+
         Examples:
           graftty worktree remove feature-auth
           graftty worktree remove /repo/.worktrees/feature-auth
@@ -751,7 +756,15 @@ struct WorktreeRemove: ParsableCommand {
         if result.forceAllowed {
             lines.append("Rerun with --force to remove it anyway.")
         }
-        return lines
+        return lines + detachedLines(result.detachedProcesses, heading: "Detached processes that removal would leave running:")
+    }
+
+    static func detachedLines(_ processes: [DetachedProcess]?, heading: String) -> [String] {
+        guard let processes, !processes.isEmpty else { return [] }
+        return [heading] + processes.map { process in
+            let ports = process.ports.isEmpty ? "" : "  port=" + process.ports.map(String.init).joined(separator: ",")
+            return "  pid=\(process.pid)  \(process.name)\(ports)"
+        }
     }
 
     func waitForRemoval(
@@ -795,6 +808,7 @@ struct WorktreeRemove: ParsableCommand {
                         operation.worktreePath
                     )
                     writeLine("removed worktree=\(path)  branch-preserved=true")
+                    Self.detachedLines(operation.remainingProcesses, heading: "Detached processes still running:").forEach(writeLine)
                 }
                 return
             case .failed:
