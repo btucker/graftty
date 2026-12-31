@@ -5016,6 +5016,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
 
+**REMOTE-13.102** While the user has not chosen a configuration source, mobile Add Worktree shall copy configuration only to a runner, and only from the project's sole other reachable checkout.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.

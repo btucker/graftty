@@ -61,6 +61,8 @@ public struct AddWorktreeSheetView: View {
     @State private var profileSourceID: String?
     @State private var overwriteExistingSkills = false
     @State private var profileError: String?
+    /// The host whose configuration is being copied before creation starts.
+    @State private var copyingFrom: String?
     @State private var skippedSkills = SkippedSkillsNotice()
     @State private var agent = WorktreeAgentConfiguration()
     @State private var optionsExpanded: Bool = false
@@ -236,6 +238,13 @@ public struct AddWorktreeSheetView: View {
             .safeAreaInset(edge: .bottom) {
                 if !skippedSkills.skills.isEmpty {
                     SkippedSkillsNoticeView(skippedSkills).padding().background(.bar)
+                } else if let copyingFrom {
+                    Label("Copying configuration from \(copyingFrom)…", systemImage: "arrow.down.doc")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.bar)
                 }
             }
             .navigationTitle("Add Worktree")
@@ -527,11 +536,11 @@ public struct AddWorktreeSheetView: View {
            repo.supportsRunnerEnvironment == true || (agent.launchAgent && agent.provider == "claude" && repo.supportsRunnerClaudeProfile == true),
            !profileSources(for: route).isEmpty {
             Picker("Configuration source", selection: Binding(
-                get: { chosenProfileSource(for: route)?.id ?? "" }, set: { profileSourceID = $0 })) {
-                Text("Use saved runner configuration").tag("")
+                get: { chosenProfileSource(for: route, repository: repo)?.id ?? "" }, set: { profileSourceID = $0 })) {
+                Text(repo.supportsRunnerClaudeProfile == true ? "Use saved runner configuration" : "Don't copy").tag("")
                 ForEach(profileSources(for: route)) { Text($0.choice.host).tag($0.id) }
             }
-            if repo.supportsRunnerEnvironment == true, chosenProfileSource(for: route) != nil {
+            if repo.supportsRunnerEnvironment == true, chosenProfileSource(for: route, repository: repo) != nil {
                 Toggle("Overwrite changed skills on " + route.choice.host, isOn: $overwriteExistingSkills)
             }
         }
@@ -580,10 +589,11 @@ public struct AddWorktreeSheetView: View {
         routes.filter { $0.isDirectCheckout && $0.host.remoteDeviceID != route.host.remoteDeviceID }
     }
 
-    private func chosenProfileSource(for route: Route) -> Route? {
+    private func chosenProfileSource(for route: Route, repository: RemoteRepositoryInfo) -> Route? {
         let sources = profileSources(for: route)
         if let profileSourceID { return sources.first { $0.id == profileSourceID } }
-        return sources.count == 1 ? sources.first(where: { $0.choice.availability == .reachable }) : nil
+        let source = AddWorktreeHostChoice.defaultConfigurationSource(sources.map(\.choice), for: repository)
+        return sources.first { $0.id == source?.id }
     }
 
     private func submit() {
@@ -596,7 +606,7 @@ public struct AddWorktreeSheetView: View {
         let branch = branchName
         let projectID = selectedProjectID
         submissionTask = Task { @MainActor in
-            defer { isSubmitting = false }
+            defer { isSubmitting = false; copyingFrom = nil }
             do {
                 let names = try await WorktreeNameSuggestion.resolve(
                     worktreeName: name, branchName: branch, existing: existing,
@@ -605,14 +615,16 @@ public struct AddWorktreeSheetView: View {
                 )
                 try Task.checkCancellation()
                 if repository.supportsRunnerEnvironment == true || (configuration.launchAgent && configuration.provider == "claude" && repository.supportsRunnerClaudeProfile == true),
-                   let parent = chosenProfileSource(for: route), let id = parent.repositoryID, let origin = target?.originKey {
+                   let parent = chosenProfileSource(for: route, repository: repository), let id = parent.repositoryID, let origin = target?.originKey {
                     let source = RemoteProjectSetupSheet.CopySource(name: parent.choice.host, repositoryID: id) { try await openSetup(parent) }
                     let provider = configuration.launchAgent ? (configuration.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? repository.defaultAgentProvider) : nil
                     let providers: Set<TeamHookRuntime> = provider.map { [$0] } ?? []
                     let overwrite = repository.supportsRunnerEnvironment == true && overwriteExistingSkills
+                    copyingFrom = parent.choice.host
                     let skipped = try await RemoteProjectSetupSheet.configure(
                         to: repository, from: source, origin: origin, providers: providers,
                         copyClaude: provider == .claude, overwriteExistingSkills: overwrite, destination: openSetup(route))
+                    copyingFrom = nil
                     let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
                     if overwrite || providers.isEmpty || repository.supportsRunnerEnvironment != true {
                         onOverwrite = nil

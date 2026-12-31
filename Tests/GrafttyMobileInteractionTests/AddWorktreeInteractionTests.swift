@@ -50,6 +50,15 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
     }
 
+    // The fixture rejects configuration requests to Studio Mac, so any copy fails creation.
+    func testCreatingOnMacDoesNotCopyFromAnotherHost() {
+        let app = launch("--paired-macs")
+        chooseHost("Studio Mac", in: app)
+        enterName("no-copy", in: app)
+        create(in: app)
+        expectReceipt("Studio Mac | /studio/fieldnotes | no-copy | no-copy | new | none | default | none", in: app)
+    }
+
     func testInteractiveOriginCloneAcceptsKeyboardInput() {
         let app = launch("--empty-runner")
         chooseHost("Build runner · Set Up Project…", in: app)

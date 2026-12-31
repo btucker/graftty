@@ -63,4 +63,13 @@ public struct AddWorktreeHostChoice: Identifiable, Sendable, Equatable {
         if let awake = selectable.first(where: { $0.availability == .reachable }) { return (awake, false) }
         return (preferred, true)
     }
+
+    /// The checkout whose configuration is copied when the user has not picked a source.
+    /// Only runners report `supportsRunnerClaudeProfile`. A Mac also accepts configuration,
+    /// but it has its own, and the copy can take minutes, so there the user must ask for it.
+    public static func defaultConfigurationSource(_ sources: [AddWorktreeHostChoice],
+                                                  for destination: RemoteRepositoryInfo) -> AddWorktreeHostChoice? {
+        guard destination.supportsRunnerClaudeProfile == true, sources.count == 1, let source = sources.first, source.availability == .reachable else { return nil }
+        return source
+    }
 }
