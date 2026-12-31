@@ -108,6 +108,7 @@ public struct GrafttyMCPServer: Sendable {
         public var readLocalContext: @Sendable (String) throws -> WorktreeContextSnapshot
         public var sleep: @Sendable (Duration) async throws -> Void
         public var removalPollTimeout: Duration
+        public var remoteLaunchWait: Duration
 
         public init(
             send: @escaping @Sendable (NotificationMessage) async throws -> ResponseMessage,
@@ -120,7 +121,8 @@ public struct GrafttyMCPServer: Sendable {
             publishContext: (@Sendable (AttentionRecap, String, String) async throws -> Void)? = nil,
             readLocalContext: (@Sendable (String) throws -> WorktreeContextSnapshot)? = nil,
             sleep: (@Sendable (Duration) async throws -> Void)? = nil,
-            removalPollTimeout: Duration = .seconds(300)
+            removalPollTimeout: Duration = .seconds(300),
+            remoteLaunchWait: Duration = .seconds(45)
         ) {
             self.send = send
             self.resolveCallerWorktree = resolveCallerWorktree ?? { try Self.defaultResolveCallerWorktree($0) }
@@ -135,6 +137,7 @@ public struct GrafttyMCPServer: Sendable {
             self.readLocalContext = readLocalContext ?? { try Self.defaultReadLocalContext($0) }
             self.sleep = sleep ?? { duration in try await Task.sleep(for: duration) }
             self.removalPollTimeout = removalPollTimeout
+            self.remoteLaunchWait = remoteLaunchWait
         }
 
         private static func defaultResolveCallerProject(_ worktreePath: String) -> String? {
@@ -664,6 +667,7 @@ public struct GrafttyMCPServer: Sendable {
         let selectTab = try optionalBool("selectTab", in: args) ?? false
         let base = try optionalNonEmptyString("base", in: args)
         let operationID = try optionalNonEmptyString("operationID", in: args)
+        let remote = try optionalNonEmptyString("remote", in: args)
 
         let provider: TeamHookRuntime?
         if let providerRaw {
@@ -680,9 +684,12 @@ public struct GrafttyMCPServer: Sendable {
         if worktree != nil && project != nil {
             throw GrafttyMCPError.message("project applies only to a new worktree")
         }
+        if remote != nil, worktree != nil || selectTab {
+            throw GrafttyMCPError.message("remote creates a new worktree and cannot be used with worktree or selectTab")
+        }
         if let operationID {
-            guard worktree != nil else {
-                throw GrafttyMCPError.message("operationID requires worktree")
+            guard worktree != nil || remote != nil else {
+                throw GrafttyMCPError.message("operationID requires worktree or remote")
             }
             guard UUID(uuidString: operationID) != nil else {
                 throw GrafttyMCPError.message("operationID must be a UUID")
@@ -699,6 +706,11 @@ public struct GrafttyMCPServer: Sendable {
             )
         }
 
+        if let remote {
+            return try await addRemoteAgent(name: name, remote: remote, project: project, provider: provider,
+                selection: selection, prompt: prompt, base: base, callerWorktree: callerWorktree,
+                operationID: (operationID ?? UUID().uuidString).lowercased())
+        }
         if let project {
             let projectRoot = try dependencies.resolveProject(project, callerIdentity.workingDirectory)
             let callerProjectRoot = dependencies.resolveCallerProject(callerWorktree)
@@ -749,6 +761,50 @@ public struct GrafttyMCPServer: Sendable {
             if case .agents(let records) = $0 { records } else { nil }
         }
         return try encodeJSON(records)
+    }
+
+    private struct RemoteLaunchPending: Encodable {
+        let operationID: String
+        let state = WorktreeCreateState.pending
+        let message = "Graftty is still working on this launch and may be setting up the project on the host. Call agent_add again with the same arguments and this operationID to check it."
+    }
+
+    private func addRemoteAgent(
+        name: String, remote: String, project: String?, provider: TeamHookRuntime?, selection: AgentLaunchSelection?,
+        prompt: String?, base: String?, callerWorktree: String, operationID: String
+    ) async throws -> String {
+        let names = WorktreeRequestNames.resolve(name: name, branch: nil, existing: false)
+        if let error = WorktreeCreationInput.validationError(
+            worktreeName: names.worktree, branchName: names.branch, existing: false, base: base
+        ) { throw GrafttyMCPError.message(error) }
+        try await requireCapabilities([.remoteWorktree, .worktreeCreateIdempotency, .agentPromptStaging]
+            + (selection == nil ? [] : [.agentModel]) + (base == nil ? [] : [.worktreeBase]))
+        let creation = RemoteWorktreeCreation(
+            callerWorktree: callerWorktree, project: project, worktreeName: names.worktree, branchName: names.branch,
+            existing: false, base: base, command: provider?.rawValue, agentRuntime: provider, agentPrompt: prompt,
+            operationID: operationID)
+        let request: RemoteWorktreeRequest = if let selection {
+            .createWithSelection(creation, selection)
+        } else {
+            provider == nil ? .createDefaultAgent(creation) : .create(creation)
+        }
+        // First use of a project copies it to the host. Answer before MCP clients
+        // give up on the call; the app finishes the launch either way.
+        let deadline = ContinuousClock.now.advanced(by: dependencies.remoteLaunchWait)
+        while true {
+            let response = try await dependencies.send(.remoteWorktree(target: remote, request: request))
+            guard case .worktreeCreateRetry(operationID) = response else {
+                let status: WorktreeCreateStatus = try expect(response, for: "agent_add") {
+                    if case .worktreeCreate(let status) = $0 { status } else { nil }
+                }
+                if status.state == .failed { throw GrafttyMCPError.message(status.error ?? "worktree creation failed") }
+                return try encodeJSON(status)
+            }
+            guard ContinuousClock.now < deadline else {
+                return try encodeJSON(RemoteLaunchPending(operationID: operationID))
+            }
+            try await dependencies.sleep(.milliseconds(500))
+        }
     }
 
     private func handleAttentionAnswer(_ args: [String: Value]) async throws -> String {
@@ -1219,12 +1275,13 @@ public struct GrafttyMCPServer: Sendable {
         ),
         Tool(
             name: "agent_add",
-            description: "Launch a managed agent in a new worktree or share an existing worktree.",
+            description: "Launch a managed agent in a new worktree or share an existing worktree. Pass remote to create the worktree on a paired host; Graftty first sets up the project there if the host does not have it.",
             inputSchema: schema(
                 properties: [
                     "name": prop("string", "Agent name (also the worktree name when creating a new worktree)."),
                     "worktree": prop("string", "Existing worktree name or path to share instead of creating a new worktree."),
-                    "project": prop("string", "Optional local project name or repository path; must match the caller's project over MCP."),
+                    "remote": prop("string", "Paired remote host name or device ID on which to create a new worktree."),
+                    "project": prop("string", "Optional local project name or repository path; must match the caller's project over MCP. With remote, a project already on the host; omit it to match the caller's Git origin and allow setup."),
                     "effort": prop("string", "Reasoning effort for this launch, or default."),
                     "role": prop("string", "Apply delegation preferences for this task.", enumValues: AgentDelegationPreferences.roles),
                     "model": prop("string", "Provider model ID for this launch only."),
@@ -1232,7 +1289,7 @@ public struct GrafttyMCPServer: Sendable {
                     "prompt": prop("string", "Initial task prompt for the launched agent."),
                     "selectTab": prop("boolean", "Select the new agent tab on the host after launch."),
                     "base": prop("string", "Git revision for a new worktree."),
-                    "operationID": prop("string", "Launch UUID reused when retrying a launch in an existing worktree."),
+                    "operationID": prop("string", "Launch UUID reused when retrying a launch in an existing worktree or on a remote host."),
                 ],
                 required: ["name"]
             ),
