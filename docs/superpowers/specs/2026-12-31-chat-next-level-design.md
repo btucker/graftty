@@ -155,15 +155,20 @@ decided, it asked, you answered.
 - With only one moment, the row is hidden.
 
 **The question** holds the choices, the catches that matter most, and a note.
-- The suggested choice starts picked, except when an answer deletes something. Then
-  nothing is picked, and it says what goes, what stays and what was not checked.
+- The suggested choice starts picked only when the agent has said that it deletes,
+  publishes and sends nothing outside. Otherwise the suggestion is labelled and nothing
+  is picked, so a consequence nobody declared is never one press away.
+- A choice that deletes says what goes, what stays and what was not checked.
 - Limits and catches are separate lists. Each links to the words it came from, which
   moves only the conversation.
-- It says whether an answer publishes, deletes or sends anything outside. If the agent
-  hasn't said, the question says so.
+- It says whether an answer publishes, deletes or sends anything outside. When the agent
+  declares that it isn't sure, the question says that. An agent that declares nothing gets
+  no extra line, only the missing preselection.
 - The button names the choice and says when a note goes with it. A note alone can be sent.
 - If sending fails, the choice, note and catches stay. It says whether sending again is
-  safe, and after a second failure offers to restart the agent's session.
+  safe, and after a second failure offers to restart the agent's session. That ends the
+  process and resumes the same conversation in the same pane, with queued messages kept.
+  If a command or subagent is running, it says so and asks first.
 - After an answer with a note, the status is "Reading your answer" until the agent acts.
 - The next agent that needs you is offered, never opened by itself.
 - In a small window the question folds itself further, so that at least a third of the
@@ -181,8 +186,44 @@ and splits into before and after when it can't.
   conversation, with the question attached. The shelf from the approved Chat and Terminal
   mode design stays the way to find previews again.
 
-**Colour** follows the Ghostty theme. "Needs you" uses the theme's yellow. *(Our call:
-today's fixed orange, LAYOUT-2.209, changes with it.)*
+**Colour** follows the Ghostty theme. "Needs you" uses the theme's yellow, adjusted for
+contrast. *(Our call: the sidebar's orange marks change with it through one shared
+colour, in LAYOUT-2.225, 2.251, 2.254 and 2.309. Nothing else in the sidebar changes.)*
+
+**When there is less room.** Width decides the arrangement, not the device:
+- Wide enough for a readable conversation (380 pt) and picture (480 pt): side by side.
+- Narrower: the phone's arrangement, with the picture unfolding above the choices. This
+  covers split panes, small Mac windows, iPad in portrait and in split view.
+- In a split stage each pane decides for itself.
+- The agents sidebar stays as it is and can be closed as today. The prototype's list on
+  the left is today's worktree list. *(Our call.)*
+
+**One question view, two sources.** A stopped agent's ask and a live request, such as
+Claude's own questions, a plan or an approval, are drawn by the same view.
+- The picture, limits, catches and consequences come only with an ask. Graftty's
+  instructions tell agents to use one for decisions with lasting consequences.
+- Questions with several parts or several picks keep working as today, in the new view.
+- An approval shows a note field only where that harness accepts words with the answer.
+
+**What this replaces.** The question view is the only place to answer. The banner over
+the stage, the agent card, the Context panel and iPhone Home keep showing that an agent
+needs you, and open it. The Mac preview window no longer has its own choices and Send.
+
+### Open: two decisions for the user
+
+Both touch the approved Chat and Terminal mode design, which is being built now.
+
+1. **An agent needs you while the app is in Terminal mode**, the default.
+   - **Recommended: the question and picture open beside the terminal**, where the
+     conversation would be in Chat mode. Nobody is moved out of the terminal, and the
+     question works in both modes. Links to the agent's words offer to open Chat.
+   - Or opening a question switches the app to Chat.
+2. **Where files and local pages open.** That design opens them in the preview window on
+   Mac and the preview sheet on iPhone and iPad.
+   - **Recommended: beside the conversation or terminal**, in the same place as the
+     picture, with a button to move them into the window. The window's viewer is reused,
+     so nothing already built is wasted. The iPhone keeps its sheet.
+   - Or only items with a question open beside it, and the rest stay in the window.
 
 ### Where pictures and moments come from
 
@@ -196,9 +237,14 @@ Both extend what agents already send through `graftty context update`.
 | Consequences | Nothing | Whether each choice deletes, publishes or sends something outside |
 
 - **Parts have names** that stay the same between states. That is what lets "Your Mac"
-  slide instead of fade. Graftty lays out boxes and lines itself from this list, so the
-  picture suits a narrow phone and a full screen. A free SVG or image still works, but
-  only fades between states.
+  slide instead of fade. Graftty lays them out itself, so the picture suits a narrow phone
+  and a full screen.
+- **Three kinds at first**, the ones in the prototypes: boxes joined by lines, groups of
+  tiles with a size or state, and a set of images to choose from. A free SVG or image
+  still works, but only fades between states.
+- **Moments belong to the worktree and remember their agent.** The row and the phone's
+  Context timeline show the open agent's. The existing Context history keeps showing
+  everyone's. *(Our call.)*
 - **Everything is optional.** Without a picture the conversation keeps the room. Without
   moments there is no row. An older agent or a plain question still works.
 - **Links are checked.** An anchor that matches no message is shown without a link.
@@ -231,8 +277,12 @@ An earlier version of this design moved short progress notes into one log per tu
 trials changed that: the person wants the actual history on screen. Key moments, folded
 steps and folded long messages now do the work of keeping people from getting lost.
 
-**What a steps line may claim.** Changes come from Git and recorded edits. "Nothing
-changed" appears only when that is known. When it isn't, the line gives only the count.
+**What a steps line may claim.** Graftty compares the worktree in the background when a
+group of steps ends, so shell edits count. If another agent or person was working in the
+same worktree meanwhile, or the check hasn't finished, the line gives only the count and
+recorded edits. "Nothing changed" appears only when that is known. The turn's list of
+changed files is always there. If checking each group proves too slow on a large
+repository, only the turn makes the claim. *(Our call.)*
 Graftty housekeeping doesn't count as a step.
 
 While the agent works, the line shows the current step and elapsed time, then settles
@@ -255,7 +305,9 @@ recorded exit status. A step with no recorded ending says so.
 | Question | Options and previews, as today. Afterwards, the question and your answer stay in the turn |
 | Anything else | The live terminal panel below |
 
-"Always allow" lasts for the current session, as it already does for Codex and
+"Always allow" appears only when Chat can name the exact, narrow rule. Claude's
+suggestions can be as broad as accepting all edits, and those are left out.
+It lasts for the current session, as it already does for Codex and
 Antigravity. Chat doesn't write permanent permission rules, so a phone or browser
 can't loosen the Mac's settings for good. *(Our call.)*
 
@@ -407,9 +459,11 @@ web client can't share Swift code.
 
 ### 8. Fit with the phone design sprint
 
-The phone keeps that sprint's Attention list, header, composer, square Stop button,
-queued messages and delivery states. Its worktree recap and the Mac's key moments are
-now one feature. Short progress notes stay in the conversation and steps fold in place on
+The phone takes that sprint's composer, square Stop button, queued messages and delivery
+states, in stage 2. Its worktree recap and the Mac's key moments are
+now one feature. The iPhone header gains Context, shown once there are two moments. That is
+one addition to the header in the approved mode design. The app's Home screen stays as
+it is: the prototype's Attention list only stands in for it. Short progress notes stay in the conversation and steps fold in place on
 every device, which settles the earlier difference between the two designs.
 
 ## Delivery
@@ -422,9 +476,9 @@ Each stage ships on its own.
    states, and the motion targets measured on a long session. Motion on top of today's
    stalls would stutter, so this comes before the new screen.
 3. **The new screen.** The question in Chat, folded steps, key moments, the picture with
-   its named parts, and full screen, with their motion, on Mac and iPhone together.
-4. **Complete content.** Diagrams, images, file links, full output, older history,
-   subagents.
+   its named parts, and full screen, with their motion, on Mac, iPhone and iPad together.
+   It includes loading older history, because early moments need somewhere to lead.
+4. **Complete content.** Diagrams, images, file links, full output, subagents.
 5. **Session controls.** Settings line, Claude slash commands, always allow.
 
 The web client gets stages 1, 2 and 4, and a plain version of the question. The row and
