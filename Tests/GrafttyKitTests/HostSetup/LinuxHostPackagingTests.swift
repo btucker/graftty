@@ -60,7 +60,7 @@ struct LinuxHostPackagingTests {
         process.standardOutput = output
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", "-c", """
-            import json, multiprocessing, runpy, sys, unittest
+            import concurrent.futures, json, multiprocessing, runpy, sys, unittest
             tests = runpy.run_path(sys.argv[1])
             cases = [case for name in sys.argv[2:]
                      for case in unittest.defaultTestLoader.loadTestsFromTestCase(tests[name])]
@@ -74,8 +74,9 @@ struct LinuxHostPackagingTests {
             def run(shard):
                 result = unittest.TextTestRunner(resultclass=Results).run(unittest.TestSuite(cases[shard::4]))
                 return result.wasSuccessful(), result.successes
-            with multiprocessing.get_context("fork").Pool(4) as pool:
-                shards = pool.map(run, range(4), chunksize=1)
+            # multiprocessing.Pool waits forever for a worker that was killed.
+            with concurrent.futures.ProcessPoolExecutor(4, multiprocessing.get_context("fork")) as pool:
+                shards = list(pool.map(run, range(4)))
             print(json.dumps([name for _, names in shards for name in names]))
             sys.exit(not all(passed for passed, _ in shards))
             """, Self.repository.appendingPathComponent("scripts/linux/test-packaging.py").path] + classes

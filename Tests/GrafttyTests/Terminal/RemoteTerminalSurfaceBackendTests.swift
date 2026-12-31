@@ -4,6 +4,7 @@ import GhosttyKit
 import GrafttyKit
 import GrafttyProtocol
 import GrafttyRemoteClient
+import GrafttyTestSupport
 import NIOConcurrencyHelpers
 import Testing
 @testable import Graftty
@@ -510,7 +511,7 @@ struct RemoteTerminalSurfaceBackendTests {
         #expect(!reported.value)
     }
 
-    @Test func closeWaitsForClaimedSurfaceWriteBeforeReturning() async throws {
+    @Test(.timeLimit(.minutes(1))) func closeWaitsForClaimedSurfaceWriteBeforeReturning() async throws {
         let client = FakeRemoteTerminalWebSocketClient()
         let blocker = BlockingRemoteSurfaceWrite()
         let closeFinished = LockedBoolean()
@@ -522,18 +523,20 @@ struct RemoteTerminalSurfaceBackendTests {
 
         try backend.start(surface: fakeSurface())
         client.deliver(.binary(Data("racing frame".utf8)))
-        try await blocker.waitUntilEntered()
 
-        let closeTask = Task.detached {
+        async let close: Void = runOnNewThread {
+            blocker.waitUntilEntered()
             backend.close()
             closeFinished.setTrue()
         }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(!closeFinished.value)
-
-        blocker.release()
-        await closeTask.value
-        #expect(closeFinished.value)
+        let closedDuringWrite = await runOnNewThread {
+            blocker.waitUntilEntered()
+            Thread.sleep(forTimeInterval: 0.05)
+            defer { blocker.release() }
+            return closeFinished.value
+        }
+        #expect(!closedDuringWrite)
+        await close
     }
 
     @Test("@spec TERM-12.76: When a remote Mac types before its first ownership snapshot, the application shall queue that input and allow a fresh takeover after a later ownership change.")
@@ -925,29 +928,21 @@ struct RemoteTerminalSurfaceBackendTests {
 
         // Deliver binary output whose writeBuffer blocks mid-call on the surface queue.
         client.deliver(.binary(payload))
-        let entered = await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                continuation.resume(returning: writeEntered.wait(timeout: .now() + .seconds(2)) == .success)
-            }
-        }
+        let entered = await runOnNewThread { writeEntered.wait(timeout: .now() + .seconds(10)) == .success }
         #expect(entered, "writeBuffer should begin executing on the surface")
 
         // Invoke closeForFastResume() while writeBuffer is actively running, then release writeBuffer
         // once closeForFastResume() has begun joining the in-flight write.
-        let closeTask = Task.detached {
+        async let closedCursor = runOnNewThread {
             closeStarted.signal()
             return backend.closeForFastResume()
         }
-        let startedClose = await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                continuation.resume(returning: closeStarted.wait(timeout: .now() + .seconds(2)) == .success)
-            }
-        }
+        let startedClose = await runOnNewThread { closeStarted.wait(timeout: .now() + .seconds(10)) == .success }
         #expect(startedClose)
         try await Task.sleep(for: .milliseconds(30))
         releaseWrite.signal()
 
-        let cursor = await closeTask.value
+        let cursor = await closedCursor
         #expect(cursor == TerminalResumeCursor(
             incarnation: 55,
             mutationEpoch: 1,
@@ -1164,21 +1159,9 @@ private final class BlockingRemoteSurfaceWrite: @unchecked Sendable {
         }
     }
 
-    func waitUntilEntered() async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                while true {
-                    let isEntered = self.condition.withLock { self.entered }
-                    if isEntered { return }
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(2))
-                throw TestTimeout()
-            }
-            try await group.next()
-            group.cancelAll()
+    func waitUntilEntered() {
+        condition.withLock {
+            while !entered { condition.wait() }
         }
     }
 

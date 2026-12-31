@@ -384,11 +384,11 @@ class MacPlanTests(unittest.TestCase):
 
     def test_shared_mac_resources_get_exclusive_processes(self):
         names = ["FilePreviewWindowTests", "FilePreviewWindowConstraintTests", "DedicatedChromeBackendTests",
-                 "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
+                 "MacPagedOutputDeadlockTests", "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
         ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
         batches = test_plan.mac_batches(ids)
         self.assertEqual({name: batch.lane for name in names for batch in batches if re.search(batch.pattern, f"MacTests.{name}/test()")},
-                         dict(zip(names, ["screen", "screen", "screen", "native", "native"])))
+                         dict(zip(names, ["screen", "screen", "screen", "screen", "native", "native"])))
         for batch in batches:
             self.assertEqual(sum(bool(re.search(batch.pattern, test)) for test in ids), 1)
 
