@@ -7,17 +7,32 @@ public struct WorktreeStepRow: Equatable {
 }
 
 extension WorktreeActivitySections {
-    /// Displayed order: pinned, needsYou, working, recent, blocked, archived. First occurrence of an id wins.
-    public func stepRows(projectID: String, disclosure: WorktreeQueueDisclosure,
+    /// Displayed order: pinned as the shelf draws it, needsYou, working, recent, blocked, archived.
+    /// A collapsed pile is one stop. First occurrence of an id wins.
+    public func stepRows(projectID: String, disclosure: WorktreeQueueDisclosure, expandedPileID: String?,
+                         selectedRowID: String?, localDeviceID: RemoteDeviceID?,
                          dirty: (MergedWorktreeRow) -> Bool) -> [WorktreeStepRow] {
-        var rows = pinned + needsYou + working + recent
+        func canOpen(_ row: MergedWorktreeRow) -> Bool {
+            !row.row.state.isInFlight && row.availability == .reachable
+        }
+        var rows = PinnedTilePile.items(from: pinned, localDeviceID: localDeviceID).flatMap { item in
+            switch item {
+            case .single(let row): return [row]
+            case .pile(let pile):
+                if pile.id == expandedPileID { return pile.rows }
+                // The selected host is the card on top, so it is the pile's stop.
+                let preferred = pile.rows.filter { $0.id == selectedRowID } + pile.rows
+                return preferred.first(where: canOpen).map { [$0] } ?? []
+            }
+        }
+        rows += needsYou + working + recent
         if !disclosure.blockedClosed { rows += blocked }
         if !disclosure.archiveClosed {
             rows += archived.filter { disclosure.filter.includes($0.row, dirty: dirty($0)) }
         }
         var seen: Set<String> = []
         return rows
-            .filter { !$0.row.state.isInFlight && $0.availability == .reachable && seen.insert($0.id).inserted }
+            .filter { canOpen($0) && seen.insert($0.id).inserted }
             .map { WorktreeStepRow(projectID: projectID, row: $0) }
     }
 }

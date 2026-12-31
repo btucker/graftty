@@ -19,7 +19,8 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
 
     private func stepRows(_ sections: WorktreeActivitySections,
                           _ disclosure: WorktreeQueueDisclosure = .init()) -> [WorktreeStepRow] {
-        sections.stepRows(projectID: "p", disclosure: disclosure, dirty: { _ in false })
+        sections.stepRows(projectID: "p", disclosure: disclosure, expandedPileID: nil,
+                          selectedRowID: nil, localDeviceID: nil, dirty: { _ in false })
     }
 
     private func names(_ rows: [WorktreeStepRow]) -> [String] { rows.map(\.row.row.displayName) }
@@ -76,6 +77,54 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         #expect(slow.press(forward: true, ids: ids, selectedID: "a", at: at(0)) == .open("b"))
         #expect(slow.press(forward: true, ids: ids, selectedID: "b", at: at(300)) == .open("c"))
         #expect(slow.pendingID == nil)
+    }
+
+    private let mac = RemoteDeviceID(value: "mac")
+
+    private func hosted(_ host: String, asked: Double? = nil,
+                        availability: HostAvailability = .reachable) -> MergedWorktreeRow {
+        let origin = WorktreeOrigin(deviceID: RemoteDeviceID(value: host), deviceLabel: host, relayDepth: 0)
+        return row(worktree("P", pinned: true, asked: asked).with(origin: origin), availability: availability)
+    }
+
+    private func pileStops(_ first: MergedWorktreeRow, _ second: MergedWorktreeRow, single: MergedWorktreeRow,
+                           expanded: Bool = false, selected: MergedWorktreeRow? = nil) -> [String] {
+        // The server ranks first and the single sits between the hosts, unlike the drawn order.
+        let sections = sections(pinned: [second, single, first], temporary: [])
+        // Expansion is keyed by the pile's ID, as `PinnedPileSelection` stores it.
+        let pileID = PinnedTilePile.items(from: sections.pinned, localDeviceID: mac).lazy.compactMap {
+            if case .pile(let pile) = $0 { pile.id } else { nil }
+        }.first
+        return sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expanded ? pileID : nil,
+                                 selectedRowID: selected?.id, localDeviceID: mac, dirty: { _ in false })
+            .map(\.row.id)
+    }
+
+    @Test func collapsedPileIsOneStop() {
+        let local = hosted("mac"), server = hosted("server"), single = row(worktree("S", pinned: true))
+        #expect(pileStops(local, server, single: single) == [local.id, single.id])
+        #expect(pileStops(local, server, single: single, selected: server) == [server.id, single.id])
+        #expect(pileStops(local, server, single: single, selected: single) == [local.id, single.id])
+    }
+
+    @Test func expandedPileStopsOnEveryHostLocalFirst() {
+        let local = hosted("mac"), server = hosted("server"), single = row(worktree("S", pinned: true))
+        #expect(pileStops(local, server, single: single, expanded: true) == [local.id, server.id, single.id])
+    }
+
+    @Test func collapsedPileSkipsUnreachableHosts() {
+        let asleep = hosted("mac", availability: .wakeable), server = hosted("server")
+        let single = row(worktree("S", pinned: true))
+        #expect(pileStops(asleep, server, single: single) == [server.id, single.id])
+        #expect(pileStops(asleep, server, single: single, selected: asleep) == [server.id, single.id])
+        let offline = hosted("server", availability: .wakeable)
+        #expect(pileStops(asleep, offline, single: single) == [single.id])
+    }
+
+    @Test func hiddenPileMemberStopsAtItsOwnNeedsYouRow() {
+        let local = hosted("mac"), server = hosted("server", asked: 10), single = row(worktree("S", pinned: true))
+        #expect(pileStops(local, server, single: single) == [local.id, single.id, server.id])
+        #expect(pileStops(local, server, single: single, selected: server) == [server.id, single.id])
     }
 
     @Test func cancelDropsPendingRow() {
