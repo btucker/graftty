@@ -234,6 +234,45 @@ reach the network.
 Measure on the same Mac with accessibility inspection off. It inflated our first
 readings about fourfold.
 
+### Motion is part of the design
+
+The approved feel of the prototype comes from its motion, so the build is not
+finished without it. One rule explains all of it: **something that is still
+there moves to its new place, and only what is new appears.** Nothing is swapped
+out and redrawn, because then people have to find their place again.
+
+| When | What moves | How |
+|---|---|---|
+| You pick an answer or a key moment | Boxes that stay slide to their new positions | 200 ms, ease-out |
+| | New lines draw themselves from start to end | 170 ms, after 70 ms |
+| | Other new parts fade in | 140 ms, after 80 ms |
+| | Parts that leave fade out | 80 ms |
+| You jump to a moment or a source | The conversation glides there, then the passage is marked, and the mark fades | 200 ms, mark fades over 200 ms |
+| An agent has something to show | The picture slides in beside the conversation, and the row of moments drops in | 200 ms, from 48 pt and 16 pt away |
+| The question folds or opens | It moves and fades between one line and the full question | 200 ms |
+| An agent changes group in the list | Its row slides to the new group | 200 ms |
+| A steps line or switch changes | Its arrow or highlight turns or shades | 150 ms |
+
+- **Input always wins.** A new choice starts from where things are on screen, never
+  after the last movement ends. Scrolling by hand stops a glide at once.
+- **The conversation stays still while someone reads it.** Motion there happens
+  only when the person asks to go somewhere.
+- **Streaming text grows without a jump.** It is not animated word by word.
+- **Motion never delays an action.** Controls respond on the first frame.
+- **Reduce Motion** removes movement and drawing. Marks and states stay.
+- **Mac, iPhone and web share these timings.** On iPhone, swiping between moments
+  follows the finger and can be reversed midway.
+
+These are the prototype's values. Changing one is a design change, tried side by
+side with the prototype. Pictures therefore need a stable identity for each part,
+so the app can tell what stayed. A picture delivered as a flat image can only fade.
+
+| Measure | Target |
+|---|---|
+| Frames missed during any movement above, 400 items loaded, an agent streaming | None longer than two frames |
+| Time from input to the first moved frame | Under 50 ms |
+| Movement interrupted by a new choice | Continues from its current position, with no jump |
+
 ### 6. Know and change the session
 
 A slim line above the composer shows permission mode, model, effort and context
@@ -323,5 +362,5 @@ Two short experiments before stage 1 and stage 3:
 
 ## Left to the builder
 
-Names and wire format of the new types, the diagram renderer, animation details,
+Names and wire format of the new types, the diagram renderer,
 spec numbers, and how measured turn sizes are stored.
