@@ -276,6 +276,25 @@ public final class ZmxLauncher: Sendable {
         invalidateLiveSessionCache()
     }
 
+    /// `kill(sessionName:)` for a worktree that is going away: also ends the processes
+    /// under the shell that `zmx kill` leaves running, because agents start tools in
+    /// process groups of their own.
+    public func killEndingProcesses(sessionName: String) async {
+        await endingProcesses(sessionName: sessionName) {
+            try? await ZmxRunner.offload { self.kill(sessionName: sessionName) }
+        }
+    }
+
+    func endingProcesses<T>(sessionName: String, kill: () async throws -> T) async rethrows -> T {
+        let processes = try? await ZmxRunner.offload { () -> Set<WorktreeProcesses.Identity> in
+            guard let shell = try? self.listSessionShellPIDs()[sessionName] else { return [] }
+            return WorktreeProcesses.tree(of: shell)
+        }
+        let result = try await kill()
+        await WorktreeProcesses.end(processes ?? [])
+        return result
+    }
+
     /// Writes raw bytes to a live zmx session without requiring an attached
     /// Graftty surface. This is the recovery path for a persisted pane whose
     /// daemon survived surface eviction or app-state reconstruction.

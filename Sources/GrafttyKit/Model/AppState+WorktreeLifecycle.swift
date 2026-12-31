@@ -72,7 +72,12 @@ public enum WorktreeCreationError: Error, Equatable, Sendable {
 /// a vanished row after attempting a prune. Git can retain a locked registration.
 public struct WorktreeRemovalOutcome: Equatable, Sendable {
     public let dismissed: Bool
-    public init(dismissed: Bool) { self.dismissed = dismissed }
+    /// Detached processes of the worktree that nobody chose to end.
+    public let remainingProcesses: [DetachedProcess]
+    public init(dismissed: Bool, remainingProcesses: [DetachedProcess] = []) {
+        self.dismissed = dismissed
+        self.remainingProcesses = remainingProcesses
+    }
 }
 
 /// Why a worktree could not be removed. Shared by the Mac app's
@@ -99,6 +104,15 @@ public enum WorktreeRemovalError: Error, Equatable, Sendable {
 }
 
 public extension AppState {
+    /// Empty for a worktree this host doesn't have.
+    func deletionPreview(worktreePath: String) async -> WorktreeDeletionPreview {
+        guard let (repo, worktree) = indices(forWorktreePath: worktreePath) else { return .init(ignoredFiles: .init()) }
+        let sessions = Set(repos[repo].worktrees[worktree].paneSessions.values.map(ZmxLauncher.sessionName(for:)))
+        async let files = GitWorktreeIgnoredFiles.list(worktreePath: worktreePath, mainCheckoutPath: repos[repo].path)
+        async let processes = WorktreeProcesses.detached(worktreePath: worktreePath, sessionNames: sessions)
+        return await .init(ignoredFiles: files, detachedProcesses: processes)
+    }
+
     /// Where a linked worktree named `worktreeName` lives in its repository.
     static func linkedWorktreePath(repoPath: String, worktreeName: String) -> String {
         repoPath + "/.worktrees/" + worktreeName

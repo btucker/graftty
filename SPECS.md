@@ -1292,6 +1292,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-4.34** While a temporary worktree is stale and has no creation diagnostics to show, the application shall list it in Archive under All and Deleted and exclude it from active sidebar sections and counts.
 
+**GIT-4.35** When a worktree is deleted or its stale entry is dismissed, the host shall end every process under its terminals' shells, including those in process groups or sessions of their own, sending SIGKILL to any that outlast SIGTERM.
+
+**GIT-4.36** When a worktree is deleted, the host shall leave running the processes that detached from its terminals, except those the user chose to end, and shall end a chosen process only if it is still a detached process of that worktree.
+
+**GIT-4.37** When the application lists the ignored files that deleting a worktree removes, it shall list each file or folder a tool can't make again, name build output and caches once each on a separate line, and leave out symbolic links and files identical to the main checkout's.
+
+**GIT-4.38** When the user triggers Delete Worktree while detached processes of that worktree are running, the application shall name each one with its listening ports, group those that look alike, and end only those the user chooses. The Mac shall offer a checkbox for each, off at first, and mobile shall offer a second button that ends them all. If the host doesn't report them within two seconds, then the application shall ask without them.
+
+**GIT-4.39** When `graftty worktree remove` leaves detached processes running, the application shall print the PID, name and listening ports of each, and with `--dry-run` it shall print them before removing anything.
+
 ### GIT-5.x — Creating a Worktree
 
 **GIT-5.1** When the user types or pastes into the "Worktree name" or "Branch" field of the Add Worktree sheet, the application shall replace any character outside the set `A-Z a-z 0-9 . _ - /` with `-`, and shall collapse any run of consecutive `-` (including dashes the user typed directly) into a single `-`. `/` is permitted so branch names can use the conventional namespace separator (`feature/foo`); the resulting worktree path becomes a nested `.worktrees/<ns>/<leaf>` directory that `git worktree add` creates. Ref-format rules git already enforces (`//`, leading/trailing `/`, components beginning with `.`) are not duplicated here — git reports them at submit time. The replacement shall apply live on every edit so the field shows only sanitized content.

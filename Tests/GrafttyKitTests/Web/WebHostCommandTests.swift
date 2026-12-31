@@ -19,7 +19,7 @@ struct WebHostCommandTests {
 
         let occurrence = SidebarAttentionOccurrence(timestamp: nil, text: "Claude stopped", source: .agentStop)
         let allowed: [WorktreeManagementRequest] = [
-            .open(worktreeID: "/r/wt"), .rename(worktreeID: "/r/wt", name: "n"), .delete(worktreeID: "/r/wt", force: false),
+            .open(worktreeID: "/r/wt"), .rename(worktreeID: "/r/wt", name: "n"), .delete(worktreeID: "/r/wt", force: false), .deletionPreview(worktreeID: "/r/wt"),
             .answerRequest(worktreeID: "/r/wt", paneID: "p", occurrence: occurrence, text: "Yes"),
             .acknowledgeOccurrence(worktreeID: "/r/wt", paneID: nil, occurrence: occurrence),
             .addAgent(worktreeID: "/r/wt", provider: "claude", operationID: UUID()),

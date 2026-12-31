@@ -480,6 +480,7 @@ public final class HeadlessHostRuntime {
     func removeWorktree(
         _ path: String,
         force: Bool,
+        endProcesses: [DetachedProcess] = [],
         pruneVanished: Bool = false,
         beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)? = nil
     ) async throws -> WorktreeRemovalOutcome {
@@ -513,6 +514,8 @@ public final class HeadlessHostRuntime {
         var priorState = worktree.state
         var markedDeleting = false
         var dismissed = false
+        let sessionNames = Set(worktree.paneSessions.values.map(ZmxLauncher.sessionName(for:)))
+        let detached = await WorktreeProcesses.DetachedCleanup(worktreePath: path, sessionNames: sessionNames, ending: endProcesses)
         do {
             // Preflight and Docker suspend. Revalidate removal guards after
             // container stop and before touching `.deleting` or running Git.
@@ -549,7 +552,7 @@ public final class HeadlessHostRuntime {
             throw error
         }
         if let placement { await mcpProfiles?.stop(operationID: placement.operationID) }
-        for session in worktree.paneSessions.values { try? await terminals.kill(launcher.sessionName(for: session)) }
+        for session in sessionNames { try? await terminals.killEndingProcesses(session) }
         worktreeStats[path] = nil
         commitStatsCache.remove(at: path)
         state.recordDeletion(worktree, repository: repo.path, pr: prStatusStore.infos[path]?.state)
@@ -572,7 +575,7 @@ public final class HeadlessHostRuntime {
                 throw error
             }
         }
-        return WorktreeRemovalOutcome(dismissed: dismissed)
+        return WorktreeRemovalOutcome(dismissed: dismissed, remainingProcesses: await detached.finish())
     }
 
     public func deleteWorktree(_ path: String, force: Bool = false, allowPinned: Bool = false) async throws {

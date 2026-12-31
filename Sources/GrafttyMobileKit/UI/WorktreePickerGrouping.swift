@@ -127,9 +127,9 @@ public enum WorktreePickerSwipeAction: Equatable {
         }
     }
 
-    public func dialogBody(for worktree: WorktreePanes) -> String {
+    public func dialogBody(for worktree: WorktreePanes, preview: WorktreeDeletionPreview? = nil) -> String {
         switch self {
-        case .delete: return WorktreeDeletionPrompt(row: worktree).message
+        case .delete: return WorktreeDeletionPrompt(row: worktree, preview: preview).messageListingProcesses
         case .dismiss: return "This will remove this stale entry from Graftty."
         }
     }

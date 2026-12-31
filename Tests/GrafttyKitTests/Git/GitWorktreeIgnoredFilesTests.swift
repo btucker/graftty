@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 import GrafttyTestSupport
 import Testing
 @testable import GrafttyKit
@@ -17,12 +18,31 @@ struct GitWorktreeIgnoredFilesTests {
         """, at: repo) == 0)
         let worktree = root.appendingPathComponent("task").path
 
-        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: worktree) == [".env", "config/.env", "node_modules/"])
-        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: repo.path) == [])
+        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: worktree, mainCheckoutPath: repo.path)
+            == WorktreeIgnoredFiles(files: [".env", "config/.env"], generated: ["node_modules"]))
+        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: repo.path, mainCheckoutPath: repo.path) == WorktreeIgnoredFiles())
 
         // Git needs no force here, so nothing else would warn the user.
         try await GitWorktreeRemove.remove(repoPath: repo.path, worktreePath: worktree)
         #expect(!FileManager.default.fileExists(atPath: worktree + "/.env"))
+    }
+
+    @Test("""
+    @spec GIT-4.37: When the application lists the ignored files that deleting a worktree removes, it shall list each file or folder a tool can't make again, name build output and caches once each on a separate line, and leave out symbolic links and files identical to the main checkout's.
+    """)
+    func separatesWhatWouldBeLostFromWhatToolsMakeAgain() throws {
+        let root = try makeTempDir(prefix: "graftty-ignored-sorting")
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(try shellInRepo("""
+        mkdir -p main task/data task/a/__pycache__ task/.odd-cache task/notes && printf same | tee main/.env > task/.env \
+        && printf old > main/.env.local && printf new > task/.env.local && ln -s ../main task/shared \
+        && touch task/.odd-cache/CACHEDIR.TAG task/.DS_Store
+        """, at: root) == 0)
+        let paths = [".DS_Store", ".env", ".env.local", ".odd-cache/CACHEDIR.TAG", ".odd-cache/1/", "a/__pycache__/",
+                     "b/__pycache__/", "data/", "app.tsbuildinfo", "shared", "notes/todo.md"]
+        #expect(GitWorktreeIgnoredFiles.sorted(paths, worktreePath: root.path + "/task", mainCheckoutPath: root.path + "/main")
+            == WorktreeIgnoredFiles(files: [".env.local", "notes/todo.md", "data/"],
+                                    generated: [".odd-cache", "__pycache__", "app.tsbuildinfo"]))
     }
 
     /// A plain `git status` holds `index.lock` while it runs, so an agent's commit in
@@ -36,11 +56,11 @@ struct GitWorktreeIgnoredFilesTests {
         let index = repo.appendingPathComponent(".git/index")
         let before = try Data(contentsOf: index)
 
-        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: repo.path) == [])
+        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: repo.path, mainCheckoutPath: repo.path) == WorktreeIgnoredFiles())
         #expect(try Data(contentsOf: index) == before)
     }
 
     @Test func missingWorktreeIsUnknownRatherThanEmpty() async {
-        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: "/nonexistent/worktree") == nil)
+        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: "/nonexistent/worktree", mainCheckoutPath: "/nonexistent") == nil)
     }
 }

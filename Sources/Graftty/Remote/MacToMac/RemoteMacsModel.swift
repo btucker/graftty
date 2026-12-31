@@ -1174,7 +1174,8 @@ final class RemoteMacsModel: ObservableObject {
     func deleteWorktree(
         on remoteMac: RemoteMac,
         worktreePath: String,
-        force: Bool
+        force: Bool,
+        endProcesses: [DetachedProcess] = []
     ) async -> WorktreeManagementResponse {
         let identity = RemoteMacIdentity(remoteMac)
         // A sleeping host's rows stay listed, and removing one needs that host.
@@ -1187,7 +1188,7 @@ final class RemoteMacsModel: ObservableObject {
         }
         let response = await forwardManagement(
             identity: identity,
-            request: .delete(worktreeID: worktreePath, force: force)
+            request: .delete(worktreeID: worktreePath, force: force, endProcesses: endProcesses)
         )
         if case .deleted = response {
             removeCachedWorktree(path: worktreePath, from: identity)
@@ -1599,13 +1600,17 @@ final class RemoteMacsModel: ObservableObject {
             guard let route = router.resolveWorktree(worktreeID) else { return nil }
             return await forwardManagement(identity: route.identity, request: .rename(worktreeID: route.path, name: name))
 
-        case .delete(let worktreeID, let force):
+        case .deletionPreview(let worktreeID):
+            guard let route = router.resolveWorktree(worktreeID) else { return nil }
+            return await forwardManagement(identity: route.identity, request: .deletionPreview(worktreeID: route.path))
+
+        case .delete(let worktreeID, let force, let endProcesses):
             guard let route = router.resolveWorktree(worktreeID) else {
                 return nil
             }
             let response = await forwardManagement(
                 identity: route.identity,
-                request: .delete(worktreeID: route.path, force: force)
+                request: .delete(worktreeID: route.path, force: force, endProcesses: endProcesses)
             )
             if case .deleted = response {
                 removeCachedWorktree(

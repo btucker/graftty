@@ -11,6 +11,7 @@ public struct WorktreeListContent: View {
 
     @State private var isAddSheetPresented: Bool = false
     @State private var pendingDelete: PendingWorktreeDelete?
+    @State private var deletePreviewTask: Task<Void, Never>?
     @State private var pendingRename: MobileRenameRequest?
     @State private var pendingForceDelete: PendingForceDelete?
     @State private var errorToast: String?
@@ -114,17 +115,27 @@ public struct WorktreeListContent: View {
     }
 
     private func deleteConfirmation(_ wt: WorktreePanes, anchor: PendingWorktreeDelete.Anchor) -> WorktreeDeleteConfirmation {
-        WorktreeDeleteConfirmation(pending: $pendingDelete, worktree: wt, anchor: anchor) { request in
-            Task { await performDelete(worktree: request.worktree, force: false) }
+        WorktreeDeleteConfirmation(pending: $pendingDelete, worktree: wt, anchor: anchor) { request, endProcesses in
+            Task { await performDelete(worktree: request.worktree, force: false, endProcesses: endProcesses) }
         }
     }
 
     private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, fromTile: Bool) {
-        pendingDelete = PendingWorktreeDelete(
-            worktree: wt,
-            action: action,
-            anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile)
-        )
+        // Looking is not worth waking a sleeping host.
+        let provider = feed.host(for: wt).map { feed.provider(for: $0, wake: .never) }
+        deletePreviewTask?.cancel()
+        deletePreviewTask = Task {
+            let preview = action == .dismiss || provider == nil ? nil : await WorktreeDeletionPreview.fetch(worktreeID: wt.path) {
+                try await RelayedWorktreeManagementClient.send($0, using: provider)
+            }
+            guard !Task.isCancelled else { return }
+            pendingDelete = PendingWorktreeDelete(
+                worktree: wt,
+                action: action,
+                anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile),
+                preview: preview
+            )
+        }
     }
 
     private struct DeleteRequestContext {
@@ -137,6 +148,7 @@ public struct WorktreeListContent: View {
         let worktreePath: String
         let stderr: String
         let shortStatus: String
+        let endProcesses: [DetachedProcess]
         let requestContext: DeleteRequestContext
     }
 
@@ -2100,7 +2112,7 @@ public struct WorktreeListContent: View {
     /// Issue the delete request; on success refresh in place, on
     /// forceable failure surface the Force Delete confirmation, on
     /// any other failure surface a transient error toast.
-    private func performDelete(worktree: WorktreePanes, force: Bool) async {
+    private func performDelete(worktree: WorktreePanes, force: Bool, endProcesses: [DetachedProcess]) async {
         guard let route = route(for: worktree) else {
             showErrorToast("The host for this worktree isn't connected.")
             return
@@ -2108,6 +2120,7 @@ public struct WorktreeListContent: View {
         await sendDelete(
             worktreePath: worktree.path,
             force: force,
+            endProcesses: endProcesses,
             requestContext: DeleteRequestContext(host: route.host, remoteConnectionProvider: route.provider)
         )
     }
@@ -2131,6 +2144,7 @@ public struct WorktreeListContent: View {
         await sendDelete(
             worktreePath: pending.worktreePath,
             force: true,
+            endProcesses: pending.endProcesses,
             requestContext: pending.requestContext
         )
     }
@@ -2138,17 +2152,19 @@ public struct WorktreeListContent: View {
     private func sendDelete(
         worktreePath: String,
         force: Bool,
+        endProcesses: [DetachedProcess],
         requestContext: DeleteRequestContext
     ) async {
         do {
             let response = try await RelayedWorktreeManagementClient.send(
-                .delete(worktreeID: worktreePath, force: force),
+                .delete(worktreeID: worktreePath, force: force, endProcesses: endProcesses),
                 using: requestContext.remoteConnectionProvider
             )
             guard case .deleted = response else {
                 handleRemoteDeleteResponse(
                     response,
                     worktreePath: worktreePath,
+                    endProcesses: endProcesses,
                     requestContext: requestContext
                 )
                 return
@@ -2162,6 +2178,7 @@ public struct WorktreeListContent: View {
     private func handleRemoteDeleteResponse(
         _ response: WorktreeManagementResponse,
         worktreePath: String,
+        endProcesses: [DetachedProcess],
         requestContext: DeleteRequestContext
     ) {
         switch Self.deleteFailure(for: response) {
@@ -2170,6 +2187,7 @@ public struct WorktreeListContent: View {
                 worktreePath: worktreePath,
                 stderr: stderr,
                 shortStatus: shortStatus,
+                endProcesses: endProcesses,
                 requestContext: requestContext
             )
         case let .toast(message):
@@ -2202,6 +2220,7 @@ struct PendingWorktreeDelete: Equatable {
     let worktree: WorktreePanes
     let action: WorktreePickerSwipeAction
     let anchor: Anchor
+    var preview: WorktreeDeletionPreview? = nil
 
     static func anchor(for worktree: WorktreePanes, fromTile: Bool) -> Anchor {
         if fromTile { return .tile }
@@ -2236,7 +2255,7 @@ struct WorktreeDeleteConfirmation: ViewModifier {
     @Binding var pending: PendingWorktreeDelete?
     let worktree: WorktreePanes
     let anchor: PendingWorktreeDelete.Anchor
-    let perform: (PendingWorktreeDelete) -> Void
+    let perform: (PendingWorktreeDelete, [DetachedProcess]) -> Void
 
     private var isPresented: Bool {
         pending?.anchor == anchor && MergedWorktreeList.isSameWorktree(pending?.worktree, worktree)
@@ -2253,10 +2272,16 @@ struct WorktreeDeleteConfirmation: ViewModifier {
             titleVisibility: .visible,
             presenting: presented
         ) { request in
-            Button(request.action.buttonLabel, role: .destructive) { perform(request) }
+            let processes = request.preview?.detachedProcesses ?? []
+            Button(request.action.buttonLabel, role: .destructive) { perform(request, []) }
+            if !processes.isEmpty {
+                Button("Delete and End \(processes.count) Background Process\(processes.count == 1 ? "" : "es")", role: .destructive) {
+                    perform(request, processes)
+                }
+            }
             Button("Cancel", role: .cancel) { }
         } message: { request in
-            Text(request.action.dialogBody(for: request.worktree))
+            Text(request.action.dialogBody(for: request.worktree, preview: request.preview))
         }
     }
 }
