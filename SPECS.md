@@ -50,7 +50,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.21** While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.
 
-**LAYOUT-1.22** While the Mac window header is narrower than 560 points or has no room for the whole project and worktree names beside its other controls, the application shall leave out the project name and shorten only the worktree's name, changing between the two forms once as the header grows or shrinks.
+**LAYOUT-1.22** While the Mac window header is narrower than 560 points or has no room for the whole project and worktree names beside its other controls, the application shall leave out the project name, shorten only the worktree's name and any host name beside it, and change between the two forms once as the header grows or shrinks.
 
 **LAYOUT-1.23** When a change of mode publishes a notice, the application shall show it under the header until it is dismissed, and let clicks through to what is below it.
 
@@ -8467,6 +8467,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-3.9** If the Mac window header has no room for all of the pull request and port chips, then the application shall fold the ports into one chip, move the pull request into that chip when it still does not fit, and never draw part of a chip or let one that is not shown take a click.
 
 **PORTS-3.10** While the pull request is inside the Mac window header's folded chip, the application shall offer to open it, refresh it and copy its URL in that chip's menu, above the ports, or from a chip with only an icon when there are no ports.
+
+**PORTS-3.11** While the Mac window header is at least 480 points wide, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.
 
 ### PORTS-4.x
 

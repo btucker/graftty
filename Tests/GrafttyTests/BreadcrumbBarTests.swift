@@ -82,19 +82,35 @@ struct BreadcrumbBarTests {
         #expect(BreadcrumbBar.selectedWorktreeEmoji(localEmoji: "🚀", remoteWorktree: home) == nil)
     }
 
+    /// What can stand beside the worktree's name.
+    enum Identity: String, CaseIterable { case none, emoji, drawing, project, host, emojiAndHost = "emoji-and-host", drawingAndHost = "drawing-and-host" }
+
+    /// A drawing four times as wide as it is high.
+    private static let wideDrawing: Data = {
+        let image = NSImage(size: NSSize(width: 112, height: 28), flipped: false) { rect in
+            NSColor.systemTeal.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
+        return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    }()
+
     /// A header with everything it can hold: a long name, a pull request and two ports.
     private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat, sidebarHidden: Bool = false,
-                         isCloudAgent: Bool = false, project: String? = "graftty",
+                         isCloudAgent: Bool = false, project: String? = "graftty", identity: Identity = .none,
                          name: String = "parser-error-messages-and-recovery-after-a-bad-token", ports: [UInt16] = [5173, 8080], showsPR: Bool = true, worktreePath: String = "/repo/.worktrees/parser",
                          onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
-        BreadcrumbBar(repoName: project, worktreeDisplayName: name, worktreeEmoji: nil,
-            worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: false,
+        let isDrawing = [.drawing, .drawingAndHost].contains(identity)
+        return BreadcrumbBar(repoName: project, worktreeDisplayName: name, worktreeEmoji: [.emoji, .emojiAndHost].contains(identity) ? "\u{1F331}" : nil,
+            worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: identity == .project,
             prInfo: showsPR ? PRInfo(number: 1250, title: "Better parser errors", url: URL(string: "https://example.com/pull/1250")!,
                                      state: .open, checks: .success, fetchedAt: Date()) : nil,
             theme: theme, sidebarHidden: sidebarHidden, canGoBack: true, canGoForward: false,
             historyItems: [BreadcrumbHistoryItem(target: .local("/repo"), repoName: "graftty", worktreeName: "main", branchName: "main", remoteMacName: nil)],
             currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {},
+            projectIconData: isDrawing ? Self.wideDrawing : nil, worktreeIdentity: isDrawing ? .drawing(revision: "1", emoji: nil) : nil,
             previewWorktreePath: isCloudAgent ? nil : worktreePath, onToggleContext: isCloudAgent ? nil : {}, showsContext: true,
+            hostLabel: [.host, .emojiAndHost, .drawingAndHost].contains(identity) ? "Studio Mac" : nil,
             portChips: HeaderPortChips(entries: ports.map {
                 .init(binding: PortBinding(port: $0, scope: .loopback, processName: "vite", pid: 1), session: nil)
             }), onOpenPort: onOpenPort, agentView: (mode, flip))
@@ -167,6 +183,52 @@ struct BreadcrumbBarTests {
         }
     }
 
+    /// The folded chip's name, which says what its menu holds. AppKit names a menu button by its title.
+    private func foldedSummary(in content: NSView) -> String? {
+        element("header.chips.folded", in: content).flatMap { object($0, "accessibilityTitle") as? NSAttributedString }?.string
+    }
+
+    @Test("@spec PORTS-3.11: While the Mac window header is at least 480 points wide, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.",
+          arguments: Identity.allCases)
+    func everyChipIsReachableWhateverTheIdentity(identity: Identity) async throws {
+        let withPreview = try worktreeWithPreview()
+        let controls = ["Back", "Forward", "workspace.agentView.switch", "worktree.context.open"]
+        for path in ["/repo/.worktrees/parser", withPreview] {
+            let roomy = try await hosted(fullBar(identity: identity, worktreePath: path), width: 1400)
+            defer { roomy.contentView = nil; roomy.close() }
+            let roomyContent = try #require(roomy.contentView)
+            let whole = try (controls + ["header.pr"]).map { try #require(frame($0, in: roomyContent)).width }
+            for (showsPR, ports) in [(true, [5173, 8080]), (true, [5173]), (true, []), (false, [5173, 8080]), (false, [5173])] as [(Bool, [UInt16])] {
+                let state = "\(identity) PR \(showsPR) ports \(ports) preview \(path == withPreview)"
+                let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, ports: ports, showsPR: showsPR, worktreePath: path), width: 480)
+                defer { window.contentView = nil; window.close() }
+                let content = try #require(window.contentView)
+                let summary = foldedSummary(in: content) ?? ""
+                let pr = frame("header.pr", in: content)
+                #expect(!showsPR || pr != nil || summary.contains("Pull request 1250"), "\(state)")
+                #expect(ports.isEmpty || summary.contains(ports.count == 1 ? "1 port" : "2 ports")
+                    || Self.portLabels.prefix(ports.count).allSatisfy { frame($0, in: content) != nil }, "\(state)")
+
+                let kept = try controls.map { try #require(frame($0, in: content)) }
+                #expect(zip(kept.map(\.width) + [pr?.width ?? whole[4]], whole).allSatisfy { abs($0 - $1) < 1 }, "\(state)")
+                let name = try #require(frame("Recent worktrees", in: content))
+                let chips = (["header.pr", "header.chips.folded"] + Self.portLabels).compactMap { frame($0, in: content) }
+                let row = (kept.prefix(2) + [name] + chips + kept.suffix(2))
+                #expect(zip(row, row.dropFirst()).allSatisfy { $0.maxX <= $1.minX + 1 }, "\(state) \(row)")
+                #expect(row[0].minX >= window.frame.minX + 156 && row[row.count - 1].maxX <= window.frame.maxX - 12, "\(state)")
+            }
+        }
+
+        // With Preview and two ports there is no room for an icon, so it is gone, not squeezed.
+        guard [.emoji, .drawing].contains(identity) else { return }
+        func drawn(_ identity: Identity) async throws -> Data {
+            let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, worktreePath: withPreview), width: 480)
+            defer { window.contentView = nil; window.close() }
+            return try #require(try snapshot(window).tiffRepresentation)
+        }
+        #expect(try await drawn(identity) == drawn(.none))
+    }
+
     @Test("@spec PORTS-3.10: While the pull request is inside the Mac window header's folded chip, the application shall offer to open it, refresh it and copy its URL in that chip's menu, above the ports, or from a chip with only an icon when there are no ports.")
     func theFoldedChipOffersThePullRequest() throws {
         guard #available(macOS 14.4, *) else { return }
@@ -231,10 +293,7 @@ struct BreadcrumbBarTests {
                 if let pr {
                     #expect(abs(pr.width - wholePR.width) < 1, "\(pr)")
                 } else {
-                    let folded = try #require(element("header.chips.folded", in: content), "\(width) \(ports)")
-                    // AppKit names a menu button by its title.
-                    let label = try #require(object(folded, "accessibilityTitle") as? NSAttributedString).string
-                    #expect(label == ["Pull request 1250", ports.isEmpty ? nil : ports.count == 1 ? "1 port" : "2 ports"].compactMap { $0 }.joined(separator: ", "))
+                    #expect(foldedSummary(in: content) == ["Pull request 1250", ports.isEmpty ? nil : ports.count == 1 ? "1 port" : "2 ports"].compactMap { $0 }.joined(separator: ", "))
                 }
             }
         }
@@ -259,11 +318,12 @@ struct BreadcrumbBarTests {
         }
     }
 
-    @Test("@spec LAYOUT-1.22: While the Mac window header is narrower than 560 points or has no room for the whole project and worktree names beside its other controls, the application shall leave out the project name and shorten only the worktree's name, changing between the two forms once as the header grows or shrinks.",
-          arguments: ["parser-error-messages-and-recovery-after-a-bad-token", "main"], [false, true])
-    func theProjectNameGoesBeforeTheWorktreeNameShortens(name: String, sidebarHidden: Bool) async throws {
+    @Test("@spec LAYOUT-1.22: While the Mac window header is narrower than 560 points or has no room for the whole project and worktree names beside its other controls, the application shall leave out the project name, shorten only the worktree's name and any host name beside it, and change between the two forms once as the header grows or shrinks.",
+          arguments: [Identity.none, .emojiAndHost].flatMap { [($0, "parser-error-messages-and-recovery-after-a-bad-token"), ($0, "main")] }, [false, true])
+    func theProjectNameGoesBeforeTheWorktreeNameShortens(subject: (identity: Identity, name: String), sidebarHidden: Bool) async throws {
+        let (identity, name) = subject
         func label(project: String?) async throws -> CGFloat {
-            let window = try await hosted(fullBar(project: project, name: name), width: 1400)
+            let window = try await hosted(fullBar(project: project, identity: identity, name: name), width: 1400)
             defer { window.contentView = nil; window.close() }
             let content = try #require(window.contentView)
             return try #require(frame("Recent worktrees", in: content)).width
@@ -271,7 +331,7 @@ struct BreadcrumbBarTests {
         let whole = try await label(project: "graftty"), alone = try await label(project: nil)
         #expect(whole > alone + 20)
 
-        let bar = fullBar(sidebarHidden: sidebarHidden, name: name)
+        let bar = fullBar(sidebarHidden: sidebarHidden, identity: identity, name: name)
         let window = try await hosted(bar.frame(maxWidth: .infinity), theme: bar.theme, width: nil, height: 44)
         defer { window.contentView = nil; window.close() }
         let content = try #require(window.contentView)
@@ -326,6 +386,12 @@ struct BreadcrumbBarTests {
                             try await save(fullBar(theme: theme, mode: mode, sidebarHidden: hidden, worktreePath: path),
                                            "\(width)\(hidden ? "-list-hidden" : "")\(suffix)", width: CGFloat(width))
                         }
+                    }
+                }
+                for identity in Identity.allCases where identity != .none {
+                    for (file, ports) in [("two-ports", [5173, 8080]), ("no-ports", [])] as [(String, [UInt16])] {
+                        try await save(fullBar(theme: theme, mode: mode, sidebarHidden: true, identity: identity, ports: ports, worktreePath: withPreview),
+                                       "480-list-hidden-\(identity.rawValue)-\(file)-preview", width: 480)
                     }
                 }
                 for (suffix, path) in [("", "/repo/.worktrees/parser"), ("-preview", withPreview)] {
