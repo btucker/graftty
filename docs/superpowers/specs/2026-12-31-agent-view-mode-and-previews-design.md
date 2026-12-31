@@ -89,6 +89,21 @@ keep their finished page in either mode.
 - After a flip, keyboard focus goes to the focused agent's new view on Mac and
   iPad. On iPhone the keyboard does not open by itself.
 
+### Chat ignores terminal control
+
+One device at a time controls a terminal, because a terminal has one size and
+one keyboard. That idea belongs to terminals only. Chat works the same whoever
+controls the terminal, on every device at once.
+
+- Reading, sending, steering, stopping, attaching and answering in Chat never
+  need control, take it, give it up, or resize the terminal.
+- Chat never shows "Take Control", or any sign of who has control.
+- Opening an agent in Chat never takes control, including from a notification
+  that asks for it. If the person then goes to the terminal, that request
+  applies there.
+- Another device taking control changes nothing in an open Chat: not its draft,
+  its scroll position, its keyboard or its focus.
+
 ### Terminal visits
 
 Chat can't answer some prompts, such as a plan review. "Answer in Terminal" and

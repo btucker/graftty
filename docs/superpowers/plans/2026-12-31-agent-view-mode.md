@@ -172,8 +172,26 @@ public struct AgentViewState: Equatable, Sendable {
 - [ ] **Step 4: Update** IOS-4.58. `grep -rnE 'chatSessions\b|MobileChatViewChoice|WorkspaceChatSwitch|AgentCardChatSwitch' Sources Tests` must return nothing except the saved-layout test.
 - [ ] **Step 5: Run the mobile suites and** `scripts/swiftpm test --filter 'WorkspaceLayout|AgentView'`. Expected: PASS. Commit.
 
-### Task 6: Check it in the app and open the PR
+### Task 6: Chat ignores terminal control
 
-- [ ] **Step 1:** Run an isolated Mac instance and the iPhone SE, iPhone 17 and iPad mini simulators. Capture the header on each in both modes and at its narrowest. Check a flip across two worktrees, a plan review answered from Chat, and the notice.
+**Files:**
+- Modify: `Sources/GrafttyMobileKit/Terminal/SingleSessionView.swift` (145-152, 802-812, 914-918, 1432), `SingleSessionView+Policy.swift`; Mac files only if a test fails
+- Test: `Tests/GrafttyMobileKitTests/UI/AgentChatSwitchTests.swift`, the existing `SingleSessionView` policy tests, `AgentChatServiceTests`, `ClaudeChatSessionTests`, `AgentViewModeTests`
+
+**Interfaces:**
+- Consumes: Tasks 1 to 5.
+- Produces: `SingleSessionView.shouldShowTakeControl(clientCanTakeControl: Bool, showsChat: Bool) -> Bool` and `shouldTakeControlOnOpen(requested: Bool, handled: Bool, isPaneFocused: Bool, isLive: Bool, isEligible: Bool, showsChat: Bool) -> Bool`.
+
+Known leaks: the bottom overlay draws `terminalChrome`, with Take Control, over Chat; and a step with `takesControl` takes control even when it opens in Chat.
+
+- [ ] **Step 1: Write failing tests:** Chat never shows Take Control for a follower, and the terminal still does; a step that asks for control doesn't take it in Chat and takes it once when a visit shows the terminal; opening Chat on a session with no owner leaves it with no owner; an ownership change while Chat is up changes neither its draft nor its focus.
+- [ ] **Step 2: Write tests that should already pass,** and report any that don't: with another display as owner, `submit`, steering, `interrupt` and `answer` succeed for Codex, Claude and Antigravity, and the owner and grid are the same afterwards (extends AGENT-6.205); on Mac, sending from Chat while a phone owns the terminal takes no control.
+- [ ] **Step 3: Run them.** Expected: Step 1 fails, Step 2 passes.
+- [ ] **Step 4: Implement** the two fixes and anything Step 2 found.
+- [ ] **Step 5: Run the suites.** Confirm each named test's passed line. Commit.
+
+### Task 7: Check it in the app and open the PR
+
+- [ ] **Step 1:** Run an isolated Mac instance and the iPhone SE, iPhone 17 and iPad mini simulators. Capture the header on each in both modes and at its narrowest. Check a flip across two worktrees, a plan review answered from Chat, and the notice. With the Mac controlling a terminal, send and answer from Chat on the phone, and the reverse.
 - [ ] **Step 2:** Run `/code-review xhigh --fix` and `/simplify`, then rerun every suite above.
 - [ ] **Step 3:** Run `scripts/generate-specs.py --check` and `scripts/check-linux-test-allowlist.py`. Push, open a draft PR with the captures, and confirm CI on macOS, iOS and Linux.
