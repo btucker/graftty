@@ -1,7 +1,7 @@
 # Chat, next level: design
 
-Date: 2026-12-31. Status: proposed, revised after two rounds of trials with a clickable
-prototype. The Mac and iPhone prototypes were accepted. This document awaits approval.
+Date: 2026-12-31. Status: approved by the user on 2026-12-31, after two
+rounds of trials with clickable Mac and iPhone prototypes.
 Applies to Mac, GrafttyMobile and the web client, with Claude Code, Codex and Antigravity.
 
 ## Intent
@@ -209,21 +209,16 @@ Claude's own questions, a plan or an approval, are drawn by the same view.
 the stage, the agent card, the Context panel and iPhone Home keep showing that an agent
 needs you, and open it. The Mac preview window no longer has its own choices and Send.
 
-### Open: two decisions for the user
+### Beside the terminal too
 
-Both touch the approved Chat and Terminal mode design, which is being built now.
+Decided by the user on 2026-12-31. Both change the approved Chat and Terminal mode design.
 
-1. **An agent needs you while the app is in Terminal mode**, the default.
-   - **Recommended: the question and picture open beside the terminal**, where the
-     conversation would be in Chat mode. Nobody is moved out of the terminal, and the
-     question works in both modes. Links to the agent's words offer to open Chat.
-   - Or opening a question switches the app to Chat.
-2. **Where files and local pages open.** That design opens them in the preview window on
-   Mac and the preview sheet on iPhone and iPad.
-   - **Recommended: beside the conversation or terminal**, in the same place as the
-     picture, with a button to move them into the window. The window's viewer is reused,
-     so nothing already built is wasted. The iPhone keeps its sheet.
-   - Or only items with a question open beside it, and the rest stay in the window.
+- **When an agent needs you in Terminal mode, the question and picture open beside the
+  terminal**, where the conversation would be in Chat mode. Nobody is moved out of the
+  terminal. Links to the agent's words offer to open Chat.
+- **Files and local pages open beside the conversation or terminal**, in the same place
+  as the picture, with a button to move them into the preview window. The window's viewer
+  is reused. The iPhone keeps its sheet.
 
 ### Where pictures and moments come from
 
