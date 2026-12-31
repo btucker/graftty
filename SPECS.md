@@ -5492,6 +5492,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-26.30** When a Linux Dev Container command is canceled or times out, the application shall stop its isolated process group, including descendants that ignore graceful termination, before reporting cancellation or timeout.
 
+**REMOTE-26.31** When a host without its own Git sign-in fetches or pushes a project launched from a Mac, the application shall carry the Git connection to that Mac, which shall reach the upstream repository with its own sign-in and report a push as successful only after the upstream repository accepts it.
+
+**REMOTE-26.32** If a host pushes through a Mac to the default branch, to a branch the Mac did not launch there, or with a deletion or non-fast-forward update, then the Mac shall reject the whole push before contacting the upstream repository or shall leave its refs unchanged.
+
+**REMOTE-26.33** If a host requests Git access for a project that the Mac did not launch there, or its access was revoked, then the Mac shall refuse the transfer and end any that is running, and shall never offer commits that exist only in the Mac's checkout.
+
+**REMOTE-26.34** When a relayed Git request is repeated because its reply was lost, the application shall return or accept the same bytes once, and shall hold further input while its bounded queue is full.
+
+**REMOTE-26.35** When a Mac offers Git access to a host, the host shall send only pushes through the Mac if it can read origin by itself, all origin traffic if it cannot, and nothing if a trial push shows that its own sign-in works, and shall leave the user's own push address in place.
+
+**REMOTE-26.36** When an approved remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
+
+**REMOTE-26.37** If a launch that added Git access for a branch later fails on the host, then the Mac shall withdraw that branch's access without waiting for the caller to check the launch.
+
 ### REMOTE-27.x — Native session replication and restore
 
 **REMOTE-27.1** While a delegated host is reachable, the application shall regularly copy worktree-associated native Claude and Codex session data to the recorded parent, excluding authentication files.

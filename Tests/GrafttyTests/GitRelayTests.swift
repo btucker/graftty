@@ -302,7 +302,9 @@ struct GitRelayTests {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try (Data("connect git-receive-pack\n".utf8) + bytes).write(to: file)
             defer { try? FileManager.default.removeItem(at: file) }
-            try GitRelayHelper.run(origin: "o", input: FileHandle(forReadingFrom: file), output: .nullDevice,
+            // `.nullDevice` is shared by the whole test process, so other suites can affect it.
+            let output = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+            try GitRelayHelper.run(origin: "o", input: FileHandle(forReadingFrom: file), output: output,
                                    retryDelay: 0.001) { self.answer($0) }
         }
     }
@@ -356,6 +358,13 @@ struct GitRelayTests {
         try await fixture.git(["remote", "set-url", "origin", fixture.origin], at: fixture.hostCheckout)
         try await fixture.offer(fixture.origin)
         #expect(try await fixture.attempt(["config", "--get", "remote.origin.pushurl"], at: fixture.hostCheckout).exitCode != 0)
+
+        // A push address that the user chose is kept, so all traffic takes the route.
+        try await fixture.git(["config", "remote.origin.pushurl", fixture.origin], at: fixture.hostCheckout)
+        try await GitRelayCheckout.useParent(.init(value: "mac"), for: .pushes, origin: fixture.origin,
+            repositoryPath: fixture.hostCheckout, cliPath: Self.executable().path)
+        #expect(try await fixture.hostUsesParent())
+        #expect(try await fixture.git(["config", "--get", "remote.origin.pushurl"], at: fixture.hostCheckout) == fixture.origin)
     }
 
     @Test(.timeLimit(.minutes(1)))
