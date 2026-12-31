@@ -46,6 +46,7 @@ final class NativeTeamDelivery {
             sessionStorage: CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
             liveness: deliveryLiveness,
             client: CodexAppServerClient(),
+            attentionHandoff: AttentionFileHandoff(),
             wakeBeforeDelivery: { sleepCoordinator.wake(path: $0) }
         )
         let claudeReplyBridge = ClaudePeerReplyBridge { original, recipient, reply in

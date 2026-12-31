@@ -11,6 +11,87 @@ final class WebServerController: ObservableObject {
     @Published private(set) var status: WebServer.Status = .stopped
     @Published private(set) var serverHostname: String? = nil
 
+    struct Gateway {
+        let server: WebServer
+        let approval: WebBrowserApproval
+        let externalPort: Int
+        let localPort: Int
+    }
+
+    enum Activity: Equatable {
+        case privateWeb, temporary, both
+
+        init?(enabled: Bool, privateWeb: Bool, temporary: Bool) {
+            guard enabled, privateWeb || temporary else { return nil }
+            self = privateWeb ? (temporary ? .both : .privateWeb) : .temporary
+        }
+    }
+
+    @Published private(set) var gateway: Gateway?
+    @Published private(set) var startingGateway = false
+    @Published private(set) var gatewayFailed = false
+    @Published private(set) var activity: Activity?
+    private var gatewayTask: Task<Void, Never>?
+    var localApproval: WebBrowserApproval? { server?.browserApproval }
+
+    private func browserConnections() -> WebBrowserConnections {
+        WebBrowserConnections { [weak self] in
+            Task { @MainActor in self?.updateActivity() }
+        }
+    }
+
+    private func updateActivity() {
+        let current = Activity(enabled: settings.isEnabled && server != nil,
+                               privateWeb: server?.browsers.isConnected == true,
+                               temporary: gateway?.server.browsers.isConnected == true)
+        if activity != current { activity = current }
+    }
+
+    func startGateway(port: Int) async {
+        guard settings.isEnabled, let server, !startingGateway, gateway == nil,
+              let listener = server.temporaryGateway(externalPort: port, browsers: browserConnections()),
+              let approval = listener.browserApproval else { return }
+        startingGateway = true
+        gatewayFailed = false
+        let task = Task {
+            defer { startingGateway = false }
+            do {
+                try await listener.startAsync()
+                guard !Task.isCancelled, self.server === server, settings.isEnabled,
+                      case let .listening(_, localPort) = listener.status else {
+                    await listener.stopAsync()
+                    return
+                }
+                approval.issue()
+                gateway = Gateway(server: listener, approval: approval, externalPort: port, localPort: localPort)
+            } catch {
+                if !Task.isCancelled { gatewayFailed = true }
+            }
+        }
+        gatewayTask = task
+        await task.value
+    }
+
+    /// Keep the loopback port reserved after revocation until the user
+    /// has stopped their foreground forwarder and releases the listener.
+    func releaseGateway() {
+        gatewayTask?.cancel()
+        let oldTask = gatewayTask
+        gatewayTask = nil
+        let old = gateway
+        old?.approval.revoke()
+        gateway = nil
+        gatewayFailed = false
+        updateActivity()
+        guard oldTask != nil || old != nil else { return }
+        let previous = cleanupTask
+        cleanupTask = Task {
+            await previous?.value
+            await oldTask?.value
+            await old?.server.stopAsync()
+        }
+    }
+
     private var server: WebServer?
     private var renewer: WebCertRenewer?
     /// In-flight task running the Tailscale `status` query, `certPair` and
@@ -163,7 +244,9 @@ final class WebServerController: ObservableObject {
         renewer?.stop()
         renewer = nil
         let oldServer = server
+        localApproval?.revoke()
         server = nil
+        releaseGateway()
         let previousCleanup = cleanupTask
         let stopServer = self.stopServer
         let cleanup = Task {
@@ -595,7 +678,8 @@ final class WebServerController: ObservableObject {
             ),
             auth: auth,
             bindAddresses: bindAddresses,
-            tlsProvider: provider
+            tlsProvider: provider,
+            localApproval: WebBrowserApproval(), browsers: browserConnections()
         )
         bindingServer = true
         defer { bindingServer = false }
@@ -613,6 +697,7 @@ final class WebServerController: ObservableObject {
             return
         }
         server = s
+        updateActivity()
         status = s.status
         serverHostname = fqdn
         // Bring-up succeeded — clear any armed cold-boot retry and reset the

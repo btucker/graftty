@@ -13,7 +13,7 @@ Each row lists two routes to the same operation. Choose between them with [Use t
 | `pane_show` | `graftty pane show <addr> [--lines N]` | Read bounded trailing terminal scrollback lines |
 | `context_update` | `graftty context update --stdin` | Publish changed retained context groups or explicit Attention asks/notices for your worktree |
 | `team_send` | `graftty team send --stdin '<address>'` | Send a cooperative inbox message (`urgent` optional) |
-| `agent_add` | `graftty agent add <name> --prompt-stdin --json` | Launch a managed agent in a new or existing (`worktree`) checkout |
+| `agent_add` | `graftty agent add <name> --prompt-stdin --json` | Launch a managed agent in a new or existing (`worktree`) checkout, or in a new worktree on a paired host (`remote`; CLI: `graftty worktree add <name> --remote <host> --agent <provider>`) |
 | `attention_answer` | `graftty attention answer <target> --occurrence <occurrenceID> (--option <label> \| --text <reply> \| --stdin)` | Answer a stopped agent's pending ask by passing the exact `occurrenceID` string as `occurrence` (`option` or `text`) with `.agent` provenance |
 | `attention_dismiss` | `graftty attention dismiss <target> (--occurrence <occurrenceID> \| --all-notices)` | Dismiss a specific Attention `occurrenceID` (passed as `occurrence`) or all unread notices (`allNotices`) |
 | `worktree_remove` | `graftty worktree remove <target> [--dry-run] [--if-merged] [--json] [--force] [--pinned]` | Remove a linked worktree while preserving its branch (`target`, `dryRun`, `ifMerged`, `force`, `pinned`) |

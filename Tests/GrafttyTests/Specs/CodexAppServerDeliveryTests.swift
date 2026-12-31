@@ -33,6 +33,81 @@ struct CodexAppServerDeliveryTests {
         #expect(event.detail["threadID"] == f.threadID)
     }
 
+    @Test("""
+    @spec AGENT-6.462: When Codex accepts team messages as tool output, for which it runs no prompt hook, the application shall record the messages in worktree history with their sender and start the recipient's turn as a prompt hook would, and shall keep the attention of a request that turn waits on. When Codex accepts them as user input, the application shall leave that to the hook.
+    """, arguments: [CodexAppServerDeliveryResult.Form.toolOutput, .userInput])
+    func toolOutputStartsTheTurnItself(form: CodexAppServerDeliveryResult.Form) async throws {
+        let f = try Fixture(deliveryForm: form)
+        let message = try f.appendUnread(body: "Please rename foo.")
+        try f.writeOwnerSession()
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        let events = try f.progressEvents()
+        guard form == .toolOutput else {
+            #expect(events.isEmpty)
+            return
+        }
+        let event = try #require(events.first)
+        #expect(events.count == 1)
+        #expect(event.worktree == f.worktree)
+        #expect(event.agentID == TeamAgentIdentity(runtime: .codex, nativeSessionID: f.threadID).rawValue)
+        #expect(event.sessionID == f.threadID)
+        #expect(event.paneSessionName == f.ownerPane)
+        #expect(event.hookEvent == .userPromptSubmit)
+        #expect(event.clearsAttention)
+        #expect(event.userInput?.text == "Please rename foo.")
+        #expect(event.userInput?.source == .agent(message.from.canonicalAddress))
+        #expect(event.userInput?.isFromUser == false)
+    }
+
+    @Test("Tool output that joins a turn waiting for the user keeps that request's attention.")
+    func toolOutputKeepsAWaitingRequest() async throws {
+        let f = try Fixture(deliveryForm: .toolOutput, turnWaitsForUser: true)
+        _ = try f.appendUnread(body: "Please rename foo.")
+        try f.writeOwnerSession()
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        let event = try #require(f.progressEvents().first)
+        #expect(event.hookEvent == .userPromptSubmit)
+        #expect(!event.clearsAttention)
+        #expect(event.userInput != nil)
+    }
+
+    @Test("Tool output starts the turn of the address its conversation is bound under.")
+    func toolOutputUsesTheBoundAddress() async throws {
+        let record = Fixture.presenceRecord(
+            pane: "graftty-owner", pid: 101, start: 1_001, registeredAt: 10, sessionID: "launch"
+        )
+        let f = try Fixture(presenceRecords: [record], deliveryForm: .toolOutput)
+        _ = try f.appendUnread(body: "Please rename foo.")
+        try f.writeOwnerSession(agentID: record.agentID)
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        let event = try #require(f.progressEvents().first)
+        #expect(event.agentID == record.agentID)
+        #expect(event.sessionID == f.threadID)
+    }
+
+    @Test("Tool output from Graftty alone starts the turn without adding an empty prompt to history.")
+    func toolOutputFromGrafttyRecordsNoInput() async throws {
+        let f = try Fixture(deliveryForm: .toolOutput)
+        _ = try f.inbox.appendMessage(
+            teamID: f.teamID, teamName: "repo", repoPath: "/repo", from: .system(repoPath: "/repo"),
+            to: TeamInboxEndpoint(member: "alice", worktree: f.worktree, runtime: "codex"),
+            priority: .urgent, body: "Checks failed."
+        )
+        try f.writeOwnerSession()
+
+        await f.service.onMessageArrival(team: f.teamID, worktree: f.worktree)
+
+        let event = try #require(f.progressEvents().first)
+        #expect(event.hookEvent == .userPromptSubmit)
+        #expect(event.userInput == nil)
+    }
+
     @Test("Codex delivery skips another runtime's row without consuming it or blocking later Codex rows.")
     func runtimeTargetedMessageDoesNotBlockLaterDelivery() async throws {
         let f = try Fixture()
@@ -322,6 +397,7 @@ struct CodexAppServerDeliveryTests {
         let sessionStorage: CodexAppServerSessionStorage
         let client: StubClient
         let eventLog: TeamEventLog
+        let attentionHandoff: AttentionFileHandoff
         let service: CodexAppServerDeliveryService
 
         init(
@@ -331,7 +407,9 @@ struct CodexAppServerDeliveryTests {
             appServerCurrentStart: Int64? = 2_001,
             clientError: Error? = nil,
             blockClient: Bool = false,
-            blockedDeliveries: Int? = nil
+            blockedDeliveries: Int? = nil,
+            deliveryForm: CodexAppServerDeliveryResult.Form = .userInput,
+            turnWaitsForUser: Bool = false
         ) throws {
             let frozenDate = Date(timeIntervalSince1970: 1_700_000_000)
             self.frozen = frozenDate
@@ -342,10 +420,13 @@ struct CodexAppServerDeliveryTests {
             self.sessionStorage = CodexAppServerSessionStorage(rootDirectory: rootDir)
             self.client = StubClient(
                 threadID: threadID,
+                form: deliveryForm,
+                turnWaitsForUser: turnWaitsForUser,
                 error: clientError,
                 blockedDeliveries: blockedDeliveries ?? (blockClient ? 1 : 0)
             )
             self.eventLog = TeamEventLog(rootDirectory: rootDir)
+            self.attentionHandoff = AttentionFileHandoff(rootDirectory: rootDir.appendingPathComponent("attention"))
             var starts = processStartTimes
             starts[201] = appServerCurrentStart
             let liveness = StubLiveness(liveSessions: liveSessions, processStartTimes: starts)
@@ -358,6 +439,7 @@ struct CodexAppServerDeliveryTests {
                 sessionStorage: sessionStorage,
                 liveness: liveness,
                 client: client,
+                attentionHandoff: attentionHandoff,
                 eventLog: eventLog,
                 now: { frozenDate }
             )
@@ -403,6 +485,12 @@ struct CodexAppServerDeliveryTests {
                 registeredAt: frozen,
                 agentID: agentID
             ))
+        }
+
+        func progressEvents() throws -> [AttentionFileProgressEvent] {
+            var events: [AttentionFileProgressEvent] = []
+            try attentionHandoff.consumeActivities { if case .progress(let event) = $0 { events.append(event) } }
+            return events
         }
 
         func readEvents() throws -> [TeamEvent] {
@@ -461,11 +549,16 @@ struct CodexAppServerDeliveryTests {
         private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
         private var releaseCount = 0
         let threadID: String
+        let form: CodexAppServerDeliveryResult.Form
+        let turnWaitsForUser: Bool
         let error: Error?
         let blockedDeliveries: Int
 
-        init(threadID: String, error: Error?, blockedDeliveries: Int = 0) {
+        init(threadID: String, form: CodexAppServerDeliveryResult.Form = .userInput, turnWaitsForUser: Bool = false,
+             error: Error?, blockedDeliveries: Int = 0) {
             self.threadID = threadID
+            self.form = form
+            self.turnWaitsForUser = turnWaitsForUser
             self.error = error
             self.blockedDeliveries = blockedDeliveries
         }
@@ -486,7 +579,7 @@ struct CodexAppServerDeliveryTests {
                 await waitForRelease()
             }
             if let error { throw error }
-            return CodexAppServerDeliveryResult(threadID: threadID)
+            return CodexAppServerDeliveryResult(threadID: threadID, form: form, turnWaitsForUser: turnWaitsForUser)
         }
 
         func calls() -> [Call] {

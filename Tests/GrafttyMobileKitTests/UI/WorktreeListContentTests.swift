@@ -259,6 +259,19 @@ struct WorktreeListContentTests {
         #expect(PendingWorktreeDelete.reconciled(pendingMerged, in: [deletingSamePath]) == nil)
     }
 
+    /// The host can take two seconds to answer. A confirmation that opens after the user
+    /// moved on would also hold the rows still with nothing on screen to dismiss.
+    @Test func lateDeletePreviewDoesNotReopenAWithdrawnConfirmation() {
+        let first = PendingWorktreeDelete(worktree: sampleWorktree(path: "/repo/first"), action: .delete, anchor: .row, preview: .asking)
+        let second = PendingWorktreeDelete(worktree: sampleWorktree(path: "/repo/second"), action: .delete, anchor: .row, preview: .asking)
+        let preview = WorktreeDeletionPreview(ignoredFiles: .init(files: [".env"]))
+
+        #expect(PendingWorktreeDelete.answered(first, with: preview, pending: first)?.knownPreview == preview)
+        #expect(PendingWorktreeDelete.answered(first, with: preview, pending: nil) == nil)
+        #expect(PendingWorktreeDelete.answered(first, with: preview, pending: second) == second)
+        #expect(PendingWorktreeDelete.reconciled(first, in: [second.worktree]) == nil)
+    }
+
     @Test("@spec IOS-4.52: While a paired host's worktree list is displayed, when the host pushes a changed panes-state frame, the application shall render it without fetching the list again.", .timeLimit(.minutes(1)))
     func pushedFrameUpdatesTheListWithoutAFetch() async throws {
         let suite = "worktree-push-\(UUID())"

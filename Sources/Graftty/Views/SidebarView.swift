@@ -2534,7 +2534,7 @@ struct SidebarView: View {
             worktreeID: worktree.id,
             appState: $appState,
             destroySurfaces: {
-                terminalManager.destroySurfaces(terminalIDs: $0)
+                terminalManager.destroySurfaces(terminalIDs: $0, endingProcesses: true)
             },
             clearPRStatus: {
                 prStatusStore.clear(worktreePath: $0)

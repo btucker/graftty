@@ -1,3 +1,4 @@
+import { preferences } from '../preferences';
 import { useEffect, useState } from 'react';
 import { swiftNow } from './agentCards';
 
@@ -8,7 +9,7 @@ const KEY = 'graftty.column';
 
 function read(): Column {
   try {
-    const { shown = true, width = COLUMN.width } = (JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}) as Partial<Column>;
+    const { shown = true, width = COLUMN.width } = (JSON.parse(preferences().getItem(KEY) ?? '{}') ?? {}) as Partial<Column>;
     return { shown: shown !== false, width: Number.isFinite(width) ? Math.min(COLUMN.max, Math.max(COLUMN.min, width)) : COLUMN.width };
   } catch { return { shown: true, width: COLUMN.width }; }
 }
@@ -18,7 +19,7 @@ export function useColumn(): [Column, (change: Partial<Column>) => void] {
   return [column, (change) => {
     const next = { ...column, ...change };
     setColumn(next);
-    try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
+    try { preferences().setItem(KEY, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
   }];
 }
 
@@ -26,10 +27,10 @@ export function useColumn(): [Column, (change: Partial<Column>) => void] {
 export function useLastLeft(path: string): number | null {
   const key = `graftty.left.${path}`;
   const [since] = useState(() => {
-    try { return Number(localStorage.getItem(key)) || null; } catch { return null; }
+    try { return Number(preferences().getItem(key)) || null; } catch { return null; }
   });
   useEffect(() => {
-    const leave = () => { try { localStorage.setItem(key, String(swiftNow())); } catch { /* Private browsing. */ } };
+    const leave = () => { try { preferences().setItem(key, String(swiftNow())); } catch { /* Private browsing. */ } };
     window.addEventListener('pagehide', leave);
     return () => { window.removeEventListener('pagehide', leave); leave(); };
   }, [key]);

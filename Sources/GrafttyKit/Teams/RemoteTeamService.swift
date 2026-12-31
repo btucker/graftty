@@ -6,6 +6,10 @@ public enum RemoteTeamRequest: Codable, Sendable, Equatable {
     /// The viewing Mac arms reconnect for this authenticated channel's close.
     case prepareReconnect
     case list
+    /// A host reaches the project's upstream repository through the Mac that launched its work.
+    case gitRelay(GitRelayRequest)
+    /// Offers that access to the host's checkout of this origin.
+    case offerGitRelay(GitRepositoryOrigin)
     case send(
         senderWorktree: String,
         senderAgentID: String?,
@@ -21,6 +25,7 @@ public enum RemoteTeamResponse: Codable, Sendable, Equatable {
     case members([TeamListMember])
     case ok
     case error(String)
+    case gitRelay(GitRelayResponse)
 }
 
 public enum RemoteTeamError: Error, Equatable, CustomStringConvertible {
@@ -117,6 +122,8 @@ public final class RemoteTeamService {
                 return .error("Remote worktree creation is not available")
             case .prepareReconnect:
                 return .error("Reconnect requests must target the viewing Mac's connection")
+            case .gitRelay, .offerGitRelay:
+                return .error("Git access through a Mac is not available on this connection")
             case .list:
                 return .members(members(repos: repos, reviews: reviews, branches: branches))
             case .send(let senderWorktree, let senderAgentID, let recipientWorktree, let recipientSuffix, let text, let priority):

@@ -1412,20 +1412,26 @@ final class TerminalManager: ObservableObject {
 
     /// Request close on each named surface and drop our reference. The surface itself
     /// is freed when the last strong reference to the `SurfaceHandle` drops.
-    func destroySurfaces(terminalIDs: [PaneSlotID]) {
+    /// `endingProcesses` is for a worktree that is going away: processes that a closed
+    /// pane may leave running would have nothing left to belong to.
+    func destroySurfaces(terminalIDs: [PaneSlotID], endingProcesses: Bool = false) {
         for id in terminalIDs {
-            destroySurface(terminalID: id)
+            destroySurface(terminalID: id, endingProcesses: endingProcesses)
         }
     }
 
     func destroySurface(terminalID: PaneSlotID) {
+        destroySurface(terminalID: terminalID, endingProcesses: false)
+    }
+
+    private func destroySurface(terminalID: PaneSlotID, endingProcesses: Bool) {
         ImagePreviewStore.shared.dismiss(terminalID)
         if let scanner = portScanner {
             Task { await scanner.unregisterPane(terminalID) }
         }
         surfaces[terminalID]?.requestClose()
         forgetSurfaceRuntimeState(for: terminalID)
-        killZmxSession(for: terminalID)
+        killZmxSession(for: terminalID, endingProcesses: endingProcesses)
         forgetTrackingState(for: terminalID)
         hostManagedPaneCommandHandlers[terminalID] = nil
         if focusedTerminalID == terminalID {
@@ -1680,9 +1686,13 @@ final class TerminalManager: ObservableObject {
     /// the main thread because subprocess wait can take tens of ms; we
     /// don't want to block UI. Result is intentionally ignored — kill of
     /// an already-gone session is the success outcome.
-    private func killZmxSession(for terminalID: PaneSlotID) {
+    private func killZmxSession(for terminalID: PaneSlotID, endingProcesses: Bool) {
         guard let launcher = zmxLauncher, launcher.isAvailable else { return }
         guard let name = zmxSessionName(for: terminalID) else { return }
+        if endingProcesses {
+            Task.detached(priority: .utility) { await launcher.killEndingProcesses(sessionName: name) }
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
             launcher.kill(sessionName: name)
         }

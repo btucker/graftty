@@ -7,10 +7,32 @@ import Dispatch
 import Foundation
 
 public struct CodexAppServerDeliveryResult: Sendable, Equatable {
-    public let threadID: String
+    /// How Codex received the messages. Codex runs its prompt hook for user
+    /// input only, so the sender must start the turn itself after tool output.
+    public enum Form: Sendable, Equatable { case userInput, toolOutput }
 
-    public init(threadID: String) {
+    public let threadID: String
+    public let form: Form
+    /// The tool output joined a turn that waits for the user's answer or
+    /// approval. Codex reads the messages only once the user responds.
+    public let turnWaitsForUser: Bool
+
+    public init(threadID: String, form: Form = .userInput, turnWaitsForUser: Bool = false) {
         self.threadID = threadID
+        self.form = form
+        self.turnWaitsForUser = turnWaitsForUser
+    }
+}
+
+/// The tool output that carries team messages into a Codex conversation.
+enum CodexTeamMessage {
+    static let namespace = "graftty"
+    static let name = "graftty_team_message"
+
+    /// The messages in a conversation item, or nil for other tool output.
+    static func text(in item: [String: Any]) -> String? {
+        guard item["namespace"] as? String == namespace, item["name"] as? String == name else { return nil }
+        return item["output"] as? String
     }
 }
 
@@ -595,13 +617,13 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             nextRequestID: 1
         )
 
-        _ = try transport.request(
+        let server = try transport.request(
             "initialize",
             params: InitializeParams(
                 clientInfo: ClientInfoParams(name: "graftty", version: clientVersion()),
                 capabilities: nil
             ),
-            as: EmptyObjectResult.self
+            as: InitializeResult.self
         )
         try transport.notify("initialized")
 
@@ -617,11 +639,23 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             )
         }
 
-        var activeTurnID = target == nil ? nil : try readActiveTurnID(
+        let turn = target == nil ? nil : try readActiveTurn(
             threadID: threadID,
             expectedCWD: expectedCWD,
             transport: transport
         )
+        if message.utf8.count <= Self.teamToolOutputLimit,
+           Self.acceptsTeamToolOutput(userAgent: server.userAgent ?? "") {
+            // This joins an active turn or starts one, so it needs no turn ID.
+            try transport.requestAcceptingNullResult(
+                "turn/start",
+                params: TeamMessageTurnParams(threadId: threadID, toolOutput: .init(output: message))
+            )
+            return CodexAppServerDeliveryResult(
+                threadID: threadID, form: .toolOutput, turnWaitsForUser: turn?.waitsForUser == true
+            )
+        }
+        var activeTurnID = turn?.id
         var attempt = 0
         while true {
             do {
@@ -650,11 +684,11 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                 // thread/read and the mutation. Refresh once and retry with
                 // the protocol's expectedTurnId precondition.
                 attempt += 1
-                activeTurnID = try readActiveTurnID(
+                activeTurnID = try readActiveTurn(
                     threadID: threadID,
                     expectedCWD: expectedCWD,
                     transport: transport
-                )
+                ).id
             }
         }
 
@@ -725,11 +759,11 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
         )
     }
 
-    private func readActiveTurnID(
+    private func readActiveTurn(
         threadID: String,
         expectedCWD: String,
         transport: WebSocketActivityTransport
-    ) throws -> String? {
+    ) throws -> (id: String?, waitsForUser: Bool) {
         let result = try transport.request(
             "thread/read",
             params: ThreadReadParams(threadId: threadID, includeTurns: true),
@@ -752,9 +786,27 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             )
         }
         let turns = thread.turns ?? []
-        return turns.reversed().first(where: { $0.status == "inProgress" })?.id
+        return (
+            id: turns.reversed().first(where: { $0.status == "inProgress" })?.id,
+            waitsForUser: thread.status?.activeFlags?.isEmpty == false
+        )
     }
     #endif
+
+    /// Codex cuts the middle out of longer tool output before the model sees it:
+    /// 0.180.0 kept 11.9 KB whole and shortened 12.5 KB. It never shortens user input.
+    static let teamToolOutputLimit = 10_000
+
+    /// Codex reports `<client>/<version> (<platform>)`. Version 0.180.0 added the
+    /// `delegation` kind, without which the terminal hides injected tool output.
+    static func acceptsTeamToolOutput(userAgent: String) -> Bool {
+        guard let match = userAgent.firstMatch(of: #/^[^/]*/(\d+)\.(\d+)\.(\d+)(-)?/#),
+              let major = Int(match.1), let minor = Int(match.2), let patch = Int(match.3) else { return false }
+        let version = [major, minor, patch]
+        let floor = [0, 180, 0]
+        // A prerelease of the floor may predate the field.
+        return match.4 == nil ? !version.lexicographicallyPrecedes(floor) : floor.lexicographicallyPrecedes(version)
+    }
 
     private func clientVersion() -> String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -1318,14 +1370,16 @@ private struct ActiveTurnItemPayload: Decodable {
 private struct ActiveTurnThreadPayload: Decodable {
     let id: String?
     let cwd: String?
+    let status: ThreadStatusPayload?
     let turns: [ActiveTurnItemPayload]?
 
-    private enum CodingKeys: String, CodingKey { case id, cwd, turns }
+    private enum CodingKeys: String, CodingKey { case id, cwd, status, turns }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try? c.decodeIfPresent(String.self, forKey: .id)
         cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        status = try? c.decodeIfPresent(ThreadStatusPayload.self, forKey: .status)
         turns = try? c.decodeIfPresent([ActiveTurnItemPayload].self, forKey: .turns)
     }
 }
@@ -1350,6 +1404,25 @@ private struct TurnStartParams: Encodable {
     let threadId: String
     let cwd: String
     let input: [TurnInputItem]
+}
+
+private struct TeamMessageTurnParams: Encodable {
+    struct ToolOutput: Encodable {
+        let namespace = CodexTeamMessage.namespace
+        let name = CodexTeamMessage.name
+        let kind = "delegation"
+        /// Compaction keeps the user's prompts but drops tool output without this.
+        let retain = true
+        let output: String
+    }
+
+    let threadId: String
+    let input: [TurnInputItem] = []
+    let toolOutput: ToolOutput
+}
+
+private struct InitializeResult: Decodable {
+    let userAgent: String?
 }
 
 private struct TurnSteerParams: Encodable {

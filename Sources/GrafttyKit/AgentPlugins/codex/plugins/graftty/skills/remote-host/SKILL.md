@@ -13,7 +13,7 @@ Use Graftty-provided placement and delegation state to identify the current host
 
 Work inside the prepared Dev Container when this assignment uses one. Keep dependency changes in its version-controlled setup. For additional capacity, use the available host observations and placement planner with the user's saved provider preferences and limits. A running cloud instance is not proof of a ready environment or spare capacity.
 
-The current implementation provides provider inspection, placement, environment preparation, an interruption drain barrier, and an explicitly configured parent MCP connection for stdio servers. Managed container placement can install explicitly selected MCP grants. Parent Git transfer/publication, automatic session replication and recovery, and automatic MCP grant creation remain pending. The following workflow describes their intended use when available. Do not invent commands, configure an ad hoc transfer route, or claim that those features already protect this worktree.
+The current implementation provides provider inspection, placement, environment preparation, an interruption drain barrier, and an explicitly configured parent MCP connection for stdio servers. Managed container placement can install explicitly selected MCP grants. Git access through the parent Mac covers worktrees launched from it with `graftty worktree add --remote` or `agent_add`. Durable parent backups of unpublished commits, automatic session replication and recovery, and automatic MCP grant creation remain pending. The following workflow describes their intended use when available. Do not invent commands, configure an ad hoc transfer route, or claim that those features already protect this worktree.
 
 ## Preserve work and publish through the available route
 
@@ -21,9 +21,11 @@ Follow the task's existing commit policy. Use ordinary commits, including WIP co
 
 If origin publication is authorized and this host already has independently configured credentials, it may push directly. Do not copy keys, authentication stores, or a user's home from the parent, and do not enable credential forwarding to make a push work. Avoid displaying credential-bearing remote URLs.
 
-If direct publication is unavailable, use the parent transfer route provisioned by Graftty for the current delegation. Wait for the parent's receipt of the exact commit, then request publication of that commit to the allowed destination through Graftty. Parent receipt and origin publication are separate results. If the installed release lacks this route, report that the work remains local instead of silently treating a commit as a backup.
+If this host has no Git sign-in of its own, Graftty sends `origin` through the Mac that launched the worktree. Use ordinary `git fetch` and `git push`. If the host can read origin by itself, only pushes take this route. `git remote -v` then shows a push address that starts with `graftty::`; otherwise `git config remote.origin.vcs` prints `graftty`. The Mac uses its own sign-in, and no key reaches this host. A successful push means that the upstream repository accepted it.
 
-Resolve a non-fast-forward rejection through the repository's normal history workflow. It is not an authentication failure to bypass through the parent. Reconcile a lost publication reply using the same operation identity before requesting another mutation. Do not force-push as a retry strategy. These instructions do not grant origin publication permission or enforce peer, repository, or ref authorization; Graftty must enforce those checks.
+The Mac accepts pushes only to the branches of worktrees launched from it. It refuses the default branch, other branches, tags, deletions and force-pushes. Report a refusal instead of working around it. The route needs that Mac awake and connected; until then commits stay on this host. It covers Git only, so `gh` and similar tools still need their own sign-in.
+
+Resolve a non-fast-forward rejection through the repository's normal history workflow. It is not an authentication failure to bypass through the parent. If a push loses its connection, fetch and compare the branch before pushing again. Do not force-push as a retry strategy. These instructions do not grant origin publication permission or enforce peer, repository, or ref authorization; Graftty must enforce those checks.
 
 ## Use MCP through the recorded parent
 

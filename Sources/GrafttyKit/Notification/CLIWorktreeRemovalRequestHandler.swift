@@ -14,6 +14,7 @@ public protocol CLIWorktreeRemovalPlatform: AnyObject {
     func removeWorktree(
         _ path: String,
         force: Bool,
+        endProcesses: [DetachedProcess],
         beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
     ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError>
     /// Cached PR/MR info for the worktree, if known.
@@ -28,7 +29,7 @@ public protocol CLIWorktreeRemovalPlatform: AnyObject {
 
 public extension CLIWorktreeRemovalPlatform {
     func removeWorktree(_ path: String, force: Bool) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
-        await removeWorktree(path, force: force, beforeGitRemove: nil)
+        await removeWorktree(path, force: force, endProcesses: [], beforeGitRemove: nil)
     }
     func prInfo(for worktreePath: String) -> PRInfo? { nil }
     func defaultBranchHint(for repo: RepoEntry) -> String? { repo.defaultBranchHint }
@@ -141,6 +142,9 @@ public enum CLIWorktreeRemovalRequestHandler {
         }
 
         async let rawStatus = shortStatus(worktreePath)
+        // The main checkout's directory holds every linked worktree's.
+        async let detached = isMain ? [] : WorktreeProcesses.detached(
+            worktreePath: worktreePath, sessionNames: Set(worktree.paneSessions.values.map(ZmxLauncher.sessionName(for:))))
 
         let isMerged: Bool?
         if ifMerged {
@@ -180,7 +184,8 @@ public enum CLIWorktreeRemovalRequestHandler {
             isPinned: isPinned,
             isMerged: isMerged,
             activeAgentCount: activeAgentCount,
-            forceAllowed: isDirty && !force && !hasNonForceableBlocker
+            forceAllowed: isDirty && !force && !hasNonForceableBlocker,
+            detachedProcesses: await detached
         )
     }
 
@@ -207,7 +212,7 @@ public enum CLIWorktreeRemovalRequestHandler {
             defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
             wakeWorktree: { platform.wakeWorktree($0) },
             deleteWorktree: { path, force, beforeGitRemove in
-                await platform.removeWorktree(path, force: force, beforeGitRemove: beforeGitRemove)
+                await platform.removeWorktree(path, force: force, endProcesses: [], beforeGitRemove: beforeGitRemove)
             },
             shortStatus: shortStatus,
             headSHA: headSHA,
@@ -392,8 +397,8 @@ public enum CLIWorktreeRemovalRequestHandler {
             }
             let result = await deleteWorktree(worktreePath, force, revalidateGuards)
             switch result {
-            case .success:
-                worktreeRemovals.markRemoved(operationID: status.operationID)
+            case .success(let outcome):
+                worktreeRemovals.markRemoved(operationID: status.operationID, remainingProcesses: outcome.remainingProcesses)
             case .failure(let error):
                 markRemovalFailure(error, operationID: status.operationID, in: worktreeRemovals)
             }

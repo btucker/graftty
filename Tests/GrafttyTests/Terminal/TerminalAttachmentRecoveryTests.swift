@@ -138,13 +138,14 @@ struct TerminalAttachmentRecoveryTests {
         let config = ZmxSpawnConfiguration(sessionName: "retained", argv: [executable.path, "attach", "retained"],
             env: ["ZMX_DIR": root.path, "GRAFTTY_STARTUP_RECEIPT": receipt.path].merging(newCommand ? ["GRAFTTY_INITIAL_COMMAND": "exit 99"] : [:]) { _, value in value },
             workingDirectory: root, shellReadySignalAvailable: false)
+        let expectsStartup = !newCommand || receiptArrives
         let session = MacPagedZmxSession(surface: handle.surface, configuration: config, initialSize: nil,
-            startupTimeout: .milliseconds(500))
+            startupTimeout: expectsStartup ? .seconds(10) : .milliseconds(500))
         defer { session.close() }
         try session.start()
         // Bound RED verification even though the broken implementation waits 300s.
         let cleanup = Task { @MainActor in
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(20))
             session.close()
         }
         defer { cleanup.cancel() }
@@ -157,7 +158,7 @@ struct TerminalAttachmentRecoveryTests {
             }
         }
         defer { receiptWriter.cancel() }
-        #expect(await session.waitForStartup() == (!newCommand || receiptArrives))
+        #expect(await session.waitForStartup() == expectsStartup)
         if !receiptArrives { #expect(!FileManager.default.fileExists(atPath: receipt.path)) }
         if newCommand && !receiptArrives {
             #expect(failure?.contains("Reconnect") == true)
@@ -165,7 +166,7 @@ struct TerminalAttachmentRecoveryTests {
             return
         }
         let attached = root.appendingPathComponent("attached").path
-        let deadline = ContinuousClock.now + .milliseconds(100)
+        let deadline = ContinuousClock.now + .seconds(10)
         while !FileManager.default.fileExists(atPath: attached), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }

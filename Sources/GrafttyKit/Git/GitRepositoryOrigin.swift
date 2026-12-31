@@ -93,22 +93,33 @@ public struct GitRepositoryOrigin: Codable, Sendable, Equatable {
     /// The project identity shared in sidebar snapshots. Keep a configured network
     /// origin stable across host-specific mirrors, but expand local Git aliases.
     public static func advertised(repoPath: String) async throws -> Self? {
+        try await advertisedRemote(repoPath: repoPath)?.origin
+    }
+
+    /// The advertised origin with the URL it was parsed from. The URL can contain
+    /// credentials, so validate it before sending it to another host.
+    package static func advertisedRemote(repoPath: String) async throws -> (url: String, origin: Self)? {
         let raw = try await GitRunner.capture(args: ["config", "--local", "--null", "--get-all", "remote.origin.url"],
                                               at: repoPath, timeout: .seconds(2))
         // Git fetches from the first URL when the remote has several.
         let configured = String(raw.stdout.prefix { $0 != "\0" })
         if raw.exitCode == 0, let origin = parse(configured),
            configured.contains("://") || origin.sshUser != nil || origin.host.contains(".") || origin.host.hasPrefix("[") {
-            return origin
+            return (configured, origin)
         }
-        return try await detect(repoPath: repoPath)
+        return try await effectiveRemote(repoPath: repoPath)
     }
 
     public static func detect(repoPath: String) async throws -> Self? {
+        try await effectiveRemote(repoPath: repoPath)?.origin
+    }
+
+    private static func effectiveRemote(repoPath: String) async throws -> (url: String, origin: Self)? {
         do {
-            return parse(try await GitRunner.run(
+            let url = try await GitRunner.run(
                 args: ["remote", "get-url", "origin"], at: repoPath,
-                timeout: .seconds(2), using: CLIRunner()))
+                timeout: .seconds(2), using: CLIRunner()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return parse(url).map { (url, $0) }
         } catch CLIError.nonZeroExit(_, _, let stderr)
             where stderr.range(of: "no such remote", options: .caseInsensitive) != nil {
             return nil

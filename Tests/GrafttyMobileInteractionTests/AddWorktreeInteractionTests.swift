@@ -50,10 +50,41 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
     }
 
+    // The fixture rejects configuration requests to Studio Mac, so any copy fails creation.
+    func testCreatingOnMacDoesNotCopyFromAnotherHost() {
+        let app = launch("--paired-macs")
+        chooseHost("Studio Mac", in: app)
+        enterName("no-copy", in: app)
+        create(in: app)
+        expectReceipt("Studio Mac | /studio/fieldnotes | no-copy | no-copy | new | none | default | none", in: app)
+    }
+
+    /// @spec REMOTE-13.103: When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
+    func testChangingHostForgetsConfigurationSource() {
+        let app = launch("--paired-macs")
+        chooseHost("Studio Mac", in: app)
+        let source = picker("Configuration source", in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 5), app.debugDescription)
+        if !source.isHittable { app.swipeUp() }
+        source.tap()
+        app.buttons["Desk Mac"].tap()
+        // The toggle appears only while a source is chosen.
+        let overwrite = app.switches["Overwrite changed skills on Studio Mac"]
+        XCTAssertTrue(overwrite.waitForExistence(timeout: 5), app.debugDescription)
+
+        chooseHost("Desk Mac", in: app)
+        chooseHost("Studio Mac", in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(overwrite.exists, app.debugDescription)
+        enterName("no-copy", in: app)
+        create(in: app)
+        expectReceipt("Studio Mac | /studio/fieldnotes | no-copy | no-copy | new | none | default | none", in: app)
+    }
+
     func testInteractiveOriginCloneAcceptsKeyboardInput() {
         let app = launch("--empty-runner")
         chooseHost("Build runner · Set Up Project…", in: app)
-        let source = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Source", "Source,")).firstMatch
+        let source = picker("Source", in: app)
         source.tap()
         app.buttons["Clone from origin"].tap()
         app.buttons["Set Up Project"].tap()
@@ -429,8 +460,10 @@ final class AddWorktreeInteractionTests: XCTestCase {
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Worktree options should expand draft fields")
     }
 
-    private func hostPicker(in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Host", "Host,")).firstMatch
+    private func hostPicker(in app: XCUIApplication) -> XCUIElement { picker("Host", in: app) }
+
+    private func picker(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")).firstMatch
     }
 
     private func chooseHost(_ host: String, in app: XCUIApplication) {

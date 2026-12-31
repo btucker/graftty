@@ -150,8 +150,11 @@ final class HostService {
             runtime: URL(fileURLWithPath: Self.cliPath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent(),
             send: { await mcpBridge.handle($0) })
         socket = SocketServer(socketPath: configuration.socketPath)
-        socket.onAsyncRequest = { message in
+        socket.onAsyncRequest = { [weak self] message in
             if case .mcpBridge = message { return .error("Use the MCP socket for this profile.") }
+            if case .gitRelay(let parent, let request) = message {
+                return await self?.relayGit(request, to: RemoteDeviceID(value: parent)) ?? .error("The host is stopping.")
+            }
             return await runtime.handle(message)
         }
         socket.onMessage = { message in
@@ -336,6 +339,13 @@ final class HostService {
 
     private func disconnected(_ device: RemoteDeviceID, id: UUID) {
         if peers[device]?.session.id == id { peers[device] = nil }
+    }
+
+    private func relayGit(_ request: GitRelayRequest, to parent: RemoteDeviceID) async -> ResponseMessage {
+        guard let session = peers[parent]?.session else {
+            return .error("The Mac that launched this worktree is not connected. Commits stay on this host until it reconnects.")
+        }
+        return await GitRelay.forward(request) { try await session.send($0) }
     }
 
     private func teamMembers() async -> [TeamListMember] {

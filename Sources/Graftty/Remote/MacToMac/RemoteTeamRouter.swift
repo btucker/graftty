@@ -19,6 +19,30 @@ final class RemoteTeamRouter {
 
     private var routes: [RemoteDeviceID: [UUID: Route]] = [:]
     private var worktreeTargets: [String: (device: RemoteDeviceID, lastUsed: Date)] = [:]
+    /// A local project and the device it is copied to.
+    private struct SetupTarget: Hashable {
+        let device: RemoteDeviceID
+        let source: String
+    }
+
+    /// A creation that needed automatic project setup first.
+    private enum SetupOperation {
+        case running(SetupTarget)
+        /// `reported` once a caller has received the reply.
+        case finished(ResponseMessage, reported: Bool = false)
+    }
+
+    private var setupOperations: [String: SetupOperation] = [:]
+    private var lastSetup: [RemoteDeviceID: Task<String, any Error>] = [:]
+    /// Projects to set up again, because the host may have registered the checkout without its configuration or an agent.
+    private var incompleteSetups: Set<SetupTarget> = []
+    /// Copies the project at a local path to the device and returns its registered path there.
+    var setUpProject: (@MainActor (RemoteDeviceID, String, Set<TeamHookRuntime>) async throws -> String)?
+    enum GitRelayShare { case unavailable, existing, added }
+    /// Records that the user approved work on a branch of the local project at this path.
+    var allowGitRelay: (@MainActor (RemoteDeviceID, String, RemoteWorktreeCreation) async -> GitRelayShare)?
+    var withdrawGitRelay: (@MainActor (RemoteDeviceID, RemoteWorktreeCreation) async -> Void)?
+    var launchPollInterval = Duration.seconds(2)
     private var sequence: UInt64 = 0
     private var reconnectsInFlight: Set<UUID> = []
     var savedHostName: (RemoteDeviceID) -> String? = { _ in nil }
@@ -72,7 +96,7 @@ final class RemoteTeamRouter {
                 return .ok
             case .error(let message):
                 return .error(message)
-            case .members, .worktreeCreate:
+            case .members, .worktreeCreate, .gitRelay:
                 return .error("Unexpected response to client reconnect; update Graftty on both Macs")
             }
         } catch {
@@ -109,7 +133,7 @@ final class RemoteTeamRouter {
             switch try JSONDecoder().decode(RemoteTeamResponse.self, from: data) {
             case .ok: return .ok
             case .error(let message): return .error(message)
-            case .members, .worktreeCreate: return .error("Unexpected response to remote team send")
+            case .members, .worktreeCreate, .gitRelay: return .error("Unexpected response to remote team send")
             }
         } catch {
             // Never retry a send automatically: the peer may have persisted
@@ -136,6 +160,10 @@ final class RemoteTeamRouter {
     ) async -> ResponseMessage {
         let cutoff = Date().addingTimeInterval(-60 * 60)
         worktreeTargets = worktreeTargets.filter { $0.value.lastUsed > cutoff }
+        setupOperations = setupOperations.filter { id, operation in
+            if case .running = operation { return true }
+            return worktreeTargets[id] != nil
+        }
         let device: RemoteDeviceID
         if let pinned = worktreeTargets[request.operationID] {
             device = pinned.device
@@ -153,6 +181,21 @@ final class RemoteTeamRouter {
         }
         // Pin before reading Git metadata, which suspends this actor too.
         worktreeTargets[request.operationID] = (device, Date())
+        // The first request was approved, so polling it must not ask again.
+        switch setupOperations[request.operationID] {
+        case .running:
+            return .worktreeCreateRetry(operationID: request.operationID)
+        case .finished(.worktreeCreate, _):
+            // The host has fresher progress than the retained reply, also for MCP, which polls by resending the launch.
+            return await dispatch(.status(operationID: request.operationID), to: device)
+        case .finished(_, reported: true) where request.creation != nil:
+            // The caller already saw this failure, so this is a retry. It needs approval again.
+            setupOperations[request.operationID] = nil
+        case .finished(let response, _):
+            setupOperations[request.operationID] = .finished(response, reported: true)
+            return response
+        case nil: break
+        }
         let outgoing: RemoteWorktreeRequest
         do {
             switch request {
@@ -175,8 +218,122 @@ final class RemoteTeamRouter {
             }
             if let refusal { return refusal }
         }
+        guard let setUpProject, let target = setupTarget(for: outgoing, on: device, in: repos) else {
+            return await launch(outgoing, on: device, in: repos)
+        }
+        // The host registers a checkout before it is configured, so an origin match alone does not mean it is ready.
+        if !needsSetup(target) {
+            let response = await launch(outgoing, on: device, in: repos)
+            guard case .error(let message) = response, TrackedProjectLookup.isUnknownOrigin(message) else { return response }
+        }
+        // A concurrent retry can reach this point first.
+        if setupOperations[request.operationID] == nil {
+            setupOperations[request.operationID] = .running(target)
+            startSetup(outgoing, for: target, in: repos, setUpProject: setUpProject)
+        }
+        return .worktreeCreateRetry(operationID: request.operationID)
+    }
+
+    /// An explicit project is never copied.
+    private func setupTarget(for request: RemoteWorktreeRequest, on device: RemoteDeviceID, in repos: [RepoEntry]) -> SetupTarget? {
+        guard let creation = request.creation, creation.project == nil,
+              let source = repos.first(where: { $0.worktrees.contains { $0.path == creation.callerWorktree } }) else { return nil }
+        return SetupTarget(device: device, source: source.path)
+    }
+
+    private func needsSetup(_ target: SetupTarget) -> Bool {
+        incompleteSetups.contains(target) || setupOperations.values.contains {
+            if case .running(target) = $0 { true } else { false }
+        }
+    }
+
+    /// Setup outlives the CLI's two-second socket requests, so the app finishes
+    /// the creation itself and keeps the result for the next poll.
+    private func startSetup(
+        _ request: RemoteWorktreeRequest, for target: SetupTarget, in repos: [RepoEntry],
+        setUpProject: @escaping @MainActor (RemoteDeviceID, String, Set<TeamHookRuntime>) async throws -> String
+    ) {
+        let device = target.device
+        let previous = lastSetup[device]
+        let agents = Set([request.creation?.agentRuntime].compactMap { $0 })
+        let setup = Task { @MainActor in
+            // A later launch reuses the checkout and adds only its own agent.
+            _ = await previous?.result
+            return try await setUpProject(device, target.source, agents)
+        }
+        lastSetup[device] = setup
+        Task { @MainActor in
+            let result: ResponseMessage
+            do {
+                let project = try await setup.value
+                incompleteSetups.remove(target)
+                let creation = request.targeting(project: project)
+                var response = await launch(creation, on: device, in: repos)
+                // The destination deduplicates by operation ID, so a lost reply is safe to resend.
+                for _ in 0..<30 {
+                    guard case .worktreeCreateRetry = response else { break }
+                    try await Task.sleep(for: .seconds(1))
+                    response = await launch(creation, on: device, in: repos)
+                }
+                if case .worktreeCreateRetry = response {
+                    response = .error("The project is ready, but the host did not confirm worktree creation. Check it before retrying.")
+                }
+                // No agent was named, so setup installed none. The next launch can name one.
+                if response == .error(AgentPreference.Error.noDefault.localizedDescription) { incompleteSetups.insert(target) }
+                result = response
+            } catch {
+                if error is RemoteProjectAutoSetup.IncompleteSetupError { incompleteSetups.insert(target) }
+                let reason = (error as? RemoteWorktreeError)?.description ?? error.localizedDescription
+                result = .error("Could not set up this project on the host: \(reason)")
+            }
+            setupOperations[request.operationID] = .finished(result)
+            worktreeTargets[request.operationID] = (device, Date())
+        }
+    }
+
+    /// Creates the worktree, then lets the host fetch the project and push this branch through this Mac.
+    /// Only an origin match identifies the local project, so an explicit project shares nothing.
+    private func launch(_ request: RemoteWorktreeRequest, on device: RemoteDeviceID, in repos: [RepoEntry]) async -> ResponseMessage {
+        let response = await dispatch(request, to: device)
+        guard case .worktreeCreate(let status) = response, status.state != .failed, let allowGitRelay,
+              let creation = request.creation, let origin = creation.origin,
+              let source = repos.first(where: { $0.worktrees.contains { $0.path == creation.callerWorktree } }) else { return response }
+        let share = await allowGitRelay(device, source.path, creation)
+        if share == .added, status.state != .ready { withdrawAfterFailure(of: creation, on: device) }
+        guard share != .unavailable, let route = preferredRoute(for: device) else { return response }
+        // Older hosts reject this. They keep using their own Git sign-in.
+        Task { _ = try? await route.send(JSONEncoder().encode(RemoteTeamRequest.offerGitRelay(origin))) }
+        return response
+    }
+
+    /// Hosts accept a launch before Git creates the worktree, so the app follows it even if the caller stops polling.
+    private func withdrawAfterFailure(of creation: RemoteWorktreeCreation, on device: RemoteDeviceID) {
+        let interval = launchPollInterval
+        Task { [weak self] in
+            for _ in 0..<450 {
+                try? await Task.sleep(for: interval)
+                guard let self else { return }
+                guard case .worktreeCreate(let status) = await dispatch(.status(operationID: creation.operationID), to: device) else { continue }
+                if status.state == .failed { await withdrawGitRelay?(device, creation) }
+                if status.state == .failed || status.state == .ready { return }
+            }
+        }
+    }
+
+    /// Sends a Git request to the Mac that launched work here. Only that Mac's own connection qualifies.
+    func relayGit(_ request: GitRelayRequest, to parent: RemoteDeviceID) async -> ResponseMessage {
+        guard let route = routes[parent]?.values.filter({ $0.closeForReconnect != nil }).max(by: { $0.order < $1.order }) else {
+            return .error("The Mac that launched this worktree is not connected. Commits stay on this host until it reconnects.")
+        }
+        return await GitRelay.forward(request, send: route.send)
+    }
+
+    private func dispatch(_ request: RemoteWorktreeRequest, to device: RemoteDeviceID) async -> ResponseMessage {
+        guard let route = preferredRoute(for: device) else {
+            return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
+        }
         do {
-            let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(outgoing)))
+            let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(request)))
             switch try JSONDecoder().decode(RemoteTeamResponse.self, from: data) {
             case .worktreeCreate(let status):
                 guard status.operationID == request.operationID else {
@@ -190,7 +347,7 @@ final class RemoteTeamRouter {
                     return .error("The destination rejected the model, effort or role request. Update Graftty on both Macs.")
                 }
                 return .error(message)
-            case .ok, .members:
+            case .ok, .members, .gitRelay:
                 throw RemoteWorktreeError("Unexpected response; update Graftty on both Macs")
             }
         } catch TeamRPCSession.SessionError.timedOut {

@@ -1,3 +1,4 @@
+import { hostFetch } from '../browserApproval';
 /** `WebTheme` on the host. Colours are `#rrggbb`. */
 export interface HostTheme {
   isDark: boolean;
@@ -46,7 +47,7 @@ export function hostTheme(): Promise<HostTheme | null> {
   current ??= (async () => {
     const limit = new AbortController();
     setTimeout(() => limit.abort(), PATIENCE_MS);
-    const reply = await fetch('/theme', { signal: limit.signal });
+    const reply = await hostFetch('/theme', { signal: limit.signal });
     return reply.ok ? await reply.json() as HostTheme : null;
   })().catch(() => null);
   return current;

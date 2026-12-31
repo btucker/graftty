@@ -1188,6 +1188,37 @@ final class TerminalSessionHandlerTests: XCTestCase {
         _ = try? await channel.finish()
     }
 
+    /// A relay applies sizes and visibility on the pane's own host. That host
+    /// rejects a size that overtakes the report that the pane is shown, and an
+    /// older size that lands last would stay.
+    func testRelayedSizesKeepTheirOrderWithVisibility() async throws {
+        let stream = RecordingRelayStream()
+        let store = SessionDisplayOwnershipStore()
+        let capture = OutboundEventCapture()
+        let handler = Self.makeHandler(
+            streamFactory: RecordingStreamFactory(returning: .success(stream)).callable, ownershipStore: store
+        )
+        let channel = try await Self.channel(capture, handler)
+        try await sendEnvRequest(channel, name: "GRAFTTY_SESSION", value: "alpha")
+        try await sendPtyRequest(channel, term: "xterm", cols: 80, rows: 24)
+        try await sendShellRequest(channel)
+        try await waitUntil { capture.successCount >= 3 }
+        let phone = DisplayClientID("phone-1")
+        try await sendControlEnvelope(channel, .hello(
+            clientID: phone, kind: .ios, role: .interactive, visible: true, cols: 80, rows: 24
+        ))
+        let epoch = store.snapshot(sessionName: "alpha").epoch
+
+        try await sendControlEnvelope(channel, .visibility(.hidden))
+        try await sendControlEnvelope(channel, .visibility(.visible))
+        for cols: UInt16 in [100, 120] {
+            try await sendControlEnvelope(channel, .ownerResize(clientID: phone, epoch: epoch, cols: cols, rows: 30))
+        }
+        try await waitUntil { stream.applied.count == 4 }
+        XCTAssertEqual(stream.applied, ["hidden", "visible", "100x30", "120x30"])
+        _ = try? await channel.finish()
+    }
+
     /// A grid dimension that fits `UInt16` but exceeds
     /// `WebControlEnvelope.maxGridDimension` must be clamped before it
     /// reaches `SessionDisplayOwnershipStore` — `DisplayGrid` itself only
@@ -1857,6 +1888,28 @@ private final class RecordingResizeStream: TerminalByteStream, @unchecked Sendab
     func resize(cols: Int, rows: Int) async {
         lock.withLock { _lastResize = (cols, rows) }
     }
+}
+
+/// Records what a relay applies on the pane's own host, where each visibility
+/// report takes a moment to send.
+private final class RecordingRelayStream: TerminalByteStream, TerminalStreamControlForwarding, @unchecked Sendable {
+    private let continuation: AsyncStream<Data>.Continuation
+    let inboundBytes: AsyncStream<Data>
+    private let lock = NIOLock()
+    private var _applied: [String] = []
+    var applied: [String] { lock.withLock { _applied } }
+
+    init() { (inboundBytes, continuation) = AsyncStream.makeStream() }
+
+    func send(_ bytes: Data) async throws {}
+    func close() async { continuation.finish() }
+    func resize(cols: Int, rows: Int) async { lock.withLock { _applied.append("\(cols)x\(rows)") } }
+    func forwardVisibility(_ visibility: TerminalVisibility) async {
+        try? await Task.sleep(for: .milliseconds(20))
+        lock.withLock { _applied.append(visibility.rawValue) }
+    }
+    func forwardPause() async {}
+    func forwardResume(incarnation: UInt64, mutationEpoch: UInt64, lastSeq: UInt64) async {}
 }
 
 /// Records close calls.

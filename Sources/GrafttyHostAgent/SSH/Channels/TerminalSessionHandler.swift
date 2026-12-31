@@ -101,6 +101,7 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
     private var outputBackpressureGate: OutputBackpressureGate?
     private enum RelayControlCommand: Sendable {
         case visibility(TerminalVisibility)
+        case resize(cols: Int, rows: Int)
         case pause
         case resume(TerminalResumeCursor)
     }
@@ -568,6 +569,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 // size (ownerResize only); zero pixels mean unspecified.
                 if let syncResizing = self.stream as? TerminalSyncResizing {
                     try? syncResizing.resize(windowSize: windowSize)
+                } else if let relayControl = self.relayControlContinuation {
+                    // The pane's own host rejects a size that overtakes the
+                    // report that the pane is shown, and keeps whichever size
+                    // lands last. Send both in the order they arrived.
+                    relayControl.yield(.resize(cols: Int(windowSize.cols), rows: Int(windowSize.rows)))
                 } else {
                     let snapshot = self.stream
                     Task(priority: .userInitiated) { [snapshot] in
@@ -660,11 +666,11 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
         }
     }
 
-    private func startRelayControlWriter(stream: any TerminalStreamControlForwarding) {
+    private func startRelayControlWriter(stream: any TerminalIO & TerminalStreamControlForwarding) {
+        // Unbounded: a full bounded queue would drop the newest size, which is
+        // the one that must win.
         var continuation: AsyncStream<RelayControlCommand>.Continuation!
-        let queue = AsyncStream<RelayControlCommand>(bufferingPolicy: .bufferingOldest(64)) {
-            continuation = $0
-        }
+        let queue = AsyncStream<RelayControlCommand> { continuation = $0 }
         relayControlContinuation = continuation
         relayControlTask = Task(priority: .userInitiated) {
             for await command in queue {
@@ -672,6 +678,8 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                 switch command {
                 case .visibility(let mode):
                     await stream.forwardVisibility(mode)
+                case .resize(let cols, let rows):
+                    await stream.resize(cols: cols, rows: rows)
                 case .pause:
                     await stream.forwardPause()
                 case .resume(let cursor):
@@ -1433,9 +1441,15 @@ public final class TerminalSessionHandler: ChannelInboundHandler, @unchecked Sen
                     if let paged = stream as? any PagedTerminalStream {
                         self.startPagingRequestWriter(stream: paged, channel: channel)
                     }
-                    if let relay = stream as? any TerminalStreamControlForwarding {
+                    if let relay = stream as? any TerminalIO & TerminalStreamControlForwarding {
                         self.startRelayControlWriter(stream: relay)
                         if let reclaimed {
+                            // The pane's own host still sees the parked relay as
+                            // shown. Hide it first, so the visibility report below
+                            // is a new opening there and can regain control. The
+                            // pause can't do this: it is lost if the channel closes
+                            // right behind it.
+                            self.relayControlContinuation?.yield(.visibility(.hidden))
                             // Forward the relay's advanced cursor so bytes already buffered
                             // and replayed from this relay's hub are not duplicated by upstream.
                             self.relayControlContinuation?.yield(.resume(reclaimed.cursor))

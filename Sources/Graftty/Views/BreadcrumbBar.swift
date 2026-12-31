@@ -37,6 +37,7 @@ struct BreadcrumbBar: View {
     var hostLabel: String? = nil
     var portChips = HeaderPortChips(entries: [])
     var onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil
+    var webActivity: WebServerController.Activity? = nil
     @State private var showsHistory = false
 
     /// Leading inset wide enough to clear the three traffic-light buttons
@@ -87,6 +88,7 @@ struct BreadcrumbBar: View {
             HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
                 .worktreeHeaderWashText()
             Spacer(minLength: 4)
+            if let webActivity { WebActivityButton(activity: webActivity) }
             if onToggleContext != nil || previewWorktreePath != nil {
                 HStack(spacing: 2) {
                     if let previewWorktreePath {

@@ -99,6 +99,16 @@ For new features and bug fixes, follow a RED/GREEN TDD process:
 4. **Run `scripts/swiftpm test`** to confirm it passes (and that no other tests regressed).
 5. **Run `scripts/generate-specs.py`** and commit the updated `SPECS.md` alongside your code.
 
+## Comments must earn their place
+
+Write a comment, including a `///` doc comment, only when the code cannot be
+understood without it. Even then, first rewrite the code so it documents
+itself: rename a symbol, extract a function, or use a clearer type. A comment
+that remains states what no rewrite can show, such as a platform bug, an
+external limit, or why the obvious approach fails.
+
+`@spec` annotations are requirements and stay.
+
 ## Shared SwiftPM builds for local agents
 
 Local agents shall run SwiftPM builds through `scripts/swiftpm`:
@@ -131,6 +141,14 @@ worktree cannot replace test or run artifacts while a command is executing.
   builds and tests.
 - Existing worktree-local `.build` directories are not migrated or removed
   automatically. Remove them only after confirming no local build is running.
+
+For local Graftty CLI builds, `scripts/swiftpm` locks the shared build directory
+and calls `scripts/deps prepare` to reuse cached dependency checkouts and builds.
+Avoid large copies, fresh clones, and full builds in temporary agent scratchpads.
+Use separate directories when a clean build or concurrent work requires
+isolation. For the Ghostty and SwiftNIO SSH patch series, follow the checkout
+and export steps below. Keep files you need later outside the scratchpad.
+Remove only your own disposable build output once nothing is using it.
 
 ## Updating dependencies
 
@@ -175,6 +193,10 @@ redundant exclude entry.
 ## Always run /code-review xhigh --fix before opening a PR
 
 Before opening a PR, run `/code-review xhigh --fix` to review the changed code for correctness bugs plus reuse, quality, and efficiency cleanups, and apply the findings to the working tree. This catches bugs, dead code, duplicated helpers, and over-complicated branches that are easier to clean up before review than after.
+
+## Fix flaky CI tests as soon as they flake
+
+Fix the root cause right away, even if your change didn't cause it. Don't settle for a rerun, retry, longer timeout, or skip.
 
 ## Commit, push, and open a draft PR at stopping places
 
