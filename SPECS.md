@@ -52,11 +52,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.22** While the Mac window header is narrower than 560 points, the application shall leave out the project name, so that the worktree's name keeps the room.
 
-**LAYOUT-1.23** When a change of mode publishes a notice, the application shall show it for about two and a half seconds under the header, announce it to VoiceOver, let clicks through to what is below it, and then dismiss it.
+**LAYOUT-1.23** When a change of mode publishes a notice, the application shall show it under the header until it is dismissed, and let clicks through to what is below it.
 
 **LAYOUT-1.24** When the user changes the mode on Mac, the application shall take whether the focused agent has Chat from the front window's focused pane, counting a shell as having none, and treat a page with no agent or terminal in focus as if it had.
 
 **LAYOUT-1.25** While several Mac windows are open, the application shall show the notice about a change of mode only in the active one.
+
+**LAYOUT-1.26** The application shall light the speech bubble's half of the Agent view switch while the mode is Chat, and the terminal's half while it is Terminal.
 
 ### LAYOUT-2.x — Sidebar — Repository List
 
@@ -906,7 +908,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-8.20** The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall change nothing.
 
-**TERM-8.21** When the user presses Control-Command-T on Mac, the application shall change between Chat and Terminal mode, unless Ghostty's configuration gives that chord to an action the application knows, which then keeps it.
+**TERM-8.21** When the user presses Control-Command-T on Mac or chooses Switch Chat and Terminal in the View menu, the application shall change between Chat and Terminal mode, once for each press however quickly the presses follow each other.
+
+**TERM-8.22** If Ghostty's configuration gives Control-Command-T to an action the application knows, then that action shall keep the chord and Switch Chat and Terminal shall have no shortcut.
 
 ### TERM-9.x
 
@@ -7528,6 +7532,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.492** When Chat becomes available for the focused agent of a paired Mac without a change of mode, the Mac application shall clear terminal focus, so that the terminal it hides takes no keystrokes.
 
+**AGENT-6.493** While the application is in Chat mode, if a worktree's folder is deleted, then the application shall still show Chat for an agent that has one.
+
+**AGENT-6.494** When the application publishes a notice about a change of mode, it shall announce it to VoiceOver once and dismiss it two and a half seconds later, whichever windows are open or active.
+
 ## CLI — CLI
 
 ### CLI-1.x
@@ -8444,7 +8452,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PORTS-3.x
 
-**PORTS-3.1** While the selected worktree's panes listen on ports, the application shall show one chip per port in the header, covering every pane, and collapse extras into a menu.
+**PORTS-3.1** While the selected worktree's panes listen on ports and the header has room, the application shall show one chip per port in the header, covering every pane, and collapse extras into a menu where each port opens as its chip would.
 
 **PORTS-3.2** PortChip icon name is `personalhotspot` for .loopback, `globe` for .lan
 
@@ -8453,6 +8461,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-3.6** When a local `PortChip` is hovered, the application shall display a tooltip reading `Open http://localhost:<port>/`.
 
 **PORTS-3.7** When a `PortChip` renders a port number, the application shall display the digits without locale grouping separators (e.g., `:8080`, not `:8,080`).
+
+**PORTS-3.8** While the Mac window header is narrower than 560 points and the selected worktree's panes listen on two or more ports, the application shall replace the port chips with one chip showing the link icon and the number of ports, which opens a menu of them.
+
+**PORTS-3.9** If the Mac window header has no room for all of the pull request and port chips, then the application shall fold the ports into one chip and leave out whole chips that still do not fit, never drawing part of a chip or letting one that is not shown take a click.
 
 ### PORTS-4.x
 

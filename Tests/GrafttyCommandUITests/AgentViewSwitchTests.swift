@@ -58,7 +58,8 @@ struct AgentViewSwitchTests {
         }
     }
 
-    @Test func theKnobSitsOnTheCurrentMode() throws {
+    @Test("@spec LAYOUT-1.26: The application shall light the speech bubble's half of the Agent view switch while the mode is Chat, and the terminal's half while it is Terminal.")
+    func theKnobSitsOnTheCurrentMode() throws {
         /// The summed brightness of the switch's left and right halves.
         func halves(_ mode: AgentViewMode) throws -> (left: Double, right: Double) {
             let view = AgentViewSwitch(mode: mode, size: CGSize(width: 60, height: 28), foreground: .white) {}.background(.black)
@@ -78,35 +79,31 @@ struct AgentViewSwitchTests {
         #expect(terminal.right > chat.right * 1.5)
     }
 
-    @Test("@spec LAYOUT-1.23: When a change of mode publishes a notice, the application shall show it for about two and a half seconds under the header, announce it to VoiceOver, let clicks through to what is below it, and then dismiss it.")
-    func theNoticeShowsBrieflyAndLetsClicksThrough() async throws {
-        #expect(AgentViewNotice.lifetime == .milliseconds(2500))
+    @Test("@spec LAYOUT-1.23: When a change of mode publishes a notice, the application shall show it under the header until it is dismissed, and let clicks through to what is below it.")
+    func theNoticeLetsClicksThrough() async throws {
         let name = "AgentViewSwitchTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let store = AgentViewStore(defaults: defaults)
-        var announced: [String] = [], clicks = 0
-        let (ends, end) = AsyncStream<Void>.makeStream()
+        var clicks = 0
+        // The notice stays until the test dismisses it.
+        let store = AgentViewStore(defaults: defaults, sleep: { _ in throw CancellationError() })
         let window = try await window(
             Button { clicks += 1 } label: { Color.gray }.buttonStyle(.plain)
                 .overlay(alignment: .top) {
-                    AgentViewNotice(store: store, announce: { announced.append($0) }, sleep: { _ in for await _ in ends { return } })
+                    AgentViewNotice(store: store)
                 }, width: 400)
-        defer { end.finish(); window.contentView = nil; window.close() }
+        defer { window.contentView = nil; window.close() }
         let host = try #require(window.contentView)
-        #expect(announced.isEmpty)
 
         store.flip(focusedAgentHasChat: true)
         try await settle(window)
         #expect(accessibilityContainsText("All agents now open in Chat", in: host))
-        #expect(announced == ["All agents now open in Chat"])
         let notice = try #require(accessibilityFrame("workspace.agentView.notice", in: host))
         try click(CGPoint(x: notice.midX, y: notice.midY), in: window)
         #expect(clicks == 1)
 
-        end.yield()
+        store.dismissNotice(try #require(store.notice).id)
         try await settle(window)
-        #expect(store.notice == nil)
         #expect(!accessibilityContainsText("All agents now open in Chat", in: host))
     }
 

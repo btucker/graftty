@@ -76,6 +76,39 @@ struct AgentViewStoreTests {
         #expect(store.notice?.text == "All agents now open in Terminal")
     }
 
+    @Test("@spec AGENT-6.494: When the application publishes a notice about a change of mode, it shall announce it to VoiceOver once and dismiss it two and a half seconds later, whichever windows are open or active.")
+    func aNoticeIsAnnouncedOnceAndExpires() async throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        var waits: [Duration] = [], announced: [String] = [], ends: [CheckedContinuation<Void, Never>] = []
+        let store = AgentViewStore(defaults: defaults, sleep: { duration in
+            waits.append(duration)
+            await withCheckedContinuation { ends.append($0) }
+        }, announcer: { announced.append($0) })
+        defer { ends.forEach { $0.resume() } }
+        func waitStarts(_ count: Int) async throws {
+            for _ in 0..<200 where ends.count < count { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(waits.count == count)
+        }
+
+        store.flip(focusedAgentHasChat: true)
+        try await waitStarts(1)
+        let firstEnd = try #require(store.noticeEnd)
+        store.flip(focusedAgentHasChat: true)
+        try await waitStarts(2)
+        #expect(waits == [.milliseconds(2500), .milliseconds(2500)])
+        let second = try #require(store.notice)
+
+        // The first notice's end leaves the second alone.
+        ends.removeFirst().resume()
+        await firstEnd.value
+        #expect(store.notice == second)
+        ends.removeFirst().resume()
+        await store.noticeEnd?.value
+        #expect(store.notice == nil)
+        #expect(announced == ["All agents now open in Chat", "All agents now open in Terminal"])
+    }
+
     @Test("@spec AGENT-6.475: While any window shows an agent the application shall keep its terminal visit, and when the last such window stops showing it or closes the application shall end the visit.")
     func visitLastsWhileAnyWindowShowsTheAgent() throws {
         let (defaults, name) = try scratchDefaults()
@@ -98,9 +131,9 @@ struct AgentViewStoreTests {
     func clearedPromptEndsVisitOnItsOwn() async throws {
         let (defaults, name) = try scratchDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("chat", forKey: AgentViewStore.modeKey)
         var waits: [Duration] = []
         let store = AgentViewStore(defaults: defaults, sleep: { waits.append($0) })
-        store.setMode(.chat, focusedAgentHasChat: true)
         store.visit(tab, reason: .prompt)
         store.needsInput(true, in: tab)
         #expect(store.visitEnd == nil)

@@ -84,17 +84,13 @@ struct BreadcrumbBar: View {
             }
 
             // These give up room after the name does, and before the controls at the end.
-            HStack(spacing: 8) {
-                if let prInfo {
-                    PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
-                        .fixedSize()
-                        .worktreeHeaderWashText()
-                }
-                HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
-                    .worktreeHeaderWashText()
+            // Only the first choice that fits exists, so no chip is cut off or clickable while hidden.
+            ViewThatFits(in: .horizontal) {
+                chips(foldsPorts: isNarrow)
+                chips(foldsPorts: true)
+                chips(foldsPorts: true, showsPR: false)
+                Color.clear.frame(width: 0, height: 0)
             }
-            .frame(minWidth: 0, alignment: .leading)
-            .clipped()
             .layoutPriority(1)
             Spacer(minLength: 4)
             if let agentView {
@@ -142,8 +138,20 @@ struct BreadcrumbBar: View {
         .animation(.easeInOut(duration: 0.25), value: sidebarHidden)
     }
 
-    /// A narrow header leaves the room to the worktree's name.
-    static func showsProjectName(headerWidth: CGFloat?) -> Bool { headerWidth.map { $0 >= 560 } ?? true }
+    /// A narrow header leaves out the project name and folds the ports, so that the worktree's name keeps the room.
+    private var isNarrow: Bool { width.map { $0 < 560 } ?? false }
+
+    private func chips(foldsPorts: Bool, showsPR: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            if showsPR, let prInfo {
+                PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
+                    .fixedSize()
+                    .worktreeHeaderWashText()
+            }
+            HeaderPortChipsView(chips: portChips, theme: theme, folded: foldsPorts, onOpen: onOpenPort)
+                .worktreeHeaderWashText()
+        }
+    }
 
     var currentLocationAccessibilityValue: String {
         [repoName, worktreeDisplayName, branchName.map { "Branch \($0)" }]
@@ -208,7 +216,7 @@ struct BreadcrumbBar: View {
 
     var breadcrumbLabel: some View {
         HStack(spacing: 4) {
-            if worktreeDisplayName == nil || Self.showsProjectName(headerWidth: width) {
+            if worktreeDisplayName == nil || !isNarrow {
                 if let repoName {
                     Text(repoName)
                         .foregroundColor(theme.foreground.opacity(0.6))

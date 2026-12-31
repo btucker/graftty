@@ -216,7 +216,6 @@ struct GrafttyApp: App {
             refresh = $byAction.dropFirst().map { _ in }.merge(with: $agentView.dropFirst().map { _ in }).sink {
                 DispatchQueue.main.async { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
             }
-            MenuShortcutRefresh.follow(.shared) { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
         }
     }
     /// Observable proxy for per-pane port bindings. Mutated by the

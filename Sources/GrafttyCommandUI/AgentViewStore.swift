@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import GrafttyProtocol
 import Observation
@@ -10,6 +11,7 @@ public final class AgentViewStore {
     public static let modeKey = "agents.viewMode"
     private static let noticeCountKey = "agents.viewModeNotices"
     private static let noticeLimit = 3
+    private static let noticeLifetime: Duration = .milliseconds(2500)
 
     public struct Notice: Equatable, Identifiable {
         public let id: UUID
@@ -21,17 +23,22 @@ public final class AgentViewStore {
 
     /// The wait that will end the most recently cleared prompt visit.
     @ObservationIgnored private(set) var visitEnd: Task<Void, Never>?
+    /// The wait that will dismiss the latest notice, whichever windows show it.
+    @ObservationIgnored private(set) var noticeEnd: Task<Void, Never>?
     @ObservationIgnored private var stages: [UUID: Set<AgentTabKey>] = [:]
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
+    @ObservationIgnored private let announcer: @MainActor (String) -> Void
 
     public convenience init(defaults: UserDefaults = .standard) {
         self.init(defaults: defaults, sleep: { try await Task.sleep(for: $0) })
     }
 
-    init(defaults: UserDefaults, sleep: @escaping @MainActor (Duration) async throws -> Void) {
+    init(defaults: UserDefaults, sleep: @escaping @MainActor (Duration) async throws -> Void,
+         announcer: @escaping @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }) {
         self.defaults = defaults
         self.sleep = sleep
+        self.announcer = announcer
         let saved = defaults.string(forKey: Self.modeKey).flatMap(AgentViewMode.init(rawValue:))
         state = AgentViewState(mode: saved ?? .terminal)
     }
@@ -107,6 +114,13 @@ public final class AgentViewStore {
         case .chat where focusedAgentHasChat: "All agents now open in Chat"
         case .chat: "This agent has no Chat. Others now open in Chat."
         }
-        notice = Notice(id: UUID(), text: text)
+        let next = Notice(id: UUID(), text: text)
+        notice = next
+        announcer(text)
+        noticeEnd = Task { [weak self, sleep] in
+            do { try await sleep(Self.noticeLifetime) } catch { return }
+            // A newer notice has its own wait, which this one leaves alone.
+            self?.dismissNotice(next.id)
+        }
     }
 }

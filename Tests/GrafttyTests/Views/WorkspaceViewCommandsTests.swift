@@ -1,5 +1,5 @@
 import AppKit
-import GrafttyCommandUI
+@testable import GrafttyCommandUI
 import GrafttyKit
 import GrafttyProtocol
 import SwiftUI
@@ -14,7 +14,7 @@ struct WorkspaceViewCommandsTests {
     func theMenuListsBothModes() {
         let views = scratchAgentViews(.terminal)
         func items() -> [WorkspaceViewCommands.AgentViewItem] {
-            WorkspaceViewCommands.agentViewItems(views, shortcut: nil, focusedAgentHasChat: { true })
+            WorkspaceViewCommands.agentViewItems(views, focusedAgentHasChat: { true })
         }
         #expect(items().map(\.title) == ["Show Agents as Chat", "Show Agents as Terminal"])
         #expect(items().map(\.isCurrent) == [false, true])
@@ -32,8 +32,27 @@ struct WorkspaceViewCommandsTests {
         #expect(views.state.mode == .terminal)
     }
 
-    @Test("@spec TERM-8.21: When the user presses Control-Command-T on Mac, the application shall change between Chat and Terminal mode, unless Ghostty's configuration gives that chord to an action the application knows, which then keeps it.")
-    func theShortcutBelongsToTheOtherMode() {
+    @Test("@spec TERM-8.21: When the user presses Control-Command-T on Mac or chooses Switch Chat and Terminal in the View menu, the application shall change between Chat and Terminal mode, once for each press however quickly the presses follow each other.")
+    func everyPressOfTheShortcutFlips() throws {
+        for mode in [AgentViewMode.chat, .terminal] {
+            let views = scratchAgentViews(mode)
+            let menu = try viewMenu(views, shortcut: shortcut)
+            #expect(menu.items.prefix(3).map(\.title) == ["Show Agents as Chat", "Show Agents as Terminal", "Switch Chat and Terminal"])
+            #expect(menu.items.filter { !$0.keyEquivalent.isEmpty }.map(\.title) == ["Switch Chat and Terminal"])
+            var expected = mode
+            for press in 1...8 {
+                // The menu is never updated between presses, as when it stays closed.
+                let item = try #require(menu.items.first { $0.keyEquivalent == "t" && $0.keyEquivalentModifierMask == [.control, .command] })
+                let action = try #require(item.action)
+                #expect(NSApp.sendAction(action, to: item.target, from: item))
+                expected = expected == .chat ? .terminal : .chat
+                #expect(views.state.mode == expected, "press \(press)")
+            }
+        }
+    }
+
+    @Test("@spec TERM-8.22: If Ghostty's configuration gives Control-Command-T to an action the application knows, then that action shall keep the chord and Switch Chat and Terminal shall have no shortcut.")
+    func aGhosttyBindingKeepsTheChord() throws {
         #expect(WorkspaceViewCommands.agentViewShortcut(besides: .empty) == shortcut)
         // A menu command, and an action that is in no menu.
         for bound in ["new_split:right", "scroll_to_top"] {
@@ -44,30 +63,22 @@ struct WorkspaceViewCommandsTests {
             #expect(WorkspaceViewCommands.agentViewShortcut(besides: bridge([.command])) == shortcut)
         }
 
-        // The chord sits on the item it would choose, so pressing it always flips.
-        for mode in [AgentViewMode.chat, .terminal] {
-            let views = scratchAgentViews(mode)
-            let items = WorkspaceViewCommands.agentViewItems(views, shortcut: shortcut, focusedAgentHasChat: { true })
-            #expect(items.map(\.shortcut) == (mode == .chat ? [nil, shortcut] : [shortcut, nil]))
-            items.first { $0.shortcut != nil }?.choose()
-            #expect(views.state.mode != mode)
-        }
+        let views = scratchAgentViews(.terminal)
+        let menu = try viewMenu(views, shortcut: nil)
+        #expect(menu.items.allSatisfy { $0.keyEquivalent.isEmpty })
+        let item = try #require(menu.items.first { $0.title == "Switch Chat and Terminal" })
+        let action = try #require(item.action)
+        #expect(NSApp.sendAction(action, to: item.target, from: item))
+        #expect(views.state.mode == .chat)
     }
 
-    /// SwiftUI rewrites the menu only when asked, so without a refresh the chord
-    /// would stay on the item just chosen and the next press would do nothing.
-    @Test func theMenuIsRefreshedAfterEachChangeOfMode() async throws {
-        let views = scratchAgentViews(.terminal)
-        var refreshes = 0
-        MenuShortcutRefresh.follow(views) { refreshes += 1 }
-        for expected in 1...3 {
-            views.flip(focusedAgentHasChat: true)
-            for _ in 0..<50 where refreshes < expected { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(refreshes == expected)
-        }
-        views.visit(AgentTabKey(host: nil, worktreePath: "/repo", session: "one"), reason: .chosen)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(refreshes == 3)
+    /// The View menu's own items, built by SwiftUI into a menu that is never opened.
+    private func viewMenu(_ views: AgentViewStore, shortcut: KeyboardShortcut?) throws -> NSMenu {
+        _ = NSApplication.shared
+        guard #available(macOS 14.4, *) else { throw CancellationError() }
+        let menu = NSHostingMenu(rootView: WorkspaceViewCommands(views: views, agentViewShortcut: shortcut) { true })
+        menu.delegate?.menuNeedsUpdate?(menu)
+        return menu
     }
 
     @Test("@spec LAYOUT-1.24: When the user changes the mode on Mac, the application shall take whether the focused agent has Chat from the front window's focused pane, counting a shell as having none, and treat a page with no agent or terminal in focus as if it had.")
@@ -105,7 +116,11 @@ struct WorkspaceViewCommandsTests {
     @Test("@spec LAYOUT-1.25: While several Mac windows are open, the application shall show the notice about a change of mode only in the active one.")
     func onlyTheActiveWindowShowsTheNotice() async throws {
         _ = NSApplication.shared
-        let views = scratchAgentViews(.terminal)
+        let name = "WorkspaceViewCommandsTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        // Its notices never expire, so a slow run cannot lose one.
+        let views = AgentViewStore(defaults: defaults, sleep: { _ in throw CancellationError() }, announcer: { _ in })
         let windows = WorkspaceWindows(agentViews: views)
         let selections = [WorkspaceWindowSelection(), WorkspaceWindowSelection()]
         let hosts = selections.map { selection in
@@ -118,13 +133,23 @@ struct WorkspaceViewCommandsTests {
             return window
         }
         defer { hosts.forEach { $0.contentView = nil; $0.close() } }
+        func expectShown(_ expected: [Bool]) async throws {
+            let text = try #require(views.notice?.text)
+            var shown: [Bool] = []
+            for _ in 0..<100 where shown != expected {
+                try await Task.sleep(for: .milliseconds(20))
+                shown = try hosts.map { try accessibilityLabels(in: #require($0.contentView)).contains(text) }
+            }
+            #expect(shown == expected)
+        }
         for active in [0, 1] {
             windows.makeActive(selections[active])
             views.setMode(active == 0 ? .chat : .terminal, focusedAgentHasChat: true)
-            let text = try #require(views.notice?.text)
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(try hosts.map { try accessibilityLabels(in: #require($0.contentView)).contains(text) } == [active == 0, active == 1])
+            try await expectShown([active == 0, active == 1])
         }
+        // The same notice follows the user to another window.
+        windows.makeActive(selections[0])
+        try await expectShown([true, false])
     }
 
     private func accessibilityLabels(in element: NSObject) -> [String] {

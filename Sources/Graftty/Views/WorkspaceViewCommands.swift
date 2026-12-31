@@ -57,17 +57,14 @@ struct WorkspaceViewCommands: View {
         let id: AgentViewMode
         let title: String
         let isCurrent: Bool
-        let shortcut: KeyboardShortcut?
         let choose: () -> Void
     }
 
-    /// Each item sets its mode. The shortcut sits on the one not in use, so
-    /// pressing it always changes the mode.
-    static func agentViewItems(_ views: AgentViewStore, shortcut: KeyboardShortcut?,
-                               focusedAgentHasChat: @escaping () -> Bool) -> [AgentViewItem] {
+    /// Each item sets its mode, so neither can hold the shortcut: a closed menu
+    /// is not updated between presses, and one item cannot go both ways.
+    static func agentViewItems(_ views: AgentViewStore, focusedAgentHasChat: @escaping () -> Bool) -> [AgentViewItem] {
         [(AgentViewMode.chat, "Show Agents as Chat"), (.terminal, "Show Agents as Terminal")].map { mode, title in
-            let isCurrent = views.state.mode == mode
-            return AgentViewItem(id: mode, title: title, isCurrent: isCurrent, shortcut: isCurrent ? nil : shortcut) {
+            AgentViewItem(id: mode, title: title, isCurrent: views.state.mode == mode) {
                 // Setting the mode again would end terminal visits (AGENT-6.466).
                 guard views.state.mode != mode else { return }
                 views.setMode(mode, focusedAgentHasChat: focusedAgentHasChat())
@@ -81,10 +78,11 @@ struct WorkspaceViewCommands: View {
     }
 
     var body: some View {
-        ForEach(Self.agentViewItems(views, shortcut: agentViewShortcut, focusedAgentHasChat: focusedAgentHasChat)) { item in
+        ForEach(Self.agentViewItems(views, focusedAgentHasChat: focusedAgentHasChat)) { item in
             Toggle(item.title, isOn: Binding(get: { item.isCurrent }, set: { _ in item.choose() }))
-                .keyboardShortcut(item.shortcut)
         }
+        Button("Switch Chat and Terminal") { views.flip(focusedAgentHasChat: focusedAgentHasChat()) }
+            .keyboardShortcut(agentViewShortcut)
         Divider()
         ForEach(Self.items(sidebar: sidebar, terminal: terminal, agents: agents)) { item in
             Button(item.title) { item.perform?() }.disabled(item.perform == nil)

@@ -84,18 +84,27 @@ struct BreadcrumbBarTests {
 
     /// A header with everything it can hold: a long name, a pull request and two ports.
     private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat, sidebarHidden: Bool = false,
-                         isCloudAgent: Bool = false, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
+                         isCloudAgent: Bool = false, ports: [UInt16] = [5173, 8080], showsPR: Bool = true, worktreePath: String = "/repo/.worktrees/parser",
+                         onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
         BreadcrumbBar(repoName: "graftty", worktreeDisplayName: "parser-error-messages-and-recovery-after-a-bad-token", worktreeEmoji: nil,
             worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: false,
-            prInfo: PRInfo(number: 1250, title: "Better parser errors", url: URL(string: "https://example.com/pull/1250")!,
-                           state: .open, checks: .success, fetchedAt: Date()),
+            prInfo: showsPR ? PRInfo(number: 1250, title: "Better parser errors", url: URL(string: "https://example.com/pull/1250")!,
+                                     state: .open, checks: .success, fetchedAt: Date()) : nil,
             theme: theme, sidebarHidden: sidebarHidden, canGoBack: true, canGoForward: false,
             historyItems: [BreadcrumbHistoryItem(target: .local("/repo"), repoName: "graftty", worktreeName: "main", branchName: "main", remoteMacName: nil)],
             currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {},
-            previewWorktreePath: isCloudAgent ? nil : "/repo/.worktrees/parser", onToggleContext: isCloudAgent ? nil : {}, showsContext: true,
-            portChips: HeaderPortChips(entries: [5173, 8080].map {
+            previewWorktreePath: isCloudAgent ? nil : worktreePath, onToggleContext: isCloudAgent ? nil : {}, showsContext: true,
+            portChips: HeaderPortChips(entries: ports.map {
                 .init(binding: PortBinding(port: $0, scope: .loopback, processName: "vite", pid: 1), session: nil)
-            }), agentView: (mode, flip))
+            }), onOpenPort: onOpenPort, agentView: (mode, flip))
+    }
+
+    /// A worktree of its own with a preview, so its header has the Preview button.
+    private func worktreeWithPreview() throws -> String {
+        let path = "/repo/.worktrees/parser-\(UUID().uuidString)"
+        FilePreviewHistory.shared.record(files: [try FilePreviewFile(.init(filename: "migration-plan.html", bytes: Data("<p>Plan</p>".utf8)))],
+                                         pane: PaneSlotID(), worktreePath: path)
+        return path
     }
 
     private func hosted(_ bar: BreadcrumbBar, width: CGFloat) async throws -> NSWindow {
@@ -118,12 +127,13 @@ struct BreadcrumbBarTests {
         return window
     }
 
+    /// The frame of the element with this identifier or label.
     private func frame(_ identifier: String, in element: NSObject) -> NSRect? {
         func object(_ element: NSObject, _ name: String) -> Any? {
             let selector = NSSelectorFromString(name)
             return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
         }
-        if object(element, "accessibilityIdentifier") as? String == identifier {
+        if ["accessibilityIdentifier", "accessibilityLabel"].contains(where: { object(element, $0) as? String == identifier }) {
             typealias RectGetter = @convention(c) (AnyObject, Selector) -> NSRect
             let selector = NSSelectorFromString("accessibilityFrame")
             return unsafeBitCast(element.method(for: selector), to: RectGetter.self)(element, selector)
@@ -134,26 +144,71 @@ struct BreadcrumbBarTests {
     @Test("@spec LAYOUT-1.21: While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.",
           arguments: [480.0, 560, 900], [false, true])
     func theSwitchIsAlwaysWhole(width: Double, sidebarHidden: Bool) async throws {
-        for isCloudAgent in [false, true] {
+        let withPreview = try worktreeWithPreview()
+        for (isCloudAgent, path) in [(false, "/repo/.worktrees/parser"), (false, withPreview), (true, "")] {
             var flips = 0
-            let window = try await hosted(fullBar(sidebarHidden: sidebarHidden, isCloudAgent: isCloudAgent) { flips += 1 }, width: width)
+            let window = try await hosted(fullBar(sidebarHidden: sidebarHidden, isCloudAgent: isCloudAgent, worktreePath: path, flip: { flips += 1 }), width: width)
             defer { window.contentView = nil; window.close() }
             let content = try #require(window.contentView)
             let toggle = try #require(frame("workspace.agentView.switch", in: content))
             // The frame includes the capsule's 2-point rim.
             #expect(abs(toggle.width - 64) < 1 && abs(toggle.height - 32) < 1, "\(toggle)")
             #expect(toggle.minX >= window.frame.minX && toggle.maxX <= window.frame.maxX - 12, "\(toggle) in \(window.frame)")
-            for x in [toggle.minX + 3, toggle.maxX - 3] {
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    window.sendEvent(try #require(NSEvent.mouseEvent(with: type,
-                        location: window.convertPoint(fromScreen: NSPoint(x: x, y: toggle.midY)), modifierFlags: [], timestamp: 0,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
-                }
-            }
+            for x in [toggle.minX + 3, toggle.maxX - 3] { try click(NSPoint(x: x, y: toggle.midY), in: window) }
             #expect(flips == 2)
             let sidebar = frame("worktree.context.open", in: content)
             #expect((sidebar == nil) == isCloudAgent)
             if let sidebar { #expect(toggle.maxX < sidebar.minX && sidebar.maxX <= window.frame.maxX - 12) }
+        }
+    }
+
+    private func click(_ point: NSPoint, in window: NSWindow) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+    }
+
+    private static let portLabels = [5173, 8080].map { "Open vite on port \($0) (localhost-only)" }
+
+    @Test("@spec PORTS-3.8: While the Mac window header is narrower than 560 points and the selected worktree's panes listen on two or more ports, the application shall replace the port chips with one chip showing the link icon and the number of ports, which opens a menu of them.")
+    func aNarrowHeaderFoldsThePorts() async throws {
+        for (width, ports, folds) in [(480.0, [5173, 8080], true), (559, [5173, 8080], true), (559, [5173], false), (560, [5173, 8080], false), (900, [5173, 8080], false)] as [(Double, [UInt16], Bool)] {
+            let window = try await hosted(fullBar(ports: ports), width: width)
+            defer { window.contentView = nil; window.close() }
+            let content = try #require(window.contentView)
+            #expect((frame("header.ports.folded", in: content) != nil) == folds, "\(width) \(ports)")
+            #expect(Self.portLabels.map { frame($0, in: content) != nil } == [!folds, !folds && ports.count > 1], "\(width) \(ports)")
+        }
+    }
+
+    @Test("@spec PORTS-3.9: If the Mac window header has no room for all of the pull request and port chips, then the application shall fold the ports into one chip and leave out whole chips that still do not fit, never drawing part of a chip or letting one that is not shown take a click.",
+          arguments: [330.0, 400, 480, 560, 620], [false, true])
+    func chipsAreShownWholeOrNotAtAll(width: Double, sidebarHidden: Bool) async throws {
+        let path = try worktreeWithPreview()
+        let window = try await hosted(fullBar(sidebarHidden: sidebarHidden, worktreePath: path), width: width)
+        defer { window.contentView = nil; window.close() }
+        let content = try #require(window.contentView)
+        let toggle = try #require(frame("workspace.agentView.switch", in: content))
+        let name = try #require(frame("Recent worktrees", in: content))
+        let shown = (["header.ports.folded"] + Self.portLabels).compactMap { frame($0, in: content) }
+        for chip in shown { #expect(chip.minX >= name.maxX - 1 && chip.maxX <= toggle.minX + 1, "\(chip) between \(name) and \(toggle)") }
+
+        // With one port and no pull request, only the chip itself opens the port.
+        var opens = 0
+        let single = try await hosted(fullBar(sidebarHidden: sidebarHidden, ports: [5173], showsPR: false, worktreePath: path,
+                                              onOpenPort: { _ in opens += 1 }), width: width)
+        defer { single.contentView = nil; single.close() }
+        let host = try #require(single.contentView)
+        let end = try #require(frame("workspace.agentView.switch", in: host)).minX, chip = frame(Self.portLabels[0], in: host)
+        let start = try #require(frame("Recent worktrees", in: host)).maxX
+        for x in stride(from: start + 1, to: end, by: 4) where chip.map({ !$0.insetBy(dx: -1, dy: 0).contains(NSPoint(x: x, y: $0.midY)) }) ?? true {
+            try click(NSPoint(x: x, y: single.frame.midY), in: single)
+        }
+        #expect(opens == 0)
+        if let chip {
+            try click(NSPoint(x: chip.midX, y: chip.midY), in: single)
+            #expect(opens == 1)
         }
     }
 
@@ -183,15 +238,17 @@ struct BreadcrumbBarTests {
     /// and the notice below it.
     @Test func headerScreenshots() async throws {
         guard let directory = ProcessInfo.processInfo.environment["GRAFTTY_TEST_SCREENSHOT_DIR"] else { return }
+        let withPreview = try worktreeWithPreview()
         let light = GhosttyTheme(backgroundRGB: .init(r: 0.98, g: 0.97, b: 0.95), foregroundRGB: .init(r: 0.2, g: 0.2, b: 0.25))
         let dark = GhosttyTheme(backgroundRGB: .init(r: 0.157, g: 0.173, b: 0.204), foregroundRGB: .init(r: 0.91, g: 0.92, b: 0.94))
         for (name, theme) in [("light", light), ("dark", dark)] {
             for mode in [AgentViewMode.chat, .terminal] {
-                for (width, hidden) in [(480.0, false), (560, false), (900, false), (480, true)] {
-                    let window = try await hosted(fullBar(theme: theme, mode: mode, sidebarHidden: hidden), width: width)
+                for (width, hidden, preview) in [480.0, 560, 900].flatMap({ width in [false, true].flatMap { hidden in [(width, hidden, false), (width, hidden, true)] } }) {
+                    let path = preview ? withPreview : "/repo/.worktrees/parser"
+                    let window = try await hosted(fullBar(theme: theme, mode: mode, sidebarHidden: hidden, worktreePath: path), width: width)
                     defer { window.contentView = nil; window.close() }
                     try #require(snapshot(window).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory)
-                        .appendingPathComponent("header-\(name)-\(mode.rawValue)-\(Int(width))\(hidden ? "-list-hidden" : "").png"))
+                        .appendingPathComponent("header-\(name)-\(mode.rawValue)-\(Int(width))\(hidden ? "-list-hidden" : "")\(preview ? "-preview" : "").png"))
                 }
             }
             let views = scratchAgentViews(.terminal), windows = WorkspaceWindows(agentViews: views), selection = WorkspaceWindowSelection()

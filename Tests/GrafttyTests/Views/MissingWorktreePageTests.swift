@@ -37,8 +37,8 @@ struct MissingWorktreePageTests {
         #expect(AgentCard.lead(milestones: tile.milestones, role: tile.role, status: tile.status) == .text("Folder deleted"))
     }
 
-    /// Chat can still reach an agent that outlived its folder.
-    @Test func aLostAgentStillShowsChatInChatMode() {
+    @Test("@spec AGENT-6.493: While the application is in Chat mode, if a worktree's folder is deleted, then the application shall still show Chat for an agent that has one.")
+    func aLostAgentStillShowsChatInChatMode() {
         var (entry, slot) = entry(state: .stale)
         entry.agents[0].providerSessionID = "session-1"
         #expect(entry.showsChat(in: slot, views: scratchAgentViews(.chat).state))
