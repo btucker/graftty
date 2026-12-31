@@ -124,7 +124,40 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
     @Test func hiddenPileMemberStopsAtItsOwnNeedsYouRow() {
         let local = hosted("mac"), server = hosted("server", asked: 10), single = row(worktree("S", pinned: true))
         #expect(pileStops(local, server, single: single) == [local.id, single.id, server.id])
-        #expect(pileStops(local, server, single: single, selected: server) == [server.id, single.id])
+        // Selecting it leaves the pile's stop where it was, so the order holds still.
+        #expect(pileStops(local, server, single: single, selected: server) == [local.id, single.id, server.id])
+
+        let asleep = hosted("mac", availability: .wakeable)
+        #expect(pileStops(asleep, server, single: single, selected: server) == [single.id, server.id])
+    }
+
+    /// Presses one way until the stepper stays put, rebuilding the rows around
+    /// each newly selected one, and returns every row selected on the way.
+    private func walk(_ sections: WorktreeActivitySections, forward: Bool, from start: String) -> [String] {
+        var stepper = WorktreeStepper()
+        var visited = [start]
+        for press in 1...10 {
+            let selected = visited[visited.count - 1]
+            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: nil,
+                                        selectedRowID: selected, localDeviceID: mac, dirty: { _ in false })
+                .map(\.row.id)
+            guard case .open(let next) = stepper.press(forward: forward, ids: ids, selectedID: selected,
+                                                       at: at(press * 1000)) else { break }
+            visited.append(next)
+        }
+        return visited
+    }
+
+    @Test(arguments: [nil, 10] as [Double?])
+    func walkingPastACollapsedPileReachesEveryStopOnce(serverAsked: Double?) {
+        let local = hosted("mac"), server = hosted("server", asked: serverAsked)
+        let single = row(worktree("C", pinned: true)), recent = row(worktree("W"))
+        let sections = sections(pinned: [local, server, single], temporary: [recent])
+        // The pile's other host is a stop only when it waits in Needs you.
+        let expected = [local, single] + (serverAsked == nil ? [] : [server]) + [recent]
+
+        #expect(walk(sections, forward: true, from: local.id) == expected.map(\.id))
+        #expect(walk(sections, forward: false, from: recent.id) == expected.reversed().map(\.id))
     }
 
     @Test func cancelDropsPendingRow() {

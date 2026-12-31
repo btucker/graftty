@@ -20,8 +20,11 @@ extension WorktreeActivitySections {
             case .single(let row): return [row]
             case .pile(let pile):
                 if pile.id == expandedPileID { return pile.rows }
-                // The selected host is the card on top, so it is the pile's stop.
-                let preferred = pile.rows.filter { $0.id == selectedRowID } + pile.rows
+                // The selected host is the card on top, so it is the pile's stop, unless it also
+                // waits in Needs you: moving its stop there as it was selected would loop stepping.
+                let preferred = needsYou.contains { $0.id == selectedRowID }
+                    ? pile.rows.filter { $0.id != selectedRowID }
+                    : pile.rows.filter { $0.id == selectedRowID } + pile.rows
                 return preferred.first(where: canOpen).map { [$0] } ?? []
             }
         }
