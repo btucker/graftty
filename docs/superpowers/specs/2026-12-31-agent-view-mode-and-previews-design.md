@@ -297,6 +297,16 @@ don't exist yet and paired hosts that are offline.
 rather than on each device. A device only learns of an offer when it asks, so its
 own memory would miss anything sent while it was asleep.
 
+## Fitting the Chat design
+
+The Chat design in PR #1253 (`2026-12-31-chat-next-level-design.md`) builds on this
+one. Its stage 3 opens files and local pages beside the conversation or terminal on
+Mac, with a button to move them into the preview window, and adds a Context button to
+the iPhone header. For Part 2 that means:
+
+- The viewer's content is separate from its window, so a panel can host it.
+- The iPhone header keeps room for the Context button.
+
 ## Left to the builder
 
 Type and file names, animation, exact colors within the current theme, the
