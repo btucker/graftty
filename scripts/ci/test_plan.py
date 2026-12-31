@@ -20,49 +20,57 @@ IOS_INTEGRATION_GROUPS = (
 )
 IOS_INTEGRATION_SUITES = tuple(suite for group in IOS_INTEGRATION_GROUPS for suite in group)
 
-# Run these alone, after all ordinary helpers exit. Process-local AppKit
-# objects and listeners bound to port 0 normally need no host-wide lock.
-MAC_ISOLATED_SUITES = {
-    # Application activation, key windows, focus and system pasteboard.
-    "AgentNotificationActivationTests", "DeleteWorktreeConfirmationTests",
-    "FilePreviewCollectionTests", "FilePreviewWindowTests", "GhosttyClipboardReadTests",
-    # Launches a SwiftUI app in a child process and repeatedly shows and hides preview windows.
-    "FilePreviewWindowConstraintTests",
-    "PairingVisibilityObserverWindowTests", "TerminalFocusBindingSyncTests",
-    # Real browser processes.
-    "CodexBrowserLauncherTests", "DedicatedChromeBackendTests",
-    "DedicatedChromeNavigationTests", "DedicatedChromeViewportTests",
-    # Native daemons, PTYs and attach sockets.
-    "PagedZmxAttachEngineTests", "ZmxAttachEngineTests", "ZmxClientRestoreIntegrationTests",
-    "ZmxNativeHostManagedIntegrationTests", "ZmxResizePropagationTests",
-    "ZmxSurvivalIntegrationTests", "WebServerIntegrationTests",
-    # Port reuse, listener collisions and host socket inspection.
-    "DarwinLibprocSocketScannerTests", "PortScanObserverTrackerTests",
-    "WebServerAsyncLifecycleTests", "WebServerPortInUseTests", "WebServerTerminationTests",
-    "RunnerTailcatLinkTests", "TailcatHostIntegrationTests", "TailcatIntegrationTests",
+# Run these after all ordinary helpers exit. Process-local AppKit objects and
+# listeners bound to port 0 normally need no host-wide lock. Lanes share no
+# resource, so they overlap; suites within a lane do not.
+MAC_LANES = {
+    "screen": {
+        # Application activation, key windows, focus and system pasteboard.
+        "AgentNotificationActivationTests", "DeleteWorktreeConfirmationTests",
+        "FilePreviewCollectionTests", "FilePreviewWindowTests", "GhosttyClipboardReadTests",
+        # Launches a SwiftUI app in a child process and repeatedly shows and hides preview windows.
+        "FilePreviewWindowConstraintTests",
+        # Renders in child processes and fails if a frame or key echo is 40 to 100 ms late.
+        "MacPagedOutputDeadlockTests",
+        "PairingVisibilityObserverWindowTests", "TerminalFocusBindingSyncTests",
+        # Real browser processes.
+        "CodexBrowserLauncherTests", "DedicatedChromeBackendTests",
+        "DedicatedChromeNavigationTests", "DedicatedChromeViewportTests",
+    },
+    "native": {
+        # Native daemons, PTYs and attach sockets.
+        "PagedZmxAttachEngineTests", "ZmxAttachEngineTests", "ZmxClientRestoreIntegrationTests",
+        "ZmxNativeHostManagedIntegrationTests", "ZmxResizePropagationTests",
+        "ZmxSurvivalIntegrationTests", "WebServerIntegrationTests",
+        # Port reuse, listener collisions and host socket inspection.
+        "DarwinLibprocSocketScannerTests", "PortScanObserverTrackerTests",
+        "WebServerAsyncLifecycleTests", "WebServerPortInUseTests", "WebServerTerminationTests",
+        "RunnerTailcatLinkTests", "TailcatHostIntegrationTests", "TailcatIntegrationTests",
+    },
 }
 
 
-# Slow non-isolated suites that would otherwise turn a 20-suite batch into a
-# 70-100s tail bottleneck. Schedule each as its own batch at the front of the
-# parallel worker queue so it overlaps with the fast batches.
 MAC_HEAVY_SUITES = {
+    # Slow enough to turn a regular batch into a tail bottleneck.
     "LinuxHostPackagingTests",
     "RendererBuildTests",
+    # Counts sessions in TerminalWarmSessionStore.shared, which any SSH host
+    # server in the same process empties when it closes.
+    "ProtocolPhase4LoopbackTests",
 }
 
 
 class MacBatch(NamedTuple):
     pattern: str
     modules: tuple[str, ...]
-    isolated: bool
+    lane: str | None
 
 
-def mac_filters(test_ids, batch_size=20):
+def mac_filters(test_ids, batch_size=60):
     return [batch.pattern for batch in mac_batches(test_ids, batch_size)]
 
 
-def mac_batches(test_ids, batch_size=20):
+def mac_batches(test_ids, batch_size=60):
     suites = defaultdict(set)
     for identifier in test_ids:
         module, separator, name = identifier.partition(".")
@@ -77,11 +85,12 @@ def mac_batches(test_ids, batch_size=20):
     # Keep shared suite names together even on legacy aggregate builds.
     groups = defaultdict(list)
     heavy = []
-    isolated = []
+    exclusive = []
+    lanes = {name: lane for lane, names in MAC_LANES.items() for name in names}
     for name in sorted(suites):
         modules = tuple(sorted(suites[name]))
-        if name in MAC_ISOLATED_SUITES:
-            isolated.append((modules, [name]))
+        if name in lanes:
+            exclusive.append((modules, [name]))
         elif name in MAC_HEAVY_SUITES:
             heavy.append((modules, [name]))
         else:
@@ -89,11 +98,11 @@ def mac_batches(test_ids, batch_size=20):
     regular = [(modules, names[i:i + batch_size]) for modules, names in groups.items()
                for i in range(0, len(names), batch_size)]
     batches = []
-    for modules, names in heavy + regular + isolated:
+    for modules, names in heavy + regular + exclusive:
         # Swift Testing can match names with the module removed.
         pattern = ("^(?:(?:" + "|".join(map(re.escape, modules)) + r")\.)?(" +
                    "|".join(map(re.escape, names)) + r")(/|$)")
-        batches.append(MacBatch(pattern, modules, names[0] in MAC_ISOLATED_SUITES))
+        batches.append(MacBatch(pattern, modules, lanes.get(names[0])))
     compiled = [re.compile(batch.pattern) for batch in batches]
     for identifier in test_ids:
         expected = 0 if identifier.startswith("OwnershipModelTests.") else 1

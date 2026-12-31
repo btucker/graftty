@@ -2136,6 +2136,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.14** If xcodebuild prints its launch banner but no tests start within ten more minutes, the iOS runner shall retry once on a fresh simulator and shall never apply that deadline to running tests.
 
+**TECH-6.15** While a macOS test process runs without GRAFTTY_SHOW_TEST_WINDOWS set, the test support shall keep every window transparent and closed to mouse events, so that tests do not cover or interrupt the desktop.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
@@ -5333,6 +5335,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-22.71** While the host administration socket is at its client limit, the application shall promptly reject new clients and release idle or stalled connections at their I/O deadlines.
 
 **REMOTE-22.72** When Update Runner syncs agent tools with skill overwrite enabled, the application shall transfer each selected provider's local user skills and plugins with overwrite requested after verifying the runner's identity.
+
+**REMOTE-22.73** If another process already holds the host lease, then the application shall report the host as busy and close only its own lock file descriptor.
 
 ### REMOTE-23.x
 

@@ -99,6 +99,16 @@ For new features and bug fixes, follow a RED/GREEN TDD process:
 4. **Run `scripts/swiftpm test`** to confirm it passes (and that no other tests regressed).
 5. **Run `scripts/generate-specs.py`** and commit the updated `SPECS.md` alongside your code.
 
+## Comments must earn their place
+
+Write a comment, including a `///` doc comment, only when the code cannot be
+understood without it. Even then, first rewrite the code so it documents
+itself: rename a symbol, extract a function, or use a clearer type. A comment
+that remains states what no rewrite can show, such as a platform bug, an
+external limit, or why the obvious approach fails.
+
+`@spec` annotations are requirements and stay.
+
 ## Shared SwiftPM builds for local agents
 
 Local agents shall run SwiftPM builds through `scripts/swiftpm`:
