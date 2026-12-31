@@ -6,6 +6,7 @@ import CryptoKit
 import Foundation
 import NIOCore
 import NIOHTTP1
+import NIOSSL
 
 /// One in-memory grant per listener. Mac Settings alone can issue or revoke.
 /// The lock serializes redemption and channel registration with revocation.
@@ -90,7 +91,18 @@ public final class WebBrowserApproval: @unchecked Sendable {
             defer { channels.removeAll() }
             return Array(channels.values)
         }
-        for channel in closing { channel.close(promise: nil) }
+        for channel in closing {
+            // Revocation must not wait for an idle peer to acknowledge TLS
+            // close_notify. Start the outbound close below the TLS handler.
+            channel.eventLoop.execute {
+                guard channel.isActive else { return }
+                if let tls = try? channel.pipeline.syncOperations.context(handlerType: NIOSSLServerHandler.self) {
+                    tls.close(promise: nil)
+                } else {
+                    channel.close(promise: nil)
+                }
+            }
+        }
     }
 
     private func remaining(_ grant: Grant) -> Double {
