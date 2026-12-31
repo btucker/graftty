@@ -262,6 +262,57 @@ struct IPadRootLayoutSettlingTests {
         #expect(box.sidebarColorScheme == .dark)
     }
 
+    /// UIKit gives a focused text field Command and an arrow unless a command
+    /// claims priority, so what the split view publishes decides who gets the key.
+    @Test("Focused text gives up the arrow shortcuts it has no use for, and Back and Forward change the worktree", .timeLimit(.minutes(1)))
+    func arrowShortcutsFollowFocusedText() async throws {
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: true)
+        defer { fixture.cleanUp() }
+        await fixture.unlock()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = UIHostingController(rootView: fixture.root)
+        window.makeKeyAndVisible()
+        let host = try #require(window.rootViewController)
+        try await awaitCommittedLayout("The split view is on screen") { firstSplitView(in: host)?.viewIfLoaded?.window === window }
+        let split = try #require(firstSplitView(in: host) as? RegularSplitViewController)
+        func offered() -> [WorktreeArrowCommand] {
+            (split.keyCommands ?? []).filter(\.wantsPriorityOverSystemBehavior)
+                .compactMap { ($0.propertyList as? String).flatMap(WorktreeArrowCommand.init(rawValue:)) }
+        }
+
+        let field = UITextField(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+        split.view.addSubview(field)
+        #expect(offered().isEmpty)
+        try #require(field.becomeFirstResponder())
+        #expect(offered() == WorktreeArrowCommand.allCases)
+        field.text = "one two"
+        #expect(offered().isEmpty)
+        field.text = ""
+
+        let state = fixture.state
+        let worktrees = ["/repo/a", "/repo/b"].map { path in
+            WorktreePanes(path: path, displayName: path, repoDisplayName: "repo", displayBranch: "main", state: .running,
+                          isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        }
+        func select(_ path: String) async throws {
+            state.select(hostID: state.selectedHostId, worktreePath: path, paneID: nil)
+            try await awaitCommittedLayout("\(path) is in Back history") { state.worktreeHistory.recentTargets.contains(path) }
+        }
+        try await select("/repo/a")
+        try await select("/repo/b")
+        for (command, path) in [(WorktreeArrowCommand.back, "/repo/a"), (.forward, "/repo/b")] {
+            try #require(field.becomeFirstResponder())
+            let key = try #require(split.keyCommands?.first { $0.propertyList as? String == command.rawValue })
+            // The unreachable host has no rows of its own, and selecting reads them again.
+            state.latestWorktrees = worktrees
+            split.performArrowCommand(key)
+            #expect(state.selectedWorktreePath == path)
+        }
+    }
+
     private func firstSplitView(in controller: UIViewController) -> UISplitViewController? {
         (controller as? UISplitViewController) ?? controller.children.lazy.compactMap { firstSplitView(in: $0) }.first
     }

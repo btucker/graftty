@@ -59,6 +59,12 @@ public struct WorktreeListContent: View {
     /// Holds rows still while someone is reaching for one, so a row doesn't
     /// move out from under a finger, report, or delete confirmation when activity arrives.
     @State private var rowHold: WorktreeActivitySections.Hold?
+    /// Moves through these rows with Command+Up and Command+Down. Nil on iPhone.
+    private let stepController: SidebarStepController?
+    /// The scroll identity a step moved to, until its rows can move again.
+    @State private var stepScrollID: String?
+    /// Keyboard stepping keeps the rows in place too (KBD-6.9).
+    private var heldRows: WorktreeActivitySections.Hold? { stepController?.hold ?? rowHold }
     /// Open queue sections and archive filter, by merged project ID.
     @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
     @State private var pointerGuard = SidebarPointerGuard()
@@ -172,8 +178,10 @@ public struct WorktreeListContent: View {
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
         onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
         onShowHosts: (() -> Void)? = nil,
-        session: MobileWorktreeListSession? = nil
+        session: MobileWorktreeListSession? = nil,
+        stepController: SidebarStepController? = nil
     ) {
+        self.stepController = stepController
         self.onShowHosts = onShowHosts
         self.providedSession = session
         self.feed = feed
@@ -382,6 +390,11 @@ public struct WorktreeListContent: View {
         worktree.path == selectedWorktreePath && feed.state.hostID(for: worktree) == selectedHostID
     }
 
+    /// While stepping highlights a row, only that row draws as selected (KBD-6.4).
+    private func drawsSelected(_ worktree: WorktreePanes) -> Bool {
+        stepController?.highlightedID.map { $0 == MergedWorktreeList.identity(worktree) } ?? isSelected(worktree)
+    }
+
     private func isOpening(_ worktree: WorktreePanes) -> Bool {
         openingWorktrees[MergedWorktreeList.identity(worktree)] != nil
     }
@@ -402,7 +415,42 @@ public struct WorktreeListContent: View {
         case error(String)
     }
 
+    // MARK: Command+Up and Command+Down
+
+    private var stepSource: SidebarStepController.Source {
+        .init(rows: { stepRows }, selectedID: { feed.state.rows.first(where: isSelected).map(MergedWorktreeList.identity) },
+              currentHold: { rowHold ?? projection.sections().hold },
+              highlight: { reveal($0) },
+              open: { step in
+                  reveal(step)
+                  beginSelectingWorktree(step.row.row)
+              })
+    }
+
+    /// Every row on screen or reachable through the rail, in displayed order.
+    private var stepRows: [WorktreeStepRow] {
+        let projection = projection
+        let currentID = stepController?.currentID
+        return projection.merged.projects.flatMap { project in
+            projection.sections(projectID: project.id, holding: heldRows)
+                .stepRows(projectID: project.id, disclosure: queueDisclosure[project: project.id],
+                          expandedPileID: expandedPinnedPile?.expandedPileID(for: project.id),
+                          selectedRowID: currentID, localDeviceID: nil,
+                          dirty: { $0.row.stats?.hasUncommittedChanges == true })
+        }
+    }
+
+    private func reveal(_ step: WorktreeStepRow) {
+        if selectedMergedID != step.projectID { navigation.showProject(step.projectID) }
+        stepScrollID = step.row.row.hasPinnedTile ? Self.shelfID(projectID: step.projectID) : Self.scrollID(step.row.row)
+    }
+
+    private static func shelfID(projectID: String) -> String { "pinned:" + projectID }
+    private static func scrollID(_ worktree: WorktreePanes) -> String { worktree.sidebar?.id ?? worktree.path }
+
     public var body: some View {
+        // Each render replaces the last one's copies of the selection and actions.
+        let _ = stepController?.source = stepSource
         presentedContent
         .onChange(of: feed.state) { _, _ in rowsChanged() }
         .task(id: selectedMergedID) { syncNavigation() }
@@ -423,9 +471,16 @@ public struct WorktreeListContent: View {
             if !holding, let rowHold, rowHold.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
                 pointerGuard.cardArrived()
             }
-            rowHold = holding ? projection.sections().hold : nil
+            rowHold = holding ? stepController?.hold ?? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
                 ? mobileProjection.workingAgents : nil
+        }
+        .onChange(of: stepController?.hold) { held, hold in
+            guard hold == nil else { return }
+            stepScrollID = nil
+            if rowHold == nil, let held, held.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
+                pointerGuard.cardArrived()
+            }
         }
         .onChange(of: navigation.query) { _, query in
             closeReport()
@@ -690,6 +745,7 @@ public struct WorktreeListContent: View {
         pendingDelete = PendingWorktreeDelete.reconciled(pendingDelete, in: list)
         syncNavigation()
         if let created = worktreeCreation.takeReadySelection(in: list, generation: selectionIntentGeneration) {
+            stepController?.cancel()
             rememberWorktree(created)
             if let host = feed.host(for: created) { onSelect(host, created) }
         }
@@ -698,7 +754,8 @@ public struct WorktreeListContent: View {
     private func rememberWorktree(_ worktree: WorktreePanes) {
         let id = merged.mergedID(forMember: SidebarProjection.projectID(worktree))
         navigation.rememberedWorktrees[id] = MergedWorktreeList.identity(worktree)
-        navigation.selectedProjectID = id
+        // A selection can arrive after a newer key press has moved on to another project's row.
+        if stepController?.highlightedID == nil { navigation.selectedProjectID = id }
     }
 
     private func consumePendingWorktreeRoute() {
@@ -1164,6 +1221,7 @@ public struct WorktreeListContent: View {
 
     private func openReportTarget(_ item: SidebarActivityItem, worktrees: [WorktreePanes],
                                   takesControl: Bool = false) async -> Bool {
+        stepController?.cancel()
         let token = navigation.beginOpening(item)
         let succeeded = await openAttention(item, worktrees: worktrees, takesControl: takesControl)
         navigation.finishOpening(token, succeeded: succeeded, navigateToProject: true)
@@ -1171,6 +1229,7 @@ public struct WorktreeListContent: View {
     }
 
     private func selectProject(_ project: SidebarProject) {
+        stepController?.cancel()
         // A sidebar pick opens one of the project's worktrees; an iPhone pick
         // only shows the project's list.
         Self.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: !isSidebar)
@@ -1295,7 +1354,7 @@ public struct WorktreeListContent: View {
                             }
                         } else {
                             ForEach(projectIDs, id: \.self) { projectID in
-                                let sections = projection.sections(projectID: projectID, holding: rowHold)
+                                let sections = projection.sections(projectID: projectID, holding: heldRows)
                                 Section {
                                     if !sections.pinned.isEmpty {
                                         pinnedTiles(sections.pinned, projectID: projectID, projection: projection)
@@ -1375,13 +1434,17 @@ public struct WorktreeListContent: View {
                               let anchor = SidebarWorktreeViewportRow.topVisible(in: positions.filter { $0.projectID == scrollKey }) else { return }
                         navigation.scrollAnchors[scrollKey] = anchor
                     }
+                    .onChange(of: stepScrollID) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
                     .task(id: scrollKey) {
                         restoringWorktreeScroll = true
                         defer {
                             restoringWorktreeScroll = false
                             if !Task.isCancelled { restoredWorktreeProjectID = scrollKey }
                         }
-                        guard let scrollKey, let anchor = navigation.scrollAnchors[scrollKey] else { return }
+                        // A step into this project shows the row it moved to.
+                        guard let scrollKey, let anchor = stepScrollID ?? navigation.scrollAnchors[scrollKey] else { return }
                         // List installs its new row IDs after the project changes.
                         // Restore through ScrollViewReader; List does not consume
                         // the ScrollView-only scrollPosition binding.
@@ -1419,7 +1482,7 @@ public struct WorktreeListContent: View {
     /// a long press offers the row's menu, and dragging one onto another reorders.
     private func pinnedTiles(_ rows: [MergedWorktreeRow], projectID: String, projection: SidebarListProjection) -> some View {
         let items = PinnedTilePile.items(from: rows, localDeviceID: nil)
-        let selectedRowID = rows.first(where: { isSelected($0.row) })?.id
+        let selectedRowID = rows.first(where: { drawsSelected($0.row) })?.id
         let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
         let spacing = PinnedTile.mobileSpacing
         // Limit the available width to five columns even on a landscape phone.
@@ -1546,6 +1609,7 @@ public struct WorktreeListContent: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .moveDisabled(true)
+        .id(Self.shelfID(projectID: projectID))
     }
 
     @ViewBuilder
@@ -1624,7 +1688,10 @@ public struct WorktreeListContent: View {
         let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: nil) : nil
         let opening = pile.rows.contains { isOpening($0.row) }
         let expand = {
-            if tileHasSettled { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
+            if tileHasSettled {
+                stepController?.cancel()
+                expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id)
+            }
         }
         return PinnedTilePileFace(
             identity: wt.iconIdentity,
@@ -1692,7 +1759,7 @@ public struct WorktreeListContent: View {
             PinnedTileFace(identity: wt.iconIdentity, project: project,
                            imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
                            word: word,
-                           hostBadge: badge, state: state, isSelected: isSelected(wt), isAnchor: isAnchor, isOpening: opening)
+                           hostBadge: badge, state: state, isSelected: drawsSelected(wt), isAnchor: isAnchor, isOpening: opening)
         } primaryAction: {
             open()
         }
@@ -1700,7 +1767,7 @@ public struct WorktreeListContent: View {
         .menuIndicator(.hidden)
         .modifier(report)
         .modifier(deleteConfirmation(wt, anchor: .tile))
-        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
+        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: drawsSelected(wt), open: open)
         .accessibilityValue(opening ? "Opening" : "")
         .id(row.id)
     }
@@ -1729,7 +1796,7 @@ public struct WorktreeListContent: View {
                 return active.isPinned && active.projectID == projectID
             },
             onHover: { _ in
-                openMobileUnpinPreviewAtTop(for: projectID, sections: projection.sections(projectID: projectID, holding: rowHold))
+                openMobileUnpinPreviewAtTop(for: projectID, sections: projection.sections(projectID: projectID, holding: heldRows))
             },
             onExit: { dragPreview.scheduleClearUnpin(for: projectID) },
             onDrop: { sourceID in _ = handleUnpinDrop(sourceID: sourceID, projectID: projectID) }
@@ -1778,7 +1845,7 @@ public struct WorktreeListContent: View {
             project: member,
             projectIconData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
             theme: theme,
-            isActive: isSelected(wt),
+            isActive: drawsSelected(wt),
             isOpening: isOpening(wt),
             isSidebar: isSidebar,
             inNeedsYou: inQueue ? false : unpinSection.map { $0 == .needsYou },
@@ -1836,11 +1903,11 @@ public struct WorktreeListContent: View {
                 _ = handleUnpinDrop(sourceID: sourceID, projectID: projectID)
             }
         ))
-        .id(wt.sidebar?.id ?? wt.path)
+        .id(Self.scrollID(wt))
         .background(GeometryReader { geometry in
             let frame = geometry.frame(in: .named(worktreeScrollSpace))
             Color.clear.preference(key: SidebarWorktreeViewportPreference.self, value: [
-                SidebarWorktreeViewportRow(id: wt.sidebar?.id ?? wt.path, minY: frame.minY, maxY: frame.maxY,
+                SidebarWorktreeViewportRow(id: Self.scrollID(wt), minY: frame.minY, maxY: frame.maxY,
                                            projectID: merged.mergedID(forMember: memberID))
             ])
         })
@@ -1905,6 +1972,7 @@ public struct WorktreeListContent: View {
     }
 
     private func beginSelectingWorktree(_ worktree: WorktreePanes) {
+        stepController?.cancel()
         guard let route = route(for: worktree) else {
             showErrorToast("The host for this worktree isn't connected.")
             return
@@ -2016,6 +2084,7 @@ public struct WorktreeListContent: View {
     }
 
     private func openMigratedWorktree(on host: Host, path: String) {
+        stepController?.cancel()
         closeReport()
         selectionIntentGeneration &+= 1
         let generation = selectionIntentGeneration
@@ -2042,6 +2111,7 @@ public struct WorktreeListContent: View {
 
     /// Own the request outside the sheet so dismissal never cancels creation.
     private func beginCreatingWorktree(_ submission: AddWorktreeSheetView.Submission) {
+        stepController?.cancel()
         let provider: RemoteConnectionProvider? = submission.route.provider
         let request = submission.request
         let repository = submission.repository

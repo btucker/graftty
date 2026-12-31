@@ -15,6 +15,8 @@ struct MultiPaneDetailView: View {
     let onFocusRequestsConsumed: () -> Void
     let ghosttyCommandContext: MobileGhosttyCommandContext
     let onSelectPane: (String) -> Void
+    /// Focuses the pane the workspace settled on, which nobody tapped.
+    var onFollowPane: ((String) -> Void)? = nil
     let onBackToWorktrees: () -> Void
     let workspaceStore: MobileWorkspaceStore
     var onNewTerminal: () -> Void = {}
@@ -34,6 +36,7 @@ struct MultiPaneDetailView: View {
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
     @Environment(\.multiHostFeed) private var feed
+    @Environment(SidebarStepController.self) private var stepController: SidebarStepController?
     @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
     @State private var ownChatModels = MobileChatTab.makeStore()
@@ -209,6 +212,8 @@ struct MultiPaneDetailView: View {
                             onFocusRequestsConsumed: onFocusRequestsConsumed,
                             ghosttyCommandContext: ghosttyCommandContext,
                             onSelect: {
+                                // Returning to this pane gives up a row waiting to open.
+                                if stepController?.highlightedID != nil { stepController?.cancel() }
                                 guard focusedPaneId != sessionName else { return }
                                 onSelectPane(sessionName)
                             },
@@ -281,7 +286,7 @@ struct MultiPaneDetailView: View {
         workspaceStore.synchronize(hostID: host.id, worktree: worktree, focused: focusedPaneId, revealFocused: revealFocused)
         if let selected = currentWorkspace.focusedSession, selected != focusedPaneId,
            worktree.agents?.contains(where: { $0.presentationSessionName == selected && $0.isCompleted }) == true {
-            onSelectPane(selected)
+            (onFollowPane ?? onSelectPane)(selected)
         }
         for session in previous.subtracting(live) {
             retainedPanes?.remove(.init(hostID: host.id, sessionName: session))
