@@ -529,12 +529,13 @@ struct RemoteTerminalSurfaceBackendTests {
             backend.close()
             closeFinished.setTrue()
         }
-        let closedDuringWrite = await runOnNewThread {
-            blocker.waitUntilEntered()
+        let (entered, closedDuringWrite) = await runOnNewThread {
+            let entered = blocker.waitUntilEntered()
             Thread.sleep(forTimeInterval: 0.05)
             defer { blocker.release() }
-            return closeFinished.value
+            return (entered, closeFinished.value)
         }
+        #expect(entered)
         #expect(!closedDuringWrite)
         await close
     }
@@ -1159,9 +1160,12 @@ private final class BlockingRemoteSurfaceWrite: @unchecked Sendable {
         }
     }
 
-    func waitUntilEntered() {
-        condition.withLock {
-            while !entered { condition.wait() }
+    @discardableResult
+    func waitUntilEntered() -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        return condition.withLock {
+            while !entered, condition.wait(until: deadline) {}
+            return entered
         }
     }
 

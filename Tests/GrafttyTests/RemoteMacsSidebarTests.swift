@@ -33,7 +33,7 @@ struct RemoteMacsSidebarTests {
         func waitForSelections(reach count: Int) async throws {
             for _ in 0..<500 where selections.count < count { try await Task.sleep(for: .milliseconds(20)) }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        hosting.layoutSubtreeIfNeeded()
         hosting.rootView = content(second)
         try await waitForSelections(reach: 1)
         #expect(selections == [RemoteMacSidebarSelection(identity: second, worktreePath: path)])
