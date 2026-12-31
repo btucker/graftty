@@ -157,6 +157,18 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             os.set_blocking(output_fd, output_was_blocking)
 
 
+# Most slow tests wait on timers, windows or child processes. Overlapping a few
+# of them hides that waiting. Without a limit Swift Testing starts every test
+# at once, and tests that check short deadlines fail for want of a core.
+PARALLEL_WIDTH = 4
+
+
+def parallelism(isolated):
+    if isolated:
+        return ["--no-parallel"]
+    return ["--experimental-maximum-parallelization-width", str(PARALLEL_WIDTH)]
+
+
 class SwiftBatch(NamedTuple):
     name: str
     command: list[str]
@@ -196,13 +208,14 @@ def run_batches(jobs, evidence, max_workers=4):
                 time.sleep(0.05)
             for process, status in finished:
                 job = running.pop(process)
-                if status:
+                keep_going = os.environ.get("GRAFTTY_CI_KEEP_GOING") == "1"  # TEMPORARY
+                if status and not keep_going:
                     stop_batches(running)
                 print(f"::group::Swift Testing {job.name} (exit {status})", flush=True)
                 with (evidence / f"{job.name}.log").open("rb") as log:
                     shutil.copyfileobj(log, sys.stdout.buffer)
                 print("\n::endgroup::", flush=True)
-                if status:
+                if status and not keep_going:
                     raise subprocess.CalledProcessError(status, job.command)
     finally:
         stop_batches(running)
@@ -236,7 +249,7 @@ def main():
             result.unlink(missing_ok=True)
             attachments = evidence / "attachments" / name
             attachments.mkdir(parents=True, exist_ok=True)
-            command = [*testing_runners[module], "--no-parallel", "--filter", batch.pattern,
+            command = [*testing_runners[module], *parallelism(batch.isolated), "--filter", batch.pattern,
                        "--attachments-path", str(attachments), "--xunit-output", str(result)]
             jobs.append(SwiftBatch(name, command, batch.isolated))
             result_paths.append(result)

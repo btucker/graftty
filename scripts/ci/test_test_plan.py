@@ -76,7 +76,9 @@ class MacRunnerTests(unittest.TestCase):
                 if str(helper) in command:
                     binary = Path(command[command.index("--test-bundle-path") + 1])
                     self.assertEqual(binary, binaries[binary.name])
-                    self.assertIn("--no-parallel", command)
+                    self.assertNotIn("--no-parallel", command)
+                    self.assertEqual(command[command.index("--experimental-maximum-parallelization-width") + 1],
+                                     str(mac_runner.PARALLEL_WIDTH))
                     expected_environment = {
                         "DYLD_FRAMEWORK_PATH": ":".join(("caller-frameworks", str(platform / "Developer/Library/Frameworks"),
                                                         str(platform / "Developer/Library/PrivateFrameworks"))),
@@ -134,6 +136,11 @@ class MacRunnerTests(unittest.TestCase):
                     (evidence / "verified-xctests.json").read_text()
             finally:
                 os.chdir(previous)
+
+    def test_isolated_suites_run_one_test_at_a_time(self):
+        self.assertEqual(mac_runner.parallelism(isolated=True), ["--no-parallel"])
+        self.assertEqual(mac_runner.parallelism(isolated=False),
+                         ["--experimental-maximum-parallelization-width", str(mac_runner.PARALLEL_WIDTH)])
 
     def test_pool_overlaps_regular_jobs_but_drains_before_isolation(self):
         running = set()

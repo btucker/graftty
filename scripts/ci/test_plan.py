@@ -43,7 +43,7 @@ MAC_ISOLATED_SUITES = {
 }
 
 
-# Slow non-isolated suites that would otherwise turn a 20-suite batch into a
+# Slow non-isolated suites that would otherwise turn a regular batch into a
 # 70-100s tail bottleneck. Schedule each as its own batch at the front of the
 # parallel worker queue so it overlaps with the fast batches.
 MAC_HEAVY_SUITES = {
@@ -58,11 +58,11 @@ class MacBatch(NamedTuple):
     isolated: bool
 
 
-def mac_filters(test_ids, batch_size=20):
+def mac_filters(test_ids, batch_size=60):
     return [batch.pattern for batch in mac_batches(test_ids, batch_size)]
 
 
-def mac_batches(test_ids, batch_size=20):
+def mac_batches(test_ids, batch_size=60):
     suites = defaultdict(set)
     for identifier in test_ids:
         module, separator, name = identifier.partition(".")

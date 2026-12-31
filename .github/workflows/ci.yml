@@ -458,6 +458,8 @@ jobs:
         # Serial Swift Testing batches can take 20 minutes before XCTest starts.
         # The runner still limits each Swift Testing process to 180 seconds.
         timeout-minutes: 30
+        env:
+          GRAFTTY_CI_KEEP_GOING: '1' # TEMPORARY: list every suite that is not parallel-safe
         run: python3 -B scripts/ci/run-macos-tests.py
 
       - name: Upload Mac test selection
