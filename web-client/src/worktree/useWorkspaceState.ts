@@ -1,3 +1,4 @@
+import { preferences } from '../preferences';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { parseLayout, type WorkspaceLayout } from './workspaceLayout';
 
@@ -13,7 +14,7 @@ const KEY = 'graftty.workspace.';
 
 function read(path: string): WorkspaceState {
   try {
-    const saved = (JSON.parse(localStorage.getItem(KEY + path) ?? '{}') ?? {}) as WorkspaceState;
+    const saved = (JSON.parse(preferences().getItem(KEY + path) ?? '{}') ?? {}) as WorkspaceState;
     return { ...saved, layout: parseLayout(saved.layout) };
   } catch { return {}; }
 }
@@ -29,7 +30,7 @@ export function useWorkspaceState(path: string): [WorkspaceState, (change: Parti
   const update = useCallback((change: Partial<WorkspaceState>) => {
     const next = { ...(latest.current[path] ?? stored), ...change };
     latest.current = { ...latest.current, [path]: next };
-    try { localStorage.setItem(KEY + path, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
+    try { preferences().setItem(KEY + path, JSON.stringify(next)); } catch { /* Private browsing: keep it for this visit. */ }
     setStates(latest.current);
   }, [path, stored]);
   return [state, update];
