@@ -743,6 +743,10 @@ final class RelayedTerminalByteStream:
     private var receiveTask: Task<Void, Never>?
     private var closed = false
     private var claimedControl = false
+    /// The home host grants automatic control once per opening, so ask once.
+    private var requestedAutomaticControl = false
+    /// The outer owner's size, kept until the home host lets this relay apply it.
+    private var requestedGrid: (cols: Int, rows: Int)?
     private var ownershipSnapshot: DisplayOwnershipSnapshot?
     private var latestPTYSize: (cols: UInt16, rows: UInt16)?
     private var ptySizeHandler: ((_ cols: UInt16, _ rows: UInt16) -> Void)?
@@ -840,7 +844,7 @@ final class RelayedTerminalByteStream:
         guard state.isOpen else { return }
         if state.shouldClaim {
             // REMOTE-13.19: the relay starts as a passive downstream viewer.
-            // Only input from the outer owner makes this channel interactive.
+            // Input from the outer owner is an explicit claim.
             await client.sendHello(clientID: displayClientID, kind: .mac, role: .interactive,
                                    visible: true, cols: state.cols, rows: state.rows)
             await client.takeControl(
@@ -854,35 +858,63 @@ final class RelayedTerminalByteStream:
     }
 
     func resize(cols: Int, rows: Int) async {
+        guard client.supportsWebControlTextFrames else {
+            let isOpen = lock.withLock {
+                self.cols = cols
+                self.rows = rows
+                return !closed
+            }
+            if isOpen { await client.resize(cols: cols, rows: rows) }
+            return
+        }
         let state = lock.withLock {
             self.cols = cols
             self.rows = rows
+            requestedGrid = (cols, rows)
+            let shouldRequest = !closed && !isOwnerLocked && !claimedControl && !requestedAutomaticControl
+            if shouldRequest { requestedAutomaticControl = true }
             return (
                 isOpen: !closed,
-                ownerEpoch: isOwnerLocked
-                    ? ownershipSnapshot?.epoch
-                    : nil,
+                isOwner: isOwnerLocked,
+                shouldRequest: shouldRequest,
                 authoritativeSize: latestPTYSize,
                 sizeHandler: ptySizeHandler
             )
         }
         guard state.isOpen else { return }
-        if client.supportsWebControlTextFrames {
-            if let ownerEpoch = state.ownerEpoch {
-                await client.ownerResize(
-                    clientID: displayClientID,
-                    epoch: ownerEpoch,
-                    cols: cols,
-                    rows: rows
-                )
-            } else if let size = state.authoritativeSize {
-                // The outer session accepted the follower's window-change
-                // before this adapter could reject it. Reassert the actual
-                // downstream owner's grid even when it has not changed.
-                state.sizeHandler?(size.cols, size.rows)
-            }
-        } else {
-            await client.resize(cols: cols, rows: rows)
+        if state.isOwner {
+            await applyRequestedGrid()
+            return
+        }
+        // The outer session accepted this size before the home host could
+        // reject it. Reassert the actual grid even when it has not changed.
+        if let size = state.authoritativeSize {
+            state.sizeHandler?(size.cols, size.rows)
+        }
+        if state.shouldRequest {
+            // REMOTE-13.19: only the outer owner's sizes reach this stream, so
+            // its device just opened the pane. An interactive hello asks for
+            // automatic control and, unlike takeControl, leaves another device's explicit
+            // takeover on the home host in place.
+            await initialHello.value
+            guard lock.withLock({ !closed }) else { return }
+            await client.sendHello(clientID: displayClientID, kind: .mac, role: .interactive,
+                                   visible: true, cols: cols, rows: rows)
+        }
+    }
+
+    /// Sends the outer owner's latest size while this relay controls the pane.
+    /// Resizes and ownership changes arrive on different tasks, so repeat
+    /// until the last size sent is the latest one.
+    private func applyRequestedGrid() async {
+        var sent: (cols: Int, rows: Int)?
+        while let next = lock.withLock({ () -> (epoch: UInt64, cols: Int, rows: Int)? in
+            guard !closed, isOwnerLocked, let epoch = ownershipSnapshot?.epoch, let grid = requestedGrid,
+                  sent?.cols != grid.cols || sent?.rows != grid.rows else { return nil }
+            return (epoch, grid.cols, grid.rows)
+        }) {
+            await client.ownerResize(clientID: displayClientID, epoch: next.epoch, cols: next.cols, rows: next.rows)
+            sent = (next.cols, next.rows)
         }
     }
 
@@ -906,7 +938,7 @@ final class RelayedTerminalByteStream:
         else { return true }
         switch envelope {
         case .ownership(let snapshot):
-            handleOwnershipSnapshot(snapshot)
+            if handleOwnershipSnapshot(snapshot) { await applyRequestedGrid() }
         case .grid(let cols, let rows):
             reportPTYSize(cols: cols, rows: rows)
         case .streamSync(let incarnation, let mutationEpoch, let seq) where paged:
@@ -923,11 +955,17 @@ final class RelayedTerminalByteStream:
         return true
     }
 
+    /// Returns true when control was just granted. A new epoch is a new grant
+    /// even if the loss before it was never seen here. The home host's terminal
+    /// keeps its old size until an owner resize, even if the snapshot already
+    /// shows ours: a pane that never had an owner records the hello's size.
     private func handleOwnershipSnapshot(
         _ snapshot: DisplayOwnershipSnapshot
-    ) {
+    ) -> Bool {
+        var gainedControl = false
         let callback: ((_ cols: UInt16, _ rows: UInt16) -> Void)? =
             lock.withLock {
+            let previousOwnedEpoch = isOwnerLocked ? ownershipSnapshot?.epoch : nil
             if let previous = ownershipSnapshot,
                (snapshot.epoch < previous.epoch
                     || (snapshot.epoch == previous.epoch
@@ -935,8 +973,8 @@ final class RelayedTerminalByteStream:
                 return nil
             }
             ownershipSnapshot = snapshot
-            claimedControl = snapshot.ownerClientID == displayClientID
-                && snapshot.ownerKind == .mac
+            claimedControl = isOwnerLocked
+            gainedControl = isOwnerLocked && previousOwnedEpoch != snapshot.epoch
             // An ownerless epoch-zero greeting echoes our hello dimensions;
             // only the source's grid or a claimed display can size followers.
             guard !snapshot.isOwnerless || snapshot.epoch > 0 else { return nil }
@@ -947,6 +985,7 @@ final class RelayedTerminalByteStream:
             return changed ? ptySizeHandler : nil
         }
         callback?(snapshot.grid.cols, snapshot.grid.rows)
+        return gainedControl
     }
 
     private func reportPTYSize(cols: UInt16, rows: UInt16) {

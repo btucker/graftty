@@ -37,11 +37,13 @@ extension WebServer {
     enum WebSocketTarget: Equatable, Sendable {
         case terminal(String)
         case chat
+        case presence
     }
 
     /// What a WebSocket request asks for; nil for anything the server does not serve.
     static func webSocketTarget(in uri: String) -> WebSocketTarget? {
-        uri == "/ws/chat" ? .chat : webSocketSession(in: uri).map(WebSocketTarget.terminal)
+        if uri == "/ws/presence" { return .presence }
+        return uri == "/ws/chat" ? .chat : webSocketSession(in: uri).map(WebSocketTarget.terminal)
     }
 }
 

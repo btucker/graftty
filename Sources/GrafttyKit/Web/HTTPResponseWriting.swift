@@ -83,11 +83,11 @@ func writeHTTPResponse(
     if let framePolicy {
         // `frame-ancestors` in the policy names the only page that may embed this one.
         policy = framePolicy
-        headers.add(name: "Referrer-Policy", value: "no-referrer")
         headers.add(name: "X-DNS-Prefetch-Control", value: "off")
     } else {
         headers.add(name: "X-Frame-Options", value: "DENY")
     }
+    headers.add(name: "Referrer-Policy", value: framePolicy == nil ? "same-origin" : "no-referrer")
     headers.add(name: "Content-Security-Policy", value: policy)
     headers.add(name: "X-Content-Type-Options", value: "nosniff")
     headers.add(name: "Cache-Control", value: cacheControl)

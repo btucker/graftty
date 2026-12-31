@@ -34,7 +34,7 @@ struct WebServerAuthTests {
         #expect(http.statusCode == 403)
     }
 
-    @Test("@spec WEB-6.3: When the bundled web client requests a WebSocket credential, the application shall issue it only to a Tailscale-authorized peer using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.")
+    @Test("@spec WEB-6.3: When the bundled web client requests a WebSocket credential, the application shall issue it only to an authorized peer with any required browser approval using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.")
     func webSocketCredentialRequiresAuthorizedRequest() async throws {
         let server = WebServer(
             config: Self.makeConfig(),
@@ -249,7 +249,7 @@ struct WebServerAuthTests {
     }
 
     @Test("""
-    @spec WEB-5.4: When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. Access to `/sessions` shall be gated by the same Tailscale-whois authorization as every other path (`WEB-2.1` / `WEB-2.2`).
+    @spec WEB-5.4: When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. Private access requires Tailscale owner authorization. The temporary gateway requires WEB-2.11.
     """)
     func sessionsEndpointReturnsJSONFromProvider() async throws {
         let expected = [
@@ -369,7 +369,7 @@ struct WebServerAuthTests {
     }
 
     @Test("""
-    @spec REMOTE-5.1: When a client requests a WebSocket upgrade to `/ws`, the application shall check Tailscale peer authorization even if the client has a valid WebSocket credential.
+    @spec REMOTE-5.1: When a private client requests a WebSocket upgrade to `/ws`, the application shall check Tailscale peer authorization even if the client has a valid WebSocket credential.
     """)
     func wsUpgradeRejectedWhenAuthDenies() async throws {
         let peer = PeerPermission()
@@ -400,7 +400,7 @@ struct WebServerAuthTests {
         #expect(await Self.upgradeStatus(for: request) == 403)
     }
 
-    @Test("@spec WEB-3.3: When a client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.")
+    @Test("@spec WEB-3.3: When a private client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.")
     func wsUpgradeRequiresConfiguredOriginAndCredential() async throws {
         let sessionName = "registered-pane"
         let server = WebServer(

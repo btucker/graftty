@@ -1,3 +1,4 @@
+import { hostFetch } from '../browserApproval';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, Link } from '@tanstack/react-router';
 import { attachmentsProblem, draftDocument, pngImage, type DraftDocument, type DraftImage } from '../chat/attachments';
@@ -31,7 +32,7 @@ export function NewWorktreePage() {
     let current = true;
     void (async () => {
       try {
-        const response = await fetch('/repos', { credentials: 'same-origin' });
+        const response = await hostFetch('/repos', { credentials: 'same-origin' });
         if (!response.ok) throw new Error(`Could not list projects (${response.status})`);
         const repos = (await response.json()) as RepoInfo[];
         if (current) setState({ kind: 'ready', repos });
