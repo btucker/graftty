@@ -467,6 +467,8 @@ Each stage ships on its own.
 
 1. **Nothing sends you to the terminal.** Plans, Codex in Needs you, the live
    terminal panel, wrapped tables, clear send errors, housekeeping hidden.
+   It ships in two parts: 1a is everything but the panel, and 1b is the live terminal
+   panel with Chat from launch.
 2. **Smooth enough to move.** Claude streaming, layout of the active turn only, delivery
    states, and the motion targets measured on a long session. Motion on top of today's
    stalls would stutter, so this comes before the new screen.
@@ -485,9 +487,9 @@ The harness contract starts in stage 1 and grows with each stage.
 
 Short experiments before stages 1, 2 and 3:
 
-- Can Claude's permission hook approve a plan, choose the next mode and return
-  feedback? The documentation doesn't say. If not, show the plan in Chat and
-  answer through the live terminal panel.
+- **Answered on 2026-12-31:** Claude's permission hook can approve a plan, choose the
+  next mode for the session, and return feedback that keeps Claude planning. It worked in
+  four throwaway sessions of Claude Code 2.1.358, and the hook receives the whole plan.
 - Does `MessageDisplay` stay fast enough not to slow Claude's terminal? If not,
   show the current paragraph from the terminal screen as a preview.
 - Do agents send useful pictures and moments? Ask all three harnesses to describe ten
