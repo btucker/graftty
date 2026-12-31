@@ -1,8 +1,6 @@
 #if os(macOS)
 import AppKit
 
-/// Whether a window that a test shows stays invisible and lets clicks through.
-/// True as well when a developer asked to see test windows.
 @MainActor
 public func shownTestWindowStaysHidden() -> Bool {
     let environment = ProcessInfo.processInfo.environment
