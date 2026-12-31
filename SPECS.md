@@ -5018,6 +5018,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.102** While the user has not chosen a configuration source, mobile Add Worktree shall copy configuration only to a runner, and only from the project's sole other reachable checkout.
 
+**REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
+
 ### REMOTE-14.x — Shared project navigation
 
 **REMOTE-14.1** When a host publishes sidebar metadata, the application shall preserve the original worktree snapshot fields and decode older snapshots without navigation metadata.

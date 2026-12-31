@@ -274,6 +274,11 @@ public struct AddWorktreeSheetView: View {
                 }
             }
             .onChange(of: selectedProjectID) { _, _ in chooseDefaultRoute() }
+            .onChange(of: selectedChoice?.id) { _, _ in
+                // Both choices name one destination. Carried to another, they would start a copy nobody asked for.
+                profileSourceID = nil
+                overwriteExistingSkills = false
+            }
             .onChange(of: routes.map(\.choice)) { _, _ in
                 if selectedChoice == nil { chooseDefaultRoute() }
                 if selectedRoute == nil {
