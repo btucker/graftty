@@ -2924,6 +2924,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **KBD-5.6** When no worktree is selected, Ctrl+Option+Tab shall select the first attention worktree else the first on-disk worktree, and Ctrl+Option+Shift+Tab shall select the first attention worktree scanning backward from the end else the last on-disk worktree.
 
+### KBD-6.x
+
+**KBD-6.1** The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.
+
+**KBD-6.2** When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.
+
+**KBD-6.3** When the user presses Command+Down or Command+Up, the application shall select the next or previous row in the order the sidebar shows, skipping collapsed sections and projects, worktrees being created or deleted, and worktrees on hosts that are not connected, and shall stop at the first and last row.
+
+**KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
+
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step.
+
+**KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
+
+**KBD-6.7** While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.
+
+**KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
+
+**KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
 ## PR — PR/MR Status Display
 
 ### PR-1.x — Branch-to-PR Association

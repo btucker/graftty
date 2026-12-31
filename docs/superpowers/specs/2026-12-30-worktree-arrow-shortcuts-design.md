@@ -43,6 +43,16 @@ Macs. With nowhere to go, the key does nothing and does not reach the terminal
 or search, all four keys move the cursor as usual. The same applies while a web page has
 focus **(proposed)**.
 
+Two exceptions, added while building because opening a worktree puts the cursor in its
+Chat box on Mac and would stop the next press:
+
+- An empty text field does not take the keys, since there is no cursor to move.
+- For 2 seconds after the last Up or Down press, Up and Down keep moving between
+  worktrees even if the focused field contains text.
+
+**Pinned worktrees on several hosts:** a closed stack is one stop. A host waiting for the
+user is reached at its own Needs you row instead.
+
 ## What this gives up
 
 - In a terminal, Command+Left and Right no longer jump to the start and end of a line.
