@@ -31,7 +31,13 @@ public final class SidebarStepController {
     public private(set) var highlightedID: String?
     /// Keeps the rows in place from the first press until the stepping ends.
     public private(set) var hold: WorktreeActivitySections.Hold?
-    @ObservationIgnored public var source: Source?
+    /// Replaced on every render of the sidebar, so also whenever its selection moves.
+    @ObservationIgnored public var source: Source? {
+        didSet {
+            // Once the selection has moved, a later return to the old row is the user's.
+            if let opened, let source, source.selectedID() != opened.replacing { self.opened = nil }
+        }
+    }
 
     @ObservationIgnored private var stepper = WorktreeStepper()
     /// The row last opened here, and the selection it replaces. A paired Mac's

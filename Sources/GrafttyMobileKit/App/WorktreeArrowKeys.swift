@@ -8,6 +8,15 @@ import WebKit
 /// take the key back when the field has no use for it (KBD-6.5).
 @MainActor
 struct WorktreeArrowKeys {
+    /// Finds the focused view in one layout's window. Other windows can be active beside it.
+    @MainActor
+    final class Window {
+        weak var splitView: UIViewController?
+
+        var focusedResponder: UIResponder? { splitView?.viewIfLoaded?.window?.focusedResponder }
+    }
+
+    let window: Window
     /// True from a step until two seconds after the last one.
     let isStepping: () -> Bool
     let perform: (WorktreeArrowCommand) -> Void
@@ -49,12 +58,6 @@ struct WorktreeArrowKeys {
         case .back, .forward: break
         }
         return true
-    }
-
-    static var focusedResponder: UIResponder? {
-        UIApplication.shared.connectedScenes.lazy
-            .filter { $0.activationState == .foregroundActive }
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.focusedResponder }.first
     }
 }
 

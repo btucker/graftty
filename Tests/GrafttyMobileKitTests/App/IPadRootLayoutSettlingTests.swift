@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+@testable import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 import Testing
@@ -311,6 +312,43 @@ struct IPadRootLayoutSettlingTests {
             split.performArrowCommand(key)
             #expect(state.selectedWorktreePath == path)
         }
+    }
+
+    @Test("Tapping a notification gives up the row waiting to open before its worktree is found", .timeLimit(.minutes(1)))
+    func tappingANotificationGivesUpThePendingRow() async throws {
+        // Without a host there is no sidebar list to replace the rows set below.
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: false)
+        defer { fixture.cleanUp() }
+        await fixture.unlock()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = UIHostingController(rootView: fixture.root)
+        window.makeKeyAndVisible()
+        let host = try #require(window.rootViewController)
+        try await awaitCommittedLayout("The split view is on screen") { firstSplitView(in: host)?.viewIfLoaded?.window === window }
+
+        let worktrees = ["a", "b", "c"].map { name in
+            WorktreePanes(path: "/repo/" + name, displayName: name, repoDisplayName: "repo", displayBranch: name, state: .running,
+                          isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        }
+        let rows = MergedWorktreeList.build(rows: worktrees, availability: { _ in .reachable }, projectIsOnSeveralHosts: false)
+            .temporary.map { WorktreeStepRow(projectID: "p", row: $0) }
+        try #require(rows.count == 3)
+        let controller = SidebarStepController(sleep: { try await Task.sleep(for: $0 * 100) })
+        controller.source = .init(rows: { rows }, selectedID: { rows[0].row.id }, currentHold: { WorktreeActivitySections().hold },
+                                  highlight: { _ in }, open: { _ in })
+        fixture.state.stepController = controller
+        for _ in 0..<2 { controller.step(forward: true) }
+        #expect(controller.highlightedID == rows[2].row.id)
+
+        let route = MobileStopNotificationRoute(hostID: UUID(), worktreePath: "/repo/d", worktreeID: nil, originDeviceID: nil, paneID: nil)
+        fixture.notifications.open(MobileAgentNotifications.request(for: MobileStopNotification(identifier: "stop", pushDelivery: nil,
+            timestamp: Date(), title: "", subtitle: "", body: "", route: route)))
+        for _ in 0..<200 where controller.highlightedID != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(controller.highlightedID == nil)
+        #expect(controller.hold == nil)
     }
 
     private func firstSplitView(in controller: UIViewController) -> UISplitViewController? {

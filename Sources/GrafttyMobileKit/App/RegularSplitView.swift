@@ -140,7 +140,7 @@ final class RegularSplitViewController: UISplitViewController {
     override var keyCommands: [UIKeyCommand]? {
         guard let arrowKeys else { return super.keyCommands }
         return (super.keyCommands ?? [])
-            + arrowKeys.keyCommands(over: viewIfLoaded?.window?.focusedResponder, action: #selector(performArrowCommand(_:)))
+            + arrowKeys.keyCommands(over: arrowKeys.window.focusedResponder, action: #selector(performArrowCommand(_:)))
     }
 
     @objc func performArrowCommand(_ key: UIKeyCommand) {
@@ -303,6 +303,7 @@ private struct RegularSplitControllerRepresentable<Sidebar: View, Detail: View>:
     func makeUIViewController(context: Context) -> UISplitViewController {
         let split = RegularSplitViewController(style: .doubleColumn)
         split.arrowKeys = arrowKeys
+        arrowKeys?.window.splitView = split
         let coordinator = context.coordinator
         split.delegate = coordinator
         split.preferredSplitBehavior = .tile

@@ -24,7 +24,8 @@ public struct IPadRootLayout: View {
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
     @State private var showsHosts = false
-    @State private var stepController = SidebarStepController()
+    @State private var arrowKeyWindow = WorktreeArrowKeys.Window()
+    private var stepController: SidebarStepController { appState.stepController }
     /// The host whose theme and keybindings are showing.
     @State private var presentationHostID: UUID?
     @State private var paneEnvironment: PaneEnvironment = .empty
@@ -83,7 +84,7 @@ public struct IPadRootLayout: View {
                 idealSidebarWidth: max(projectRailWidth + 280, appState.sidebarWidth),
                 maxSidebarWidth: 676,
                 isDarkTheme: appState.theme.isDark,
-                arrowKeys: WorktreeArrowKeys(isStepping: { [stepController] in stepController.hold != nil },
+                arrowKeys: WorktreeArrowKeys(window: arrowKeyWindow, isStepping: { [stepController] in stepController.hold != nil },
                                              perform: performArrowCommand)
             ) {
                 Group {
@@ -473,7 +474,7 @@ public struct IPadRootLayout: View {
 
     private func performArrowCommand(_ command: WorktreeArrowCommand) {
         let continuesStep = stepController.hold != nil && (command == .previous || command == .next)
-        if !continuesStep, WorktreeArrowKeys.scrollPage(command, focused: WorktreeArrowKeys.focusedResponder) { return }
+        if !continuesStep, WorktreeArrowKeys.scrollPage(command, focused: arrowKeyWindow.focusedResponder) { return }
         switch command {
         case .back: navigateHistory(forward: false)
         case .forward: navigateHistory(forward: true)
@@ -624,7 +625,9 @@ public struct IPadRootLayout: View {
             !selectedMobileRemovedSessionNames.contains($0.sessionName)
         })?.sessionName {
             queueSplitFocusedPane(.down, target: target)
-        } else if let host = selectedHost, let path = appState.selectedWorktreePath, let coordinator {
+        } else if let host = selectedHost, let path = appState.selectedWorktreePath {
+            stepController.cancel()
+            guard let coordinator else { return }
             Task { @MainActor in
                 do {
                     let response = try await coordinator.sendWorktreeManagement(.open(worktreeID: path), to: host)
@@ -638,6 +641,7 @@ public struct IPadRootLayout: View {
         _ direction: PaneControlRequest.SplitDirection, target explicitTarget: String? = nil
     ) {
         guard let target = explicitTarget ?? appState.focusedPaneId else { return }
+        stepController.cancel()
         queuePaneMutation(.split(direction), target: target, followingFocus: explicitTarget == nil)
     }
 

@@ -6,6 +6,7 @@ import GrafttyCommandUI
 import GrafttyRemoteClient
 import SwiftUI
 import UIKit
+import WebKit
 @testable import GrafttyMobileKit
 
 @MainActor
@@ -771,11 +772,12 @@ struct WorktreeListContentTests {
 
     private func activityWorktree(_ name: String, project: String = "repo", pinned: Bool = false,
                                   notice: String? = nil, layout: PaneLayoutNode? = nil,
-                                  stop: SidebarAgentStop? = nil, paneIDs: [String: String]? = nil) -> WorktreePanes {
+                                  stop: SidebarAgentStop? = nil, paneIDs: [String: String]? = nil,
+                                  agents: [AgentSessionInfo]? = nil) -> WorktreePanes {
         .init(path: "/\(project)/\(name)", displayName: name, repoDisplayName: project, displayBranch: name, state: .running,
               isMainCheckout: false, prBadge: nil, stats: nil, attentionText: notice, attentionSource: notice == nil ? nil : .userNotify,
               layout: layout, sidebar: .init(id: "\(project):\(name)", projectID: project, paneIDs: paneIDs,
-                                             unseenAgentStop: stop, isPinned: pinned))
+                                             unseenAgentStop: stop, isPinned: pinned), agents: agents)
     }
 
     @Test("@spec IOS-9.22: While a mobile worktree creation is running, the application shall show its creating row in whichever worktree list is displayed and apply the same auto-selection rules across lists.", .timeLimit(.minutes(1)))
@@ -1236,8 +1238,8 @@ struct WorktreeListContentTests {
         try await sidebar.waitUntil { sidebar.workspace.opened.count == 2 }
         #expect(sidebar.workspace.opened == [names[1], names[3]])
 
-        // Back opens an earlier worktree. The next press starts there.
-        sidebar.controller.cancel()
+        // Something outside the sidebar opens an earlier worktree. The next press starts there.
+        try await sidebar.waitUntil { sidebar.controller.source?.selectedID() == sidebar.rows[3].row.id }
         sidebar.workspace.selected = sidebar.rows[1].row.row.path
         try await sidebar.waitUntil { sidebar.controller.currentID == sidebar.rows[1].row.id }
         sidebar.press()
@@ -1275,6 +1277,171 @@ struct WorktreeListContentTests {
         sidebar.press(forward: false)
         try await sidebar.waitUntil { selectedTiles(in: sidebar.window) == ["tile-1"] }
         #expect(filledRows(rows, in: sidebar.window).isEmpty)
+    }
+
+    /// The whole iPad layout over a feed the test fills. The pause is long enough
+    /// for the detail column to draw before it ends.
+    @MainActor
+    private final class SteppingLayout {
+        let fixture: SplitLayoutFixture
+        let feed = MultiHostFeed(coordinator: nil, updates: { _ in AsyncStream { _ in } })
+        let host: Host
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        var state: MobileAppModel { fixture.state }
+        var controller: SidebarStepController { state.stepController }
+        var rows: [WorktreeStepRow] { controller.source?.rows() ?? [] }
+
+        init(_ worktrees: [WorktreePanes], pauseScale: Int = 20) throws {
+            fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: true)
+            host = try #require(fixture.store.hosts.first)
+            feed.setHosts([host])
+            feed.receive(.frame(.snapshot(worktrees)), from: host)
+            fixture.state.stepController = SidebarStepController(sleep: { try await Task.sleep(for: $0 * pauseScale) })
+            window.traitOverrides.horizontalSizeClass = .regular
+            window.traitOverrides.verticalSizeClass = .regular
+            window.rootViewController = UIHostingController(rootView: IPadRootLayout(hostStore: fixture.store, appState: fixture.state)
+                .environment(\.multiHostFeed, feed)
+                .environment(\.scenePhase, .active)
+                .environment(\.accessibilityEnabled, true)
+                .defaultAppStorage(fixture.defaults))
+            window.makeKeyAndVisible()
+        }
+
+        func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            for _ in 0..<400 where !condition() {
+                window.rootViewController?.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(condition(), sourceLocation: sourceLocation)
+        }
+
+        func select(_ worktree: WorktreePanes) async throws {
+            IPadRootLayout.applyWorktreeSelection(appState: state, worktree: worktree)
+            try await waitUntil {
+                state.worktreeHistory.recentTargets.contains(worktree.path) && controller.currentID == rows.first { $0.row.row.path == worktree.path }?.row.id
+            }
+        }
+
+        /// Opens the second row and leaves the third waiting for the pause to end.
+        func stepOntoThirdRow() async throws {
+            for _ in 0..<2 { controller.step(forward: true) }
+            try await waitUntil { state.selectedWorktreePath == rows[1].row.row.path }
+            #expect(controller.highlightedID == rows[2].row.id)
+        }
+
+        func press(_ command: WorktreeArrowCommand) throws {
+            func splitView(in controller: UIViewController) -> RegularSplitViewController? {
+                (controller as? RegularSplitViewController) ?? controller.children.lazy.compactMap { splitView(in: $0) }.first
+            }
+            let split = try #require(window.rootViewController.flatMap { splitView(in: $0) })
+            split.performArrowCommand(UIKeyCommand(title: "", action: #selector(RegularSplitViewController.performArrowCommand(_:)),
+                                                   input: UIKeyCommand.inputLeftArrow, modifierFlags: .command, propertyList: command.rawValue))
+        }
+
+        func tearDown() {
+            controller.cancel()
+            controller.source = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            fixture.cleanUp()
+        }
+    }
+
+    private func steppingLayout(_ worktrees: [WorktreePanes], pauseScale: Int = 20) async throws -> SteppingLayout {
+        let layout = try SteppingLayout(worktrees, pauseScale: pauseScale)
+        try await layout.waitUntil { layout.rows.count == worktrees.count && layout.state.latestWorktrees.count == worktrees.count }
+        try await layout.select(worktrees[0])
+        return layout
+    }
+
+    private func completedAgent(_ id: String) -> AgentSessionInfo {
+        AgentSessionInfo(id: id, name: id, provider: "codex", status: "closed", sessionName: nil, completionID: "c-" + id,
+                         result: "Done.", retainedSessionName: id)
+    }
+
+    @Test("A notification or link that opens a worktree gives up the row waiting to open", .timeLimit(.minutes(1)), arguments: [false, true])
+    func openingFromOutsideTheSidebarGivesUpThePendingRow(link: Bool) async throws {
+        let worktrees = (0..<4).map { activityWorktree("row-\($0)", layout: .leaf(sessionName: "s-\($0)", title: "Shell",
+            attentionText: nil, isBusy: false, attentionSource: nil)) }
+        let layout = try await steppingLayout(worktrees, pauseScale: 4)
+        defer { layout.tearDown() }
+        layout.controller.step(forward: true)
+        layout.controller.step(forward: true)
+        #expect(layout.controller.highlightedID != nil)
+        let target = worktrees[3]
+        if link {
+            #expect(RootView.applyContextWorktree((target, worktrees), host: layout.host, feed: layout.feed, appState: layout.state,
+                                                  compact: false, showsProjectRail: true) == nil)
+        } else {
+            RootView.applyActivationTarget(.init(rows: worktrees, worktree: target, pane: try #require(target.layout?.leaves.first)),
+                                           host: layout.host, feed: layout.feed, to: layout.state)
+        }
+        #expect(layout.controller.highlightedID == nil)
+        #expect(layout.controller.hold == nil)
+        try await Task.sleep(for: WorktreeStepper.settleDelay * 4 + .milliseconds(300))
+        #expect(!layout.state.worktreeHistory.recentTargets.contains(worktrees[2].path))
+    }
+
+    /// With a pane the new terminal splits it; without one it opens the worktree's first.
+    @Test("Creating a terminal gives up the row waiting to open", .timeLimit(.minutes(1)), arguments: [false, true])
+    func creatingATerminalGivesUpThePendingRow(splitsPane: Bool) async throws {
+        var worktrees = (0..<3).map { activityWorktree("row-\($0)") }
+        if splitsPane {
+            worktrees[1] = activityWorktree("row-1", layout: .leaf(sessionName: "shell", title: "Shell",
+                                                                    attentionText: nil, isBusy: false, attentionSource: nil))
+        } else {
+            worktrees[1] = activityWorktree("row-1", agents: [completedAgent("done")])
+        }
+        let layout = try await steppingLayout(worktrees)
+        defer { layout.tearDown() }
+        let store = layout.state.workspaceStore
+        if !splitsPane { store.update(hostID: layout.host.id, worktree: worktrees[1]) { $0.addAgent("done") } }
+        try await layout.stepOntoThirdRow()
+        store.update(hostID: layout.host.id, worktree: worktrees[1]) { $0.drawerVisible = true }
+        try await layout.waitUntil { renderedObjects(in: layout.window)["New terminal"] != nil }
+        try #require(renderedObjects(in: layout.window)["New terminal"]?.accessibilityActivate() == true)
+        #expect(layout.controller.highlightedID == nil)
+        #expect(layout.controller.hold == nil)
+    }
+
+    @Test("A pane the app settles on after a step opens a worktree does not end the step", .timeLimit(.minutes(1)))
+    func followingAPaneKeepsStepping() async throws {
+        var worktrees = (0..<3).map { activityWorktree("row-\($0)") }
+        let agents = [completedAgent("first"), completedAgent("second")]
+        worktrees[1] = activityWorktree("row-1", agents: agents)
+        let layout = try await steppingLayout(worktrees)
+        defer { layout.tearDown() }
+        let store = layout.state.workspaceStore
+        store.update(hostID: layout.host.id, worktree: worktrees[1]) { $0.addAgent("first"); $0.addAgent("second") }
+        try await layout.stepOntoThirdRow()
+        // The drawer's button shows the detail column has settled on its first pane.
+        store.update(hostID: layout.host.id, worktree: worktrees[1]) { $0.drawerVisible = true }
+        try await layout.waitUntil { renderedObjects(in: layout.window)["New terminal"] != nil }
+        let settled = layout.state.focusedPaneId == "first" ? "second" : "first"
+        store.update(hostID: layout.host.id, worktree: worktrees[1]) { $0.select(settled) }
+        worktrees[1] = activityWorktree("row-1", notice: "Changed", agents: agents)
+        layout.feed.receive(.frame(.snapshot(worktrees)), from: layout.host)
+        try await layout.waitUntil { layout.state.focusedPaneId == settled }
+        #expect(layout.controller.highlightedID == layout.rows[2].row.id)
+        #expect(layout.controller.hold != nil)
+    }
+
+    @Test("A web page focused in one window does not take another window's arrow shortcuts", .timeLimit(.minutes(1)))
+    func arrowShortcutsUseTheirOwnWindow() async throws {
+        let worktrees = (0..<2).map { activityWorktree("row-\($0)") }
+        let first = try await steppingLayout(worktrees), second = try await steppingLayout(worktrees)
+        defer { first.tearDown(); second.tearDown() }
+        try await first.select(worktrees[1])
+        try await second.select(worktrees[1])
+        // A field inside the page stands in for WebKit's own focused view.
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100)), field = UITextField(frame: page.bounds)
+        page.addSubview(field)
+        try #require(second.window.rootViewController?.view).addSubview(page)
+        try #require(field.becomeFirstResponder())
+        try second.press(.back)
+        #expect(second.state.selectedWorktreePath == worktrees[1].path)
+        try first.press(.back)
+        #expect(first.state.selectedWorktreePath == worktrees[0].path)
     }
 
     private func selectedTiles(in window: UIWindow) -> [String] {

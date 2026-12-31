@@ -141,6 +141,24 @@ struct SidebarStepControllerTests: WorktreeRowBuilders {
         #expect(sidebar.opened == ["b", "c", "c"])
     }
 
+    /// A link or notification can select a row without telling the controller.
+    @Test func nextPressStartsAtTheSelectedRowAfterAnExternalReturn() async throws {
+        let sidebar = sidebar()
+        sidebar.opensSelect = false
+        sidebar.controller.step(forward: true)
+        // Each render replaces the source, first while the row is still opening.
+        sidebar.controller.source = sidebar.controller.source
+        #expect(sidebar.controller.currentID == sidebar.rows[1].row.id)
+        for index in [1, 0] {
+            sidebar.selected = sidebar.rows[index].row.id
+            sidebar.controller.source = sidebar.controller.source
+        }
+        #expect(sidebar.controller.currentID == sidebar.rows[0].row.id)
+        try await sidebar.clock.advance(400)
+        sidebar.controller.step(forward: true)
+        #expect(sidebar.opened == ["b", "b"])
+    }
+
     /// A collapsed pile's stop is the host being stepped to, so its rows depend on `currentID`.
     @Test func pendingRowIsStillCurrentWhenItsRowsAreReadToOpenIt() async throws {
         let sidebar = sidebar()
