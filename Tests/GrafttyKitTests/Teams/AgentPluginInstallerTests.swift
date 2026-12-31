@@ -1546,7 +1546,7 @@ struct AgentPluginInstallerTests {
         let expectedSchemaParamsByTool: [String: [String]] = [
             "worktree_list": ["project", "remote", "localOnly", "includeGit"],
             "team_send": ["urgent"],
-            "agent_add": ["worktree"],
+            "agent_add": ["worktree", "remote"],
             "attention_answer": ["target", "occurrence", "option", "text"],
             "attention_dismiss": ["target", "occurrence", "allNotices"],
             "worktree_remove": ["target", "dryRun", "ifMerged", "force", "pinned"],

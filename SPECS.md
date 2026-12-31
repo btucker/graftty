@@ -6596,7 +6596,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.10** When `graftty worktree add --remote <Mac>` is invoked, the CLI shall accept a connected Mac name or device ID and an optional destination project, alongside the existing branch and agent launch options.
 
-**AGENT-5.11** When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and missing or ambiguous matches shall fail before mutation.
+**AGENT-5.11** When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and unknown explicit projects or ambiguous matches shall fail before mutation.
 
 **AGENT-5.12** When a CLI requests a worktree on a connected Mac, the application shall route creation and status over either an outgoing or incoming authenticated connection, preserve the operation ID across retries, and return a device-qualified message address.
 
@@ -6661,6 +6661,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-5.42** If the requested effort is unsupported by the provider, then the host shall reject the launch and identify the supported levels.
 
 **AGENT-5.43** When two agents share a worktree, the host shall retain each agent’s requested model and effort independently, publish the requested model to viewers and reuse that selection on a failed launch retry.
+
+**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile and requesting approval once.
+
+**AGENT-5.45** If automatic remote project setup fails, then the application shall report the reason to the CLI and create no worktree, and a launch sent again with that operation ID shall start over.
+
+**AGENT-5.46** While one automatic project setup runs on a host, the application shall hold later setups for that host and later launches of that project until it ends, so parallel launches of a new project share one configured checkout.
+
+**AGENT-5.47** When agent_add names a remote host over MCP, the application shall request a worktree and agent on that host for the caller's project, resend the same operation while the host prepares, and return the operation as pending if preparation outlasts the call.
+
+**AGENT-5.48** If configuring a new remote checkout fails after the host registers it, then the application shall repeat setup on the project's next launch instead of starting an agent in the unconfigured checkout.
+
+**AGENT-5.49** If the host has no default agent for the launch that set up its project, then the application shall repeat setup on the project's next launch, so that an agent named there is installed before it starts.
 
 ### AGENT-6.x
 

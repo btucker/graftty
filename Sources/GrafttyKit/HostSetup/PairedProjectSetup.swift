@@ -81,7 +81,8 @@ public final class PairedProjectSetup {
         return (available, true)
     }
 
-    static func validatedSource(_ setup: RemoteProjectSetup) throws -> (GitRepositoryOrigin, String) {
+    @discardableResult
+    package static func validatedSource(_ setup: RemoteProjectSetup) throws -> (GitRepositoryOrigin, String) {
         let (origin, name) = try source(setup.origin)
         if let expected = setup.expectedOriginKey, origin.identityKey != expected {
             throw LinuxHostSetupError.invalidPlan("The Git URL identifies a different repository. Enter a clone URL for \(expected).")

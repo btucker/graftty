@@ -478,6 +478,13 @@ final class SocketRequestRouter {
         return await requestHostConfirmation(reason)
     }
 
+    /// Automatic setup only follows an origin match, so an explicit project sends nothing.
+    static func projectSetupNotice(for creation: RemoteWorktreeCreation) -> String {
+        guard creation.project == nil else { return "" }
+        let claude = creation.agentRuntime == .claude ? ", Claude preferences and global CLAUDE.md" : ""
+        return " If the host does not have this project, Graftty first copies its committed branches and tags there, including unpushed commits, with your Git author, agent skills and plugins\(claude), and installs the selected agent."
+    }
+
     private func authorizeLaunch(
         _ request: RemoteWorktreeRequest, device: RemoteDeviceID, connection: UUID, label: String,
         peer: SocketServer.RequestPeer
@@ -514,9 +521,10 @@ final class SocketRequestRouter {
         // --remote with --project omits the caller path. The socket peer's
         // live shell still has to identify a unique local worktree.
         let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
+        let setup = Self.projectSetupNotice(for: creation)
         let approved = await authorizeRemembered(peer: peer, caller: caller, operation: operation,
-            scope: "create worktrees in \(destination) with this launch",
-            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).")
+            scope: "create worktrees in \(destination) with this launch" + (setup.isEmpty ? "" : ", setting up the project there if needed,"),
+            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).\(setup)")
         return approved ? nil : approvalRefusal()
     }
 

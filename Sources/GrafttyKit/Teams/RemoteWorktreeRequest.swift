@@ -14,6 +14,28 @@ public enum RemoteWorktreeRequest: Codable, Sendable, Equatable {
         return nil
     }
 
+    public var creation: RemoteWorktreeCreation? {
+        switch self {
+        case .create(let creation), .createDefaultAgent(let creation), .createWithSelection(let creation, _): creation
+        case .status: nil
+        }
+    }
+
+    /// The same launch in a checkout the destination already registered.
+    public func targeting(project: String) -> Self {
+        func retarget(_ creation: RemoteWorktreeCreation) -> RemoteWorktreeCreation {
+            var result = creation
+            result.project = project
+            return result
+        }
+        switch self {
+        case .create(let creation): return .create(retarget(creation))
+        case .createDefaultAgent(let creation): return .createDefaultAgent(retarget(creation))
+        case .createWithSelection(let creation, let selection): return .createWithSelection(retarget(creation), selection)
+        case .status: return self
+        }
+    }
+
     public var operationID: String {
         switch self {
         case .create(let request), .createDefaultAgent(let request), .createWithSelection(let request, _): request.operationID
@@ -95,7 +117,7 @@ public struct RemoteWorktreeCreation: Codable, Sendable, Equatable {
                 throw RemoteWorktreeError("Remote worktree creation requires the caller's Git origin or an explicit --project")
             }
             let matches = try await origin.matchingCheckouts(in: repos, using: readOrigin ?? { try await GitRepositoryOrigin.detect(repoPath: $0) })
-            return try TrackedProjectLookup.requireUnique(matches, selector: "Git origin", in: repos)
+            return try TrackedProjectLookup.requireUnique(matches, selector: TrackedProjectLookup.originSelector, in: repos)
         } catch let error as TrackedProjectLookup.LookupError {
             throw RemoteWorktreeError(error.description)
         }
