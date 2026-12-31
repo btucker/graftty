@@ -1,0 +1,13 @@
+name: probe-spawn-cost
+on:
+  push:
+    branches: [test-speed-optimization]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/ci/probe-spawn-cost.py
