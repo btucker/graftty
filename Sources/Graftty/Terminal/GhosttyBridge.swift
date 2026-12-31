@@ -326,7 +326,10 @@ final class GhosttyApp {
                         pasteboard: pasteboard,
                         reclaimControl: { }
                     ) { completion in
-                        if userPaste { (handle.view as? SurfaceNSView)?.agentCompletion.invalidateBoundary() }
+                        if userPaste, let view = handle.view as? SurfaceNSView {
+                            view.agentCompletion.invalidateBoundary()
+                            view.userInputNotifier?()
+                        }
                         ghostty_surface_complete_clipboard_request(handle.surface, completion, state)
                     }
                 }

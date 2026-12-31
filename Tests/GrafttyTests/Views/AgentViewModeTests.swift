@@ -1,0 +1,421 @@
+import Testing
+import GrafttyKit
+import GrafttyProtocol
+import GrafttyCommandUI
+import SwiftUI
+import AppKit
+import Observation
+@testable import Graftty
+
+@MainActor
+struct AgentViewModeTests {
+    private func worktree(provider: TeamHookRuntime = .codex, path: String = "/repo/chat") -> (WorktreeEntry, PaneSlotID) {
+        let slot = PaneSlotID()
+        var entry = WorktreeEntry(path: path, branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(slot)))
+        var agent = ManagedAgent(name: "Agent", provider: provider, parent: nil)
+        agent.paneSlotID = slot
+        agent.providerSessionID = "thread-1"
+        entry.agents = [agent]
+        entry.paneSessions = [slot: PaneSessionID()]
+        let group = WorkspaceLayout<PaneSlotID>.Group(sessions: [slot], selected: slot)
+        entry.workspaceLayout = WorkspaceLayout(root: .group(group.id), groups: [group])
+        entry.focusedPaneSlotID = slot
+        return (entry, slot)
+    }
+
+    private func hosted(_ view: some View) -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 600),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        return window
+    }
+
+    private func settle(_ window: NSWindow) async throws {
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    @Test func localNeedsAttentionCanAttachToTheAskingAgent() throws {
+        let (entry, slot) = worktree(provider: .antigravity)
+        let session = ZmxLauncher.sessionName(for: try #require(entry.paneSessions[slot]))
+        let row = sidebarLocalWorktree(entry, repo: .init(path: "/repo", displayName: "Repo"),
+            owner: .init(deviceID: .init(value: "local"), deviceLabel: "Mac", relayDepth: 0),
+            displayName: "Chat", titles: [:], liveness: [:], prBadge: nil)
+        #expect(row.chatAgent(session: session)?.id == entry.agents.first?.id)
+    }
+
+    @Test("@spec AGENT-6.183: When a user switches a supported running agent tab between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.")
+    func switchingViewsKeepsTheTabItsSessionAndItsAgent() async throws {
+        let (original, slot) = worktree()
+        var entry = original
+        let views = scratchAgentViews(.terminal)
+        let view = WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-view-mode-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
+            onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in }, onClearFocus: {})
+        let window = hosted(view)
+        defer { window.contentView = nil; window.close() }
+        try await settle(window)
+        let shown = entry
+
+        views.flip(focusedAgentHasChat: true)
+        try await settle(window)
+        #expect(entry.showsChat(in: slot, views: views.state))
+        #expect(entry == shown)
+
+        views.flip(focusedAgentHasChat: true)
+        try await settle(window)
+        #expect(!entry.showsChat(in: slot, views: views.state))
+        #expect(entry == shown)
+        #expect(entry.agents == original.agents)
+        #expect(entry.paneSessions == original.paneSessions)
+    }
+
+    @Test("@spec AGENT-6.478: While the application is in Chat mode, the Mac application shall show Chat for every running agent that offers it in every worktree, a terminal for every shell and for an agent running in the terminal drawer, and the finished page for a finished agent.")
+    func oneFlipShowsChatForEveryAgentThatOffersIt() throws {
+        let (first, one) = worktree(path: "/repo/one"), (second, two) = worktree(path: "/repo/two")
+        var (finished, done) = worktree(path: "/repo/done")
+        var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
+        agent.paneSlotID = done
+        agent.providerSessionID = "thread-1"
+        finished.agents = [agent]
+        let assignment = agent.assignmentID
+        _ = try finished.agents[0].finish(assignment: assignment, result: "Done")
+        var (shell, prompt) = worktree(path: "/repo/shell")
+        shell.agents = []
+        var (drawer, typed) = worktree(path: "/repo/drawer")
+        drawer.workspaceLayout?.moveToDrawer(typed)
+        let views = scratchAgentViews(.terminal)
+        for (entry, slot) in [(first, one), (second, two)] {
+            #expect(!entry.showsNonTerminalContent(in: slot, views: views.state))
+        }
+
+        views.flip(focusedAgentHasChat: true)
+
+        for (entry, slot) in [(first, one), (second, two)] {
+            #expect(entry.showsChat(in: slot, views: views.state))
+            #expect(entry.chatSlotsOnStage(views: views.state) == [slot])
+            #expect(entry.visibleTerminalSlots(views: views.state).isEmpty)
+        }
+        #expect(!finished.showsChat(in: done, views: views.state))
+        #expect(finished.showsNonTerminalContent(in: done, views: views.state))
+        #expect(!shell.showsNonTerminalContent(in: prompt, views: views.state))
+        #expect(!drawer.showsNonTerminalContent(in: typed, views: views.state))
+    }
+
+    @Test("@spec AGENT-6.186: When a user switches views with unsent input, the application shall preserve each view's draft in its original input field without submitting it.")
+    func eachViewKeepsItsOwnUnsentInput() async throws {
+        var (entry, _) = worktree()
+        let store = WorkspaceChatTab.makeStore()
+        let views = scratchAgentViews(.chat)
+        let service = AgentChatService(storage: CodexAppServerSessionStorage(rootDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-draft-flip-\(UUID())")), state: { AppState() })
+        let window = hosted(WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-draft-flip-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
+            onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in }, onClearFocus: {})
+            .environment(\.agentChatService, service).environment(\.workspaceChatModels, store))
+        defer { window.contentView = nil; window.close() }
+        let tab = WorkspaceChatTab(host: nil, worktreePath: entry.path, agentID: entry.agents[0].id)
+        try await settle(window)
+        store.model(for: tab).draft = "half-written prompt"
+
+        for _ in 0..<2 {
+            views.flip(focusedAgentHasChat: true)
+            try await settle(window)
+        }
+
+        #expect(views.state.mode == .chat)
+        #expect(store.model(for: tab).draft == "half-written prompt")
+        #expect(entry.workspaceLayout?.sessions.count == 1)
+    }
+
+    @Test("@spec AGENT-6.423: When the user switches between worktrees on Mac, the application shall keep each agent's unsent Chat message with that agent alone until it is sent or cleared.")
+    func draftsSurviveAWorktreeSwitch() async throws {
+        let views = scratchAgentViews(.chat)
+        let store = WorkspaceChatTab.makeStore()
+        let service = AgentChatService(storage: CodexAppServerSessionStorage(rootDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-draft-switch-\(UUID())")), state: { AppState() })
+        let manager = TerminalManager(socketPath: "/tmp/graftty-draft-switch-test.sock")
+        // MainWindow builds a new workspace view for each worktree.
+        func show(_ shown: WorktreeEntry) async throws {
+            var shown = shown
+            let host = NSHostingView(rootView: WorkspaceContentView(
+                terminalManager: manager, worktree: Binding(get: { shown }, set: { shown = $0 }), agentViews: views,
+                onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in }
+            )
+            .environment(\.agentChatService, service)
+            .environment(\.workspaceChatModels, store))
+            let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 600),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close() }
+            // The view attached the window's model, so it is the one the user types in.
+            let model = store.model(for: .init(host: nil, worktreePath: shown.path, agentID: shown.agents[0].id))
+            for _ in 0..<100 where model.unavailable == nil {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(model.unavailable != nil, "The workspace does not use the window's Chat models")
+        }
+        let first = worktree(path: "/repo/first").0, second = worktree(path: "/repo/second").0
+        func draft(_ entry: WorktreeEntry) -> AgentChatModel {
+            store.model(for: .init(host: nil, worktreePath: entry.path, agentID: entry.agents[0].id))
+        }
+        try await show(first)
+        draft(first).draft = "Half a thought"
+        try await show(second)
+        #expect(draft(second).draft.isEmpty)
+        try await show(first)
+        #expect(draft(first).draft == "Half a thought")
+
+        let peer = WorkspaceChatTab(host: nil, worktreePath: first.path, agentID: "another-agent")
+        #expect(store.model(for: peer).draft.isEmpty)
+        for index in 0..<60 { _ = store.model(for: .init(host: nil, worktreePath: "/repo/busy", agentID: "a\(index)")) }
+        #expect(draft(first).draft == "Half a thought", "Unsent work outlives the store's limit")
+    }
+
+    @Test func aTabShowingChatDoesNotTakeTheTerminalKeyboard() {
+        var (entry, slot) = worktree()
+        let views = scratchAgentViews(.chat).state
+        #expect(entry.showsNonTerminalContent(in: slot, views: views))
+        // An agent that can no longer offer Chat falls back to its terminal.
+        entry.agents[0].providerSessionID = nil
+        #expect(!entry.showsNonTerminalContent(in: slot, views: views))
+    }
+
+    @Test func selectingChatClearsTerminalFocusThroughItsWindow() {
+        var (entry, slot) = worktree()
+        let views = scratchAgentViews(.chat)
+        var clears = 0
+        var focused: [PaneSlotID] = []
+        let view = WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-chat-window-focus-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
+            onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onClearFocus: { clears += 1 }
+        )
+        view.stageAgent(slot)
+        #expect(clears == 1)
+        #expect(focused.isEmpty)
+
+        views.setMode(.terminal, focusedAgentHasChat: true)
+        view.stageAgent(slot)
+        #expect(clears == 1)
+        #expect(focused == [slot])
+    }
+
+    enum FocusedPane: CaseIterable { case agent, drawerShell }
+
+    @Test("@spec AGENT-6.482: When the mode changes or a terminal visit starts or ends, the Mac application shall move the keyboard to the new view of the focused agent on stage, clearing terminal focus when that view is Chat, and shall leave the keyboard alone while the terminal drawer has it.",
+          arguments: FocusedPane.allCases)
+    func aFlipMovesTheKeyboardWithTheFocusedAgent(pane: FocusedPane) async throws {
+        var (entry, slot) = worktree()
+        let shell = PaneSlotID()
+        entry.splitTree = entry.splitTree.inserting(shell, at: slot, direction: .vertical)
+        entry.paneSessions[shell] = PaneSessionID()
+        entry.workspaceLayout?.addTerminal(shell)
+        let focusedPane = pane == .agent ? slot : shell
+        entry.workspaceLayout?.select(focusedPane)
+        entry.focusedPaneSlotID = focusedPane
+        let views = scratchAgentViews(.terminal)
+        var events: [String] = []
+        func name(_ id: PaneSlotID) -> String { id == slot ? "agent" : "shell" }
+        let window = hosted(WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-flip-focus-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
+            onFocusTerminal: { events.append("focus \(name($0))") }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onActivateTerminal: { events.append("activate \(name($0))") }, onClearFocus: { events.append("clear") }))
+        defer { window.contentView = nil; window.close() }
+        try await settle(window)
+        events = []
+        func check(_ expected: [String]) async throws {
+            try await settle(window)
+            #expect(events == (pane == .agent ? expected : []))
+            #expect(entry.workspaceLayout?.focusedSession == focusedPane)
+            events = []
+        }
+
+        views.flip(focusedAgentHasChat: true)
+        try await check(["clear"])
+        let tab = entry.agentTab(slot)
+        views.visit(tab, reason: .chosen)
+        try await check(["focus agent", "activate agent"])
+        views.endVisit(tab)
+        try await check(["clear"])
+        views.flip(focusedAgentHasChat: true)
+        try await check(["focus agent", "activate agent"])
+    }
+
+    @Test("@spec AGENT-6.489: When Chat becomes available for an agent whose terminal the user has been typing in, the Mac application shall keep that terminal in place, with the strip that offers Chat above it.")
+    func chatArrivingWhileTypingLeavesTheTerminal() async throws {
+        var (entry, slot) = worktree()
+        entry.agents[0].providerSessionID = nil
+        let model = PromptModel(entry), views = scratchAgentViews(.chat)
+        let service = AgentChatService(storage: CodexAppServerSessionStorage(rootDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-chat-arrives-\(UUID())")), state: { AppState() })
+        let window = hosted(PromptPage(model: model, views: views)
+            .environment(\.agentChatService, service).environment(\.accessibilityEnabled, true))
+        defer { window.contentView = nil; window.close() }
+        let strip = "Chat is ready. Other agents are in Chat."
+        views.typed(in: entry.agentTab(slot))
+        try await settle(window)
+        #expect(!shows(strip, in: try #require(window.contentView)))
+
+        model.entry.agents[0].providerSessionID = "thread-1"
+        try await settle(window)
+        #expect(shows(strip, in: try #require(window.contentView)))
+        #expect(model.entry.visibleTerminalSlots(views: views.state) == [slot])
+
+        views.endVisit(entry.agentTab(slot))
+        try await settle(window)
+        #expect(!shows(strip, in: try #require(window.contentView)))
+        #expect(model.entry.visibleTerminalSlots(views: views.state).isEmpty)
+    }
+
+    private func shows(_ text: String, in element: NSObject) -> Bool {
+        func value<T>(_ name: String) -> T? {
+            let selector = NSSelectorFromString(name)
+            guard element.responds(to: selector) else { return nil }
+            return element.perform(selector)?.takeUnretainedValue() as? T
+        }
+        if ["accessibilityLabel", "accessibilityValue"].contains(where: { value($0) == text }) { return true }
+        let children: [NSObject] = value("accessibilityChildren") ?? []
+        return children.contains { shows(text, in: $0) }
+    }
+
+    @Test("@spec AGENT-6.485: When the user opens a terminal from a Chat prompt on Mac, the application shall report at once whether that agent waits for input, and report again whenever that changes.")
+    func aPromptVisitFollowsTheAgentsPrompt() async throws {
+        let (entry, slot) = worktree()
+        let model = PromptModel(entry)
+        model.entry.paneAttention[slot] = Attention(text: "Allow this command?", timestamp: Date(), source: .agentStop)
+        try #require(model.entry.paneAttention[slot]?.awaitsAnswer == true)
+        let views = scratchAgentViews(.chat)
+        let page = PromptPage(model: model, views: views)
+        let tab = model.entry.agentTab(slot)
+
+        page.content.showTerminal(slot, reason: .prompt)
+        #expect(views.state.visits[tab]?.phase == .asking)
+
+        let window = hosted(page)
+        defer { window.contentView = nil; window.close() }
+        try await settle(window)
+        model.entry.paneAttention[slot] = nil
+        try await settle(window)
+        guard case .cleared = views.state.visits[tab]?.phase else {
+            Issue.record("The visit is \(String(describing: views.state.visits[tab]))")
+            return
+        }
+    }
+
+    @Test func aChatBehindAZoomedPaneIsNotOnStage() {
+        let chat = PaneSlotID(), other = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(chat)).inserting(other, at: chat, direction: .horizontal))
+        entry.agents = [chat, other].map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+        entry.paneSessions = [chat: PaneSessionID(), other: PaneSessionID()]
+        let left = WorkspaceLayout<PaneSlotID>.Group(sessions: [chat], selected: chat)
+        let right = WorkspaceLayout<PaneSlotID>.Group(sessions: [other], selected: other)
+        entry.workspaceLayout = WorkspaceLayout(
+            root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)), groups: [left, right])
+        entry.agents[1].providerSessionID = nil
+        let views = scratchAgentViews(.chat).state
+        func onStage(zoomed: PaneSlotID?) -> Set<PaneSlotID> {
+            var shown = entry
+            shown.splitTree = shown.splitTree.withZoom(zoomed)
+            shown.focusedPaneSlotID = zoomed
+            return shown.chatSlotsOnStage(views: views)
+        }
+        #expect(onStage(zoomed: nil) == [chat])
+        #expect(onStage(zoomed: chat) == [chat])
+        #expect(onStage(zoomed: other).isEmpty)
+    }
+
+    @Test("@spec LAYOUT-2.278: When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.")
+    func choosingAViewOnAnOffStageCardStagesItsAgent() {
+        let a = PaneSlotID(), b = PaneSlotID(), c = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(a)).inserting(b, at: a, direction: .horizontal)
+                                      .inserting(c, at: b, direction: .horizontal))
+        entry.agents = [a, b, c].map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+        entry.paneSessions = [a: PaneSessionID(), b: PaneSessionID(), c: PaneSessionID()]
+        let left = WorkspaceLayout<PaneSlotID>.Group(sessions: [a], selected: a)
+        let right = WorkspaceLayout<PaneSlotID>.Group(sessions: [c, b], selected: c)
+        var layout = WorkspaceLayout(root: .split(vertical: false, ratio: 0.5, first: .group(left.id), second: .group(right.id)),
+                                     groups: [left, right])
+        layout.select(a)
+        entry.workspaceLayout = layout
+        let views = scratchAgentViews(.terminal)
+        var clears = 0
+        var focused: [PaneSlotID] = []
+        let view = WorkspaceContentView(
+            terminalManager: TerminalManager(socketPath: "/tmp/graftty-chat-offstage-test.sock"),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
+            onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
+            onClearFocus: { clears += 1 }
+        )
+
+        view.setView(b, chat: true)
+        #expect(entry.showsChat(in: b, views: views.state))
+        #expect(clears == 1)
+        #expect(entry.workspaceLayout?.isOnStage(b) == true)
+        #expect(entry.workspaceLayout?.isOnStage(c) == true)
+        #expect(entry.workspaceLayout?.isOnStage(a) == false)
+
+        view.stageAgent(a)
+        view.setView(b, chat: false)
+        #expect(!entry.showsChat(in: b, views: views.state))
+        #expect(entry.workspaceLayout?.isOnStage(b) == true)
+        #expect(entry.workspaceLayout?.isOnStage(c) == true)
+        #expect(focused == [b])
+    }
+
+    @Test func aTabThatCannotAttachStaysInTerminal() {
+        var (entry, slot) = worktree(provider: .claude)
+        entry.agents[0].providerSessionID = nil
+        #expect(!entry.showsChat(in: slot, views: scratchAgentViews(.chat).state))
+    }
+
+    @Test(arguments: [TeamHookRuntime.claude, .antigravity])
+    func claudeAndAntigravityTabsOfferChat(_ provider: TeamHookRuntime) {
+        let (entry, slot) = worktree(provider: provider)
+        #expect(entry.showsChat(in: slot, views: scratchAgentViews(.chat).state))
+    }
+}
+
+@MainActor @Observable
+private final class PromptModel {
+    var entry: WorktreeEntry
+    init(_ entry: WorktreeEntry) { self.entry = entry }
+}
+
+private struct PromptPage: View {
+    @Bindable var model: PromptModel
+    let views: AgentViewStore
+    let manager = TerminalManager(socketPath: "/tmp/graftty-prompt-visit-test.sock")
+
+    var content: WorkspaceContentView {
+        WorkspaceContentView(terminalManager: manager, worktree: $model.entry, agentViews: views,
+                             onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in }, onClearFocus: {})
+    }
+
+    var body: some View { content }
+}

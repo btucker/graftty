@@ -446,7 +446,7 @@ enum PaneCommands {
                 }
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID = nextID
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].workspaceLayout?.select(nextID)
-                if wt.showsNonTerminalContent(in: nextID) { terminalManager.clearFocus() }
+                if wt.showsNonTerminalContent(in: nextID, views: AgentViewStore.shared.state) { terminalManager.clearFocus() }
                 else { terminalManager.setFocus(nextID) }
                 return
             }
@@ -484,7 +484,7 @@ enum PaneCommands {
                 }
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID = nextID
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].workspaceLayout?.select(nextID)
-                if wt.showsNonTerminalContent(in: nextID) { terminalManager.clearFocus() }
+                if wt.showsNonTerminalContent(in: nextID, views: AgentViewStore.shared.state) { terminalManager.clearFocus() }
                 else { terminalManager.setFocus(nextID) }
                 return
             }
@@ -597,7 +597,7 @@ enum PaneCommands {
             for wi in appState.wrappedValue.repos[ri].worktrees.indices {
                 guard appState.wrappedValue.repos[ri].worktrees[wi].dismissCompletedTab(targetID) else { continue }
                 let worktree = appState.wrappedValue.repos[ri].worktrees[wi]
-                if let next = worktree.presentationPane, !worktree.showsNonTerminalContent(in: next), worktree.splitTree.containsLeaf(next) {
+                if let next = worktree.presentationPane, !worktree.showsNonTerminalContent(in: next, views: AgentViewStore.shared.state), worktree.splitTree.containsLeaf(next) {
                     appState.wrappedValue.repos[ri].worktrees[wi].focusedPaneSlotID = next
                     terminalManager.setFocus(next)
                 } else { terminalManager.clearFocus() }
@@ -720,7 +720,12 @@ enum PaneCommands {
                     if activateReplacement,
                        let newFocus,
                        newFocus != previousFocus {
-                        terminalManager.setFocus(newFocus)
+                        if appState.wrappedValue.repos[repoIdx].worktrees[wtIdx]
+                            .showsNonTerminalContent(in: newFocus, views: AgentViewStore.shared.state) {
+                            terminalManager.clearFocus()
+                        } else {
+                            terminalManager.setFocus(newFocus)
+                        }
                     }
                 }
                 // Closing a non-primary pane preserves startup ownership.

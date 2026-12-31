@@ -130,7 +130,7 @@ extension GrafttyApp {
                         )
                     }
                     let newPaneVisibleInLayout = targetWorktreePath.flatMap {
-                        appStateBinding.wrappedValue.worktree(forPath: $0)?.visibleTerminalSlots.contains(newID)
+                        appStateBinding.wrappedValue.worktree(forPath: $0)?.visibleTerminalSlots(views: AgentViewStore.shared.state).contains(newID)
                     } ?? false
                     if !targetIsVisible || !newPaneVisibleInLayout {
                         terminalManager.setVisible(false, for: newID)

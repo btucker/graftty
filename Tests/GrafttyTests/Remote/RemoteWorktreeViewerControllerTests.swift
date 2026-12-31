@@ -844,14 +844,15 @@ struct RemoteWorktreeViewerControllerTests {
 
     /// Shows the worktree, and reports the pane command target and the action that closes the tab in front.
     private func show(_ row: WorktreePanes, in viewer: ViewerHarness, onTarget: @escaping (PaneSlotID?) -> Void,
-                      onClose: @escaping ((@MainActor () -> Void)?) -> Void) -> NSWindow {
+                      onClose: @escaping ((@MainActor () -> Void)?) -> Void, onFocus: @escaping (PaneSlotID?) -> Void = { _ in },
+                      onStage: @escaping (Set<AgentTabKey>) -> Void = { _ in }) -> NSWindow {
         let window = UnanimatedTestWindow(contentRect: NSRect(x: -10000, y: -10000, width: 800, height: 500),
                                           styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: RemoteWorkspaceContentView(viewer: viewer.controller,
             terminalManager: TerminalManager(socketPath: "/tmp/graftty-remote-close-test.sock"), worktree: row,
-            identity: viewer.identity, focused: nil, onFocus: { _ in },
-            onPaneCommandTargetChange: onTarget, onTabCloseChange: onClose))
+            identity: viewer.identity, agentViews: viewer.agentViews, focused: nil, onFocus: onFocus,
+            onPaneCommandTargetChange: onTarget, onTabCloseChange: onClose, onStageChange: onStage))
         window.orderFront(nil)
         return window
     }
@@ -888,7 +889,7 @@ struct RemoteWorktreeViewerControllerTests {
         var layout = WorkspaceLayout<String>.initial(for: row)
         // An ended agent can be in front without focus, as when this Mac first opens the worktree.
         if !ended { layout.select("a") }
-        layout.setShowsChat(!ended, for: "a")
+        viewer.agentViews.setMode(.chat, focusedAgentHasChat: true)
         viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
         var close: (@MainActor () -> Void)?
         var target: PaneSlotID?
@@ -903,6 +904,68 @@ struct RemoteWorktreeViewerControllerTests {
         func saved() -> WorkspaceLayout<String> { viewer.controller.workspaceLayout(identity: viewer.identity, worktree: row) }
         for _ in 0..<100 where ended && saved().sessions.contains("a") { try await Task.sleep(for: .milliseconds(20)) }
         #expect(saved().sessions.contains("a") == !ended)
+    }
+
+    private func chatRow(_ viewer: ViewerHarness) throws -> WorktreePanes {
+        try #require(viewer.model.worktreePanesByRemote[viewer.identity]?.first).with(agents: [
+            AgentSessionInfo(id: "agent", name: "Checkout fixer", provider: "claude", status: "running",
+                             sessionName: "a", chatAvailable: true),
+        ])
+    }
+
+    @Test("@spec AGENT-6.480: When the user opens a paired Mac's worktree, the Mac application shall attach the terminal of an agent that offers Chat only while the application is in Terminal mode, even if the mode changed while that worktree was not selected.")
+    func aWorktreeThatWasNotSelectedFollowsTheMode() async throws {
+        for mode in [AgentViewMode.terminal, .chat] {
+            let viewer = try ViewerHarness()
+            viewer.publish(.split(.leaf("a"), .leaf("b")))
+            let row = try chatRow(viewer)
+            var layout = WorkspaceLayout<String>.initial(for: row)
+            layout.addTerminal("b")
+            layout.select("a")
+            viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
+            viewer.model.worktreePanesByRemote = [viewer.identity: [row]]
+            viewer.controller.reconcile(worktreePanesByRemote: viewer.model.worktreePanesByRemote)
+            viewer.agentViews.setMode(mode, focusedAgentHasChat: true)
+
+            viewer.controller.selectRemoteWorktree(viewer.mac, worktreePath: ViewerHarness.path, acknowledging: false)
+            await viewer.settle()
+
+            #expect((viewer.surfaces.liveTerminal(forSession: "a") != nil) == (mode == .terminal))
+            #expect(viewer.surfaces.liveTerminal(forSession: "b") != nil)
+        }
+    }
+
+    @Test("@spec AGENT-6.488: When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall draw only the focused agent's new view and move the keyboard to it, and shall send that Mac no request.")
+    func aRemoteFlipMovesTheKeyboardAndReportsTheStage() async throws {
+        let viewer = try await ViewerHarness.opened(layout: .split(.leaf("a"), .leaf("b")))
+        let row = try chatRow(viewer)
+        var layout = WorkspaceLayout<String>.initial(for: row)
+        layout.addTerminal("b")
+        layout.select("a")
+        viewer.controller.saveWorkspaceLayout(layout, identity: viewer.identity, worktreePath: row.path)
+        var focus: [PaneSlotID?] = []
+        var stage: Set<AgentTabKey> = []
+        let window = show(row, in: viewer, onTarget: { _ in }, onClose: { _ in }, onFocus: { focus.append($0) }, onStage: { stage = $0 })
+        defer { window.orderOut(nil); window.contentView = nil }
+        let tab = viewer.identity.agentTab(worktreePath: row.path, session: "a")
+        for _ in 0..<100 where stage.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage == [tab])
+        #expect(tab.host?.contains(viewer.identity.id.value) == true)
+        let agent = try viewer.terminal("a")
+
+        func after(_ change: () -> Void) async throws -> [PaneSlotID?] {
+            try await Task.sleep(for: .milliseconds(100))
+            focus = []
+            change()
+            for _ in 0..<100 where focus.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            return focus
+        }
+        #expect(try await after { viewer.agentViews.flip(focusedAgentHasChat: true) } == [nil])
+        #expect(viewer.surfaces.visibility[agent] == false)
+        #expect(try await after { viewer.agentViews.visit(tab, reason: .chosen) } == [agent])
+        #expect(viewer.surfaces.visibility[agent] == true)
+        #expect(try await after { viewer.agentViews.endVisit(tab) } == [nil])
+        #expect(viewer.model.requests.isEmpty)
     }
 
     @Test("@spec REMOTE-24.6: When a remote close succeeds, the Mac viewer shall remove the closed terminal surface and focus an available replacement before the next snapshot arrives, and shall ignore commands from the final closed pane until a snapshot catches up.")
@@ -1189,6 +1252,7 @@ private final class ViewerHarness {
     let surfaces: FakeViewerSurfaces
     let clock = ManualViewerClock()
     let errors = ViewerErrorLog()
+    let agentViews = scratchAgentViews(.terminal)
     let controller: RemoteWorktreeViewerController
     var state: WorktreeWireState
 
@@ -1214,6 +1278,7 @@ private final class ViewerHarness {
             model: model,
             surfaces: surfaces,
             workspaceDefaults: UserDefaults(suiteName: "RemoteWorktreeViewerControllerTests-\(UUID().uuidString)")!,
+            agentViews: agentViews,
             presentError: { [errors] in errors.messages.append($0) },
             sleep: { [clock] in await clock.sleep($0) },
             warmWorktreeCapacity: warmWorktreeCapacity,

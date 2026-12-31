@@ -23,6 +23,49 @@ struct SurfaceTextInputTests {
         #expect(fixture.keyCodes.last == 9)
     }
 
+    @Test("@spec AGENT-6.483: When the user types, pastes, dictates or drops into a terminal on Mac, the application shall record typing in that terminal's tab whether or not its agent offers Chat yet, and shall record none for text the application sends, a Command shortcut, or a key release.")
+    func onlyRealInputCountsAsTyping() throws {
+        let fixture = TextInputFixture()
+        var typed = 0
+        fixture.view.userInputNotifier = { typed += 1 }
+        fixture.view.keyDown(with: try fixture.keyEvent(8, text: "c", modifiers: .command))
+        fixture.view.keyUp(with: try fixture.keyEvent(0, text: "a", type: .keyUp))
+        #expect(typed == 0)
+        fixture.view.keyDown(with: try fixture.keyEvent(0, text: "a"))
+        #expect(typed == 1)
+        fixture.view.insertText("dictated", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(typed == 2)
+        fixture.view.isReadonly = true
+        fixture.view.keyDown(with: try fixture.keyEvent(0, text: "a"))
+        #expect(typed == 2)
+    }
+
+    @Test("@spec AGENT-6.487: While the application is in Chat mode, when the user types in a terminal on Mac, the application shall record the typing against that pane's own tab, on this Mac or on the paired Mac that runs it.",
+          arguments: [false, true])
+    func typingReachesThePanesTab(isRemote: Bool) throws {
+        let views = scratchAgentViews(.chat)
+        let manager = TerminalManager(socketPath: "/tmp/graftty-typing-tab-test.sock")
+        manager.agentViews = views
+        let slot = PaneSlotID()
+        let tab = isRemote ? AgentTabKey(host: "studio", worktreePath: "/repo", session: "s")
+            : AgentTabKey(host: nil, worktreePath: "/repo", session: slot.id.uuidString)
+        manager.recordPaneSession(PaneSessionID(), for: slot, worktreePath: "/repo", hostOwned: !isRemote)
+        if isRemote { manager.registerAgentTab(tab, for: slot) }
+        let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        let backend = FakeSurfaceHandleZmxBackend()
+        let handle = try #require(SurfaceHandle(terminalID: slot, app: fakeApp(), worktreePath: "/repo",
+            socketPath: "/tmp/graftty-typing-tab-test.sock", zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(),
+            terminalManager: manager, surfaceFactory: harness.factory, zmxBackendFactory: { _, _, _, _ in backend }))
+        manager.insertSurfaceForTesting(handle, for: slot)
+
+        #expect(handle.writeText("graftty wrote this", claimEngagement: false))
+        #expect(views.state.visits.isEmpty)
+        // Backspace goes straight to the backend, so it never reaches the fake surface.
+        handle.view.keyDown(with: try #require(testKeyDownEvent(keyCode: 51, characters: "\u{7F}")))
+        #expect(views.state.visits.map(\.key) == [tab])
+        #expect(views.state.visits[tab]?.reason == .typing)
+    }
+
     @Test("@spec KEY-1.6: When macOS supplies provisional text to a terminal, the application shall expose an AppKit text input client that retains composition separately from terminal input.")
     func nativeTextInputClient() throws {
         _ = NSApplication.shared

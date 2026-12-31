@@ -111,7 +111,7 @@ struct AgentChatQuestionLayoutTests {
     }
 
     private func withChat(
-        _ snapshot: AgentChatSnapshot, size: CGSize, showTerminal: (() -> Void)? = {},
+        _ snapshot: AgentChatSnapshot, size: CGSize, showTerminal: ((AgentTerminalVisit.Reason) -> Void)? = { _ in },
         onAnswer: @escaping @MainActor (AgentChatDecision) -> Void = { _ in },
         _ body: @MainActor (Chat) async throws -> Void
     ) async throws {
@@ -239,7 +239,7 @@ struct AgentChatQuestionLayoutTests {
         @State private var bannerHeight: CGFloat = 0
         var body: some View {
             AnyView(VStack(spacing: 0) {
-                AnyView(AgentChatView(model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: {}))
+                AnyView(AgentChatView(model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: { _ in }))
                     .padding(.top, bannerHeight)
                     .overlay(alignment: .top) {
                         if pane.banner {

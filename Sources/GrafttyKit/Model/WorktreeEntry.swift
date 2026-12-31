@@ -321,7 +321,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         layout.root != nil || !layout.groups.isEmpty || !layout.terminals.isEmpty
             || layout.selectedTerminal != nil || layout.lastAgent != nil || layout.focusedSession != nil
             || layout.drawerVisible || layout.drawerHeight != 240
-            || layout.chatSessions?.isEmpty == false || layout.galleryVisible != nil
+            || layout.galleryVisible != nil
     }
 
     private enum ColdDecodeResult<Value: Codable & Sendable & Equatable> {

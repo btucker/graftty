@@ -1,16 +1,22 @@
 import AppKit
 import GrafttyKit
 import GrafttyCommandUI
+import GrafttyProtocol
 import Observation
 
 @MainActor
 @Observable
 final class WorkspaceWindowSelection {
+    /// Names this window in `AgentViewStore.setStage`.
+    @ObservationIgnored let id = UUID()
     fileprivate(set) var worktreeID: UUID?
     var remotePaneID: PaneSlotID?
     /// Closes the remote tab in front, or nil while the window shows none.
     /// `remotePaneID` can't tell: it is nil for Chat, and can be a hidden shell.
     var closeRemoteTab: (@MainActor () -> Void)?
+    /// The tabs its paired Mac's worktree view has on stage. The view can report
+    /// them after the window selects something else.
+    var remoteStage: Set<AgentTabKey> = []
     /// A connecting screen, creation progress or a deletion notice is shown in
     /// place of the selected worktree's panes.
     var coversPanes = false
@@ -23,6 +29,13 @@ final class WorkspaceWindowSelection {
     func showsCloseablePane(localPane: PaneSlotID?) -> Bool {
         guard !coversPanes else { return false }
         return worktreeID == nil ? closeRemoteTab != nil : localPane != nil
+    }
+
+    /// The tabs on stage in this window, given what it has selected.
+    func stage(local: WorktreeEntry?, remote: (host: String, worktreePath: String)?) -> Set<AgentTabKey> {
+        guard !coversPanes else { return [] }
+        guard let remote else { return local?.tabsOnStage ?? [] }
+        return remoteStage.filter { $0.host == remote.host && $0.worktreePath == remote.worktreePath }
     }
 
     func bringForward() {
@@ -38,6 +51,9 @@ final class WorkspaceWindowSelection {
 final class WorkspaceWindows {
     @ObservationIgnored private var selections: [ObjectIdentifier: WorkspaceWindowSelection] = [:]
     private(set) weak var active: WorkspaceWindowSelection?
+    @ObservationIgnored private let agentViews: AgentViewStore
+
+    init(agentViews: AgentViewStore? = nil) { self.agentViews = agentViews ?? .shared }
 
     /// Only the first open workspace restores the shared saved frame and
     /// selection, including when a workspace is reopened from the Dock.
@@ -57,6 +73,7 @@ final class WorkspaceWindows {
         selection.isReady = false
         selection.worktreeID = nil
         if active === selection { active = nil }
+        agentViews.setStage(nil, owner: selection.id)
     }
 
     func makeActive(_ selection: WorkspaceWindowSelection) {

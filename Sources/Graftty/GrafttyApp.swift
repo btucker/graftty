@@ -673,7 +673,7 @@ struct GrafttyApp: App {
             prepareRunningWorktree: { worktree in
                 terminalManager.createSurfaces(
                     for: worktree.splitTree,
-                    slots: worktree.visibleTerminalSlots,
+                    slots: worktree.visibleTerminalSlots(views: AgentViewStore.shared.state),
                     paneSessions: worktree.paneSessions,
                     worktreePath: worktree.path
                 )
@@ -698,11 +698,11 @@ struct GrafttyApp: App {
         // Window activation mirrors that window's selection into AppState.
         appState.selectedWorktreePath = worktree.path
         if worktree.state == .running, let pane = worktree.focusedPaneSlotID,
-           !worktree.showsNonTerminalContent(in: pane) {
+           !worktree.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state) {
             terminalManager.promoteToFirstResponder(pane, when: {
                 guard let current = appState.worktree(forPath: worktree.path) else { return false }
                 return appState.selectedWorktreePath == worktree.path
-                    && current.focusedPaneSlotID == pane && !current.showsNonTerminalContent(in: pane)
+                    && current.focusedPaneSlotID == pane && !current.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state)
             }, onFocused: { terminalManager.setFocus(pane) })
         }
     }

@@ -1,4 +1,7 @@
 import AppKit
+import GrafttyCommandUI
+import GrafttyKit
+import GrafttyProtocol
 import Testing
 @testable import Graftty
 
@@ -67,6 +70,47 @@ struct WorkspaceWindowTests {
         firstWindow.close()
         #expect(windows.select(original, in: second))
         #expect(windows.windowShowing(original) === second)
+    }
+
+    @Test("@spec AGENT-6.484: While a workspace window is open on Mac, the application shall count as on stage only the tabs in the visible stage panes of that window's selected worktree, and shall count none while other content covers them or after the window closes.")
+    func eachWindowReportsItsStage() {
+        let slots = [PaneSlotID(), PaneSlotID(), PaneSlotID()]
+        var layout = WorkspaceLayout<PaneSlotID>()
+        for slot in slots { layout.addAgent(slot) }
+        if let group = layout.groups.first?.id { layout.split(slots[1], beside: group, edge: .right) }
+        layout.select(slots[0])
+        var worktree = WorktreeEntry(path: "/repo/stage", branch: "stage", state: .running,
+            splitTree: SplitTree(root: .leaf(slots[0])).inserting(slots[1], at: slots[0], direction: .horizontal)
+                .inserting(slots[2], at: slots[0], direction: .horizontal))
+        worktree.workspaceLayout = layout
+        let staged = Set(layout.groups.map(\.selected)), offStage = slots.first { !staged.contains($0) }
+        let views = scratchAgentViews(.chat)
+        let windows = WorkspaceWindows(agentViews: views)
+        let selection = WorkspaceWindowSelection()
+        let window = NSWindow()
+        window.isReleasedWhenClosed = false
+        windows.attach(selection, to: window)
+
+        #expect(selection.stage(local: worktree, remote: nil) == Set(staged.map(worktree.agentTab)))
+        #expect(offStage.map { !selection.stage(local: worktree, remote: nil).contains(worktree.agentTab($0)) } == true)
+        worktree.splitTree = worktree.splitTree.withZoom(slots[0])
+        worktree.focusedPaneSlotID = slots[0]
+        #expect(selection.stage(local: worktree, remote: nil) == [worktree.agentTab(slots[0])])
+
+        // A paired Mac's view can still report its last worktree while the window moves to another.
+        let shown = AgentTabKey(host: "studio", worktreePath: "/repo/remote", session: "a")
+        let previous = AgentTabKey(host: "studio", worktreePath: "/repo/other", session: "b")
+        selection.remoteStage = [shown, previous]
+        #expect(selection.stage(local: nil, remote: (host: "studio", worktreePath: "/repo/remote")) == [shown])
+        selection.coversPanes = true
+        #expect(selection.stage(local: worktree, remote: nil).isEmpty)
+        selection.coversPanes = false
+
+        views.setStage(selection.stage(local: worktree, remote: nil), owner: selection.id)
+        views.visit(worktree.agentTab(slots[0]), reason: .chosen)
+        #expect(views.state.visits.count == 1)
+        windows.detach(selection, from: window)
+        #expect(views.state.visits.isEmpty)
     }
 
     /// Requests from outside a workspace window, such as Go to worktree, still need one to act.

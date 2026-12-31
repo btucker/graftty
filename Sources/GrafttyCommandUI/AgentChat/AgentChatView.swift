@@ -17,7 +17,7 @@ public struct AgentChatView: View {
     private let railTopInset: CGFloat
     private let attentionContext: SidebarWorktreeContext?
     private let session: String?
-    private let showTerminal: (() -> Void)?
+    private let showTerminal: ((AgentTerminalVisit.Reason) -> Void)?
     /// Counts the viewer's requests to attach again after a failure.
     @State private var attempt = 0
     @Environment(\.openURL) private var openURL
@@ -37,7 +37,7 @@ public struct AgentChatView: View {
         model: AgentChatModel, tabID: String, agentName: String, connection: AgentChatConnection,
         theme: GhosttyThemeColors, worktreePath: String? = nil, isPaneFocused: Bool = true,
         railTopInset: CGFloat = 0,
-        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: (() -> Void)?
+        attentionContext: SidebarWorktreeContext? = nil, session: String? = nil, showTerminal: ((AgentTerminalVisit.Reason) -> Void)?
     ) {
         self.worktreePath = worktreePath
         self.model = model
@@ -65,7 +65,7 @@ public struct AgentChatView: View {
                     HStack {
                         Text(reason).foregroundStyle(.secondary)
                         Button("Try Again") { attempt += 1 }
-                        if let showTerminal { Button("Show Terminal", action: showTerminal) }
+                        if let showTerminal { showTerminalButton(showTerminal) }
                     }.font(.callout).padding(8)
                 }
                 let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
@@ -115,11 +115,15 @@ public struct AgentChatView: View {
             Text(reason).multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
                 Button("Try Again") { attempt += 1 }
-                if let showTerminal { Button("Show Terminal", action: showTerminal) }
+                if let showTerminal { showTerminalButton(showTerminal) }
             }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func showTerminalButton(_ show: @escaping (AgentTerminalVisit.Reason) -> Void) -> some View {
+        Button("Show Terminal") { show(.chosen) }.accessibilityIdentifier("agent.chat.showTerminal")
     }
 
     private func dismissKeyboard() {
@@ -263,7 +267,10 @@ public struct AgentChatView: View {
             if decisions.contains(.decline) { declineButton(request) }
         } else {
             // Switching views leaves the decision pending in the terminal.
-            if let showTerminal { primaryActionButton("Answer in Terminal", action: showTerminal) }
+            if let showTerminal {
+                primaryActionButton("Answer in Terminal") { showTerminal(.prompt) }
+                    .accessibilityIdentifier("agent.chat.answerInTerminal")
+            }
         }
     }
 

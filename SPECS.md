@@ -7476,6 +7476,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.477** If typing or an input report changes no terminal visit, then the application shall not notify views observing the view state.
 
+**AGENT-6.478** While the application is in Chat mode, the Mac application shall show Chat for every running agent that offers it in every worktree, a terminal for every shell and for an agent running in the terminal drawer, and the finished page for a finished agent.
+
+**AGENT-6.479** While the application is in Chat mode, the Mac application shall draw a terminal on screen only for a shell, an agent without Chat, or an agent whose terminal the user is visiting.
+
+**AGENT-6.480** When the user opens a paired Mac's worktree, the Mac application shall attach the terminal of an agent that offers Chat only while the application is in Terminal mode, even if the mode changed while that worktree was not selected.
+
+**AGENT-6.481** While an agent that offers Chat shows its terminal in Chat mode, the application shall show a strip above the terminal that reads Answering in Terminal. Other agents stay in Chat. for a terminal the user opened, or Chat is ready. Other agents are in Chat. for one the user was typing in, with a Back to Chat button.
+
+**AGENT-6.482** When the mode changes or a terminal visit starts or ends, the Mac application shall move the keyboard to the new view of the focused agent on stage, clearing terminal focus when that view is Chat, and shall leave the keyboard alone while the terminal drawer has it.
+
+**AGENT-6.483** When the user types, pastes, dictates or drops into a terminal on Mac, the application shall record typing in that terminal's tab whether or not its agent offers Chat yet, and shall record none for text the application sends, a Command shortcut, or a key release.
+
+**AGENT-6.484** While a workspace window is open on Mac, the application shall count as on stage only the tabs in the visible stage panes of that window's selected worktree, and shall count none while other content covers them or after the window closes.
+
+**AGENT-6.485** When the user opens a terminal from a Chat prompt on Mac, the application shall report at once whether that agent waits for input, and report again whenever that changes.
+
+**AGENT-6.486** When the user opens the terminal from Chat, the application shall pass on whether a prompt that Chat could not answer sent them there or they chose the terminal themselves.
+
+**AGENT-6.487** While the application is in Chat mode, when the user types in a terminal on Mac, the application shall record the typing against that pane's own tab, on this Mac or on the paired Mac that runs it.
+
+**AGENT-6.488** When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall draw only the focused agent's new view and move the keyboard to it, and shall send that Mac no request.
+
+**AGENT-6.489** When Chat becomes available for an agent whose terminal the user has been typing in, the Mac application shall keep that terminal in place, with the strip that offers Chat above it.
+
 ## CLI — CLI
 
 ### CLI-1.x

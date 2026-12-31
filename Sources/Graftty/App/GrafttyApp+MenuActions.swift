@@ -24,7 +24,7 @@ extension GrafttyApp {
     var paneCommandTargetID: PaneSlotID? {
         if workspaceWindows.active?.worktreeID == nil { return workspaceWindows.active?.remotePaneID }
         guard let worktree = focusedWorktree, let pane = focusedPaneSlotID,
-              !worktree.showsNonTerminalContent(in: pane) else { return nil }
+              !worktree.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state) else { return nil }
         return pane
     }
 

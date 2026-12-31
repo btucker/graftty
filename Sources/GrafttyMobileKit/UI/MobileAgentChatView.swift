@@ -45,7 +45,7 @@ struct MobileAgentChatView: View {
                 ?? .unavailable("The host connection is unavailable."),
             theme: theme, worktreePath: worktreePath, isPaneFocused: isPaneFocused,
             railTopInset: railTopInset,
-            attentionContext: attentionContext, session: agent.sessionName, showTerminal: showTerminal
+            attentionContext: attentionContext, session: agent.sessionName, showTerminal: { _ in showTerminal() }
         )
     }
 }

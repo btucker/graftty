@@ -57,16 +57,16 @@ struct WorkspaceContentViewTests {
             _ = try entry.agents[0].finish(assignment: assignment, result: "Done")
         } else if content == "chat" {
             entry.agents[0].providerSessionID = "chat-session"
-            entry.workspaceLayout?.setShowsChat(true, for: first)
         }
         entry.workspaceLayout?.addTerminal(shell)
         entry.workspaceLayout?.select(shell)
         entry.focusedPaneSlotID = shell
-        #expect(entry.showsNonTerminalContent(in: first) == (content != "terminal"))
+        let views = scratchAgentViews(content == "chat" ? .chat : .terminal)
+        #expect(entry.showsNonTerminalContent(in: first, views: views.state) == (content != "terminal"))
         var focused: [PaneSlotID] = [], activated: [PaneSlotID] = []
         var cleared = false
         let view = WorkspaceContentView(terminalManager: TerminalManager(socketPath: "/tmp/graftty-drawer-hide-test.sock"),
-            worktree: Binding(get: { entry }, set: { entry = $0 }),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
             onFocusTerminal: { focused.append($0) }, onNewTerminal: {}, onCloseTerminal: { _ in },
             onActivateTerminal: { activated.append($0) }, onClearFocus: { cleared = true })
 
@@ -88,13 +88,13 @@ struct WorkspaceContentViewTests {
             _ = try entry.agents[0].finish(assignment: assignment, result: "Done")
         } else if content == "chat" {
             entry.agents[1].providerSessionID = "chat-session"
-            entry.workspaceLayout?.setShowsChat(true, for: second)
         }
         entry.focusedPaneSlotID = second
+        let views = scratchAgentViews(content == "chat" ? .chat : .terminal)
         var activated: [PaneSlotID] = []
         var cleared = false
         let view = WorkspaceContentView(terminalManager: TerminalManager(socketPath: "/tmp/graftty-closed-pane-focus-test.sock"),
-            worktree: Binding(get: { entry }, set: { entry = $0 }),
+            worktree: Binding(get: { entry }, set: { entry = $0 }), agentViews: views,
             onFocusTerminal: { _ in }, onNewTerminal: {}, onCloseTerminal: { _ in },
             onActivateTerminal: { activated.append($0) }, onClearFocus: { cleared = true })
 

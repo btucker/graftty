@@ -32,8 +32,14 @@ struct VoiceDictationTarget {
             guard let view = handle?.view as? SurfaceNSView else { return }
             view.showVoicePreview(text)
         }
-        write = { [weak handle] text in handle?.writeText(text) ?? false }
-        submit = { [weak handle] in handle?.pressReturn() }
+        write = { [weak handle] text in
+            (handle?.view as? SurfaceNSView)?.userInputNotifier?()
+            return handle?.writeText(text) ?? false
+        }
+        submit = { [weak handle] in
+            (handle?.view as? SurfaceNSView)?.userInputNotifier?()
+            handle?.pressReturn()
+        }
         claim = { [weak handle] in
             guard let handle else { return false }
             return !handle.canTakeDisplayControl() || handle.takeDisplayControl()

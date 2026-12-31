@@ -51,6 +51,7 @@ struct WorkspaceContentView: View {
     @Environment(\.openSettings) private var openSettings
     @ObservedObject var terminalManager: TerminalManager
     @Binding var worktree: WorktreeEntry
+    var agentViews = AgentViewStore.shared
     let onFocusTerminal: (PaneSlotID) -> Void
     let onNewTerminal: () -> Void
     let onCloseTerminal: (PaneSlotID) -> Void
@@ -105,6 +106,10 @@ struct WorkspaceContentView: View {
         .onChange(of: worktree.splitTree.allLeaves) { _, _ in synchronize() }
         .onChange(of: worktree.agents) { _, _ in synchronize() }
         .onChange(of: worktree.focusedPaneSlotID, synchronizeTerminalFocus)
+        .onChange(of: agentViews.state, moveFocus)
+        .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
+            for (tab, value) in visitors { agentViews.needsInput(value, in: tab) }
+        }
         .alert("Agent operation failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: { Text(failure ?? "") }
@@ -252,7 +257,12 @@ struct WorkspaceContentView: View {
                         }, set: { tree in mutate { $0.updateGeometry(from: tree) } }),
                         focusedPaneSlotID: worktree.presentationPane, theme: theme, onFocusTerminal: focus,
                         previewWorktreePath: worktree.path, agentScrollbackMaps: agentScrollbackMaps,
-                        paneHeader: { slot in AnyView(stagePaneHeader(for: slot)) },
+                        paneHeader: { slot in
+                            AnyView(VStack(spacing: 0) {
+                                stagePaneHeader(for: slot)
+                                terminalVisitStrip(for: slot)
+                            })
+                        },
                         paneBanner: { slot in
                             let asks = attentionContext?.question != nil && layout.group(containing: slot)?.id == stageBannerGroupID
                             return asks ? AnyView(StagePaneTopControls(banner: AnyView(inputRequestBanner))) : nil
@@ -337,8 +347,18 @@ struct WorkspaceContentView: View {
                                            foreground: theme.foreground))
     }
 
-    /// A split stage's slim pane header: it names the pane, holds its Chat /
-    /// Terminal switch, and lets it leave the stage without closing its agent.
+    @ViewBuilder private func terminalVisitStrip(for slot: PaneSlotID) -> some View {
+        if chatService != nil,
+           let visit = agentViews.state.shownVisit(worktree.agentTab(slot), chatAvailable: worktree.offersChat(in: slot)) {
+            AgentTerminalVisitStrip(visit: visit, theme: theme.core) {
+                agentViews.endVisit(worktree.agentTab(slot))
+                focus(slot, activate: true)
+            }
+        }
+    }
+
+    /// A split stage's slim pane header: it names the pane, and lets it leave
+    /// the stage without closing its agent.
     /// A lone pane has none (LAYOUT-2.257).
     @ViewBuilder private func stagePaneHeader(for slot: PaneSlotID) -> some View {
         if let group = layout.group(containing: slot), StagePaneChrome.showsHeader(paneCount: layout.groups.count) {
@@ -511,18 +531,39 @@ struct WorkspaceContentView: View {
             liveness: agentLiveness.livenessBySession)
     }
     private func agent(_ slot: PaneSlotID) -> ManagedAgent? { worktree.agents.first { $0.presentationSlotID == slot } }
-    func showsChat(_ slot: PaneSlotID) -> Bool { chatService != nil && worktree.showsChat(in: slot) }
-    /// AGENT-6.183: a view change keeps the terminal mounted in its manager and sends the agent nothing.
+    func showsChat(_ slot: PaneSlotID) -> Bool { chatService != nil && worktree.showsChat(in: slot, views: agentViews.state) }
+    /// AGENT-6.183: a mode change keeps the terminal mounted in its manager and sends the agent nothing.
     func setView(_ slot: PaneSlotID, chat: Bool) {
-        var entry = worktree
-        WorkspaceChatSwitch.setView(chat: chat, slot: slot, in: &entry)
-        worktree = entry
+        agentViews.setMode(chat ? .chat : .terminal, focusedAgentHasChat: worktree.offersChat(in: slot))
         // LAYOUT-2.278: a card's switch may belong to an agent that is off stage.
         stageAgent(slot)
     }
+    /// Shows this agent's terminal while the others stay in Chat.
+    func showTerminal(_ slot: PaneSlotID, reason: AgentTerminalVisit.Reason) {
+        let tab = worktree.agentTab(slot)
+        agentViews.visit(tab, reason: reason)
+        // The prompt may be answered before the next render reports it.
+        agentViews.needsInput(needsInput(slot), in: tab)
+        stageAgent(slot)
+    }
+    /// Whether each agent whose terminal is being visited waits for input.
+    private var visitorsNeedingInput: [AgentTabKey: Bool] {
+        let visits = agentViews.state.visits
+        guard !visits.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: layout.groups.map(\.selected)
+            .filter { visits[worktree.agentTab($0)] != nil }.map { (worktree.agentTab($0), needsInput($0)) })
+    }
+    /// The keyboard follows the focused agent into its new view. It stays put
+    /// for a change elsewhere, and while the drawer has it.
+    private func moveFocus(from old: AgentViewState, to new: AgentViewState) {
+        guard let slot = worktree.presentationPane, layout.isOnStage(slot),
+              worktree.showsNonTerminalContent(in: slot, views: old) != worktree.showsNonTerminalContent(in: slot, views: new)
+        else { return }
+        focusContent(slot, activate: true)
+    }
     private var chatSessionsOnStage: Set<String> {
         guard chatService != nil else { return [] }
-        return Set(worktree.chatSlotsOnStage.compactMap { worktree.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)))
+        return Set(worktree.chatSlotsOnStage(views: agentViews.state).compactMap { worktree.paneSessions[$0] }.map(ZmxLauncher.sessionName(for:)))
     }
     private func chatContent(_ slot: PaneSlotID) -> AnyView? {
         guard showsChat(slot), let chatService, let agent = agent(slot) else { return nil }
@@ -534,7 +575,7 @@ struct WorkspaceContentView: View {
             ),
             theme: theme.core, worktreePath: worktree.path, isPaneFocused: layout.focusedSession == slot,
             attentionContext: attentionContext, session: worktree.paneSessions[slot].map(ZmxLauncher.sessionName(for:)),
-            showTerminal: { setView(slot, chat: false) }
+            showTerminal: { showTerminal(slot, reason: $0) }
         )
         .environment(\.openChatWorktreePreview) { path in
             let url = URL(fileURLWithPath: path)
@@ -573,7 +614,10 @@ struct WorkspaceContentView: View {
     private func focus(_ slot: PaneSlotID, activate: Bool) {
         if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
         mutate { $0.select(slot) }
-        if worktree.showsNonTerminalContent(in: slot) {
+        focusContent(slot, activate: activate)
+    }
+    private func focusContent(_ slot: PaneSlotID, activate: Bool) {
+        if worktree.showsNonTerminalContent(in: slot, views: agentViews.state) {
             clearFocus()
         } else if worktree.splitTree.containsLeaf(slot) {
             onFocusTerminal(slot)
@@ -589,14 +633,14 @@ struct WorkspaceContentView: View {
         let followsClose = old.map { !worktree.splitTree.containsLeaf($0) } ?? false
         // A completed tab can still be on stage after its terminal closes.
         if followsClose, let shown = worktree.presentationPane,
-           worktree.showsNonTerminalContent(in: shown) {
+           worktree.showsNonTerminalContent(in: shown, views: agentViews.state) {
             clearFocus()
             return
         }
         if worktree.splitTree.zoomed != slot { worktree.splitTree = worktree.splitTree.withZoom(nil) }
         worktree.ensureWorkspaceLayout()
         mutate { $0.select(slot) }
-        if worktree.showsNonTerminalContent(in: slot) {
+        if worktree.showsNonTerminalContent(in: slot, views: agentViews.state) {
             clearFocus()
         } else if followsClose, worktree.visiblePaneSlots.contains(slot) {
             onActivateTerminal(slot)
@@ -606,7 +650,7 @@ struct WorkspaceContentView: View {
         let hadLayout = worktree.workspaceLayout != nil
         worktree.ensureWorkspaceLayout()
         if initial && !hadLayout, let focused = worktree.focusedPaneSlotID { mutate { $0.select(focused) } }
-        if let slot = worktree.presentationPane, worktree.showsNonTerminalContent(in: slot) { clearFocus() }
+        if let slot = worktree.presentationPane, worktree.showsNonTerminalContent(in: slot, views: agentViews.state) { clearFocus() }
         let agents = Set(worktree.agents.map(\.id))
         chatModels.prune { $0.host != nil || $0.worktreePath != worktree.path || agents.contains($0.agentID) }
     }

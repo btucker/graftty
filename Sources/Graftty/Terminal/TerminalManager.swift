@@ -67,6 +67,9 @@ final class TerminalManager: ObservableObject {
     private var remoteViewerPaneSlots: Set<PaneSlotID> = []
     private var hostManagedPaneCommandHandlers:
         [PaneSlotID: (HostManagedPaneCommand) -> Void] = [:]
+    /// The tabs of paired Macs' panes. A local pane's tab comes from its worktree.
+    private var remoteAgentTabs: [PaneSlotID: AgentTabKey] = [:]
+    var agentViews = AgentViewStore.shared
     private(set) var focusedTerminalID: PaneSlotID?
     let worktreeSleepState = WorktreeSleepState()
     var sleepingWorktreePaths: Set<String> { worktreeSleepState.paths }
@@ -1428,8 +1431,22 @@ final class TerminalManager: ObservableObject {
         killZmxSession(for: terminalID)
         forgetTrackingState(for: terminalID)
         hostManagedPaneCommandHandlers[terminalID] = nil
+        remoteAgentTabs[terminalID] = nil
         if focusedTerminalID == terminalID {
             focusedTerminalID = nil
+        }
+    }
+
+    func registerAgentTab(_ tab: AgentTabKey, for terminalID: PaneSlotID) {
+        remoteAgentTabs[terminalID] = tab
+    }
+
+    /// The user typed, pasted, dictated or dropped into this pane's terminal.
+    func noteUserInput(in terminalID: PaneSlotID) {
+        if let tab = remoteAgentTabs[terminalID] {
+            agentViews.typed(in: tab)
+        } else if let path = paneWorktreePaths[terminalID], !remoteViewerPaneSlots.contains(terminalID) {
+            agentViews.typed(in: AgentTabKey(host: nil, worktreePath: path, session: terminalID.id.uuidString))
         }
     }
 
