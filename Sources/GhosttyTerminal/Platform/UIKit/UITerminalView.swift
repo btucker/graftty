@@ -42,6 +42,9 @@
         /// Private local drag data whose text depends on the receiving terminal.
         public var localTextDrop: (type: String, decode: @MainActor (Data) -> String?)?
 
+        /// Called just before text the user dropped here is pasted.
+        public var onTextDrop: (@MainActor () -> Void)?
+
         lazy var selectionContextMenuInteraction = UIContextMenuInteraction(delegate: self)
         lazy var inputHandler = TerminalTextInputHandler(view: self)
 

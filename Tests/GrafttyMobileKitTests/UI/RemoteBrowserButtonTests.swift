@@ -1341,7 +1341,7 @@ struct RemoteBrowserButtonTests {
             return client
         }
 
-        func mount(_ content: some View, iPad: Bool) throws {
+        func mount(_ content: some View, iPad: Bool, width: CGFloat? = nil) throws {
             let gate = BiometricGate()
             gate.savedHostsChanged(.empty)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1349,6 +1349,7 @@ struct RemoteBrowserButtonTests {
             previous = scene.windows.first { $0.isKeyWindow }
             let window = UIWindow(windowScene: scene)
             window.frame = scene.coordinateSpace.bounds
+            if let width { window.frame.size.width = width }
             window.rootViewController = UIHostingController(rootView: content
                 .environment(\.multiHostFeed, feed)
                 .environment(\.retainedMobilePanes, pool)
@@ -1532,7 +1533,7 @@ struct RemoteBrowserButtonTests {
         #expect(panes.opened.isEmpty)
     }
 
-    @Test("@spec AGENT-6.375: When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.", .timeLimit(.minutes(1)))
+    @Test("@spec AGENT-6.375: While the application is in Chat mode, an iPad pane shall show the conversation of an agent that offers Chat.", .timeLimit(.minutes(1)))
     func iPadPaneShowsChat() async throws {
         let agent = AgentSessionInfo(id: "agent", name: "Codex", provider: "codex", status: "running", sessionName: "agent", chatAvailable: true)
         let row = WorktreePanes(path: "/chat", displayName: "Chat", repoDisplayName: "App", displayBranch: "chat",
@@ -1543,7 +1544,8 @@ struct RemoteBrowserButtonTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MobileWorkspaceStore(defaults: defaults)
-        store.update(hostID: host.id, worktree: row) { $0.setShowsChat(true, for: "agent") }
+        let views = AgentViewStore(defaults: defaults)
+        views.setMode(.chat, focusedAgentHasChat: true)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first { $0.isKeyWindow }
@@ -1552,7 +1554,7 @@ struct RemoteBrowserButtonTests {
         let controller = UIHostingController(rootView: MultiPaneDetailView(host: host, worktree: row, theme: .fallback, focusedPaneId: "agent",
                 pendingFocusRequests: 0, onFocusRequestsConsumed: {},
                 ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
-                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: store)
+                onSelectPane: { _ in }, onBackToWorktrees: {}, workspaceStore: store, agentViews: views)
             .environment(\.scenePhase, .active)
             .environment(\.accessibilityEnabled, true))
         window.rootViewController = controller
@@ -1563,6 +1565,268 @@ struct RemoteBrowserButtonTests {
             controller.view.layoutIfNeeded()
             return accessibilityObjects(in: controller.view).contains { $0.accessibilityLabel == "Show Terminal" }
         }
+    }
+
+    /// The iPad's detail column over a live agent and shell, with Chat supplied.
+    @MainActor
+    private final class AgentPage {
+        let panes: LinkPanes
+        let state: MobileAppModel
+        let chats = MobileChatTab.makeStore()
+        /// Panes the page asked to select, as a tap on one does.
+        private(set) var selected: [String] = []
+
+        init(mode: AgentViewMode, chatAvailable: Bool = true) throws {
+            panes = try LinkPanes()
+            state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
+            state.agentViews.setMode(mode, focusedAgentHasChat: true)
+            for session in ["agent", "shell"] { _ = panes.startClient(session) }
+            show(chatAvailable: chatAvailable)
+            state.select(hostID: panes.host.id, worktreePath: "/agents", paneID: "agent")
+        }
+
+        var tab: AgentTabKey { .init(hostID: panes.host.id, worktreePath: "/agents", session: "agent") }
+        var row: WorktreePanes { state.latestWorktrees[0] }
+
+        func show(chatAvailable: Bool = true, asking: Bool = false) {
+            func leaf(_ name: String, asking: Bool = false) -> PaneLayoutNode {
+                .leaf(sessionName: name, title: name, attentionText: asking ? "Pick a color?" : nil, isBusy: false,
+                      attentionSource: asking ? .agentStop : nil)
+            }
+            let agent = AgentSessionInfo(id: "agent", name: "Codex", provider: "codex", status: "running", sessionName: "agent",
+                                         chatAvailable: chatAvailable)
+            let row = WorktreePanes(path: "/agents", displayName: "Agents", repoDisplayName: "App", displayBranch: "agents",
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("agent", asking: asking), right: leaf("shell")), agents: [agent])
+            panes.report(row)
+            state.latestWorktrees = [row]
+        }
+
+        func mount() throws {
+            let connection: (AgentSessionInfo) -> AgentChatConnection = { agent in
+                let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: [])
+                let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
+                return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
+            }
+            try panes.mount(NavigationStack {
+                IPadDetailColumn(host: panes.host, appState: state, paneEnvironment: .empty, previewTheme: .fallback,
+                    ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
+                    onSelectPane: { [weak self] session in
+                        guard let self else { return }
+                        selected.append(session)
+                        IPadRootLayout.applyWorkspaceSelection(session, hostID: panes.host.id, worktree: row, appState: state)
+                    }, onBackToWorktrees: {})
+            }
+            .modifier(IPadAgentStage(appState: state))
+            .environment(\.mobileChatModels, chats)
+            .environment(\.mobileAgentChatConnection, connection), iPad: true, width: 1000)
+        }
+
+        /// Views on screen, looking through every subview.
+        func find<T: UIView>(_ type: T.Type, where matches: (T) -> Bool = { _ in true }) -> [T] {
+            func walk(_ view: UIView) -> [T] { ((view as? T).map { matches($0) ? [$0] : [] } ?? []) + view.subviews.flatMap(walk) }
+            panes.controller.view.layoutIfNeeded()
+            return walk(panes.controller.view)
+        }
+        var terminals: [TerminalInputContainerView] { find(TerminalInputContainerView.self) }
+        var focusedTerminal: TerminalInputContainerView? { terminals.first { $0.terminalView.isFirstResponder } }
+        var focusedComposer: UITextView? { find(UITextView.self) { $0.isFirstResponder }.first }
+    }
+
+    /// Labels of the trailing toolbar buttons, split where a space separates them.
+    private func toolbarGroups(in view: UIView) -> [[String]] {
+        func find(_ view: UIView) -> UINavigationBar? { (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(find).first }
+        view.layoutIfNeeded()
+        let buttons = find(view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems) ?? []
+        return buttons.split { $0.accessibilityLabel == nil && $0.title == nil }.map { $0.map { $0.accessibilityLabel ?? $0.title ?? "" } }
+    }
+
+    private func backToChat(in page: AgentPage) -> NSObject? {
+        accessibilityObjects(in: page.panes.controller.view).first { $0.accessibilityLabel == "Back to Chat" }
+    }
+
+    @Test("@spec AGENT-6.501: When the mode changes on iPad, the application shall move the keyboard to the focused agent's new view, keep an unsent message, take the hidden terminal off screen so that it takes no keys, and select no pane.", .timeLimit(.minutes(1)))
+    func aChangeOfModeMovesOnlyTheKeyboard() async throws {
+        let page = try AgentPage(mode: .terminal)
+        defer { page.panes.close() }
+        try page.mount()
+        let selectedBefore = page.selected
+        page.state.requestActiveTerminal()
+        try await waitUntil("the agent's terminal has the keyboard") { page.focusedTerminal != nil }
+        let terminal = try #require(page.focusedTerminal)
+        let draft = page.chats.model(for: .init(hostID: page.panes.host.id, worktreePath: "/agents", sessionName: "agent"))
+        draft.draft = "Half a thought"
+
+        page.state.flipAgentView()
+        try await waitUntil("Chat's composer has the keyboard") { page.focusedComposer != nil }
+        #expect(page.terminals.isEmpty && !terminal.terminalView.isFirstResponder && terminal.window == nil)
+        #expect(page.state.pendingFocusRequests == 0)
+
+        page.state.flipAgentView()
+        try await waitUntil("the terminal has the keyboard back") { page.focusedTerminal != nil }
+        #expect(draft.draft == "Half a thought")
+        #expect(page.selected == selectedBefore)
+        #expect(page.state.worktreeList.selectionGeneration == 0)
+    }
+
+    @Test("@spec AGENT-6.502: While the application is in Chat mode, the iPad application shall show a terminal for every shell and for an agent running in the terminal drawer.", .timeLimit(.minutes(1)), arguments: [false, true])
+    func shellsAndDrawerAgentsStayTerminals(agentInDrawer: Bool) async throws {
+        let page = try AgentPage(mode: .chat)
+        defer { page.panes.close() }
+        page.state.workspaceStore.update(hostID: page.panes.host.id, worktree: page.row) { layout in
+            if agentInDrawer { layout.moveToDrawer("agent") }
+            layout.drawerVisible = true
+            layout.select(agentInDrawer ? "agent" : "shell")
+        }
+        page.state.focusedPaneId = agentInDrawer ? "agent" : "shell"
+        try page.mount()
+        try await waitUntil("one terminal, in the drawer") {
+            page.terminals.count == 1 && page.find(UITextView.self).isEmpty == agentInDrawer
+        }
+        #expect(page.state.agentViews.state.mode == .chat)
+    }
+
+    @Test("@spec AGENT-6.503: While an agent that offers Chat shows its terminal in Chat mode on iPad, the application shall show the strip with Back to Chat above that terminal, and return to Chat when the user presses it.", .timeLimit(.minutes(1)))
+    func aVisitShowsItsStrip() async throws {
+        let page = try AgentPage(mode: .chat)
+        defer { page.panes.close() }
+        try page.mount()
+        try await waitUntil("Chat") { !page.find(UITextView.self).isEmpty }
+        page.state.agentViews.visit(page.tab, reason: .chosen)
+        try await waitUntil("the visited terminal and its strip") {
+            page.focusedTerminal != nil && backToChat(in: page) != nil
+        }
+        _ = backToChat(in: page)?.accessibilityActivate()
+        try await waitUntil("Chat again") { page.terminals.isEmpty && page.focusedComposer != nil }
+        #expect(page.state.agentViews.state.visits.isEmpty)
+    }
+
+    @Test("@spec AGENT-6.504: When the user opens a terminal from a Chat prompt on iPad, the application shall report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.", .timeLimit(.minutes(1)))
+    func aPromptVisitEndsWithItsPrompt() async throws {
+        let page = try AgentPage(mode: .chat)
+        defer { page.panes.close() }
+        page.show(asking: true)
+        try page.mount()
+        try await waitUntil("the stage") { !page.find(UITextView.self).isEmpty }
+        page.state.agentViews.visit(page.tab, reason: .prompt)
+        try await waitUntil("the open prompt is reported") { page.state.agentViews.state.visits[page.tab]?.phase == .asking }
+        page.show(asking: false)
+        try await waitUntil("the visit ends after its prompt") { page.state.agentViews.state.visits.isEmpty }
+    }
+
+    @Test("@spec AGENT-6.505: When Chat becomes available on iPad for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.", .timeLimit(.minutes(1)))
+    func typingKeepsTheTerminal() async throws {
+        let page = try AgentPage(mode: .chat, chatAvailable: false)
+        defer { page.panes.close() }
+        try page.mount()
+        try await waitUntil("the agent's terminal") { (page.terminals.first?.terminalGridMetrics?.columns ?? 0) > 0 }
+        let terminal = try #require(page.terminals.first)
+        page.panes.report(page.row)
+        #expect(page.state.agentViews.state.visits.isEmpty)
+        terminal.terminalView.isKeyboardInputEnabled = true
+        terminal.terminalView.insertText("a")
+        #expect(page.state.agentViews.state.visits[page.tab]?.reason == .typing)
+        page.show(chatAvailable: true)
+        try await waitUntil("the strip") { backToChat(in: page) != nil }
+        #expect(page.terminals.first === terminal)
+    }
+
+    @Test("@spec AGENT-6.506: While an iPad window is open, the application shall count as on stage only the tabs in the visible stage panes of its selected worktree, keep counting them in the background, and count none after the window closes.", .timeLimit(.minutes(1)))
+    func aClosedWindowGivesUpItsStage() async throws {
+        let page = try AgentPage(mode: .chat)
+        defer { page.panes.close() }
+        try page.mount()
+        try await waitUntil("the stage") { !page.find(UITextView.self).isEmpty }
+        #expect(page.state.tabsOnStage == [page.tab])
+        page.state.agentViews.visit(page.tab, reason: .chosen)
+        let scene = try #require(page.panes.controller.view.window?.windowScene)
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(200))
+        // Another window's report rechecks every visit against all stages.
+        page.state.agentViews.setStage([], owner: UUID())
+        #expect(page.state.agentViews.state.visits[page.tab] != nil)
+        NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: scene)
+        #expect(page.state.agentViews.state.visits.isEmpty)
+
+        page.state.agentViews.setStage([page.tab], owner: page.state.agentStageOwner)
+        page.state.agentViews.visit(page.tab, reason: .chosen)
+        page.state.select(hostID: page.panes.host.id, worktreePath: nil, paneID: nil)
+        try await waitUntil("leaving the worktree ends its visits") { page.state.agentViews.state.visits.isEmpty }
+    }
+
+    @Test("@spec AGENT-6.507: When the mode changes on iPad, the application shall acknowledge none of the host's notifications, which opening an agent's request does.", .timeLimit(.minutes(1)))
+    func aChangeOfModeAcknowledgesNothing() async throws {
+        let panes = try LinkPanes()
+        defer { panes.close() }
+        var requests = 0
+        panes.feed.providerForTesting = { _ in { await MainActor.run { requests += 1 }; return nil } }
+        let store = HostStore(storeURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json"))
+        let host = try store.add(panes.host)
+        let state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
+        for session in ["agent", "other"] { _ = panes.startClient(session) }
+        func row(_ name: String) -> WorktreePanes {
+            WorktreePanes(path: "/\(name)", displayName: name, repoDisplayName: "App", displayBranch: name,
+                state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+                layout: .leaf(sessionName: name, title: name, attentionText: "Look here", isBusy: false,
+                              attentionSource: .userNotify, attentionTimestamp: Date()),
+                sidebar: .init(id: name, projectID: "app"),
+                agents: [AgentSessionInfo(id: name, name: name, provider: "codex", status: "running", sessionName: name, chatAvailable: true)])
+        }
+        let project = SidebarProject(id: "app", repositoryID: "/app", name: "App", supportsWorktreeEditing: true)
+        let rows = [row("agent"), row("other")]
+        panes.feed.receive(.frame(.snapshot(rows, sidebar: SidebarSnapshot(projects: [project]))), from: host)
+        state.latestWorktrees = rows
+        state.select(hostID: host.id, worktreePath: "/agent", paneID: "agent")
+        try panes.mount(IPadRootLayout(hostStore: store, appState: state), iPad: true, width: 1000)
+        try await waitUntil("the worktree list") {
+            panes.controller.view.layoutIfNeeded()
+            return !accessibilityObjects(in: panes.controller.view).isEmpty && !state.tabsOnStage.isEmpty
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        requests = 0
+        let generation = state.worktreeList.selectionGeneration
+        for _ in 0..<4 {
+            state.flipAgentView()
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        #expect(requests == 0)
+        #expect(state.worktreeList.selectionGeneration == generation && state.focusedPaneId == "agent")
+
+        // Opening the other agent's request does acknowledge, through the same provider.
+        IPadRootLayout.openNextPendingWorktree(appState: state, liveRows: panes.feed.state.liveRows,
+                                               hostID: { panes.feed.state.hostID(for: $0) })
+        try await waitUntil("an acknowledgement") { requests > 0 }
+    }
+
+    @Test("@spec PREVIEW-4.2: While a worktree on iPad has no previews, the application shall leave the Preview button out of the toolbar, keep listing the worktree's previews, and show the button when one arrives.", .timeLimit(.minutes(1)))
+    func previewAppearsWithTheFirstPreview() async throws {
+        let panes = try LinkPanes()
+        defer { panes.close() }
+        let state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
+        let row = WorktreePanes(path: "/previews", displayName: "Previews", repoDisplayName: "App", displayBranch: "previews",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        panes.report(row)
+        state.latestWorktrees = [row]
+        state.select(hostID: panes.host.id, worktreePath: row.path, paneID: nil)
+        let offer = imageOffer()
+        var offers: [RemoteOpenOffer] = [], lists = 0
+        try panes.mount(NavigationStack {
+            IPadDetailColumn(host: panes.host, appState: state, paneEnvironment: .empty, previewTheme: .fallback,
+                ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
+                onSelectPane: { _ in }, onBackToWorktrees: {},
+                previewManagementTransport: { _, _ in lists += 1; return .openResource(.offers(offers)) })
+        }, iPad: true, width: 1000)
+        func showsPreview() -> Bool { toolbarGroups(in: panes.controller.view).joined().contains("Worktree previews") }
+        try await waitUntil("two listings with nothing to show") { lists >= 2 }
+        #expect(!showsPreview())
+        // The switch stands alone, before the group with the sidebar button.
+        #expect(toolbarGroups(in: panes.controller.view) == [["Agent view"], ["Agents and context", "Terminal", "More"]])
+        offers = [offer]
+        try await waitUntil("the Preview button") { showsPreview() }
+        let listed = lists
+        offers = []
+        try await waitUntil("the button hides again") { lists > listed && !showsPreview() }
     }
 
     private func terminalContainer(in root: UIView) async throws -> TerminalInputContainerView {

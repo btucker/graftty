@@ -17,6 +17,10 @@ struct MultiPaneDetailView: View {
     let onSelectPane: (String) -> Void
     let onBackToWorktrees: () -> Void
     let workspaceStore: MobileWorkspaceStore
+    var agentViews = AgentViewStore.shared
+    /// Gives the focused pane's terminal the keyboard without selecting the
+    /// pane, which would clear its notifications.
+    var onFocusTerminal: () -> Void = {}
     var onNewTerminal: () -> Void = {}
     var attentionContext: SidebarWorktreeContext? = nil
     /// IPAD-1.31: each increment toggles the drawer from the iPad toolbar.
@@ -58,18 +62,16 @@ struct MultiPaneDetailView: View {
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
                     onSelect: stageSession,
                     onNewAgent: onSelectPane,
-                    onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } },
-                    chatSwitch: { session in
-                        guard worktree.chatAgent(session: session) != nil else { return nil }
-                        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) },
-                                                                              set: { setShowsChat($0, for: session) }),
-                                                           foreground: theme.foreground))
-                    })
+                    onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } })
                     .zIndex(1)
             }
         }
         .mobileAgentLinks(host: host, worktree: hydratedWorktree)
         .environment(\.chatSessionsOnStage, Set(currentWorkspace.gallerySessions.filter { currentWorkspace.isOnStage($0) && showsChat($0) }))
+        .onChange(of: agentViews.state) { old, new in moveFocus(from: old, to: new) }
+        .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
+            for (tab, needsInput) in visitors { agentViews.needsInput(needsInput, in: tab) }
+        }
         .clipped()
         .worktreeDecision(context) { context, hide in
             MobileWorktreeDecision(host: host, context: context, hide: hide, theme: theme)
@@ -220,8 +222,12 @@ struct MultiPaneDetailView: View {
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
                             chatAgent: showsChat(sessionName) ? worktree.chatAgent(session: sessionName) : nil,
-                            chatModel: showsChat(sessionName) ? chatModels.model(for: .init(hostID: host.id, worktreePath: worktree.path, sessionName: sessionName)) : nil,
-                            onShowTerminal: { setShowsChat(false, for: sessionName) }
+                            chatModel: showsChat(sessionName) ? chatModel(sessionName) : nil,
+                            onShowTerminal: { showTerminal(sessionName, reason: $0) },
+                            terminalVisit: terminalVisitStrip(sessionName),
+                            onUserInput: {
+                                if currentWorkspace.isOnStage(sessionName) { agentViews.typed(in: agentTab(sessionName)) }
+                            }
                         )
                         .id(sessionName)
                         }
@@ -295,17 +301,51 @@ struct MultiPaneDetailView: View {
         worktree.workspaceSessionTitle(session)
     }
     private func showsChat(_ session: String) -> Bool {
-        worktree.chatAgent(session: session) != nil && currentWorkspace.showsChat(session)
+        worktree.showsChat(session, hostID: host.id, views: agentViews.state, in: currentWorkspace)
     }
-    /// AGENT-6.187: only this device's saved layout changes. Nothing is sent to the host.
-    private func setShowsChat(_ value: Bool, for session: String) {
-        mutate { $0.setShowsChat(value, for: session) }
-        stageSession(session)  // LAYOUT-2.278
+    private func agentTab(_ session: String) -> AgentTabKey {
+        AgentTabKey(hostID: host.id, worktreePath: worktree.path, session: session)
+    }
+    /// Shows this agent's terminal while the others stay in Chat.
+    private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
+        agentViews.visit(agentTab(session), reason: reason)
+        // The prompt may be answered before the next render reports it.
+        agentViews.needsInput(context.needsInput(session: session), in: agentTab(session))
+        if focusedPaneId != session { stageSession(session) }
+    }
+    private func terminalVisitStrip(_ session: String) -> AnyView? {
+        guard let visit = agentViews.state.shownVisit(agentTab(session),
+                                                      chatAvailable: worktree.offersChat(session, in: currentWorkspace)) else { return nil }
+        return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) })
+    }
+    /// Whether each agent whose terminal is being visited waits for input.
+    private var visitorsNeedingInput: [AgentTabKey: Bool] {
+        let visits = agentViews.state.visits
+        guard !visits.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: currentWorkspace.sessions
+            .filter { currentWorkspace.isOnStage($0) && visits[agentTab($0)] != nil }
+            .map { (agentTab($0), context.needsInput(session: $0)) })
+    }
+    /// The keyboard follows the focused agent into its new view. It stays put
+    /// for a change elsewhere, and while the drawer has it.
+    private func moveFocus(from old: AgentViewState, to new: AgentViewState) {
+        guard let session = focusedPaneId, currentWorkspace.isOnStage(session) else { return }
+        let showsChat = worktree.showsChat(session, hostID: host.id, views: new, in: currentWorkspace)
+        guard worktree.showsChat(session, hostID: host.id, views: old, in: currentWorkspace) != showsChat else { return }
+        if showsChat {
+            // A request left over from the hidden terminal would take the keyboard back later.
+            onFocusRequestsConsumed()
+            chatModel(session).wantsKeyboard = true
+        } else {
+            onFocusTerminal()
+        }
+    }
+    private func chatModel(_ session: String) -> AgentChatModel {
+        chatModels.model(for: .init(hostID: host.id, worktreePath: worktree.path, sessionName: session))
     }
 
     /// A stage pane's slim header: in a split stage it names the pane and lets
-    /// it leave the stage without closing its agent; an agent that offers Chat
-    /// shows its Chat / Terminal switch here.
+    /// it leave the stage without closing its agent.
     @ViewBuilder private func stagePaneHeader(_ group: WorkspaceLayout<String>.Group) -> some View {
         if currentWorkspace.groups.count > 1 {
             HStack(spacing: 6) {
@@ -332,7 +372,7 @@ struct MultiPaneDetailView: View {
             Button(action: toggleDrawer) {
                 HStack(spacing: 6) {
                     Label(currentWorkspace.terminals.isEmpty ? "Terminal" : "Terminal · \(currentWorkspace.terminals.count)",
-                          systemImage: "apple.terminal")
+                          systemImage: TerminalDrawerIcon.symbol)
                     Image(systemName: currentWorkspace.drawerVisible ? "chevron.down" : "chevron.up").font(.caption2.weight(.semibold))
                         .foregroundStyle(theme.foreground.opacity(0.5))
                 }
@@ -484,7 +524,9 @@ private struct MultiPaneLeafView: View {
     var paneBanner: AnyView? = nil
     var chatAgent: AgentSessionInfo? = nil
     var chatModel: AgentChatModel? = nil
-    var onShowTerminal: () -> Void = {}
+    var onShowTerminal: (AgentTerminalVisit.Reason) -> Void = { _ in }
+    var terminalVisit: AnyView? = nil
+    var onUserInput: () -> Void = {}
 
     @State private var unusedNavigationPath = NavigationPath()
 
@@ -507,6 +549,8 @@ private struct MultiPaneLeafView: View {
             embeddedPaneBanner: paneBanner,
             embeddedChatAgent: chatAgent,
             onEmbeddedShowTerminal: onShowTerminal,
+            embeddedTerminalVisit: terminalVisit,
+            onUserInput: onUserInput,
             embeddedChatModel: chatModel,
             onPaneInteraction: onSelect,
             onBackToWorktrees: onBackToWorktrees,

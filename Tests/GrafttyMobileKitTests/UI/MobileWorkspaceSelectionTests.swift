@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import Testing
 @testable import GrafttyMobileKit
@@ -14,9 +15,10 @@ struct MobileWorkspaceSelectionTests {
         let host = UUID()
         let row = worktree()
         store.stage("done", hostID: host, worktree: row)
-        #expect(store.select("done", hostID: host, worktree: row) == false)
+        let views = AgentViewStore(defaults: defaults)
+        #expect(store.select("done", hostID: host, worktree: row, views: views) == false)
         #expect(store.layout(hostID: host, worktree: row).focusedSession == "done")
-        #expect(store.select("missing", hostID: host, worktree: row) == nil)
+        #expect(store.select("missing", hostID: host, worktree: row, views: views) == nil)
     }
 
     @Test("@spec IPAD-2.32: When the user cycles focus between iPad panes, the application shall follow the visible device-local pane order, including completed agents on stage.")

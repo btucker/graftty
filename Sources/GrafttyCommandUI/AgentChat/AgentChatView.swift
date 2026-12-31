@@ -396,6 +396,13 @@ private struct AgentChatComposerView: View {
             // Defer until the native editor is mounted before moving focus.
             Task { composerFocused = true }
         }
+        #else
+        .onChange(of: model.wantsKeyboard, initial: true) { _, wanted in
+            guard wanted else { return }
+            model.wantsKeyboard = false
+            guard isPaneFocused, !model.isBrowsingCommands, snapshot.endedReason == nil else { return }
+            Task { composerFocused = true }
+        }
         #endif
         .onChange(of: model.isDraftExpanded) { _, _ in
             // Expanding swaps in another editor. Focus it once it is on

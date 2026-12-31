@@ -50,6 +50,126 @@ struct IPadRootLayoutSelectionTests {
         #expect(!ready.showsCreationProgress)
     }
 
+    private func agentRow(_ path: String = "/repo/work", sessions: [String] = ["agent"], chatAvailable: Bool = true) -> WorktreePanes {
+        let leaves = (sessions + ["shell"]).map {
+            PaneLayoutNode.leaf(sessionName: $0, title: $0, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        return WorktreePanes(path: path, displayName: path, repoDisplayName: "repo", displayBranch: "work",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: leaves.dropFirst().reduce(leaves[0]) { .split(direction: .horizontal, ratio: 0.5, left: $0, right: $1) },
+            agents: sessions.map {
+                AgentSessionInfo(id: $0, name: $0, provider: "codex", status: "running", sessionName: $0, chatAvailable: chatAvailable)
+            })
+    }
+
+    private func appState(mode: AgentViewMode = .terminal) -> MobileAppModel {
+        let defaults = UserDefaults(suiteName: "IPadAgentViews-\(UUID().uuidString)")!
+        let state = MobileAppModel(defaults: defaults, agentViews: AgentViewStore(defaults: defaults))
+        state.agentViews.setMode(mode, focusedAgentHasChat: true)
+        return state
+    }
+
+    @Test("@spec AGENT-6.495: When the user changes the mode on iPad, the application shall change every agent that offers Chat on every paired host, and select no pane.")
+    func oneFlipChangesAgentsOnTwoHosts() {
+        let state = appState()
+        let rows = [(UUID(), agentRow("/one")), (UUID(), agentRow("/two"))]
+        func showsChat() -> [Bool] {
+            rows.map { host, row in
+                row.showsChat("agent", hostID: host, views: state.agentViews.state, in: state.workspaceStore.layout(hostID: host, worktree: row))
+            }
+        }
+        state.selectedHostId = rows[0].0
+        state.latestWorktrees = [rows[0].1]
+        IPadRootLayout.applyWorkspaceSelection("agent", hostID: rows[0].0, worktree: rows[0].1, appState: state)
+        state.consumeFocusRequests()
+        #expect(showsChat() == [false, false])
+        state.flipAgentView()
+        #expect(showsChat() == [true, true])
+        #expect(state.focusedPaneId == "agent" && state.worktreeList.selectionGeneration == 0)
+        state.flipAgentView()
+        #expect(showsChat() == [false, false])
+    }
+
+    @Test("@spec AGENT-6.496: When the user selects an agent on iPad, the application shall ask for its terminal's keyboard only while that agent shows its terminal, because its mode is Terminal or the user is visiting it.")
+    func selectingAsksForTheKeyboardOnlyOfAVisibleTerminal() {
+        let state = appState(mode: .chat)
+        let host = UUID(), row = agentRow()
+        state.selectedHostId = host
+        state.latestWorktrees = [row]
+        func select() -> Bool? { state.workspaceStore.select("agent", hostID: host, worktree: row, views: state.agentViews) }
+        #expect(select() == false)
+        #expect(state.workspaceStore.select("shell", hostID: host, worktree: row, views: state.agentViews) == true)
+
+        IPadRootLayout.applyWorktreeSelection(appState: state, worktree: row)
+        state.workspaceStore.update(hostID: host, worktree: row) { $0.select("agent") }
+        state.select(hostID: host, worktreePath: nil, paneID: nil)
+        state.consumeFocusRequests()
+        IPadRootLayout.applyWorktreeSelection(appState: state, worktree: row)
+        #expect(state.focusedPaneId == "agent" && state.pendingFocusRequests == 0)
+        IPadRootLayout.applyPaneSelection(appState: state, leaf: row.layout!.leaves[0])
+        #expect(state.pendingFocusRequests == 0)
+
+        state.agentViews.visit(.init(hostID: host, worktreePath: row.path, session: "agent"), reason: .chosen)
+        #expect(select() == true)
+        IPadRootLayout.applyPaneSelection(appState: state, leaf: row.layout!.leaves[0])
+        #expect(state.pendingFocusRequests > 0)
+    }
+
+    @Test("@spec AGENT-6.497: When the user changes the mode on iPad while a shell or a finished agent has focus, the notice shall say that this agent has no Chat, and shall not say so on a page with nothing in focus.")
+    func theNoticeKnowsWhetherTheFocusedAgentHasChat() {
+        for (session, text) in [("agent", "All agents now open in Chat"),
+                                ("shell", "This agent has no Chat. Others now open in Chat."),
+                                (nil, "All agents now open in Chat")] {
+            let state = appState()
+            let host = UUID(), row = agentRow()
+            state.latestWorktrees = [row]
+            state.select(hostID: host, worktreePath: row.path, paneID: session)
+            state.flipAgentView()
+            #expect(state.agentViews.notice?.text == text)
+        }
+    }
+
+    @Test("@spec AGENT-6.498: While two iPad windows are open, the application shall share one mode between them and show the notice about a change only in the window where the user made it.")
+    func twoWindowsShareTheModeButNotTheNotice() {
+        let defaults = UserDefaults(suiteName: "IPadWindows-\(UUID().uuidString)")!
+        let views = AgentViewStore(defaults: defaults)
+        let windows = [MobileAppModel(defaults: defaults, agentViews: views), MobileAppModel(defaults: defaults, agentViews: views)]
+        windows[0].flipAgentView()
+        #expect(windows.map(\.agentViews.state.mode) == [.chat, .chat])
+        #expect(windows.map(\.showsAgentViewNotice) == [true, false])
+        windows[1].flipAgentView()
+        #expect(windows.map(\.agentViews.state.mode) == [.terminal, .terminal])
+        #expect(windows.map(\.showsAgentViewNotice) == [false, true])
+    }
+
+    @Test("@spec AGENT-6.499: The application shall offer Control-Command-T on iPad as one command named Switch Chat and Terminal that stays the same in both modes, and shall leave the chord to Ghostty's configuration when that uses it.")
+    func theShortcutIsOneFixedCommand() {
+        let state = appState()
+        func context(_ bridge: GhosttyKeybindBridge? = nil) -> MobileGhosttyCommandContext {
+            .init(keybindingSet: bridge.map { .init(bridge: $0, source: .hostResolved) } ?? .loading,
+                  perform: { if $0 == .switchAgentView { state.flipAgentView() } }, isEnabled: { _ in true })
+        }
+        func command() -> TerminalPaneView.HardwareKeyboardCommand? {
+            MobileGhosttyCommandButtons.hardwareKeyboardCommands(for: context()).first { $0.title == "Switch Chat and Terminal" }
+        }
+        let first = command()
+        #expect(first?.input == "t" && first?.modifierFlags == [.control, .command])
+        for expected in [AgentViewMode.chat, .terminal, .chat] {
+            // The same command, with no new one built between presses.
+            first?.perform()
+            #expect(state.agentViews.state.mode == expected)
+        }
+        #expect(command()?.id == first?.id)
+        #expect(MobileGhosttyCommandButtons.listedCommands(for: context()).filter { $0.semantic == .switchAgentView }.count == 1)
+        #expect(MobileGhosttyCommandButtons.unlistedCommands(for: context()).allSatisfy { $0.semantic != .switchAgentView })
+
+        let bridge = GhosttyKeybindBridge { action in
+            action == GhosttyAction.newSplitRight.rawValue ? ShortcutChord(key: "t", modifiers: [.control, .command]) : nil
+        }
+        let taken = MobileGhosttyCommandButtons.renderableCommands(for: context(bridge)).filter { $0.input == "t" }
+        #expect(taken.map(\.semantic) == [.ghostty(.newSplitRight)])
+    }
+
     @Test("shared Ghostty shortcut converter is visible to mobile Xcode tests")
     func sharedGhosttyShortcutConverterIsVisible() {
         #expect(KeyboardShortcutFromChord.shortcut(from: .init(key: "tab", modifiers: [.control])) != nil)
@@ -586,13 +706,14 @@ struct IPadRootLayoutSelectionTests {
             .navigateWorktree(forward: false),
             .ghostty(.nextTab),
             .ghostty(.previousTab),
+            .switchAgentView,
             .ghostty(.newSplitRight),
         ])
         #expect(commands.contains { $0.semantic == .ghostty(.newSplitDown) } == false)
     }
 
     @Test("""
-@spec IPAD-9.10: Fixed Graftty pane and worktree chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
+@spec IPAD-9.10: Fixed Graftty pane, worktree and mode chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
 """)
     func navigationDescriptorsRespectProvenanceAndCollisionPolicy() {
         func context(
@@ -613,6 +734,7 @@ struct IPadRootLayoutSelectionTests {
             .navigateWorktree(forward: false),
             .ghostty(.nextTab),
             .ghostty(.previousTab),
+            .switchAgentView,
         ]
         for source in [
             MobileGhosttyKeybindingSource.loading,
@@ -693,12 +815,14 @@ struct IPadRootLayoutSelectionTests {
             .navigateWorktree(forward: false),
             .ghostty(.nextTab),
             .ghostty(.previousTab),
+            .switchAgentView,
         ])
         #expect(commands.map(\.modifierFlags) == [
             [.control, .alternate],
             [.control, .alternate, .shift],
             [.control],
             [.control, .shift],
+            [.control, .command],
         ])
     }
 
@@ -719,6 +843,7 @@ struct IPadRootLayoutSelectionTests {
             .navigateWorktree(forward: false),
             .ghostty(.nextTab),
             .ghostty(.previousTab),
+            .switchAgentView,
             .ghostty(.newSplitRight),
         ])
 
@@ -736,6 +861,7 @@ struct IPadRootLayoutSelectionTests {
             .navigateWorktree(forward: false),
             .ghostty(.nextTab),
             .ghostty(.previousTab),
+            .switchAgentView,
         ])
     }
 

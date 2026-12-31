@@ -258,6 +258,9 @@ public final class TerminalInputContainerView: UIView,
     var storedHardwareKeyboardCommands: [TerminalPaneView.HardwareKeyboardCommand] = []
     private(set) var keyCommandUpdateRequestCountForTesting = 0
 
+    /// The user put something into this terminal: keys, dictation, a paste or
+    /// a drop. Command shortcuts, scrolling and text the app sends do not count.
+    public var onUserInput: (() -> Void)?
     /// Called when the user taps the Paste action in the long-press
     /// menu — the SwiftUI layer wires this to `SessionClient.sendPaste`.
     public var onPasteRequested: (() -> Void)?
@@ -547,8 +550,11 @@ public final class TerminalInputContainerView: UIView,
         terminalView.selectionMenuItems = { [weak self] context in
             self?.selectionMenuElements(for: context, hasPasteContent: Self.pasteboardHasContent) ?? []
         }
+        terminalView.onUserInput = { [weak self] in self?.onUserInput?() }
+        terminalView.onTextDrop = { [weak self] in self?.onUserInput?() }
         terminalView.onStagedFiles = { [weak self] files in
             guard let self, let onFilesPasted else { return SessionClient.discardFiles(files) }
+            onUserInput?()
             cancelPendingApplicationScroll()
             terminalView.commitAndResetTextContext()
             onFilesPasted(files)

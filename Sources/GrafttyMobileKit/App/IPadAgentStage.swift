@@ -1,0 +1,58 @@
+#if canImport(UIKit)
+import GrafttyCommandUI
+import GrafttyProtocol
+import SwiftUI
+import UIKit
+
+/// Tells the shared `AgentViewStore` which agents this window shows. A visit to
+/// an agent's terminal lasts only while some window shows that agent. Leaving
+/// for the background keeps the stage; closing the window gives it up.
+struct IPadAgentStage: ViewModifier {
+    let appState: MobileAppModel
+
+    func body(content: Content) -> some View {
+        content
+            .background { WindowCloseObserver(onClose: leave).accessibilityHidden(true) }
+            .onAppear { report(appState.tabsOnStage) }
+            .onChange(of: appState.tabsOnStage) { _, tabs in report(tabs) }
+            .onDisappear(perform: leave)
+    }
+
+    private func report(_ tabs: Set<AgentTabKey>) { appState.agentViews.setStage(tabs, owner: appState.agentStageOwner) }
+    private func leave() { appState.agentViews.setStage(nil, owner: appState.agentStageOwner) }
+}
+
+/// Reports that the window holding it has closed, which SwiftUI does not: a
+/// closed scene's views may never disappear.
+private struct WindowCloseObserver: UIViewRepresentable {
+    let onClose: () -> Void
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ anchor: Anchor, context: Context) { anchor.onClose = onClose }
+
+    final class Anchor: UIView {
+        var onClose: () -> Void = {}
+        private weak var scene: UIWindowScene?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(sceneDidDisconnect),
+                                                   name: UIScene.didDisconnectNotification, object: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        // The window may already be gone when the notification arrives.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let current = window?.windowScene { scene = current }
+        }
+
+        @objc private func sceneDidDisconnect(_ notification: Notification) {
+            if let scene, notification.object as? UIScene === scene { onClose() }
+        }
+    }
+}
+#endif

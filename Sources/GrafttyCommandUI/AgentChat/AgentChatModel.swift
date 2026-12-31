@@ -47,6 +47,9 @@ public final class AgentChatModel {
     public var isDraftExpanded = false
     /// The agent's command list is open in place of the keyboard.
     public var isBrowsingCommands = false
+    /// The keyboard should move to the composer once it is on screen. Used on
+    /// iPad, where showing a Chat does not take the keyboard by itself.
+    public var wantsKeyboard = false
 
     /// The connection the current feed came from. Sends and answers go to
     /// it, so they reach the channel this viewer attached through.

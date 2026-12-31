@@ -120,7 +120,11 @@ struct SingleSessionView: View {
     private let embeddedPaneBanner: AnyView?
     /// The agent whose Chat the iPad workspace shows in this pane, or nil for its terminal.
     private let embeddedChatAgent: AgentSessionInfo?
-    private let onEmbeddedShowTerminal: () -> Void
+    private let onEmbeddedShowTerminal: (AgentTerminalVisit.Reason) -> Void
+    /// Says why an embedded agent shows its terminal while the others show Chat.
+    private let embeddedTerminalVisit: AnyView?
+    /// Reports each time the user puts something into this terminal.
+    private let onUserInput: (() -> Void)?
     /// The iPad workspace's model for this tab, which outlives a tab change.
     private let embeddedChatModel: AgentChatModel?
     /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
@@ -272,7 +276,9 @@ struct SingleSessionView: View {
         embeddedPaneHeader: AnyView? = nil,
         embeddedPaneBanner: AnyView? = nil,
         embeddedChatAgent: AgentSessionInfo? = nil,
-        onEmbeddedShowTerminal: @escaping () -> Void = {},
+        onEmbeddedShowTerminal: @escaping (AgentTerminalVisit.Reason) -> Void = { _ in },
+        embeddedTerminalVisit: AnyView? = nil,
+        onUserInput: (() -> Void)? = nil,
         embeddedChatModel: AgentChatModel? = nil,
         isTerminalSheet: Bool = false,
         onPaneInteraction: (() -> Void)? = nil,
@@ -301,6 +307,8 @@ struct SingleSessionView: View {
         self.embeddedPaneBanner = embeddedPaneBanner
         self.embeddedChatAgent = embeddedChatAgent
         self.onEmbeddedShowTerminal = onEmbeddedShowTerminal
+        self.embeddedTerminalVisit = embeddedTerminalVisit
+        self.onUserInput = onUserInput
         self.embeddedChatModel = embeddedChatModel
         self._compactShowsChat = State(initialValue: step.worktreePath.map {
             MobileChatViewChoice.showsChat(hostID: step.host.id, worktreePath: $0, sessionName: step.sessionName)
@@ -610,6 +618,7 @@ struct SingleSessionView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.pane.header")
             }
+            if let embeddedTerminalVisit { embeddedTerminalVisit }
             Group {
             if isCompactShellRoute {
                 ContentUnavailableView("Select an agent", systemImage: "terminal",
@@ -639,7 +648,7 @@ struct SingleSessionView: View {
                         topOverlayInset: topOverlayInset
                     ),
                     attentionContext: paneWorktreeContext,
-                    showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal() } else { setCompactShowsChat(false) } })
+                    showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal($0) } else { setCompactShowsChat(false) } })
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })
@@ -1586,7 +1595,8 @@ struct SingleSessionView: View {
         case .hideKeyboard:
             terminalIconControl(
                 "keyboard.chevron.compact.down",
-                accessibilityLabel: "Hide keyboard"
+                accessibilityLabel: "Hide keyboard",
+                sendsInput: false
             ) {
                 paneContainerBox.view?.resetStickyModifiers()
                 keyboardAllowed = false
@@ -1728,6 +1738,7 @@ struct SingleSessionView: View {
             onPasteRequested: { [weak client] in
                 client?.pasteFromClipboard()
             },
+            onUserInput: onUserInput,
             onFilesPasted: { [weak client] files in
                 guard let client else { return SessionClient.discardFiles(files) }
                 client.sendFilePaste(files)
@@ -1857,11 +1868,13 @@ struct SingleSessionView: View {
     private func controlBarAction(
         _ body: @escaping () -> Void,
         resetsInputContext: Bool = true,
+        sendsInput: Bool = true,
         completionKey: AgentCompletionKey? = nil
     ) -> () -> Void {
-        { [paneContainerBox] in
+        { [paneContainerBox, onUserInput] in
             paneContainerBox.view?.cancelPendingApplicationScroll()
             paneContainerBox.cancelActiveSelectionIfAny()
+            if sendsInput { onUserInput?() }
             if let completionKey, paneContainerBox.view?.handleAgentCompletionControl(completionKey) == true { return }
             if resetsInputContext { paneContainerBox.view?.terminalView.commitAndResetTextContext() }
             body()
@@ -1892,7 +1905,7 @@ struct SingleSessionView: View {
         activation: TerminalInputContainerView.StickyControlActivation,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: controlBarAction(action, resetsInputContext: false)) {
+        Button(action: controlBarAction(action, resetsInputContext: false, sendsInput: false)) {
             Text(title)
                 .font(.footnote.monospaced().weight(.semibold))
                 .foregroundStyle(activation == .inactive ? Color.primary : Color.accentColor)
@@ -1926,9 +1939,10 @@ struct SingleSessionView: View {
         _ systemName: String,
         accessibilityLabel: String,
         completionKey: AgentCompletionKey? = nil,
+        sendsInput: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: controlBarAction(action, completionKey: completionKey)) {
+        Button(action: controlBarAction(action, sendsInput: sendsInput, completionKey: completionKey)) {
             Image(systemName: systemName)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)

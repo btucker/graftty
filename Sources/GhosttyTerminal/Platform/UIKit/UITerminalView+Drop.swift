@@ -23,6 +23,11 @@
             addInteraction(UIDropInteraction(delegate: self))
         }
 
+        private func pasteDropped(_ text: String) {
+            onTextDrop?()
+            _ = surface?.pasteWithProtection(text: text)
+        }
+
         private func localTextProvider(_ session: any UIDropSession) -> NSItemProvider? {
             guard session.localDragSession != nil, let type = localTextDrop?.type else { return nil }
             return session.items.first { $0.itemProvider.hasItemConformingToTypeIdentifier(type) }?.itemProvider
@@ -47,7 +52,7 @@
                     Task { @MainActor in
                         guard let self, let handler = self.localTextDrop, handler.type == type,
                               let text = handler.decode(data) else { return }
-                        _ = self.surface?.pasteWithProtection(text: text)
+                        self.pasteDropped(text)
                     }
                 }
                 return
@@ -77,7 +82,7 @@
                     let deliver = { (string: String?) in
                         guard let self, let text = TerminalPasteboardContent.text(string: string, urls: urls) else { return }
                         TerminalDebugLog.log(.input, "drop urls count=\(urls.count)")
-                        _ = self.surface?.pasteWithProtection(text: text)
+                        self.pasteDropped(text)
                     }
                     guard hasText else { return deliver(nil) }
                     _ = session.loadObjects(ofClass: NSString.self) { objects in
@@ -91,7 +96,7 @@
                     let text = objects.compactMap { ($0 as? NSString).map { $0 as String } }.joined()
                     guard let self, !text.isEmpty else { return }
                     TerminalDebugLog.log(.input, "drop text bytes=\(text.utf8.count)")
-                    _ = surface?.pasteWithProtection(text: text)
+                    pasteDropped(text)
                 }
             }
         }

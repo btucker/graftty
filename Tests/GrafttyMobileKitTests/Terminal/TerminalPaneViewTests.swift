@@ -294,6 +294,52 @@ struct TerminalPaneViewTests {
         #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
     }
 
+    @Test("@spec AGENT-6.500: When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone or a terminal that takes no keys.")
+    func reportsWhatTheUserPutsIn() {
+        let container = TerminalInputContainerView(frame: .zero)
+        let view = container.terminalView
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+        container.onPasteRequested = {}
+        container.onFilesPasted = { _ in }
+        let completion = AgentCompletionModel()
+        container.agentCompletion = completion
+        var typed = 0
+        container.onUserInput = { typed += 1 }
+        func reports(_ name: String, _ expected: Bool, _ action: () -> Void) {
+            typed = 0
+            action()
+            #expect((typed > 0) == expected, "\(name)")
+        }
+        func press(_ usage: UIKeyboardHIDUsage, _ characters: String = "", _ modifiers: UIKeyModifierFlags = []) {
+            _ = container.terminalView(view, handleHardwareKey: .init(usage: UInt16(usage.rawValue), characters: characters,
+                                                                      charactersIgnoringModifiers: characters, modifierFlags: modifiers))
+        }
+        reports("on-screen keyboard", true) { view.insertText("a") }
+        reports("dictation in progress", true) { view.setMarkedText("hello", selectedRange: .init(location: 5, length: 0)) }
+        reports("the input system clearing its mark", false) { view.setMarkedText("", selectedRange: .init()) }
+        reports("delete", true) { view.deleteBackward() }
+        reports("autocorrection", true) {
+            view.insertText("teh")
+            typed = 0
+            if let range = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) { view.replace(range, withText: "the") }
+        }
+        reports("hardware letter", true) { press(.keyboardA, "a") }
+        reports("hardware arrow", true) { press(.keyboardUpArrow) }
+        reports("modifier alone", false) { press(.keyboardLeftShift, "", .shift) }
+        reports("Command shortcut", false) { press(.keyboardC, "c", .command) }
+        reports("hardware Return command", true) { container.performHardwareKeyboardCommandForTesting(input: "\r", modifierFlags: []) }
+        reports("menu paste", true) { container.performPasteForTesting() }
+        reports("system paste", true) { view.paste(nil) }
+        reports("dropped text", true) { view.onTextDrop?() }
+        reports("dropped files", true) { view.onStagedFiles?([]) }
+        reports("completion the app inserts", false) { completion.onInsertText?("@agent") }
+        container.committedSoftwareInput = nil
+        reports("a terminal that takes no keys", false) {
+            view.insertText("a")
+            press(.keyboardA, "a")
+        }
+    }
+
     @Test("Menu paste clears dictation context before inserting remote text")
     func menuPasteEndsDictationContext() {
         let container = TerminalInputContainerView(frame: .zero)

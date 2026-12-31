@@ -105,6 +105,8 @@ public struct TerminalPaneView: UIViewRepresentable {
     /// `RootView` wires this to read `UIPasteboard.general.string` and
     /// forward to `SessionClient.sendPaste(_:)`. (IOS-11.8)
     public let onPasteRequested: (() -> Void)?
+    /// Reports each time the user puts something into this terminal.
+    public let onUserInput: (() -> Void)?
     /// Files a paste or drop saved on this device, for the pane's host
     /// (IOS-11.36). Nil discards them rather than typing their device paths.
     public let onFilesPasted: (([URL]) -> Void)?
@@ -144,6 +146,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         onFontSizeChange: ((Float) -> Void)? = nil,
         preferredInterfaceStyle: UIUserInterfaceStyle = .unspecified,
         onPasteRequested: (() -> Void)? = nil,
+        onUserInput: (() -> Void)? = nil,
         onFilesPasted: (([URL]) -> Void)? = nil,
         onBackRequested: (() -> Void)? = nil,
         captureContainer: ((TerminalInputContainerView) -> Void)? = nil,
@@ -173,6 +176,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         self.onFontSizeChange = onFontSizeChange
         self.preferredInterfaceStyle = preferredInterfaceStyle
         self.onPasteRequested = onPasteRequested
+        self.onUserInput = onUserInput
         self.onFilesPasted = onFilesPasted
         self.onBackRequested = onBackRequested
         self.captureContainer = captureContainer
@@ -240,6 +244,7 @@ public struct TerminalPaneView: UIViewRepresentable {
             onChange: onFontSizeChange
         )
         view.onPasteRequested = onPasteRequested
+        view.onUserInput = onUserInput
         view.onFilesPasted = onFilesPasted
         view.onBackRequested = onBackRequested
         view.onExplainSelection = onExplainSelection

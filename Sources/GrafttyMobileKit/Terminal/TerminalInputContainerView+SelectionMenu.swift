@@ -232,6 +232,7 @@ extension TerminalInputContainerView: UIEditMenuInteractionDelegate {
     /// terminal's own paste, which saves it and hands it to
     /// ``onFilesPasted`` (IOS-11.36).
     private func requestPaste() {
+        onUserInput?()
         if !UIPasteboard.general.hasImages, TerminalPasteboardContent.hasFiles() {
             terminalView.paste(nil)
         } else {

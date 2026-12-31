@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyCommandUI
 import GrafttyProtocol
 import Observation
 
@@ -59,13 +60,13 @@ final class MobileWorkspaceStore {
 
     /// Returns whether the selected pane needs terminal input, or nil when its
     /// session is absent from both the live inventory and the workspace.
-    func select(_ session: String, hostID: UUID, worktree: WorktreePanes) -> Bool? {
+    func select(_ session: String, hostID: UUID, worktree: WorktreePanes, views: AgentViewStore) -> Bool? {
         var next = sidebarLayout(hostID: hostID, worktree: worktree)
         guard next.sessions.contains(session) else { return nil }
         next.select(session)
         save(next, key: key(hostID: hostID, path: worktree.path))
         let isCompleted = worktree.agents?.contains { $0.presentationSessionName == session && $0.isCompleted } == true
-        return !isCompleted && !(worktree.chatAgent(session: session) != nil && next.showsChat(session))
+        return !isCompleted && !worktree.showsChat(session, hostID: hostID, views: views.state, in: next)
     }
 
     func nextPane(hostID: UUID, worktree: WorktreePanes, from session: String, forward: Bool,
@@ -128,3 +129,22 @@ struct IPadPaneTreePath: Hashable {
     }
 }
 
+extension AgentTabKey {
+    init(hostID: UUID, worktreePath: String, session: String) {
+        self.init(host: hostID.uuidString, worktreePath: worktreePath, session: session)
+    }
+}
+
+extension WorktreePanes {
+    /// Whether the detail column shows this worktree's stage at all.
+    var showsStage: Bool { !showsCreationProgress && (!isDeletedOnDisk || keepsContentAfterDeletion) }
+
+    /// The drawer shows only terminals, so an agent started in one of its shells stays there.
+    func offersChat(_ session: String, in layout: WorkspaceLayout<String>) -> Bool {
+        chatAgent(session: session) != nil && !layout.terminals.contains(session)
+    }
+
+    func showsChat(_ session: String, hostID: UUID, views: AgentViewState, in layout: WorkspaceLayout<String>) -> Bool {
+        views.showsChat(.init(hostID: hostID, worktreePath: path, session: session), chatAvailable: offersChat(session, in: layout))
+    }
+}

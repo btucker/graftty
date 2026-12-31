@@ -7,6 +7,7 @@ import UIKit
 enum MobileGhosttyCommandSemantic: Sendable, Hashable {
     case ghostty(GhosttyAction)
     case navigateWorktree(forward: Bool)
+    case switchAgentView
 }
 
 struct MobileGhosttyCommandContext {
@@ -43,6 +44,8 @@ private extension MobileGhosttyCommandSemantic {
             return action.rawValue
         case let .navigateWorktree(forward):
             return forward ? "next_worktree" : "previous_worktree"
+        case .switchAgentView:
+            return "switch_agent_view"
         }
     }
 }
@@ -146,6 +149,14 @@ struct MobileGhosttyCommandButtons: View {
                 semantic: .ghostty(.previousTab),
                 label: "Previous Pane",
                 chord: GrafttyNavigationShortcuts.previousPane,
+                source: .fixedPane
+            ),
+            // One command whatever the mode is, so a second quick press still
+            // finds it. A Ghostty binding on the chord keeps it (TERM-8.22).
+            context.keybindingSet.bridge.allBindings.values.contains(GrafttyNavigationShortcuts.switchAgentView) ? nil : commandCandidate(
+                semantic: .switchAgentView,
+                label: "Switch Chat and Terminal",
+                chord: GrafttyNavigationShortcuts.switchAgentView,
                 source: .fixedPane
             ),
         ].compactMap { $0 }

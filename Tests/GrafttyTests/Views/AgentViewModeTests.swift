@@ -50,7 +50,7 @@ struct AgentViewModeTests {
         #expect(row.chatAgent(session: session)?.id == entry.agents.first?.id)
     }
 
-    @Test("@spec AGENT-6.183: When a user switches a supported running agent tab between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.")
+    @Test("@spec AGENT-6.183: When a supported running agent tab changes between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.")
     func switchingViewsKeepsTheTabItsSessionAndItsAgent() async throws {
         let (original, slot) = worktree()
         var entry = original

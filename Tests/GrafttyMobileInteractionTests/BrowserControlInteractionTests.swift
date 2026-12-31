@@ -13,8 +13,8 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
-    func testWorkspaceLeadsWithIdentityAndOneControlGroup() throws {
+    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+    func testWorkspaceLeadsWithIdentityAndItsControls() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
         app.launchArguments = ["--ipad-workspace-fixture"]
@@ -36,20 +36,152 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
             "Empty space pushes the sidebar down: purpose \(panel.frame) under navigation \(navigation.frame)")
         XCTAssertLessThan(panel.frame.maxY, alpha.frame.minY + 1, "The worktree's panel is not above the agent cards")
         XCTAssertTrue(navigation.buttons["workspace.sidebar.toggle"].exists, "The sidebar toggle is not in the toolbar group")
+        XCTAssertTrue(navigation.switches["workspace.agentView.switch"].exists, "The Agent view switch is not in the toolbar")
         XCTAssertFalse(navigation.buttons["New agent"].exists, "New agent still has a toolbar button beside the sidebar's tile")
-        XCTAssertTrue(navigation.buttons["workspace.more"].exists, "Split actions are not in the toolbar's More menu")
+        XCTAssertTrue(navigation.buttons["More"].exists, "Split actions are not in the toolbar's More menu")
         XCTAssertFalse(navigation.buttons["Split Right"].exists, "Split actions still sit directly in the toolbar")
         XCTAssertFalse(app.buttons["worktree.context.open"].exists, "A context control remains beside the sidebar toggle")
         XCTAssertFalse(app.buttons["terminal.back"].exists, "Back is shown while the sidebar is visible")
         let drawer = navigation.buttons["workspace.drawer.toggle"]
-        XCTAssertTrue(drawer.exists, "The terminal drawer toggle is not in the toolbar group")
         XCTAssertFalse(app.buttons["workspace.drawer.close"].exists, "A drawer bar shows while the drawer is closed")
-        drawer.tap()
+        if !drawer.exists { // IPAD-1.48
+            navigation.buttons["More"].tap()
+            app.buttons["Terminal"].firstMatch.tap()
+        } else {
+            drawer.tap()
+        }
         XCTAssertTrue(app.buttons["workspace.drawer.close"].waitForExistence(timeout: 5), "The toolbar toggle did not open the drawer")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "iPad workspace identity and controls"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    private func launchAgentView(_ arguments: String...) throws -> XCUIApplication {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
+        let app = XCUIApplication()
+        app.launchArguments = ["--agent-view-fixture"] + arguments
+        app.launch()
+        return app
+    }
+
+    private func waitForValue(_ value: String, of element: XCUIElement, _ message: String) {
+        let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [matches], timeout: 5), .completed, "\(message): \(element.value ?? "nil")")
+    }
+
+    /// @spec IPAD-1.47: While a worktree is open on iPad, the application shall show the whole Agent view switch in the toolbar, 72 by 44 points, before the sidebar button and apart from its group, whether an agent, a shell or a finished agent has focus and however narrow the toolbar is.
+    func testAgentViewSwitchStaysInItsOwnToolbarGroup() throws {
+        for arguments in [["--long-name", "--resources"], ["--shell"], ["--finished"]] {
+            let app = try launchAgentView(arguments[0], arguments.last!)
+            let control = app.navigationBars.switches["workspace.agentView.switch"]
+            XCTAssertTrue(control.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertEqual(control.label, "Agent view")
+            waitForValue("Terminal", of: control, "The switch starts in the wrong mode")
+            XCTAssertEqual(control.frame.width, 72, accuracy: 1)
+            XCTAssertEqual(control.frame.height, 44, accuracy: 1)
+            let sidebar = app.navigationBars.buttons["workspace.sidebar.toggle"], more = app.navigationBars.buttons["More"].firstMatch
+            XCTAssertTrue(sidebar.isHittable && more.isHittable && control.isHittable)
+            XCTAssertGreaterThan(sidebar.frame.minX - control.frame.maxX, 8, "The switch is in the sidebar button's group")
+            // Either half changes the mode.
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+            waitForValue("Chat", of: control, "The left half did not change the mode")
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+            waitForValue("Terminal", of: control, "The left half did not change it back")
+            app.terminate()
+        }
+    }
+
+    /// @spec IPAD-1.48: While the iPad's workspace is narrower than 600 points, the application shall offer the terminal drawer in the More menu instead of the toolbar, even when the panes cannot be split, and shall offer Preview and Browser at the same level of that menu where they do not fit in the toolbar.
+    func testDrawerMovesIntoMoreWhenNarrow() throws {
+        let app = try launchAgentView("--long-name", "--resources")
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        let more = app.navigationBars.buttons["More"].firstMatch, drawer = app.navigationBars.buttons["workspace.drawer.toggle"]
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(more.waitForExistence(timeout: 15), app.debugDescription)
+            Thread.sleep(forTimeInterval: 1.5)
+            // The workspace is what the worktree list leaves of the window.
+            let bar = app.navigationBars.containing(.switch, identifier: "workspace.agentView.switch").firstMatch
+            let isNarrow = bar.frame.width < 600
+            XCTAssertEqual(drawer.exists, !isNarrow, "Workspace \(bar.frame.width) points wide")
+            XCTAssertTrue(bar.buttons["workspace.sidebar.toggle"].isHittable)
+            guard isNarrow else {
+                XCTAssertTrue(bar.buttons["Worktree previews"].waitForExistence(timeout: 20) && bar.buttons["Browser"].exists)
+                continue
+            }
+            more.tap()
+            let item = app.buttons["Terminal"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+            for name in ["Worktree previews", "Browser"] {
+                XCTAssertTrue(app.buttons[name].firstMatch.isHittable, "\(name) is neither in the toolbar nor in More")
+            }
+            item.tap()
+            XCTAssertTrue(app.buttons["workspace.drawer.close"].waitForExistence(timeout: 5), "More did not open the drawer")
+            app.buttons["workspace.drawer.close"].tap()
+        }
+    }
+
+    /// @spec AGENT-6.508: When the user presses Control-Command-T on iPad, the application shall change the mode once for each press, however quickly the presses follow each other, whether a terminal, Chat's message field or nothing has the keyboard.
+    func testShortcutFlipsOncePerPress() throws {
+        let app = try launchAgentView()
+        defer { app.terminate() }
+        let control = app.navigationBars.switches["workspace.agentView.switch"]
+        XCTAssertTrue(control.waitForExistence(timeout: 15), app.debugDescription)
+        Thread.sleep(forTimeInterval: 2)
+        connectKeyboard(app)
+        func press(_ count: Int = 1) { for _ in 0..<count { app.typeKey("t", modifierFlags: [.control, .command]) } }
+        // The mode moves the keyboard between the terminal and Chat's message field.
+        press()
+        waitForValue("Chat", of: control, "From the terminal")
+        Thread.sleep(forTimeInterval: 1)
+        press()
+        waitForValue("Terminal", of: control, "From Chat's message field")
+        Thread.sleep(forTimeInterval: 1)
+        // An odd count ends in the other mode only if no press is lost or doubled.
+        press(5)
+        waitForValue("Chat", of: control, "After five quick presses")
+        Thread.sleep(forTimeInterval: 1)
+        press(3)
+        waitForValue("Terminal", of: control, "After three more")
+        app.terminate()
+
+        let idle = try launchAgentView("--shell", "--finished")
+        let idleControl = idle.navigationBars.switches["workspace.agentView.switch"]
+        XCTAssertTrue(idleControl.waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        connectKeyboard(idle)
+        XCTAssertEqual(idle.staticTexts["workspace.focus"].label, "done", "A finished agent gives nothing the keyboard")
+        idle.typeKey("t", modifierFlags: [.control, .command])
+        waitForValue("Chat", of: idleControl, "With nothing focused")
+        for _ in 0..<3 { idle.typeKey("t", modifierFlags: [.control, .command]) }
+        waitForValue("Terminal", of: idleControl, "Three quick presses with nothing focused")
+        idle.terminate()
+    }
+
+    /// The first key event after a launch never arrives, so spend it on a key
+    /// that does nothing.
+    private func connectKeyboard(_ app: XCUIApplication) {
+        app.typeKey(.F13, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    /// Images for review; the assertions are in the tests above.
+    func testCaptureAgentViewToolbars() throws {
+        for mode in ["--terminal", "--chat"] {
+            for appearance in ["--dark", "--light"] {
+                for list in ["--show-list", "--hide-list"] {
+                    let app = try launchAgentView(mode, appearance, list, "--long-name", "--resources")
+                    XCTAssertTrue(app.navigationBars.switches["workspace.agentView.switch"].waitForExistence(timeout: 20), app.debugDescription)
+                    Thread.sleep(forTimeInterval: 8)
+                    let shot = XCTAttachment(screenshot: app.screenshot())
+                    shot.name = "agent-view\(mode)\(appearance)\(list)-\(Int(app.frame.width))"
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                    app.terminate()
+                }
+            }
+        }
     }
 
     /// @spec IPAD-1.32: While an iPad workspace is visible, the application shall show worktree history Back and Forward buttons to the left of the worktree name, enabled only when a visited worktree is available in that direction.

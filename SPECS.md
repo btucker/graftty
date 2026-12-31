@@ -3822,7 +3822,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.30** When MobileAppModel is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.
 
-**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
 
 **IPAD-1.32** While an iPad workspace is visible, the application shall show worktree history Back and Forward buttons to the left of the worktree name, enabled only when a visited worktree is available in that direction.
 
@@ -3849,6 +3849,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
 
 **IPAD-1.46** While the iPad sidebar displays unselected Recent rows, the application shall show the host's sidebar background through each row and its insets.
+
+**IPAD-1.47** While a worktree is open on iPad, the application shall show the whole Agent view switch in the toolbar, 72 by 44 points, before the sidebar button and apart from its group, whether an agent, a shell or a finished agent has focus and however narrow the toolbar is.
+
+**IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer the terminal drawer in the More menu instead of the toolbar, even when the panes cannot be split, and shall offer Preview and Browser at the same level of that menu where they do not fit in the toolbar.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -3910,7 +3914,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-2.29** While the compact Terminal sheet has a mounted shell, the application shall show its display name beside the switcher icon, expose the full name to accessibility, and mark only that session as selected in the picker, including after switching shells or reconciling a removed shell. Long names shall leave the new-shell and close controls usable.
 
-**IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
+**IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu or the Context drawer, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
 
 **IPAD-2.31** When the user picks a completed agent from the title menu, the application shall focus its retained conversation without requesting terminal input.
 
@@ -4000,7 +4004,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-9.9** The `TerminalInputContainerView` in the active iPad terminal responder chain shall publish app-level Ghostty shortcuts as priority `UIKeyCommand`s for system arbitration and discoverability, and shall install itself as `UITerminalView`'s hardware-input delegate so the actual first responder dispatches the same enabled command candidates before Ghostty consumes raw presses. It shall publish priority correction commands only for Return, quote, Escape, and Tab, handle Ctrl-letter corrections through the delegate without adding 26 discoverability commands, synchronously request a UIKit menu-system rebuild whenever effective command metadata changes, and prefer an app-level shortcut on an exact chord collision. Every other unmatched terminal hardware key shall remain owned by `UITerminalView`.
 
-**IPAD-9.10** Fixed Graftty pane and worktree chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
+**IPAD-9.10** Fixed Graftty pane, worktree and mode chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
 
 **IPAD-9.11** The iPad command list shall name each command once, and iPad shall still perform every additional shortcut the paired Mac assigns to a listed command.
 
@@ -6414,6 +6418,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
+**PREVIEW-4.2** While a worktree on iPad has no previews, the application shall leave the Preview button out of the toolbar, keep listing the worktree's previews, and show the button when one arrives.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
@@ -7050,7 +7056,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.182** When the user sends a slash command from an agent tab's Chat view on Mac or GrafttyMobile, the application shall deliver the draft's exact command text and arguments to that tab's bound session.
 
-**AGENT-6.183** When a user switches a supported running agent tab between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.
+**AGENT-6.183** When a supported running agent tab changes between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.
 
 **AGENT-6.184** When a user switches views during a turn, the application shall continue displaying that turn in the selected view and show each submitted message exactly once.
 
@@ -7058,7 +7064,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.186** When a user switches views with unsent input, the application shall preserve each view's draft in its original input field without submitting it.
 
-**AGENT-6.187** When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.
+**AGENT-6.187** When a paired viewer changes between Chat and Terminal, the application shall change the view of every agent on that device only, and preserve each terminal's display ownership.
 
 **AGENT-6.188** When the user chooses a command from the command list of an agent tab's Chat view, the application shall insert its invocation into the editable draft, close the list, and wait for the user to send it.
 
@@ -7420,7 +7426,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.374** When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.
 
-**AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
+**AGENT-6.375** While the application is in Chat mode, an iPad pane shall show the conversation of an agent that offers Chat.
 
 **AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
@@ -7535,6 +7541,34 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.493** While the application is in Chat mode, if a worktree's folder is deleted, then the application shall still show Chat for an agent that has one.
 
 **AGENT-6.494** When the application publishes a notice about a change of mode, it shall announce it to VoiceOver once and dismiss it two and a half seconds later, whichever windows are open or active.
+
+**AGENT-6.495** When the user changes the mode on iPad, the application shall change every agent that offers Chat on every paired host, and select no pane.
+
+**AGENT-6.496** When the user selects an agent on iPad, the application shall ask for its terminal's keyboard only while that agent shows its terminal, because its mode is Terminal or the user is visiting it.
+
+**AGENT-6.497** When the user changes the mode on iPad while a shell or a finished agent has focus, the notice shall say that this agent has no Chat, and shall not say so on a page with nothing in focus.
+
+**AGENT-6.498** While two iPad windows are open, the application shall share one mode between them and show the notice about a change only in the window where the user made it.
+
+**AGENT-6.499** The application shall offer Control-Command-T on iPad as one command named Switch Chat and Terminal that stays the same in both modes, and shall leave the chord to Ghostty's configuration when that uses it.
+
+**AGENT-6.500** When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone or a terminal that takes no keys.
+
+**AGENT-6.501** When the mode changes on iPad, the application shall move the keyboard to the focused agent's new view, keep an unsent message, take the hidden terminal off screen so that it takes no keys, and select no pane.
+
+**AGENT-6.502** While the application is in Chat mode, the iPad application shall show a terminal for every shell and for an agent running in the terminal drawer.
+
+**AGENT-6.503** While an agent that offers Chat shows its terminal in Chat mode on iPad, the application shall show the strip with Back to Chat above that terminal, and return to Chat when the user presses it.
+
+**AGENT-6.504** When the user opens a terminal from a Chat prompt on iPad, the application shall report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.
+
+**AGENT-6.505** When Chat becomes available on iPad for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.506** While an iPad window is open, the application shall count as on stage only the tabs in the visible stage panes of its selected worktree, keep counting them in the background, and count none after the window closes.
+
+**AGENT-6.507** When the mode changes on iPad, the application shall acknowledge none of the host's notifications, which opening an agent's request does.
+
+**AGENT-6.508** When the user presses Control-Command-T on iPad, the application shall change the mode once for each press, however quickly the presses follow each other, whether a terminal, Chat's message field or nothing has the keyboard.
 
 ## CLI — CLI
 

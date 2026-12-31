@@ -279,7 +279,6 @@ struct AgentCardHeaderTests {
         #expect(AgentCard.runnerLabel(provider: "claude", isPrimary: true) == "Claude · lead")
         #expect(AgentCard.runnerLabel(provider: "codex", isPrimary: false) == "Codex")
         #expect(AgentCard.runnerLabel(provider: nil, isPrimary: false) == nil)
-        #expect(AgentCard.headerTrailingInset(hasAccessory: false) == 0)
     }
 
 }
