@@ -211,6 +211,8 @@ struct SidebarView: View {
     /// Set while the pointer reaches for a row (LAYOUT-2.340).
     @State private var rowHold: WorktreeActivitySections.Hold?
     @State private var rowHoldRelease: Task<Void, Never>?
+    /// Open queue sections and archive filter, by merged project ID.
+    @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
     @State private var pinnedTileCache = PinnedTileShelfCache()
     @State private var localLookupCache = SidebarProjectionCache<[RepoEntry], [String: (repo: RepoEntry, worktree: WorktreeEntry)]>()
 
@@ -640,15 +642,20 @@ struct SidebarView: View {
                         .onReceive(ActiveWorktreeDrag.shared.$current) { current in
                             if current == nil { dragPreview.clearAll() }
                         }
-                        .onChange(of: navigation.selectedProjectID) { _, _ in
+                        .onChange(of: navigation.selectedProjectID) { _, selected in
                             expandedPinnedPile = nil
+                            // Only the rail swaps one project's sections for another's.
+                            if showsProjectRail { queueDisclosure = queueDisclosure.filter { $0.key == selected } }
                             // Rows are identified by host and worktree (LAYOUT-2.233).
                             if let id = navigation.selectedProjectID.flatMap({ rememberedRowIDs[$0] ?? navigation.rememberedWorktrees[$0] }) {
                                 proxy.scrollTo(id, anchor: .center)
                             }
                         }
                         .onChange(of: navigation.query) { _, query in
-                            if !query.isEmpty { expandedPinnedPile = nil }
+                            if !query.isEmpty {
+                                expandedPinnedPile = nil
+                                queueDisclosure = [:]
+                            }
                         }
                     }
                     .clipped()
@@ -722,6 +729,7 @@ struct SidebarView: View {
         .onChange(of: showsProjectRail) { _, enabled in
             onNavigationIntent()
             navigation.query = ""
+            queueDisclosure = [:]
             let delta = navigation.railWidth + 1
             appState.sidebarWidth = max(enabled ? delta + 220 : 220, appState.sidebarWidth + (enabled ? delta : -delta))
         }
@@ -1139,7 +1147,8 @@ struct SidebarView: View {
                 temporarySectionRows(activity.recent, section: .recent, projectID: project.id, projection: projection)
             }
             // Branch restoration needs occupied names from the separate pin shelf too.
-            WorktreeQueueSections(sections: projectSections, color: theme.sidebarDimIcon, dirty: { item in
+            WorktreeQueueSections(sections: projectSections, color: theme.sidebarDimIcon,
+                                  disclosure: $queueDisclosure[project: project.id], dirty: { item in
                 if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
                 return item.row.stats?.hasUncommittedChanges == true
             }) { item in

@@ -59,6 +59,8 @@ public struct WorktreeListContent: View {
     /// Holds rows still while someone is reaching for one, so a row doesn't
     /// move out from under a finger, report, or delete confirmation when activity arrives.
     @State private var rowHold: WorktreeActivitySections.Hold?
+    /// Open queue sections and archive filter, by merged project ID.
+    @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
     @State private var pointerGuard = SidebarPointerGuard()
     @State private var heldWorkingAgents: [WorkingAgent]?
     @State private var isTouchingList = false
@@ -428,12 +430,17 @@ public struct WorktreeListContent: View {
         .onChange(of: navigation.query) { _, query in
             closeReport()
             pendingDelete = nil
-            if !query.isEmpty { expandedPinnedPile = nil }
+            if !query.isEmpty {
+                expandedPinnedPile = nil
+                queueDisclosure = [:]
+            }
         }
-        .onChange(of: navigation.selectedProjectID) { _, _ in
+        .onChange(of: navigation.selectedProjectID) { _, selected in
             closeReport()
             pendingDelete = nil
             expandedPinnedPile = nil
+            // Only the rail swaps one project's sections for another's.
+            if showsProjectRail { queueDisclosure = queueDisclosure.filter { $0.key == selected } }
         }
         .onDisappear {
             session.supersedeOpens(keepingCreations: true)
@@ -469,6 +476,7 @@ public struct WorktreeListContent: View {
     private var presentedContent: some View {
         loadContent
         .onChange(of: showsProjectRail) { _, _ in
+            queueDisclosure = [:]
             selectionIntentGeneration &+= 1
             navigation.resetSelection()
         }
@@ -1318,7 +1326,8 @@ public struct WorktreeListContent: View {
                                                      projectID: projectID, section: .recent)
                                         mobileTemporarySectionRows(sections.recent, section: .recent, projectID: projectID, projection: projection)
                                     }
-                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor, isSidebar: isSidebar) { item in
+                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor, isSidebar: isSidebar,
+                                                          disclosure: $queueDisclosure[project: projectID]) { item in
                                         worktreeRow(item, projection: projection, inQueue: true)
                                     } branches: { parent in
                                         await unmountedBranches(on: parent.row)
