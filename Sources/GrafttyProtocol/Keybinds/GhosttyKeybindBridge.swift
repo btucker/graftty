@@ -35,9 +35,17 @@ public struct GhosttyKeybindBridge: Sendable {
             map[action] = resolver(action.rawValue)
         }
         self.chords = map
-        self.historyChords = Dictionary(uniqueKeysWithValues: Self.historyActions.compactMap { action in
+        var history = Dictionary(uniqueKeysWithValues: Self.historyActions.compactMap { action in
             resolver(action).map { (action, $0) }
         })
+        // The menu takes Command+Up for worktree navigation, so watch the
+        // Shift chord that Ghostty also binds to the previous prompt.
+        let worktreeUp = WorktreeArrowCommand.previous.chord
+        if history["jump_to_prompt:-1"] == worktreeUp {
+            history["jump_to_prompt:-1"] = ShortcutChord(
+                key: worktreeUp.key, modifiers: worktreeUp.modifiers.union(.shift))
+        }
+        self.historyChords = history
     }
 
     /// For callers that already hold resolved chords keyed by action

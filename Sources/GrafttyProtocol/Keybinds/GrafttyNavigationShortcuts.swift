@@ -38,3 +38,27 @@ public enum GrafttyNavigationShortcuts {
         return winners
     }
 }
+
+/// Worktree navigation on Command and the arrow keys, shared by the Mac and iPad.
+public enum WorktreeArrowCommand: String, CaseIterable, Sendable, Hashable {
+    case back, forward, previous, next
+
+    public var label: String {
+        switch self {
+        case .back: return "Back"
+        case .forward: return "Forward"
+        case .previous: return "Previous Worktree"
+        case .next: return "Next Worktree"
+        }
+    }
+
+    public var chord: ShortcutChord {
+        let key = switch self {
+        case .back: "arrowleft"
+        case .forward: "arrowright"
+        case .previous: "arrowup"
+        case .next: "arrowdown"
+        }
+        return ShortcutChord(key: key, modifiers: [.command])
+    }
+}

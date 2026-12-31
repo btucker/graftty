@@ -12,6 +12,15 @@ struct GhosttyKeybindBridgeTests {
         #expect(GhosttyKeybindingsResponse(bindings: ["new_tab": chord]).historyChords.isEmpty)
     }
 
+    @Test("@spec KBD-6.7: While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.")
+    func promptHistoryUsesRemainingChord() {
+        let up = ShortcutChord(key: "arrowup", modifiers: [.command])
+        let bridge = GhosttyKeybindBridge { $0 == "jump_to_prompt:-1" ? up : nil }
+        #expect(bridge.historyChords["jump_to_prompt:-1"] == ShortcutChord(key: "arrowup", modifiers: [.command, .shift]))
+        let custom = ShortcutChord(key: "p", modifiers: [.control])
+        #expect(GhosttyKeybindBridge { $0 == "jump_to_prompt:-1" ? custom : nil }.historyChords["jump_to_prompt:-1"] == custom)
+    }
+
     @Test func subscriptReturnsResolvedChord() {
         let bridge = GhosttyKeybindBridge { name in
             name == "new_split:right"
