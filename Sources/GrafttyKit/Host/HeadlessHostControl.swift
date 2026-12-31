@@ -184,8 +184,10 @@ public extension HeadlessHostRuntime {
             case let .rename(target, name), let .renameByAddress(target, name):
                 do { try renameWorktree(target: target, name: name) }
                 catch { return .renameFailure(error) }
-            case .delete(let path, let force):
-                return await manageDeletion(path, force: force)
+            case .deletionPreview(let path):
+                return .deletionPreview(await state.deletionPreview(worktreePath: path))
+            case let .delete(path, force, endProcesses):
+                return await manageDeletion(path, force: force, endProcesses: endProcesses)
             case .acknowledge(let path, let pane):
                 let index = try indices(path)
                 if let pane {
@@ -314,7 +316,7 @@ public extension HeadlessHostRuntime {
         } catch { return .error(code: "host_operation_failed", message: String(describing: error), forceAllowed: false, shortStatus: nil) }
     }
 
-    private func manageDeletion(_ path: String, force: Bool) async -> WorktreeManagementResponse {
+    private func manageDeletion(_ path: String, force: Bool, endProcesses: [DetachedProcess]) async -> WorktreeManagementResponse {
         guard let (repoIndex, worktreeIndex) = state.indices(forWorktreePath: path) else {
             return .init(removal: .failure(.notFound))
         }
@@ -333,6 +335,7 @@ public extension HeadlessHostRuntime {
         return .init(removal: await controlPlatform.worktreeRemoval.removeWorktree(
             path,
             force: force,
+            endProcesses: endProcesses,
             beforeGitRemove: { [weak self] in
                 guard let self, let (r, w) = self.state.indices(forWorktreePath: path) else {
                     return .notFound

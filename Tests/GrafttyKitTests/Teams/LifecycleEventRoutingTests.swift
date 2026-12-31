@@ -89,6 +89,7 @@ struct LifecycleEventRoutingTests {
         func removeWorktree(
             _ path: String,
             force: Bool,
+            endProcesses: [DetachedProcess],
             beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
         ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
             if let rejection = await beforeGitRemove?() {
