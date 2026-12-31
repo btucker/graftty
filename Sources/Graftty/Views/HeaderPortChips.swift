@@ -27,42 +27,67 @@ struct HeaderPortChips: Equatable {
 struct HeaderPortChipsView: View {
     let chips: HeaderPortChips
     let theme: GhosttyTheme
-    /// One chip with a count stands for two or more ports.
-    var folded = false
     /// Nil opens a local port directly, as `PortChip` does by default.
     let onOpen: ((HeaderPortChips.Entry) -> Void)?
 
     var body: some View {
         HStack(spacing: 4) {
-            if folded, chips.all.count > 1 {
-                foldedChip
-            } else {
-                ForEach(chips.visible, id: \.binding.port) { entry in
-                    PortChip(binding: entry.binding, theme: theme, onOpen: onOpen.map { open in { open(entry) } })
-                }
-                if !chips.overflow.isEmpty {
-                    Menu("+\(chips.overflow.count)") { HeaderPortMenuItems(entries: chips.overflow, onOpen: onOpen) }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .font(.system(size: 10.5, weight: .medium))
-                }
+            ForEach(chips.visible, id: \.binding.port) { entry in
+                PortChip(binding: entry.binding, theme: theme, onOpen: onOpen.map { open in { open(entry) } })
+            }
+            if !chips.overflow.isEmpty {
+                Menu("+\(chips.overflow.count)") { HeaderPortMenuItems(entries: chips.overflow, onOpen: onOpen) }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .font(.system(size: 10.5, weight: .medium))
             }
         }
         .fixedSize()
     }
+}
 
-    private var foldedChip: some View {
-        Menu {
-            HeaderPortMenuItems(entries: chips.all, onOpen: onOpen)
-        } label: {
-            PortChipLabel(iconName: "personalhotspot", text: "\(chips.all.count)", theme: theme)
+/// One chip that stands for the ports, and for the pull request when that has no room of its own.
+struct HeaderFoldedChip: View {
+    let menu: HeaderChipMenu
+    let theme: GhosttyTheme
+    var iconOnly = false
+
+    var body: some View {
+        Menu { menu } label: {
+            PortChipLabel(iconName: menu.ports.isEmpty ? "arrow.triangle.pull" : "personalhotspot",
+                          text: iconOnly || menu.ports.isEmpty ? nil : "\(menu.ports.count)", theme: theme)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .help("Show the \(chips.all.count) ports")
-        .accessibilityLabel("\(chips.all.count) ports")
-        .accessibilityIdentifier("header.ports.folded")
+        .help(menu.summary)
+        .accessibilityLabel(menu.summary)
+        .accessibilityIdentifier("header.chips.folded")
+        .fixedSize()
+    }
+}
+
+/// The folded chip's menu: the pull request it holds, then the ports.
+struct HeaderChipMenu: View {
+    var prInfo: PRInfo? = nil
+    var onRefreshPR: () -> Void = {}
+    let ports: [HeaderPortChips.Entry]
+    let onOpenPort: ((HeaderPortChips.Entry) -> Void)?
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var copy: (String) -> Void = Pasteboard.copy
+
+    var summary: String {
+        [prInfo.map { "Pull request \($0.number)" }, ports.isEmpty ? nil : ports.count == 1 ? "1 port" : "\(ports.count) ports"]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        if let prInfo {
+            Button { openURL(prInfo.url) } label: { Text(verbatim: "Open #\(prInfo.number)") }
+            PRMenuItems(info: prInfo, onRefresh: onRefreshPR, copy: copy)
+            if !ports.isEmpty { Divider() }
+        }
+        HeaderPortMenuItems(entries: ports, onOpen: onOpenPort, openURL: openURL)
     }
 }
 

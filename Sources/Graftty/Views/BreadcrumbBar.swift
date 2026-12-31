@@ -62,36 +62,32 @@ struct BreadcrumbBar: View {
             .modifier(WorkspaceControlGlass())
             .layoutPriority(2)
 
-            Button {
-                showsHistory.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    breadcrumbLabel
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(theme.foreground.opacity(0.55))
-                }
-                .worktreeHeaderWashText()
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: false, vertical: true)
-            .disabled(historyItems.isEmpty)
-            .accessibilityLabel("Recent worktrees")
-            .accessibilityValue(currentLocationAccessibilityValue)
-            .popover(isPresented: $showsHistory, arrowEdge: .bottom) {
-                historyDropdown
-            }
-
-            // These give up room after the name does, and before the controls at the end.
-            // Only the first choice that fits exists, so no chip is cut off or clickable while hidden.
+            // The project name shows only while everything fits whole. One choice decides
+            // that for the names and the chips together, so it flips once as the width changes.
             ViewThatFits(in: .horizontal) {
-                chips(foldsPorts: isNarrow)
-                chips(foldsPorts: true)
-                chips(foldsPorts: true, showsPR: false)
-                Color.clear.frame(width: 0, height: 0)
+                if !isNarrow {
+                    HStack(spacing: 8) {
+                        historyButton(showsProject: true)
+                        chips()
+                    }
+                }
+                HStack(spacing: 8) {
+                    historyButton(showsProject: false)
+                    // Only the first choice that fits exists, so no chip is cut off or clickable while hidden.
+                    ViewThatFits(in: .horizontal) {
+                        chips(foldsPorts: isNarrow)
+                        chips(foldsPorts: true)
+                        foldedChip()
+                        foldedChip(iconOnly: true)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(1)
+                }
             }
-            .layoutPriority(1)
+            // While the sidebar slides, this moves as one piece and changes form at once;
+            // otherwise the new names would fly in over the controls beside them.
+            .transaction(value: sidebarHidden) { $0.animation = nil }
+            .geometryGroup()
             Spacer(minLength: 4)
             if let agentView {
                 AgentViewSwitch(mode: agentView.mode, size: CGSize(width: 60, height: 28),
@@ -141,15 +137,51 @@ struct BreadcrumbBar: View {
     /// A narrow header leaves out the project name and folds the ports, so that the worktree's name keeps the room.
     private var isNarrow: Bool { width.map { $0 < 560 } ?? false }
 
-    private func chips(foldsPorts: Bool, showsPR: Bool = true) -> some View {
+    private func chips(foldsPorts: Bool = false) -> some View {
         HStack(spacing: 8) {
-            if showsPR, let prInfo {
+            if let prInfo {
                 PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
                     .fixedSize()
+                    .accessibilityIdentifier("header.pr")
                     .worktreeHeaderWashText()
             }
-            HeaderPortChipsView(chips: portChips, theme: theme, folded: foldsPorts, onOpen: onOpenPort)
-                .worktreeHeaderWashText()
+            if foldsPorts, portChips.all.count > 1 {
+                HeaderFoldedChip(menu: HeaderChipMenu(ports: portChips.all, onOpenPort: onOpenPort), theme: theme)
+                    .worktreeHeaderWashText()
+            } else {
+                HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
+                    .worktreeHeaderWashText()
+            }
+        }
+    }
+
+    /// The pull request and the ports in one chip.
+    private func foldedChip(iconOnly: Bool = false) -> some View {
+        HeaderFoldedChip(menu: HeaderChipMenu(prInfo: prInfo, onRefreshPR: onRefreshPR, ports: portChips.all, onOpenPort: onOpenPort),
+                         theme: theme, iconOnly: iconOnly)
+            .worktreeHeaderWashText()
+    }
+
+    private func historyButton(showsProject: Bool) -> some View {
+        Button {
+            showsHistory.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                breadcrumbLabel(showsProject: showsProject)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(theme.foreground.opacity(0.55))
+            }
+            .worktreeHeaderWashText()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(historyItems.isEmpty)
+        .accessibilityLabel("Recent worktrees")
+        .accessibilityValue(currentLocationAccessibilityValue)
+        .popover(isPresented: $showsHistory, arrowEdge: .bottom) {
+            historyDropdown
         }
     }
 
@@ -214,9 +246,9 @@ struct BreadcrumbBar: View {
         .accessibilityLabel(title)
     }
 
-    var breadcrumbLabel: some View {
+    func breadcrumbLabel(showsProject: Bool) -> some View {
         HStack(spacing: 4) {
-            if worktreeDisplayName == nil || !isNarrow {
+            if worktreeDisplayName == nil || showsProject {
                 if let repoName {
                     Text(repoName)
                         .foregroundColor(theme.foreground.opacity(0.6))

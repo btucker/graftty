@@ -60,10 +60,10 @@ struct PortChip: View {
     }
 }
 
-/// The capsule a port chip draws, also used for several ports folded into one.
+/// The capsule a port chip draws, also used for the header's folded chip.
 struct PortChipLabel: View {
     let iconName: String
-    let text: String
+    let text: String?
     let theme: GhosttyTheme
 
     var body: some View {
@@ -71,10 +71,12 @@ struct PortChipLabel: View {
             Image(systemName: iconName)
                 .font(.system(size: 9))
                 .foregroundColor(theme.foreground.opacity(0.85))
-            Text(text)
-                .font(.system(size: 10.5, weight: .medium, design: .default))
-                .monospacedDigit()
-                .foregroundColor(theme.foreground)
+            if let text {
+                Text(text)
+                    .font(.system(size: 10.5, weight: .medium, design: .default))
+                    .monospacedDigit()
+                    .foregroundColor(theme.foreground)
+            }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 0)
