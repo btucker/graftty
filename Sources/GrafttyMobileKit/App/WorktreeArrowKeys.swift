@@ -30,8 +30,7 @@ struct WorktreeArrowKeys {
         case let view as UITextView: text = view.isEditable ? view.text : ""
         default: return []
         }
-        if text.isEmpty { return WorktreeArrowCommand.allCases }
-        return isStepping ? [.previous, .next] : []
+        return WorktreeArrowCommand.allCases.filter { !$0.isKept(byEmptyText: text.isEmpty, isStepping: isStepping) }
     }
 
     func keyCommands(over responder: UIResponder?, action: Selector) -> [UIKeyCommand] {
@@ -66,7 +65,11 @@ extension UIView {
     var focusedResponder: UIResponder? {
         if isFirstResponder { return self }
         if let controller = next as? UIViewController, controller.isFirstResponder { return controller }
-        return subviews.lazy.compactMap(\.focusedResponder).first
+        // A lazy search would run the match twice at every level.
+        for view in subviews {
+            if let responder = view.focusedResponder { return responder }
+        }
+        return nil
     }
 }
 #endif

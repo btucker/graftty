@@ -79,7 +79,7 @@ public struct WorktreeQueueSections<Row: View>: View {
 
     public init(sections: WorktreeActivitySections, color: Color, isSidebar: Bool = true,
                 disclosure: Binding<WorktreeQueueDisclosure>,
-                dirty: @escaping (MergedWorktreeRow) -> Bool = { $0.row.stats?.hasUncommittedChanges == true },
+                dirty: @escaping (MergedWorktreeRow) -> Bool = { $0.hasLocalEdits },
                 @ViewBuilder row: @escaping (MergedWorktreeRow) -> Row,
                 branches: @escaping (MergedWorktreeRow) async -> [String]?,
                 restore: @escaping (MergedWorktreeRow, String, String) -> Void) {

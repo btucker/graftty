@@ -189,6 +189,26 @@ struct IPadRootLayoutSelectionTests {
         #expect(WorktreeArrowKeys.commands(over: nil, isStepping: true).isEmpty)
     }
 
+    @Test("Finding the focused view looks at each view once, however deep it is")
+    func findingTheFocusedViewIsLinear() {
+        final class Counter { var visits = 0 }
+        final class NestedView: UIView {
+            var counter: Counter?
+            var holdsFocus = false
+            override var isFirstResponder: Bool {
+                counter?.visits += 1
+                return holdsFocus
+            }
+        }
+        let counter = Counter(), views = (0..<20).map { _ in NestedView() }
+        for view in views { view.counter = counter }
+        for (outer, inner) in zip(views, views.dropFirst()) { outer.addSubview(inner) }
+        views[19].holdsFocus = true
+        counter.visits = 0
+        #expect(views[0].focusedResponder === views[19])
+        #expect(counter.visits == views.count)
+    }
+
     @Test("A web page being read takes the arrow shortcuts instead of the sidebar")
     func webPageScrollsInsteadOfNavigating() {
         let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))

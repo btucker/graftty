@@ -31,6 +31,8 @@ public final class SidebarStepController {
     public private(set) var highlightedID: String?
     /// Keeps the rows in place from the first press until the stepping ends.
     public private(set) var hold: WorktreeActivitySections.Hold?
+    /// True from a press until two seconds after the last one.
+    public var isStepping: Bool { hold != nil }
     /// Replaced on every render of the sidebar, so also whenever its selection moves.
     @ObservationIgnored public var source: Source? {
         didSet {
@@ -53,6 +55,12 @@ public final class SidebarStepController {
                 sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.now = now
         self.sleep = sleep
+    }
+
+    /// Whether a row looks selected. While stepping only highlights a row, that
+    /// row does instead of the open one (KBD-6.4).
+    public func drawsSelected(_ rowID: String, isSelected: @autoclosure () -> Bool) -> Bool {
+        highlightedID.map { $0 == rowID } ?? isSelected()
     }
 
     /// The row the next press starts from.
@@ -93,6 +101,12 @@ public final class SidebarStepController {
         opened = nil
         highlightedID = nil
         hold = nil
+    }
+
+    /// Gives up a row waiting to open, if there is one. Runs on every key typed
+    /// in a terminal, so it leaves the hold alone otherwise.
+    public func cancelHighlight() {
+        if highlightedID != nil { cancel() }
     }
 
     private func settle() {

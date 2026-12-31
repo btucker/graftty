@@ -213,7 +213,7 @@ struct MultiPaneDetailView: View {
                             ghosttyCommandContext: ghosttyCommandContext,
                             onSelect: {
                                 // Returning to this pane gives up a row waiting to open.
-                                if stepController?.highlightedID != nil { stepController?.cancel() }
+                                stepController?.cancelHighlight()
                                 guard focusedPaneId != sessionName else { return }
                                 onSelectPane(sessionName)
                             },

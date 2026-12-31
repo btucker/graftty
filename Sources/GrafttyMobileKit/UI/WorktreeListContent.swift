@@ -390,9 +390,8 @@ public struct WorktreeListContent: View {
         worktree.path == selectedWorktreePath && feed.state.hostID(for: worktree) == selectedHostID
     }
 
-    /// While stepping highlights a row, only that row draws as selected (KBD-6.4).
     private func drawsSelected(_ worktree: WorktreePanes) -> Bool {
-        stepController?.highlightedID.map { $0 == MergedWorktreeList.identity(worktree) } ?? isSelected(worktree)
+        stepController?.drawsSelected(MergedWorktreeList.identity(worktree), isSelected: isSelected(worktree)) ?? isSelected(worktree)
     }
 
     private func isOpening(_ worktree: WorktreePanes) -> Bool {
@@ -436,7 +435,7 @@ public struct WorktreeListContent: View {
                 .stepRows(projectID: project.id, disclosure: queueDisclosure[project: project.id],
                           expandedPileID: expandedPinnedPile?.expandedPileID(for: project.id),
                           selectedRowID: currentID, localDeviceID: nil,
-                          dirty: { $0.row.stats?.hasUncommittedChanges == true })
+                          dirty: \.hasLocalEdits)
         }
     }
 

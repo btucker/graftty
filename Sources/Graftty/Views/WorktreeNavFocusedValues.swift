@@ -111,36 +111,27 @@ extension FocusedValues {
     }
 }
 
-struct WorktreeHistoryActionKey: FocusedValueKey {
-    typealias Value = (_ forward: Bool) -> Void
-}
-
-struct WorktreeStepAction {
-    /// True from a press until two seconds after the last one.
+/// Command and the arrow keys in one window.
+struct WorktreeArrowAction {
+    /// True from a step until two seconds after the last one.
     let isStepping: () -> Bool
-    let step: (_ forward: Bool) -> Void
+    let perform: (WorktreeArrowCommand) -> Void
 }
 
-struct WorktreeStepActionKey: FocusedValueKey {
-    typealias Value = WorktreeStepAction
+struct WorktreeArrowActionKey: FocusedValueKey {
+    typealias Value = WorktreeArrowAction
 }
 
 extension FocusedValues {
-    var worktreeHistoryAction: ((Bool) -> Void)? {
-        get { self[WorktreeHistoryActionKey.self] }
-        set { self[WorktreeHistoryActionKey.self] = newValue }
-    }
-
-    var worktreeStepAction: WorktreeStepAction? {
-        get { self[WorktreeStepActionKey.self] }
-        set { self[WorktreeStepActionKey.self] = newValue }
+    var worktreeArrowAction: WorktreeArrowAction? {
+        get { self[WorktreeArrowActionKey.self] }
+        set { self[WorktreeArrowActionKey.self] = newValue }
     }
 }
 
 struct WorktreeNavCommandButtons: View {
     @FocusedValue(\.worktreeNavAction) private var action: ((Bool) -> Void)?
-    @FocusedValue(\.worktreeHistoryAction) private var historyAction: ((Bool) -> Void)?
-    @FocusedValue(\.worktreeStepAction) private var stepAction: WorktreeStepAction?
+    @FocusedValue(\.worktreeArrowAction) private var arrowAction: WorktreeArrowAction?
 
     var body: some View {
         Group {
@@ -163,13 +154,9 @@ struct WorktreeNavCommandButtons: View {
 
     private func arrowButton(_ command: WorktreeArrowCommand) -> some View {
         Button(command.label) {
-            CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow, isStepping: stepAction?.isStepping() ?? false) {
-                switch command {
-                case .back: historyAction?(false)
-                case .forward: historyAction?(true)
-                case .previous: stepAction?.step(false)
-                case .next: stepAction?.step(true)
-                }
+            CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow,
+                                    isStepping: arrowAction?.isStepping() ?? false) {
+                arrowAction?.perform(command)
             }
         }
         .keyboardShortcut(KeyboardShortcutFromChord.shortcut(from: command.chord))

@@ -87,15 +87,18 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         return row(worktree("P", pinned: true, asked: asked).with(origin: origin), availability: availability)
     }
 
+    /// Expansion is keyed by the pile's ID, as `PinnedPileSelection` stores it.
+    private func pileID(in sections: WorktreeActivitySections) -> String? {
+        PinnedTilePile.items(from: sections.pinned, localDeviceID: mac).lazy.compactMap {
+            if case .pile(let pile) = $0 { pile.id } else { nil }
+        }.first
+    }
+
     private func pileStops(_ first: MergedWorktreeRow, _ second: MergedWorktreeRow, single: MergedWorktreeRow,
                            expanded: Bool = false, selected: MergedWorktreeRow? = nil) -> [String] {
         // The server ranks first and the single sits between the hosts, unlike the drawn order.
         let sections = sections(pinned: [second, single, first], temporary: [])
-        // Expansion is keyed by the pile's ID, as `PinnedPileSelection` stores it.
-        let pileID = PinnedTilePile.items(from: sections.pinned, localDeviceID: mac).lazy.compactMap {
-            if case .pile(let pile) = $0 { pile.id } else { nil }
-        }.first
-        return sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expanded ? pileID : nil,
+        return sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expanded ? pileID(in: sections) : nil,
                                  selectedRowID: selected?.id, localDeviceID: mac, dirty: { _ in false })
             .map(\.row.id)
     }
@@ -135,14 +138,12 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
     /// each newly selected one, and returns every row selected on the way.
     private func walk(_ sections: WorktreeActivitySections, expanded: Bool, forward: Bool,
                       from start: String) -> [String] {
-        let pileID = PinnedTilePile.items(from: sections.pinned, localDeviceID: mac).lazy.compactMap {
-            if case .pile(let pile) = $0 { pile.id } else { nil }
-        }.first
+        let expandedPileID = expanded ? pileID(in: sections) : nil
         var stepper = WorktreeStepper()
         var visited = [start]
         for press in 1...10 {
             let selected = visited[visited.count - 1]
-            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expanded ? pileID : nil,
+            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: expandedPileID,
                                         selectedRowID: selected, localDeviceID: mac, dirty: { _ in false })
                 .map(\.row.id)
             guard case .open(let next) = stepper.press(forward: forward, ids: ids, selectedID: selected,

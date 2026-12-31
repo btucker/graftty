@@ -1114,7 +1114,7 @@ struct WorktreeListContentTests {
     /// The iPad sidebar beside its detail column, stepping at quarter speed so
     /// a slow render cannot end the pause early.
     @MainActor
-    private final class SteppingSidebar {
+    private final class SteppingSidebar: SteppingHost {
         struct Root: View {
             @Bindable var workspace: Workspace
             let feed: MultiHostFeed
@@ -1160,14 +1160,6 @@ struct WorktreeListContentTests {
 
         func press(_ count: Int = 1, forward: Bool = true) {
             for _ in 0..<count { controller.step(forward: forward) }
-        }
-
-        func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            for _ in 0..<400 where !condition() {
-                window.rootViewController?.view.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            #expect(condition(), sourceLocation: sourceLocation)
         }
 
         func tearDown() {
@@ -1282,7 +1274,7 @@ struct WorktreeListContentTests {
     /// The whole iPad layout over a feed the test fills. The pause is long enough
     /// for the detail column to draw before it ends.
     @MainActor
-    private final class SteppingLayout {
+    private final class SteppingLayout: SteppingHost {
         let fixture: SplitLayoutFixture
         let feed = MultiHostFeed(coordinator: nil, updates: { _ in AsyncStream { _ in } })
         let host: Host
@@ -1305,14 +1297,6 @@ struct WorktreeListContentTests {
                 .environment(\.accessibilityEnabled, true)
                 .defaultAppStorage(fixture.defaults))
             window.makeKeyAndVisible()
-        }
-
-        func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            for _ in 0..<400 where !condition() {
-                window.rootViewController?.view.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            try #require(condition(), sourceLocation: sourceLocation)
         }
 
         func select(_ worktree: WorktreePanes) async throws {
@@ -1479,6 +1463,22 @@ struct WorktreeListContentTests {
             attentionText: nil,
             layout: nil
         )
+    }
+}
+
+/// A stepping fixture's window, kept laid out while a test waits on it.
+@MainActor
+private protocol SteppingHost {
+    var window: UIWindow { get }
+}
+
+extension SteppingHost {
+    func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<400 where !condition() {
+            window.rootViewController?.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(condition(), sourceLocation: sourceLocation)
     }
 }
 #endif

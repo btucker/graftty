@@ -433,7 +433,7 @@ struct SidebarView: View {
 
     private func hasLocalEdits(_ item: MergedWorktreeRow) -> Bool {
         if item.hostID == owner.deviceID { return statsStore.stats[item.row.path]?.hasUncommittedChanges == true }
-        return item.row.stats?.hasUncommittedChanges == true
+        return item.hasLocalEdits
     }
 
     /// Who a merged row's requests go to.
@@ -451,7 +451,7 @@ struct SidebarView: View {
             worktree: row.row, context: projection.list.context(for: row.row), displayName: row.relativeName, hostLabel: hostLabel,
             project: projection.projectsByID[projectID]
                 ?? SidebarProject(id: projectID, repositoryID: row.row.repositoryID ?? projectID, name: row.row.repoDisplayName),
-            isActive: drawsSelected(row.id, isSelected: selectedCloudAgentID == row.id), isCached: row.availability == .wakeable, theme: theme)
+            isActive: stepController.drawsSelected(row.id, isSelected: selectedCloudAgentID == row.id), isCached: row.availability == .wakeable, theme: theme)
     }
     private func moveProject(_ id: String, _ target: String, _ after: Bool) {
         let merged = mergedSidebar
@@ -565,7 +565,7 @@ struct SidebarView: View {
         // One row only reads its own worktree, and every row builds this view.
         RemoteMacsSection(model: remoteMacsModel, expansion: $remoteSectionExpansion, worktreePanesByRemote: singleRow == nil ? remoteMacsModel.worktreePanesByRemote : [:],
                           selectedRemoteIdentity: selectedRemoteIdentity, selectedRemoteWorktreePath: selectedRemoteWorktreePath,
-                          selectedRemotePaneSessionName: selectedRemotePaneSessionName, highlightedRowID: stepController.highlightedID, theme: theme,
+                          selectedRemotePaneSessionName: selectedRemotePaneSessionName, stepController: stepController, theme: theme,
                           onSelectRemoteMac: onSelectRemoteMac,
                           onSelectRemoteWorktree: { mac, path in ifSettled { onSelectRemoteWorktree(mac, path) } },
                           onSelectRemoteAgent: { mac, path, agentID in
@@ -1395,13 +1395,11 @@ struct SidebarView: View {
         return handlePinnedDrop(drop, targetRowID: nil, after: true, projectID: projectID)
     }
 
-    /// While stepping only highlights a row, that row looks selected instead of the open one (KBD-6.4).
-    private func drawsSelected(_ rowID: String, isSelected: Bool) -> Bool {
-        stepController.highlightedID.map { $0 == rowID } ?? isSelected
+    private func isSelectedPinnedRow(_ row: MergedWorktreeRow) -> Bool {
+        stepController.drawsSelected(row.id, isSelected: isOpenPinnedRow(row))
     }
 
-    private func isSelectedPinnedRow(_ row: MergedWorktreeRow) -> Bool {
-        if let highlightedID = stepController.highlightedID { return highlightedID == row.id }
+    private func isOpenPinnedRow(_ row: MergedWorktreeRow) -> Bool {
         if let selectedCloudAgentID { return selectedCloudAgentID == row.id }
         if row.hostID == owner.deviceID {
             return selectedRemoteIdentity == nil && selectedLocalWorktreePath == row.row.path
@@ -1574,7 +1572,7 @@ struct SidebarView: View {
                                  hostForLabel: String? = nil, onSelectOverride: (() -> Void)? = nil,
                                  context: SidebarWorktreeContext,
                                  projectsByID: [String: SidebarProject]) -> some View {
-        let isActive = drawsSelected(row.id, isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
+        let isActive = stepController.drawsSelected(row.id, isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let state = PinnedTileState.resolve(context: context, isCached: false)
         let isMain = worktree.path == repo.path
@@ -2255,8 +2253,8 @@ struct SidebarView: View {
         projectsByID: [String: SidebarProject]? = nil,
         reportContext: (() -> SidebarWorktreeContext)? = nil
     ) -> some View {
-        let isActive = drawsSelected(MergedWorktreeList.identity(context.worktree),
-                                     isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
+        let isActive = stepController.drawsSelected(MergedWorktreeList.identity(context.worktree),
+                                                    isSelected: selectedLocalWorktreePath == worktree.path && selectedRemoteIdentity == nil)
         let status = SidebarRowStatus.resolve(context: context, worktree: context.worktree, isCached: false)
         let projectID = localProjectID(repo)
         let project = projectsByID?[projectID]

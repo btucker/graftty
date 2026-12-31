@@ -129,8 +129,7 @@ struct MainWindow: View {
                 worktree: snapshot, identity: RemoteMacIdentity(remote), focused: focusedRemoteTerminalID,
                 onFocus: { terminalID in
                     if let terminalID {
-                        stepController.cancel()
-                        attentionOpenGeneration &+= 1
+                        supersedePendingOpens()
                         remoteViewer.focusTerminal(terminalID)
                     } else if isActiveWorkspaceWindow {
                         terminalManager.clearFocus()
@@ -198,9 +197,8 @@ struct MainWindow: View {
                 onOpenAttention: openAttentionTarget,
                 onSelectAgent: selectAgent,
                 onNavigationIntent: {
-                    stepController.cancel()
+                    supersedePendingOpens()
                     pendingRemoteNotificationActivation = nil
-                    attentionOpenGeneration &+= 1
                     routeSelector.cancel()
                 },
                 onSelectRemoteMac: selectRemoteMac,
@@ -305,8 +303,7 @@ struct MainWindow: View {
                         onFocusTerminal: { terminalID in
                             guard selectedWorktree?.id == worktreeID,
                                   worktree.wrappedValue.splitTree.containsLeaf(terminalID) else { return }
-                            stepController.cancel()
-                            attentionOpenGeneration &+= 1
+                            supersedePendingOpens()
                             // A remote pane selection shows no connecting
                             // screen, so this terminal can be focused while
                             // one resolves; the focus supersedes it.
@@ -411,9 +408,8 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
-        .focusedSceneValue(\.worktreeHistoryAction, navigateWorktreeHistory)
-        .focusedSceneValue(\.worktreeStepAction, WorktreeStepAction(
-            isStepping: { [stepController] in stepController.hold != nil }, step: stepThroughWorktrees))
+        .focusedSceneValue(\.worktreeArrowAction, WorktreeArrowAction(
+            isStepping: { [stepController] in stepController.isStepping }, perform: performArrowCommand))
         .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })
@@ -744,10 +740,26 @@ struct MainWindow: View {
         }
     }
 
+    private func performArrowCommand(_ command: WorktreeArrowCommand) {
+        switch command {
+        case .back: navigateWorktreeHistory(forward: false)
+        case .forward: navigateWorktreeHistory(forward: true)
+        case .previous: stepThroughWorktrees(forward: false)
+        case .next: stepThroughWorktrees(forward: true)
+        }
+    }
+
     private func stepThroughWorktrees(forward: Bool) {
         // Search results are not the worktree list.
         if !sidebarNavigation.query.isEmpty { sidebarNavigation.query = "" }
         stepController.step(forward: forward)
+    }
+
+    /// The user opened something else, so neither a stepped-to row waiting to
+    /// open nor a report still loading may take over later.
+    private func supersedePendingOpens() {
+        stepController.cancel()
+        attentionOpenGeneration &+= 1
     }
 
     private func navigateWorktreeHistory(forward: Bool) {
@@ -1105,8 +1117,7 @@ struct MainWindow: View {
     /// the sidebar's per-pane title rows so clicking "claude" under a
     /// worktree both activates that worktree and focuses Claude's pane.
     private func openAttentionTarget(_ item: SidebarActivityItem) async -> Bool {
-        stepController.cancel()
-        attentionOpenGeneration &+= 1
+        supersedePendingOpens()
         let generation = attentionOpenGeneration
         routeSelector.cancel()
         if let route = remoteMacsModel.relayRouter.resolveWorktree(item.worktreeID),
@@ -1359,9 +1370,8 @@ struct MainWindow: View {
     }
 
     private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
-        stepController.cancel()
+        supersedePendingOpens()
         routeSelector.cancel()
-        attentionOpenGeneration &+= 1
         leaveLocalSelectionForRemote()
         remoteViewer.selectRemoteMac(remoteMac)
 
@@ -1385,9 +1395,8 @@ struct MainWindow: View {
     /// Opens a remote worktree. A sleeping host takes a moment to wake and
     /// may not be on this network, so the wait and any failure show on screen.
     private func selectRemoteWorktree(_ remoteMac: RemoteMac, worktreePath: String) {
-        stepController.cancel()
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
-        attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .worktree),
             source: sourceWorktree(remoteMac, path: worktreePath),
@@ -1412,8 +1421,7 @@ struct MainWindow: View {
     }
 
     private func selectCloudAgent(_ rowID: String) {
-        stepController.cancel()
-        attentionOpenGeneration &+= 1
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
         routeSelector.cancel()
         cloudSelection.select(rowID) {
@@ -1484,9 +1492,8 @@ struct MainWindow: View {
     }
 
     private func selectRemotePane(_ remoteMac: RemoteMac, worktreePath: String, sessionName: String) {
-        stepController.cancel()
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
-        attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .pane(sessionName: sessionName)),
             source: sourceWorktree(remoteMac, path: worktreePath),

@@ -84,7 +84,7 @@ public struct IPadRootLayout: View {
                 idealSidebarWidth: max(projectRailWidth + 280, appState.sidebarWidth),
                 maxSidebarWidth: 676,
                 isDarkTheme: appState.theme.isDark,
-                arrowKeys: WorktreeArrowKeys(window: arrowKeyWindow, isStepping: { [stepController] in stepController.hold != nil },
+                arrowKeys: WorktreeArrowKeys(window: arrowKeyWindow, isStepping: { [stepController] in stepController.isStepping },
                                              perform: performArrowCommand)
             ) {
                 Group {
@@ -473,8 +473,8 @@ public struct IPadRootLayout: View {
     }
 
     private func performArrowCommand(_ command: WorktreeArrowCommand) {
-        let continuesStep = stepController.hold != nil && (command == .previous || command == .next)
-        if !continuesStep, WorktreeArrowKeys.scrollPage(command, focused: arrowKeyWindow.focusedResponder) { return }
+        if command.isKept(byEmptyText: false, isStepping: stepController.isStepping),
+           WorktreeArrowKeys.scrollPage(command, focused: arrowKeyWindow.focusedResponder) { return }
         switch command {
         case .back: navigateHistory(forward: false)
         case .forward: navigateHistory(forward: true)

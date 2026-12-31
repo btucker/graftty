@@ -16,15 +16,15 @@ enum CursorKeyHandback {
     }
 
     /// True when a text editor or web page took the key.
-    static func perform(_ command: WorktreeArrowCommand, in window: NSWindow?) -> Bool {
+    static func perform(_ command: WorktreeArrowCommand, in window: NSWindow?, isStepping: Bool = false) -> Bool {
         guard let responder = window?.firstResponder else { return false }
         if let text = responder as? NSTextView, text.isEditable {
-            // Opening a chat focuses its composer. Empty, it has no cursor to move.
-            guard !text.string.isEmpty else { return false }
+            guard command.isKept(byEmptyText: text.string.isEmpty, isStepping: isStepping) else { return false }
             text.doCommand(by: selector(for: command))
             return true
         }
-        guard let page = sequence(first: responder as? NSView, next: { $0?.superview })
+        guard command.isKept(byEmptyText: false, isStepping: isStepping),
+              let page = sequence(first: responder as? NSView, next: { $0?.superview })
             .lazy.compactMap({ $0 as? WKWebView }).first else { return false }
         responder.doCommand(by: selector(for: command))
         scrollUnlessEditing(command, page: page)
@@ -32,8 +32,7 @@ enum CursorKeyHandback {
     }
 
     /// Runs the menu item. Picking it with the mouse navigates even while an
-    /// editor has focus; only a key press is the editor's to take. While stepping
-    /// through worktrees, a view that takes focus as it opens must not stop a held key.
+    /// editor has focus; only a key press is the editor's to take.
     static func route(
         _ command: WorktreeArrowCommand,
         triggeredBy event: NSEvent?,
@@ -41,8 +40,7 @@ enum CursorKeyHandback {
         isStepping: Bool,
         otherwise navigate: () -> Void
     ) {
-        let continuesStep = isStepping && (command == .previous || command == .next)
-        if event?.type == .keyDown, !continuesStep, perform(command, in: window) { return }
+        if event?.type == .keyDown, perform(command, in: window, isStepping: isStepping) { return }
         navigate()
     }
 

@@ -152,7 +152,7 @@ struct TerminalContentView: View {
                 SurfaceViewWrapper(handle: handle, theme: theme, onFocusTerminal: {
                     // Only the user's clicks and typing get here, not focus set by
                     // opening a worktree. They give up a row waiting to open.
-                    if stepController?.highlightedID != nil { stepController?.cancel() }
+                    stepController?.cancelHighlight()
                     // AppKit consumes terminal clicks inside the scroll view.
                     // Reconcile model focus directly, without re-focusing all
                     // surfaces on every keystroke in the already active pane.
