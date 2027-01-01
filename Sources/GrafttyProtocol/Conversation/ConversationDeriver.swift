@@ -183,8 +183,8 @@ public struct ConversationDeriver: Sendable {
 
     private mutating func request(for record: ConversationRecord, turn: String?) -> Int {
         let current = turn.flatMap { turns[$0]?.request }
-        let cause = record.causeID.flatMap { places[$0]?.request }.flatMap { requests[$0].awaitsSend == record.awaitsSend ? $0 : nil }
-        if record.awaitsSend { return cause ?? begin(record) }
+        let cause = record.causeID.flatMap { places[$0]?.request }.flatMap { requests[$0].awaitsSend ? nil : $0 }
+        if record.awaitsSend { return begin(record) }
         switch (record.body, record.actor) {
         case (.message, .user), (.message, .peer):
             if record.startsNextTurn {
@@ -251,8 +251,8 @@ public struct ConversationDeriver: Sendable {
     /// arrive after its delivery. Sending it again would then deliver it twice.
     private mutating func receive(_ record: ConversationRecord) {
         var record = record
+        if record.isBeforeDelivery, let place = places[record.id], requests[place.request].entries[place.entry].record.wasDelivered { return }
         if record.awaitsSend {
-            if let place = places[record.id], requests[place.request].entries[place.entry].record.wasDelivered { return }
             if causes.contains(record.id), case .message(var message) = record.body {
                 message.delivery = .sent
                 record.body = .message(message)
@@ -266,7 +266,7 @@ public struct ConversationDeriver: Sendable {
     /// Separates the user's words from what Graftty or another agent put in the same input.
     /// Before the user sends a held message, they have to see all of it.
     private static func attributed(_ record: ConversationRecord) -> [ConversationRecord] {
-        guard record.actor == .user, !record.awaitsSend, case .message(var message) = record.body else { return [record] }
+        guard record.actor == .user, case .message(var message) = record.body else { return [record] }
         let text = ManagedAgentPrompt.userText(message.text)
         let parts = text.hasPrefix(WorktreePromptContent.bootstrapPrompt) ? [] : WorktreePromptContent.chatParts(in: text)
         var senders: [(actor: ConversationActor, texts: [String])] = []
@@ -285,6 +285,9 @@ public struct ConversationDeriver: Sendable {
         }
         if senders.isEmpty {
             senders = [(.graftty, parts.isEmpty ? [text] : parts.map { [$0.text, $0.notice?.detail].compactMap { $0 }.joined(separator: "\n") })]
+        }
+        if record.awaitsSend {
+            return [.init(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: senders[0].actor, at: record.at, body: record.body)]
         }
         message.text = senders[0].texts.joined(separator: "\n\n")
         let first = ConversationRecord(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: senders[0].actor, at: record.at,
@@ -478,9 +481,8 @@ private struct DerivedRequest {
     var takesNoTurn: Bool { awaitsSend || wasNotSent }
 
     var wasNotSent: Bool {
-        turns.isEmpty && !entries.isEmpty && entries.allSatisfy { entry in
-            if case .message(let message) = entry.record.body, case .failed? = message.delivery { true } else { false }
-        }
+        guard turns.isEmpty, let first = entries.first?.record, first.failedToSend else { return false }
+        return entries.allSatisfy { $0.record.failedToSend || $0.record.isInput && $0.record.causeID == first.id }
     }
 
     var hasNothingForATurn: Bool {
@@ -524,6 +526,18 @@ private extension ConversationRecord {
         if case .message(let message) = body, case .held = message.delivery { true } else { false }
     }
 
+    var failedToSend: Bool {
+        if case .message(let message) = body, case .failed? = message.delivery { true } else { false }
+    }
+
+    var isBeforeDelivery: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .sending, .queued, .held: true
+        case .sent, .seen, .failed, .uncertain, .unknown, nil: false
+        }
+    }
+
     var takenBy: String? { awaitsSend ? nil : turnID }
 
     var wasDelivered: Bool {
@@ -564,9 +578,7 @@ private extension ConversationBody {
     /// History and live events overlap, so an old state can arrive last.
     func isSettled(against other: ConversationBody) -> Bool {
         switch (self, other) {
-        case (.message(let old), .message(let new)):
-            let wasSent = old.delivery == .sent || old.delivery == .seen
-            return old.isComplete && !new.isComplete || wasSent && (new.delivery == .sending || new.delivery == .queued)
+        case (.message(let old), .message(let new)): return old.isComplete && !new.isComplete
         case (.step(let old), .step(let new)): return old.state != .running && new.state == .running
         case (.task(let old), .task(let new)): return !old.isRunning && new.isRunning
         case (.ask(let old), .ask(let new)):

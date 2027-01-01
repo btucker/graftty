@@ -453,7 +453,7 @@ struct ConversationDeriverTests {
     }
 
     @Test func applyingTheSameEventsAgainChangesNothing() {
-        let events = Self.everything.filter { if case .record = $0 { true } else { false } }
+        let events = Self.everything.filter { if case .record = $0 { true } else { false } } + [Self.unsent("waits"), Self.you("last"), Self.unsent("waits too")]
         var deriver = ConversationDeriver()
         _ = deriver.apply(events)
         let before = deriver.view
@@ -772,6 +772,28 @@ struct ConversationDeriverTests {
         #expect(view.requests.first?.state == .failed("The message wasn't sent."))
     }
 
+    @Test func aMessageOfSeveralSendersThatWasNotSentTakesNoTurn() {
+        let input = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
+        let view = Self.view([Self.unsent("m", text: input), Self.unsent("m", .failed(retrySafe: true), text: input), Self.you("u3", "And the guide"),
+                              Self.start("t3"), Self.says("a3", "Done.", turn: "t3"), Self.end("t3")])
+        #expect(view.requests.map { Self.texts($0) } == [["Then the docs", "Review this"], ["And the guide", "Done."]])
+        #expect(view.requests.map(\.state) == [.failed("The message wasn't sent."), .done])
+    }
+
+    @Test func aWaitingMessageNamesWhoWroteIt() {
+        let launch = Self.view([Self.unsent("m", text: WorktreePromptContent.bootstrapPrompt)])
+        #expect(launch.requests.map(\.origin) == [.graftty])
+        #expect(Self.texts(launch.requests.first) == [WorktreePromptContent.bootstrapPrompt])
+        #expect(Self.view([Self.unsent("m", text: AgentChatWhy.invocation(UUID()))]).requests.isEmpty)
+        let peer = Self.view([Self.unsent("m", text: WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this"))])
+        #expect(peer.requests.map(\.origin) == [.peer(name: "lead")])
+    }
+
+    @Test func waitingMessagesAreSeparateRequests() {
+        let second = Self.record("n", .message(.init(text: "And the guide", delivery: .held(blocked: nil))), cause: "m", actor: .user)
+        #expect(Self.view([Self.unsent("m"), second]).requests.map { Self.texts($0) } == [["Then the docs"], ["And the guide"]])
+    }
+
     @Test func aRequestIsNamedAfterTheMessageThatStays() {
         let view = Self.view([Self.unsent("m", .queued), Self.start("t1"), Self.record("p", .message(.init(text: "Review this")), turn: "t1", actor: .peer(name: "lead")),
                               Self.end("t1", .cutOff), Self.unsent("m")])
@@ -799,9 +821,10 @@ struct ConversationDeriverTests {
         let waiting = held.randomElement(using: &dice).map { [$0] } ?? []
         for index in (0..<count).shuffled(using: &dice) where !waiting.contains(index) {
             let id = "m\(index)", turn = "t\(index)", text = "Ask \(index)"
-            var work = [start(turn, cause: id), says("a\(index)", "Answer \(index)", turn: turn), end(turn)]
+            var work = [start(turn, cause: Bool.random(using: &dice) ? id : nil), says("a\(index)", "Answer \(index)", turn: turn), end(turn)]
             let news = Int.random(in: 0...3, using: &dice)
-            work.insert(unsent(id, [.sent, .seen, .uncertain].randomElement(using: &dice)!, text: text, turn: Bool.random(using: &dice) ? turn : nil), at: news)
+            let delivery = [ConversationMessage.Delivery.sent, .seen, .uncertain, nil].randomElement(using: &dice)!
+            work.insert(record(id, .message(.init(text: text, delivery: delivery)), turn: Bool.random(using: &dice) ? turn : nil, actor: .user), at: news)
             work.insert(unsent(id, text: text), at: Int.random(in: (news + 1)...4, using: &dice))
             work.insert(unsent(id, .queued, text: text), at: 0)
             chunks.append(work)

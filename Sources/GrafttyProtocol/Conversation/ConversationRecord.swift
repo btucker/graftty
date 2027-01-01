@@ -52,6 +52,7 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
         /// It waits until the user sends it again, and has no `turnID`. When
         /// that can't be done, `blocked` tells the user why. A connection
         /// reports that it was sent before the turn that takes it starts.
+        /// Its history has only the latest state of a message that waits.
         case held(blocked: String?)
         case failed(retrySafe: Bool)
         case uncertain
