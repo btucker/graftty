@@ -44,7 +44,7 @@ public struct ConversationList: View {
     public var body: some View {
         ConversationListHost(model: model, requests: model.view.requests, render: render, look: look, open: open,
                              openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset, readBack: readBack,
-                             hasEarlier: model.earlier != nil, place: place ?? ownPlace, isUsed: isUsed)
+                             isLive: model.connection == .live, hasEarlier: model.earlier != nil, place: place ?? ownPlace, isUsed: isUsed)
             .id(ObjectIdentifier(model))
     }
 }
@@ -142,6 +142,7 @@ private struct ConversationListHost {
     let reduceMotion: Bool
     let bottomInset: CGFloat
     let readBack: ConversationReadBack?
+    let isLive: Bool
     let hasEarlier: Bool
     let place: ConversationPlace
     let isUsed: ConversationList.IsUsed
@@ -167,7 +168,7 @@ private struct ConversationListHost {
         private var split: [String: Split] = [:]
         private var hold = ConversationFoldHold()
         private var host: ConversationListHost?
-        private var opening = Opening.waiting
+        private var hasOpened = false
         private var newRowID: String?
         private var reading = ConversationReading()
         /// What the host knows from this view, also before it says so.
@@ -176,23 +177,26 @@ private struct ConversationListHost {
         private var lastUsed: Date?
         private var looking: Task<Void, Never>?
         private var searching: Task<Void, Never>?
+        /// What the user read last and the next part to load, when that part did not come or there was none.
+        private var gaveUpAt: (readRowID: String?, earlier: String?)?
         private static let secondsBetweenLooks = 2.0
         private static let secondsUntilAway = 300.0
-
-        private enum Opening { case waiting, searching, found, done }
 
         deinit { looking?.cancel(); searching?.cancel() }
 
         fileprivate func show(_ host: ConversationListHost, in view: ConversationListView) {
             let engine = view.engine!
             self.host = host
-            if case .waiting = opening, !host.requests.isEmpty { findWhatWasRead(host.model, view) }
-            if case .found = opening {
-                opening = .done
-                newRowID = firstNew(host)
-                if host.model.follow == .latest, let newRowID {
-                    host.place.wentElsewhere()
-                    engine.restore(rowID: newRowID, offset: 0)
+            if !host.requests.isEmpty {
+                if !knowsWhatWasRead(host.model) {
+                    findWhatWasRead(host, view)
+                } else if !hasOpened {
+                    hasOpened = true
+                    newRowID = firstNew(host)
+                    if host.model.follow == .latest, !engine.isJumping, let newRowID {
+                        host.place.wentElsewhere()
+                        engine.restore(rowID: newRowID, offset: 0)
+                    }
                 }
             }
             let requests = hold.requests(host.requests, isOnScreen: engine.isOnScreen)
@@ -216,15 +220,28 @@ private struct ConversationListHost {
 
         // MARK: What the user has read
 
-        /// The last row the user read can be in a part that is not loaded.
-        private func findWhatWasRead(_ model: ConversationModel, _ view: ConversationListView) {
-            guard !model.hasLoadedWhatWasRead else { return opening = .found }
-            opening = .searching
-            searching = Task { [weak self, weak view] in
+        private func knowsWhatWasRead(_ model: ConversationModel) -> Bool {
+            model.hasLoadedWhatWasRead || gaveUpAt.map { $0 == (model.readRowID, model.earlier) } ?? false
+        }
+
+        /// The last row the user read can be in a part that is not loaded, also after a reconnection brought a new page.
+        private func findWhatWasRead(_ host: ConversationListHost, _ view: ConversationListView) {
+            guard host.isLive else {
+                searching?.cancel()
+                return searching = nil
+            }
+            guard searching == nil else { return }
+            searching = Task { [weak self, weak view, model = host.model] in
                 while !Task.isCancelled, !model.hasLoadedWhatWasRead, await model.addsEarlier() {}
-                guard !Task.isCancelled, let self, let view, let host = self.host else { return }
-                self.opening = .found
-                self.show(host.withRequests(of: model), in: view)
+                guard !Task.isCancelled, let self, let view, let host = self.host?.withRequests(of: model) else { return }
+                self.searching = nil
+                if !model.hasLoadedWhatWasRead {
+                    // Without a connection nothing comes, whether or not it is there.
+                    guard model.connection == .live else { return }
+                    self.gaveUpAt = (model.readRowID, model.earlier)
+                }
+                if self.hasOpened { self.newRowID = self.firstNew(host) }
+                self.show(host, in: view)
             }
         }
 
@@ -240,14 +257,14 @@ private struct ConversationListHost {
         }
 
         private func look(at view: ConversationListView) {
-            guard let host, case .done = opening else { return }
+            guard let host, hasOpened, knowsWhatWasRead(host.model) else { return }
             let isUsed = host.isUsed(view)
             if isUsed {
                 if let lastUsed, Date.now.timeIntervalSince(lastUsed) > Self.secondsUntilAway { cameBack(view) }
                 lastUsed = .now
             }
             saw(view)
-            let rows = reading.newlyRead(in: host.model.view.requests, neverRead: host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead, isRead: isRead)
+            let rows = reading.newlyRead(in: host.model.view.requests, neverRead: host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead, isRead: isRead(in: host.model))
             guard !isTelling, let position = rows.last else { return }
             isTelling = true
             Task { [weak self, model = host.model] in
@@ -258,10 +275,13 @@ private struct ConversationListHost {
             }
         }
 
-        private func isRead(_ rowID: String) -> Bool { readHere.contains(rowID) || host?.model.isRead(rowID) == true }
+        private func isRead(in model: ConversationModel) -> (String) -> Bool {
+            let read = readHere.union(model.rowIDsUpToRead)
+            return { read.contains($0) || !read.isEmpty && model.isRead($0) }
+        }
 
         private func firstNew(_ host: ConversationListHost) -> String? {
-            host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead ? nil : ConversationOpening.firstNew(in: host.model.view.requests, isRead: isRead)
+            host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead ? nil : ConversationOpening.firstNew(in: host.model.view.requests, isRead: isRead(in: host.model))
         }
 
         func saw(_ view: ConversationListView) {
@@ -276,7 +296,7 @@ private struct ConversationListHost {
         }
 
         func followedText() { if let host { host.place.followedText(in: host.model.view.moments) } }
-        func jumpStopped() { host?.place.wentElsewhere() }
+        func jumpStopped() { if let host { host.place.jumpStopped(in: host.model.view.moments) } }
         func restored() { if let host { host.place.restored(in: host.model.view.moments) } }
 
         /// What was kept open under the reader's eyes folds once it is off screen.
@@ -346,6 +366,12 @@ private struct ConversationListHost {
 
 private extension ConversationModel {
     var hasLoadedWhatWasRead: Bool { readRowID.map { view.place(ofRow: $0) != nil } ?? true }
+
+    /// `isRead` searches the whole conversation for each row, which takes seconds once a few thousand are loaded.
+    var rowIDsUpToRead: Set<String> {
+        guard let last = readRowID.flatMap(view.place(ofRow:)) else { return [] }
+        return Set(view.requests[..<last.request].flatMap(\.rows).map(\.id) + view.requests[last.request].rows[...last.row].map(\.id))
+    }
 
     /// False when nothing came.
     func addsEarlier() async -> Bool {

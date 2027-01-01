@@ -207,14 +207,16 @@ struct ConversationListTests {
             }
             return try host(list.environment(\.conversationBottomInset, covered))
         }
-        let whole = try await shown(covered: 0), covered = try await shown(covered: 120)
-        defer { close(whole.window); close(covered.window) }
+        let whole = try await shown(covered: 0)
+        defer { close(whole.window) }
+        let covered = try await shown(covered: 120)
+        defer { close(covered.window) }
         #expect(covered.list.documentView!.frame.height == whole.list.documentView!.frame.height + 120)
         #expect(covered.list.contentView.bounds.maxY == covered.list.documentView!.frame.height)
     }
 
     @Test("""
-    @spec CHAT-4.48: When the reader scrolls back in a conversation, the application shall know how far the latest text is below the window, without the height that a question covers.
+    @spec CHAT-4.48: When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
     """)
     func knowsHowFarTheReaderScrolledBack() async throws {
         let readBack = ConversationReadBack()
@@ -252,12 +254,20 @@ struct ConversationListTests {
 
         view.engine.scrollToEnd(animated: false)
         #expect(readBack.distance == 0)
+        let coveredEnd = view.contentView.bounds.minY
+        view.contentView.scroll(to: .init(x: 0, y: coveredEnd - 61))
+        #expect(readBack.distance == 61, "Reading back starts at the end that the question leaves")
+        host.rootView = AnyView(list(covered: 40))
+        host.layoutSubtreeIfNeeded()
+        #expect(readBack.distance == 61, "A question that makes room is no reading back")
     }
 
     // MARK: Earlier messages
 
-    /// A hundred requests of one row, in pages of 30 that start at the newest.
-    private func paged(readRowID: String? = nil, asked: Asked, commands: Commands = .init(), loads: Bool = true) async -> ConversationModel {
+    /// A hundred requests of one row, in pages of 30 that start at the newest. Opening again continues from there,
+    /// or gets the newest page of `countAfterReopening` requests.
+    private func paged(readRowID: String? = nil, asked: Asked, commands: Commands = .init(), loads: Bool = true,
+                       updates: AsyncStream<ConversationUpdate> = AsyncStream { _ in }, countAfterReopening: Int? = nil) async -> ConversationModel {
         @Sendable func page(before end: Int) -> ConversationPage {
             let start = max(0, end - 30)
             let requests = (start ..< end).map { index in
@@ -268,7 +278,10 @@ struct ConversationListTests {
             return .init(view: .init(requests: requests), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 1, token: "t"),
                          earlier: start == 0 ? nil : "\(start)", readRowID: readRowID)
         }
-        let model = ConversationModel(client: .init(open: { _ in .attached(page(before: 100), AsyncStream { _ in }) },
+        let model = ConversationModel(client: .init(open: { cursor in
+                                                        guard cursor != nil else { return .attached(page(before: 100), updates) }
+                                                        return countAfterReopening.map { .attached(page(before: $0), AsyncStream { _ in }) } ?? .resumed(AsyncStream { _ in })
+                                                    },
                                                     perform: { await commands.add($0); return .accepted },
                                                     earlier: { await asked.add($0); return loads ? page(before: Int($0)!) : nil }))
         await model.open()
@@ -319,6 +332,59 @@ struct ConversationListTests {
         #expect(list.engine.readingLine?.offset == line.offset)
     }
 
+    @Test func loadsBackAlsoWhenTheConnectionWasLostMeanwhile() async throws {
+        let (updates, continuation) = AsyncStream<ConversationUpdate>.makeStream()
+        let asked = Asked(isHeld: true), commands = Commands()
+        let model = await paged(readRowID: "r15", asked: asked, commands: commands, updates: updates)
+        let (window, list) = try show(model) { true }
+        defer { close(window) }
+        for _ in 0 ..< 200 where await asked.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        continuation.finish()
+        try await wait(in: window) { model.connection == .lost }
+        await asked.release()
+        for _ in 0 ..< 5 {
+            try await Task.sleep(for: .milliseconds(10))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        await model.open()
+        try await wait(in: window) { list.engine.parts.filter(\.setting.startsNew).map(\.id) == ["r16"] }
+        #expect(list.engine.readingLine?.rowID == "r16")
+        for _ in 0 ..< 400 where await commands.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await commands.all.first == .read(rowID: "r28"))
+    }
+
+    @Test func whatCameDuringALostConnectionIsNewAndNotRead() async throws {
+        let (updates, continuation) = AsyncStream<ConversationUpdate>.makeStream()
+        let asked = Asked(), commands = Commands()
+        let model = await paged(readRowID: "r99", asked: asked, commands: commands, updates: updates, countAfterReopening: 200)
+        let (window, list) = try show(model) { true }
+        #expect(list.engine.isFollowing)
+        continuation.finish()
+        try await wait(in: window) { model.connection == .lost }
+        await model.open()
+        try await wait(in: window) { list.engine.parts.filter(\.setting.startsNew).map(\.id) == ["r100"] }
+        #expect(await asked.all == ["170", "140", "110"])
+        #expect(list.engine.isFollowing, "The page does not move")
+        close(window)
+        window.contentView = nil
+        for _ in 0 ..< 20 where await commands.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await commands.all.isEmpty, "Nobody saw the rows from r100 on")
+    }
+
+    @Test func findingWhatWasReadDoesNotEndAJump() async throws {
+        let place = ConversationPlace(), asked = Asked(isHeld: true), model = await paged(readRowID: "r45", asked: asked)
+        let (window, list) = try host(model, place)
+        defer { close(window) }
+        place.go(to: .init(id: "early-moment", rowID: "r25", at: nil, title: "Early"))
+        await asked.release()
+        try await wait(in: window) {
+            list.engine.finishGlide()
+            return list.engine.distanceFromTop(of: "r25") == ConversationMetrics.roomAboveMoment
+        }
+        #expect(place.chosenMomentID == "early-moment")
+        #expect(list.engine.parts.filter(\.setting.startsNew).map(\.id) == ["r46"])
+    }
+
     @Test(arguments: [("r15", false), ("gone", true)])
     func staysAtTheEndWhenWhatWasReadCannotLoad(readRowID: String, loads: Bool) async throws {
         let asked = Asked(), commands = Commands(), model = await paged(readRowID: readRowID, asked: asked, commands: commands, loads: loads)
@@ -345,6 +411,7 @@ struct ConversationListTests {
             return loads ? list.engine.distanceFromTop(of: "r25") == ConversationMetrics.roomAboveMoment : place.chosenMomentID == nil
         }
         #expect(place.chosenMomentID == (loads ? "early-moment" : nil))
+        #expect(place.momentID == (loads ? "early-moment" : nil))
         #expect(Array(await asked.all.prefix(2)) == (loads ? ["70", "40"] : ["70"]))
     }
 

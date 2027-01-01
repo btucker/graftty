@@ -69,6 +69,8 @@ struct ConversationListMotion {
     private var wanted: (rowID: String, offset: CGFloat, animated: Bool)?
     private var isMoving = false
     private var bottomInset: CGFloat = 0
+    /// The covered height when the reader was last at the end.
+    private var insetAtEnd: CGFloat = 0
     var readBack: ConversationReadBack?
     /// Room that a smaller inset gave up, kept while the page needs it to stay where it is.
     private var slack: CGFloat = 0
@@ -155,7 +157,7 @@ struct ConversationListMotion {
     /// A finger on the page stops it, before it has moved.
     func readerTouched() {
         if !parts.isEmpty {
-            if glide != nil || wanted != nil { jumpStopped() }
+            if isJumping { jumpStopped() }
             wanted = nil
         }
         touchedID = nil
@@ -203,6 +205,8 @@ struct ConversationListMotion {
     private var isPlaced: Bool { placement.count == parts.count }
 
     var isGliding: Bool { glide != nil }
+    /// Also while the row to go to is not loaded.
+    var isJumping: Bool { glide != nil || wanted != nil }
 
     func scroll(to rowID: String, animated: Bool) { scroll(to: rowID, offset: 0, animated: animated) }
     func scroll(to rowID: String, offset: CGFloat, animated: Bool) { scroll(to: rowID, offset: offset, animated: animated, now: CACurrentMediaTime()) }
@@ -218,6 +222,8 @@ struct ConversationListMotion {
     func scroll(to rowID: String, offset: CGFloat = 0, animated: Bool, now: Double = CACurrentMediaTime(), isToEnd: Bool = false) {
         guard isPlaced, let (id, offset) = find(rowID, offset: offset), let row = index[id] else {
             wanted = (rowID, offset, animated)
+            // The last time may have failed.
+            askedAbove = nil
             return askForEarlierRows()
         }
         wanted = nil
@@ -339,7 +345,8 @@ struct ConversationListMotion {
     }
 
     private func noteReadBack() {
-        let distance = max(0, placement.height - surface.viewport.maxY)
+        if isFollowing { insetAtEnd = bottomInset }
+        let distance = isFollowing ? 0 : max(0, placement.height + insetAtEnd - surface.viewport.maxY)
         if let readBack, readBack.distance != distance { readBack.distance = distance }
     }
 

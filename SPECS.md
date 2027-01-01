@@ -6718,7 +6718,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
 
-**CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the latest text is below the window, without the height that a question covers.
+**CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
 
 ### CHAT-6.x
 

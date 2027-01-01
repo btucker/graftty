@@ -445,6 +445,18 @@ struct ConversationListEngineTests {
         #expect(asked == 3)
     }
 
+    @Test func aJumpAsksAgainAfterALoadThatFailedNearTheStart() {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        var asked = 0
+        fixture.engine.loadEarlier = { asked += 1 }
+        fixture.read(to: 100)
+        #expect(asked == 1)
+        fixture.engine.earlierRowsFailed()
+        fixture.engine.scroll(to: "earlier3", animated: true)
+        #expect(asked == 2)
+    }
+
     @Test func aShortConversationAsksForItsEarlierPartByItself() {
         let fixture = Fixture(2)
         defer { fixture.close() }
