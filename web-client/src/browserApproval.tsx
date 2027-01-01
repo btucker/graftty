@@ -1,18 +1,14 @@
 import { useEffect, useState } from 'react';
+import { connectBrowser, isolated, takeInvite } from './browserPairing';
 
-const key = 'graftty.browserSession';
-const isolated = { mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store' } as const;
 let session: string | undefined;
 
 export function endVisit() {
   session = undefined;
-  try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ }
   document.body.replaceChildren('Web access ended.');
-  location.replace('/');
+  location.reload();
 }
 
-// A cookie would also go to other HTTPS services on this MagicDNS name.
-// Keep the bearer in this tab and send it only to our own origin.
 export async function hostFetch(path: string, init?: RequestInit): Promise<Response> {
   if (!session) return fetch(path, init);
   if (new URL(path, location.href).origin !== location.origin) throw new Error('Expected a host path');
@@ -23,63 +19,45 @@ export async function hostFetch(path: string, init?: RequestInit): Promise<Respo
   return response;
 }
 
-export function BrowserApproval({ onReady }: { onReady: (expires: number, remaining: number) => void }) {
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(true);
+export function BrowserApproval({ invite, onReady }: { invite?: string; onReady: (remaining: number) => void }) {
+  const [activeInvite, setInvite] = useState(invite);
   useEffect(() => {
-    async function resume() {
-      let saved: string | null = null;
-      try { saved = sessionStorage.getItem(key); } catch { /* The visit lasts until reload. */ }
-      if (saved) {
-        const response = await fetch('/browser/session', { ...isolated, headers: { Authorization: 'Bearer ' + saved } });
-        if (response.ok) {
-          const { expires, remaining } = await response.json();
-          session = saved;
-          onReady(expires, remaining);
-          return;
-        }
-        sessionStorage.removeItem(key);
-        setMessage('Access ended. Use a new code from the Mac.');
-      }
-      setBusy(false);
-    }
-    void resume().catch(() => setMessage('Check your connection and allow tab storage, then reload.'));
-  }, [onReady]);
-
-  async function redeem(input: HTMLInputElement) {
-    setBusy(true);
-    const code = input.value.trim();
-    input.value = '';
-    try {
-      const reply = await fetch('/browser/redeem', {
-        ...isolated, method: 'POST', body: JSON.stringify(code),
-        headers: { 'X-Graftty-Request': '1', 'Content-Type': 'application/json' },
-      });
-      if (reply.ok) {
-        const { token, expires, remaining } = await reply.json();
-        try { sessionStorage.setItem(key, token); } catch { /* The visit lasts until reload. */ }
-        session = token;
-        onReady(expires, remaining);
+    const onHashChange = () => {
+      const next = takeInvite(new URL(location.href), path => history.replaceState(history.state, '', path));
+      if (next) setInvite(next);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+  const [code, setCode] = useState('');
+  const [message, setMessage] = useState('Checking browser approval…');
+  useEffect(() => {
+    const request = new AbortController();
+    void connectBrowser(activeInvite, setCode, request.signal).then(visit => {
+      if (request.signal.aborted) return;
+      if (!visit) {
+        setCode('');
+        setMessage(activeInvite
+          ? 'Pairing didn’t complete. Keep Web Access visible on your Mac and choose Pair Browser for a new invitation.'
+          : 'On your Mac, open Settings → Advanced → Web Access and choose Pair Browser. Scan the QR code or open the invitation link here.');
         return;
       }
-      setMessage('Check the code in Web Access on the Mac. After several attempts, wait 30 seconds.');
-    } catch {
-      setMessage('Could not connect. Check Web Access on the Mac, then try again.');
-    }
-    setBusy(false);
-  }
-
+      session = visit.token;
+      onReady(visit.remaining);
+    }).catch(() => {
+      if (request.signal.aborted) return;
+      setCode('');
+      setMessage('Could not connect. Check the HTTPS connection and use a current browser with site storage enabled.');
+    });
+    return () => request.abort();
+  }, [activeInvite, onReady]);
   return <main className="browser-approval">
-    <form autoComplete="off" onSubmit={event => {
-      event.preventDefault();
-      void redeem(event.currentTarget.elements.namedItem('code') as HTMLInputElement);
-    }}>
-      <h1>Open Graftty Web</h1>
-      <p>Enter the code from Web Access in Graftty Settings on your Mac.
-        This grants terminal access. Use only a trusted browser.</p>
-      <label>One-time code<input name="code" type="password" autoComplete="off" required disabled={busy} /></label>
-      {message && <p role="alert">{message}</p>}
-      <button disabled={busy}>Connect</button>
-    </form>
+    <section aria-live="polite">
+      <h1>{code ? 'Pair this browser' : 'Graftty Web'}</h1>
+      {code ? <>
+        <strong>{code.match(/../g)?.join(' ')}</strong>
+        <p>Accept on your Mac only if the numbers match. This browser will have terminal access until you revoke it.</p>
+      </> : <p>{message}</p>}
+    </section>
   </main>;
 }

@@ -5,7 +5,7 @@ import GrafttyProtocol
 
 /// A device asking to be trusted by this Mac for the first time.
 struct PairingRequest: Identifiable, Equatable, Sendable {
-    enum Origin: Equatable, Sendable { case invite, nearby }
+    enum Origin: Equatable, Sendable { case invite, nearby, browser }
     let id: UUID
     let deviceID: RemoteDeviceID
     let displayName: String
