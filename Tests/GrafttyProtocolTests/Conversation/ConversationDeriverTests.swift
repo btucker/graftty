@@ -978,11 +978,12 @@ struct ConversationDeriverTests {
         #expect(view.requests.first?.state == .failed("The message wasn't sent."))
     }
 
-    @Test func aMessageOfSeveralSendersThatWasNotSentTakesNoTurn() {
+    @Test(arguments: [true, false])
+    func aMessageOfSeveralSendersThatWasNotSentTakesNoTurn(retrySafe: Bool) {
         let input = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
-        let view = Self.view([Self.unsent("m", text: input), Self.unsent("m", .failed(retrySafe: true), text: input), Self.you("u3", "And the guide"),
+        let view = Self.view([Self.unsent("m", text: input), Self.unsent("m", .failed(retrySafe: retrySafe), text: input), Self.you("u3", "And the guide"),
                               Self.start("t3"), Self.says("a3", "Done.", turn: "t3"), Self.end("t3")])
-        #expect(view.requests.map { Self.texts($0) } == [["Then the docs", "Review this"], ["And the guide", "Done."]])
+        #expect(view.requests.map { Self.texts($0) } == [retrySafe ? [input] : ["Then the docs", "Review this"], ["And the guide", "Done."]])
         #expect(view.requests.map(\.state) == [.failed("The message wasn't sent."), .done])
     }
 
