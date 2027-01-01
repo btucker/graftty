@@ -154,18 +154,22 @@ struct SingleSessionView: View {
     @State private var window = WindowReference()
     @Environment(\.recentPaneActions) private var recentPaneActions
     @State private var recordedRecentVisit = false
-    @State private var handledControlOnOpen = false
-    /// The first term of control seen since the open that asked for control.
-    @State private var controlOnOpenTerm: SessionClient.OwnershipTerm?
+    /// What became of a request for control made by opening this screen.
+    private enum ControlOnOpen {
+        /// `since` is the first term of control seen since the open.
+        case waiting(since: SessionClient.OwnershipTerm?)
+        case handled
+    }
+    @State private var controlOnOpen = ControlOnOpen.waiting(since: nil)
     /// AGENT-6.534: another device gained control since then, or may have while this one was disconnected.
     private var controlOnOpenWasOvertaken: Bool {
-        guard let controlOnOpenTerm, let client, let term = client.ownershipTerm else { return false }
-        return term != controlOnOpenTerm && client.isFollower
+        guard case .waiting(let since?) = controlOnOpen, let client, let term = client.ownershipTerm else { return false }
+        return term != since && client.isFollower
     }
     private var canHandleControlOnOpen: Bool {
-        guard let client else { return false }
+        guard let client, case .waiting = controlOnOpen else { return false }
         return Self.shouldTakeControlOnOpen(
-            requested: step.takesControl, handled: handledControlOnOpen || controlOnOpenWasOvertaken, isPaneFocused: isPaneFocused,
+            requested: step.takesControl, handled: controlOnOpenWasOvertaken, isPaneFocused: isPaneFocused,
             isLive: client.connectionState == .live, isEligible: client.isOwner || client.canTakeControl,
             showsChat: showsChat
         )
@@ -1018,16 +1022,16 @@ struct SingleSessionView: View {
             }
             .onChange(of: connection) { _, _ in recordRecentVisit() }
             .onChange(of: client?.ownershipTerm, initial: true) { _, term in
-                guard step.takesControl, !handledControlOnOpen, let term else { return }
-                if controlOnOpenTerm == nil {
-                    controlOnOpenTerm = term
+                guard step.takesControl, case .waiting(let since) = controlOnOpen, let term else { return }
+                if since == nil {
+                    controlOnOpen = .waiting(since: term)
                 } else if controlOnOpenWasOvertaken {
-                    handledControlOnOpen = true
+                    controlOnOpen = .handled
                 }
             }
             .onChange(of: canHandleControlOnOpen, initial: true) { _, ready in
                 guard ready, canHandleControlOnOpen, let client else { return }
-                handledControlOnOpen = true
+                controlOnOpen = .handled
                 // This can run before the change from Chat reports the terminal visible.
                 updateTerminalVisibility()
                 client.takeControl()

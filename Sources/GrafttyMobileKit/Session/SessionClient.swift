@@ -74,11 +74,15 @@ public final class SessionClient {
     private var imagePasteTimeout: Task<Void, Never>?
     private var imagePasteEpoch: UInt64?
     private var imagePasteInput = PendingInput()
-    /// Nothing of this paste is left to send, so the host may type it.
+    private enum PasteDelivery {
+        case uploading
+        /// Nothing of the paste is left to send, so the host may type it.
+        case sent
+        /// The terminal was hidden after that, which dropped the files waiting behind the paste.
+        case sentThenHidden(droppedFiles: Int)
+    }
     @ObservationIgnored
-    private var imagePasteIsSent = false
-    /// The files dropped behind a sent paste when its terminal was hidden, or nil if it was not.
-    private var filesDroppedByHiding: Int?
+    private var pasteDelivery = PasteDelivery.uploading
     @ObservationIgnored
     internal var imagePasteboard: UIPasteboard = .general
 
@@ -1395,8 +1399,7 @@ public final class SessionClient {
         let noun = fileName == nil ? "Image" : "File"
         let uploadName = fileName ?? (isLinuxHost ? ImagePasteMessage.clipboardFileName : nil)
         imagePasteID = id
-        imagePasteIsSent = false
-        filesDroppedByHiding = nil
+        pasteDelivery = .uploading
         imagePasteIsFile = fileName != nil
         imagePasteProgress = 0
         recordActivity()
@@ -1465,7 +1468,7 @@ public final class SessionClient {
                     try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))
                     if isCurrent() { self?.imagePasteProgress = Double(end) / Double(data.count) }
                 }
-                if isCurrent() { self?.imagePasteIsSent = true }
+                if isCurrent() { self?.pasteDelivery = .sent }
                 try await send(.commit(id: id))
             } catch {
                 // A host acknowledgement can arrive before send(commit)
@@ -1628,13 +1631,15 @@ public final class SessionClient {
         pendingInput.dropFrames()
         terminalWrites.removeAll { if case .frames = $0 { true } else { false } }
         guard let id = imagePasteID else { return }
-        guard imagePasteIsSent else {
+        let count = pendingFileUploads.count
+        switch pasteDelivery {
+        case .uploading:
             finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because you left the terminal.")
             return
+        case .sent: pasteDelivery = .sentThenHidden(droppedFiles: count)
+        case .sentThenHidden(let dropped): pasteDelivery = .sentThenHidden(droppedFiles: dropped + count)
         }
         imagePasteInput.clear()
-        let count = pendingFileUploads.count
-        filesDroppedByHiding = (filesDroppedByHiding ?? 0) + count
         guard count > 0 else { return }
         Self.discardFiles(pendingFileUploads)
         pendingFileUploads = []
@@ -1648,7 +1653,7 @@ public final class SessionClient {
     /// The host's answer to a paste. A paste refused after its terminal was
     /// hidden counts with the files dropped behind it.
     private func finishImagePaste(id: UUID, hostError: String?) {
-        guard hostError != nil, imagePasteID == id, let dropped = filesDroppedByHiding else {
+        guard hostError != nil, imagePasteID == id, case .sentThenHidden(let dropped) = pasteDelivery else {
             finishImagePaste(id: id, error: hostError)
             return
         }
@@ -1941,7 +1946,8 @@ public final class SessionClient {
     }
 
     /// The last check before a resize leaves, because the terminal can be hidden while it waits its turn.
-    private func canResizeNow() -> Bool {
+    /// A resize stopped here is owed until the terminal shows.
+    private func allowResizeOrOweIt() -> Bool {
         guard currentVisibility == .visible else {
             owesResize = true
             return false
@@ -1950,7 +1956,7 @@ public final class SessionClient {
     }
 
     private func shouldSend(_ resize: OwnerResize) -> Bool {
-        guard canResizeNow(), sentOwnerResize != resize else { return false }
+        guard allowResizeOrOweIt(), sentOwnerResize != resize else { return false }
         sentOwnerResize = resize
         return true
     }
@@ -2057,7 +2063,7 @@ public final class SessionClient {
                         await ws.ownerResize(clientID: id, epoch: epoch,
                             cols: Int(cols), rows: Int(rows), pixels: pixels)
                     case let .legacyResize(cols, rows):
-                        guard !ws.supportsWebControlTextFrames, self?.canResizeNow() == true else { continue }
+                        guard !ws.supportsWebControlTextFrames, self?.allowResizeOrOweIt() == true else { continue }
                         await ws.resize(cols: Int(cols), rows: Int(rows))
                     }
                 }
