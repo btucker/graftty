@@ -1,7 +1,7 @@
 # A new Chat: design
 
-Date: 2026-12-31. Status: draft, waiting for the user's approval.
-Replaces `2026-12-31-chat-next-level-design.md`, which keeps the trial evidence.
+Date: 2026-12-31. Status: approved by the user on 2026-12-31. The plan is
+`docs/superpowers/plans/2026-12-31-new-chat.md`.
 
 ## Intent
 
@@ -81,9 +81,8 @@ looks and behaves. They live outside Git because they contain real session text.
 screen is compared with them side by side before it merges, and a difference is either
 fixed or shown to the user.
 
-The files are `prototype-3` (Mac) and `prototype-phone` in this worktree's
-`.design-sprint/chat-canvas`, with the screens still to be drawn added to them (see
-Delivery). Where this document and a mockup disagree, the mockup wins on looks, motion and
+The files are `mac-next` and `phone-next` in this worktree's `.design-sprint/chat-canvas`.
+Their Try menu opens every state. Where this document and a mockup disagree, the mockup wins on looks, motion and
 handling, and this document wins on what is shown, what folds and what is safe.
 
 The mockup drew one decision with hand-made content. This design adds what it left open:
@@ -136,6 +135,9 @@ column's height stays conversation while a question is open. With nothing to sho
 | Quiet, dim | Steps, times, sources | foreground over background | `#babbbe`, `#787c83` |
 | Sunk, raised, selected | Surfaces | background, darker or lighter | `#1d2129`, `#3c4047`, `#575a61` |
 
+Diffs are the exception: added lines use the theme's green and removed lines its red, with
++ and − beside them, and wrapped lines are indented.
+
 In a picture, solid white works today and dashed blue is not built. Words say so too.
 
 **Type and space**, in points, shared by everyone who builds a part:
@@ -156,7 +158,8 @@ In a picture, solid white works today and dashed blue is not built. Words say so
 | Header | 52 | 54 and the safe area |
 
 Two weights, regular and semibold. With the panel open the conversation takes 30% of the
-window, from 380 to 540. Without it, text is at most 720 wide and the message box 764.
+window, from 380 to 540. Without it, text is at most 720 wide and the message box 764, both
+centred, and they slide left when the panel opens.
 iPhone sizes follow Dynamic Type. Pressed things dim on iPhone, and rows and choices
 shade on hover on the Mac.
 
@@ -200,6 +203,8 @@ and starts.
 - **Nothing folds under your eyes.** Folding waits until the text is off screen or the
   request is next opened.
 - Long pastes and long messages of your own fold to their first lines.
+- **While the answer is being written, nothing else says so.** The line about current work
+  goes away when the answer starts, because the text arriving shows it.
 
 A steps line says "nothing changed" only when Graftty has compared the worktree and
 nobody else was working in it. Pass or fail comes only from a recorded exit status.
@@ -287,6 +292,12 @@ text button.
 - Typing "/" opens commands and skills. The box grows with the text, and its buttons stay
   at the bottom.
 - iPhone has the same parts. The row beneath hides while typing.
+- **The agent's suggested next message is the placeholder.** When Claude ends a turn it may
+  predict your next message. It shows as quiet text in the empty box. On the Mac, Tab, the
+  right arrow or the small "Tab" key takes it, and on iPhone "Use" does. Taking it only
+  fills the box, so it can be edited, and Return on an empty box never sends it. It goes
+  away when a new turn starts, and never covers a draft or a question. Without one, the
+  box says "Message Claude, or type / for commands".
 
 Model, effort, permission mode, context used, and the agent's commands and skills. Names
 are the agent's own, because Codex, Claude and Antigravity modes mean different things.
@@ -350,6 +361,11 @@ pane's launch command. It keeps running when Graftty quits or updates.
   are refused with a clear error.
 - **It owns the queue.** Waiting messages and the outcome of sent ones are on disk, and
   survive moves, restarts of Graftty and reboots.
+- **Suggestions:** it starts Claude with `--prompt-suggestions true` and passes on the
+  `prompt_suggestion` that follows a result, tied to that turn. Claude holds them back on
+  the first turn, in plan mode, near a plan limit and when the user turned them off, and
+  Graftty doesn't override that. From Claude's terminal, the faint text in its input box
+  is the suggestion. Codex's protocol has none, and none was found for Antigravity.
 - **Only one Claude runs per session.** The helper records its process and start time and
   checks them before it resumes. If the helper itself died, the leftover is ended first.
 - **Ending:** closing the pane, stopping the worktree or an exit ends Claude's whole
@@ -423,6 +439,7 @@ stable ID, and steps and messages record which agent or subagent produced them.
 | Route | Helper, stream-json | App server, shared with its terminal | Local server, shared with its terminal |
 | Final answer | Position, until a turn and its background work end | Reported, with a fallback | Position, when idle |
 | New work | Everything above | Message labels, plans and checklist, turn diff, output, exit codes, errors, permissions and MCP requests, subagents | Thinking, checklist, plan review, command and file approvals |
+| Suggested next message | Yes | Not offered | None found |
 | Terminal-only | Commands it lists as such | Plan approval | Model change, until tested |
 
 Each connection declares for every event it knows: shown, hidden with a reason, or not
@@ -513,9 +530,8 @@ Claude's live terminal connection, and the preview viewer. Today's rows, bubbles
 The new Chat sits behind a per-device setting until it beats today's. Work is split so
 that most of it can happen at once, in separate worktrees with their own pull requests.
 
-0. **Clear the way.** Merge `ui-toggle-mode-change`. Draw the parts the mockups never
-   showed: ordinary work over several requests, "New since you left", results, the controls
-   row, an approval, a plan, and the page in Claude's pane. The user approves them.
+0. **Clear the way.** Merge `ui-toggle-mode-change`, and refuse `graftty pane send` while a
+   prompt has the pane's input. The screens the first mockups lacked are drawn.
 1. **Agree on the seams.** One pull request with the record types and their unknown cases,
    the rules for requests and states, the helper's fixed core, the client feature with its
    own sequence, a connection interface with a stand-in that plays samples, made-up sample
