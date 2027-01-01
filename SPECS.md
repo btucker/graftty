@@ -3308,6 +3308,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
 
+**IOS-4.84** When the terminal shows again and the host already has its size, the application shall wait for the layout to stay unchanged for half a second before it sends another resize, so that the keyboard that comes back with the terminal does not resize it on the way.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.

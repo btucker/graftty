@@ -3222,9 +3222,11 @@ struct SessionClientTests {
         envelopes(ws).filter { if case .ownerResize = $0 { true } else { false } }
     }
 
-    private func passQuietWindow(_ clock: VirtualClock) async throws {
-        try await waitUntil("a held resize") { clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
-        clock.advance(by: SessionClient.ownerResizeQuietWindow)
+    private func passQuietWindow(
+        _ clock: VirtualClock, _ window: TimeInterval = SessionClient.ownerResizeQuietWindow
+    ) async throws {
+        try await waitUntil("a held resize") { clock.hasPendingSleep(for: window) }
+        clock.advance(by: window)
     }
 
     @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
@@ -3268,9 +3270,47 @@ struct SessionClientTests {
         client.setVisibility(.visible)
         primeViewport(client, columns: 47, rows: 30)
         primeViewport(client, columns: 47, rows: isQueuedBehindInput ? 40 : 25)
-        try await passQuietWindow(clock)
+        try await passQuietWindow(clock, SessionClient.ownerResizeQuietWindowAfterShowing)
         try await checkForExtraResizes(clock: clock, ws: ws)
         #expect(ownerResizes(ws) == [latest])
+    }
+
+    @Test("@spec IOS-4.84: When the terminal shows again and the host already has its size, the application shall wait for the layout to stay unchanged for half a second before it sends another resize, so that the keyboard that comes back with the terminal does not resize it on the way.",
+          .timeLimit(.minutes(1)))
+    func aTerminalThatShowsAgainSettlesBeforeItResizes() async throws {
+        let ws = FakeWS(), clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
+        client.start()
+        defer { client.stop() }
+        let clientID = try await confirmOwner(client, ws: ws, epoch: 42)
+        func size(_ rows: UInt16) -> WebControlEnvelope { .ownerResize(clientID: clientID, epoch: 42, cols: 47, rows: rows) }
+        primeViewport(client, columns: 47, rows: 40)
+        try await passQuietWindow(clock)
+        try await waitUntil("the first size") { ownerResizes(ws) == [size(40)] }
+
+        // The keyboard pauses on its way back to the same place.
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        for rows: UInt16 in [41, 46, 40] {
+            primeViewport(client, columns: 47, rows: rows)
+            try await expectNever("a resize on the way", for: .milliseconds(50)) { ownerResizes(ws).count > 1 }
+            clock.advance(by: SessionClient.ownerResizeQuietWindow * 2)
+            try await expectNever("a resize on the way", for: .milliseconds(50)) { ownerResizes(ws).count > 1 }
+        }
+        clock.advance(by: SessionClient.ownerResizeQuietWindowAfterShowing)
+        try await expectNever("a resize to the size it had") { ownerResizes(ws).count > 1 }
+
+        // Later changes wait only the usual time.
+        primeViewport(client, columns: 47, rows: 30)
+        try await passQuietWindow(clock)
+        try await waitUntil("a later size") { ownerResizes(ws) == [size(40), size(30)] }
+
+        // A size that did change goes out once it settles.
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        primeViewport(client, columns: 47, rows: 25)
+        try await passQuietWindow(clock, SessionClient.ownerResizeQuietWindowAfterShowing)
+        try await waitUntil("the new size") { ownerResizes(ws) == [size(40), size(30), size(25)] }
     }
 
     @Test("A reconnect sends the terminal's size again, even if the host restarted and repeats an epoch", .timeLimit(.minutes(1)))

@@ -272,6 +272,10 @@ public final class SessionClient {
     /// IOS-4.39: quiet window during which successive owner viewport changes
     /// collapse into one trailing `ownerResize` (keyboard animation, rotation).
     nonisolated public static let ownerResizeQuietWindow: TimeInterval = 0.15
+    /// IOS-4.84: an iPad swaps Chat's keyboard for the terminal's when the
+    /// terminal shows. The layout pauses on the way (observed: up to 320 ms on
+    /// a busy Mac) and ends where it began.
+    nonisolated public static let ownerResizeQuietWindowAfterShowing: TimeInterval = 0.5
     private var pendingOwnerResize: (cols: UInt16, rows: UInt16, pixels: TerminalPixelSize, epoch: UInt64)?
     private var ownerResizeCoalescer: Task<Void, Never>?
     /// IOS-4.24 / IOS-4.41 / IOS-4.42: the owner-transition resize is parked
@@ -289,6 +293,9 @@ public final class SessionClient {
         /// New for each connection. A host that restarts can repeat an epoch.
         let client: DisplayClientID
     }
+    /// IOS-4.84: no resize has come due since the terminal showed.
+    @ObservationIgnored
+    private var settlesAfterShowing = false
     /// The size that the host has from this connection and term of control.
     @ObservationIgnored
     private var sentOwnerResize: OwnerResize?
@@ -1560,6 +1567,7 @@ public final class SessionClient {
         currentVisibility = effective
         reportVisibility(effective)
         guard effective == .visible else { return }
+        settlesAfterShowing = true
         sendOwedResize()
         // After the report, because the request waits for it.
         if case .awaitingTerminal = pendingInput.takeover {
@@ -1804,10 +1812,14 @@ public final class SessionClient {
     private func scheduleCoalescedOwnerResize(cols: UInt16, rows: UInt16, pixels: TerminalPixelSize, epoch: UInt64) {
         pendingOwnerResize = (cols, rows, pixels, epoch)
         ownerResizeCoalescer?.cancel()
+        let hostHasSize = sentOwnerResize?.client == displayClientID && sentOwnerResize?.epoch == epoch
+        let window = settlesAfterShowing && hostHasSize
+            ? Self.ownerResizeQuietWindowAfterShowing : Self.ownerResizeQuietWindow
         ownerResizeCoalescer = Task { @MainActor [weak self] in
             guard let self else { return }
-            do { try await self.clock.sleep(for: Self.ownerResizeQuietWindow) } catch { return }
+            do { try await self.clock.sleep(for: window) } catch { return }
             guard !Task.isCancelled, let pending = self.pendingOwnerResize else { return }
+            self.settlesAfterShowing = false
             self.pendingOwnerResize = nil
             self.ownerResizeCoalescer = nil
             let carriesInput = self.ownerTransitionResizePending
