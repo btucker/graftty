@@ -1,4 +1,6 @@
+import ArgumentParser
 import Foundation
+import GrafttyKit
 @testable import GrafttyCLI
 import Testing
 
@@ -19,5 +21,12 @@ struct ChatHelperCommandTests {
             "internal", "chat-helper", "--session", session, "--claude", "/bin/claude", "--mode", "plan", "--prompt-file", "/tmp/prompt"]) as? ChatHelperCommand)
         #expect(command.session == session && command.mode == "plan" && command.promptFile == "/tmp/prompt" && command.model == nil)
         #expect(throws: (any Error).self) { try GrafttyCLI.parseAsRoot(["internal", "chat-helper", "--session", "../x", "--claude", "/bin/claude"]) }
+    }
+
+    /// The pane then opens Claude in its terminal.
+    @Test func withoutItsFirstMessageItSaysThatItCannotRun() throws {
+        let command = try #require(GrafttyCLI.parseAsRoot([
+            "internal", "chat-helper", "--session", UUID().uuidString, "--claude", "/bin/claude", "--prompt-file", "/tmp/\(UUID().uuidString)"]) as? ChatHelperCommand)
+        #expect(throws: ExitCode(ChatHelper.cannotRun)) { try command.prompt() }
     }
 }

@@ -206,6 +206,87 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func takingBackHasNoKnownResultWhenClaudeEndsFirst() async throws {
+        try await withHelper { _, app in
+            try await startTurn(app)
+            _ = try await app.send("Also this", id: b)
+            try await eventually { claude.messages() == [a, b] }
+            try claude.set("mute")
+            async let outcome = app.perform(.takeBack(id: b))
+            try await eventually { !claude.requests("cancel_async_message").isEmpty }
+            kill(try await claude.processes().claude, SIGKILL)
+            #expect(try await outcome == .uncertain)
+            #expect(app.deliveries(b).last == .uncertain)
+        }
+    }
+
+    @Test("@spec CHAT-2.35: When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.")
+    func theHistoryNamesTheFilesOfAMessage() async throws {
+        let names = ["Image", "notes.txt"]
+        func shown(_ app: StandInApp) -> [String]? { if case .message(let message) = app.latest(a) { message.attachments } else { nil } }
+        try await withHelper { helper, app in
+            _ = try await app.perform(.send(id: a, text: "Look", files: [.init(name: names[1], data: Data("Some notes".utf8))],
+                                            images: [Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])], afterThisTurn: false))
+            try await eventually { claude.messages() == [a] }
+            // It can return the text alone.
+            try claude.take(a, "Look")
+            try await eventually { app.deliveries(a).last == .seen }
+            #expect(shown(app) == names)
+            let again = StandInApp(helper)
+            try await again.follow()
+            #expect(shown(again) == names)
+            await again.disconnect()
+        }
+        try await withHelper { _, app in #expect(shown(app) == names && app.deliveries(a).last == .seen) }
+    }
+
+    @Test(arguments: [(ChatHelperQueue.Author.agent("main"), ConversationActor.peer(name: "main")), (.graftty, .graftty)])
+    func whatTheUserDidNotWriteNeverShowsAsTheirs(author: ChatHelperQueue.Author, actor: ConversationActor) async throws {
+        try await withHelper { _, app in
+            _ = try await app.send("Look at the build", id: a, by: author)
+            try await eventually { claude.messages() == [a] }
+            try claude.take(a, "Look at the build")
+            try await eventually { app.deliveries(a).last == .seen }
+            #expect(app.records.filter { $0.id == a }.map(\.actor) == [actor, actor])
+        }
+    }
+
+    @Test func aMessageForLaterFollowsATypedCommand() async throws {
+        try await withHelper { _, app in
+            _ = try await app.send("/context", id: a)
+            try await eventually { claude.messages() == [a] }
+            _ = try await app.send("Later", id: b, afterThisTurn: true)
+            try claude.take(a, "<command-name>/context</command-name>\n<command-args></command-args>")
+            try claude.finish()
+            try await eventually { claude.messages() == [a, b] }
+            #expect(app.latest(a) == .notice(.init(text: "/context")))
+        }
+    }
+
+    @Test func aMessageForLaterFollowsOneThatWasTakenBack() async throws {
+        try claude.set("answer.cancel_async_message", #"{"cancelled":true}"#)
+        try await withHelper { _, app in
+            _ = try await app.send("Hello", id: a)
+            try await eventually { claude.messages() == [a] }
+            _ = try await app.send("Later", id: b, afterThisTurn: true)
+            #expect(try await app.perform(.takeBack(id: a)) == .accepted)
+            try await eventually { claude.messages() == [a, b] }
+        }
+    }
+
+    @Test func aChangeThatCannotBeSavedIsRefused() async throws {
+        try await withHelper { _, app in
+            try await startTurn(app)
+            _ = try await app.send("Later", id: b, afterThisTurn: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path) }
+            let refusal = ConversationOutcome.refused("Graftty couldn't save this message.")
+            #expect(try await app.perform(.takeBack(id: b)) == refusal)
+            #expect(!app.events.contains(.removed(id: b)))
+            #expect(try await app.perform(.edit(id: b, text: "Later, changed")) == refusal)
+        }
+    }
+
     @Test func filesAndImagesKeepTheirNames() async throws {
         try await withHelper { _, app in
             let files = [AgentChatDocument(name: "notes.txt", data: Data("Some notes".utf8)), .init(name: "plan.pdf", data: Data("%PDF-1.7".utf8)),
@@ -240,6 +321,25 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func aHeldPromptWaitsForTheUser() async throws {
+        var configuration = configuration
+        configuration.prompt = "Fix the sidebar"
+        try claude.set("fails")
+        var prompt = ""
+        try await withHelper(configuration) { _, app in
+            try await eventually { app.records.contains { app.deliveries($0.id).last == .held(blocked: nil) } }
+            prompt = try #require(app.records.first { app.deliveries($0.id).last == .held(blocked: nil) }?.id)
+            #expect(try await app.perform(.edit(id: prompt, text: "Fix the footer")) == .accepted)
+        }
+        try claude.unset("fails")
+        try await withHelper(configuration) { _, app in
+            _ = try await app.perform(.setModel("haiku"))
+            #expect(claude.messages(2) == [])
+            guard case .message(let message) = app.latest(prompt) else { Issue.record("The prompt is missing."); return }
+            #expect(message.text == "Fix the footer" && message.delivery == .held(blocked: nil))
+        }
+    }
+
     // MARK: Endings
 
     @Test("@spec CHAT-2.27: If Claude's process ends during a turn, then the helper shall report within 5 seconds that the turn was cut off.")
@@ -271,6 +371,17 @@ struct ChatHelperTests {
             await helper.machineWoke()
             try await eventually { app.latest(a + "-ended") == .turn(.ended(.cutOff)) }
             try await eventually { claude.wasStarted(2) }
+        }
+    }
+
+    @Test func aSignOfLifeAfterSleepIsNoWork() async throws {
+        var configuration = configuration
+        configuration.patience.forWork = .milliseconds(1_000)
+        try await withHelper(configuration) { helper, app in
+            try await startTurn(app)
+            await helper.machineWoke()
+            try claude.say(["type": "keep_alive"])
+            try await eventually(within: .seconds(5)) { app.latest(a + "-ended") == .turn(.ended(.cutOff)) }
         }
     }
 
@@ -316,6 +427,35 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func claudeResumesInTheModeItWasIn() async throws {
+        try await withHelper { _, app in
+            #expect(try await app.perform(.setMode("plan")) == .accepted)
+            try claude.say(["type": "system", "subtype": "status", "permissionMode": "acceptEdits"])
+            try await eventually { app.events.contains { if case .settings(let it) = $0 { it.mode == "acceptEdits" } else { false } } }
+            #expect(try await app.perform(.forceStop) == .accepted)
+            try await eventually { claude.wasStarted(2) }
+            let arguments = claude.arguments(2), option = try #require(arguments.firstIndex(of: "--permission-mode"))
+            #expect(arguments[option + 1] == "acceptEdits")
+        }
+    }
+
+    @Test func aHelperThatEndsGivesClaudeNothingMore() async throws {
+        try claude.set("lingers")
+        var configuration = configuration
+        configuration.patience.toEnd = .seconds(3)
+        try await withHelper(configuration) { helper, app in
+            try await startTurn(app)
+            _ = try await app.send("Later", id: b, afterThisTurn: true)
+            async let ended: Void = helper.shutDown()
+            try await Task.sleep(for: .milliseconds(500))
+            try claude.finish()
+            await ended
+            #expect(app.latest(a + "-ended") == .turn(.ended(.completed)))
+        }
+        try claude.unset("lingers")
+        try await withHelper { _, app in #expect(app.deliveries(b).last == .held(blocked: nil)) }
+    }
+
     @Test("@spec CHAT-2.29: When the helper ends, no process of Claude's group shall keep running.")
     func nothingRunsAfterTheHelperEnds() async throws {
         var processes: (claude: pid_t, child: pid_t)?
@@ -356,6 +496,16 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func aSecondHelperLeavesTheHistoryOfTheFirstAlone() async throws {
+        try await withHelper { _, app in
+            await #expect(throws: ChatHelperError.alreadyRunning) { try await ChatHelper(configuration: configuration).start() }
+            try await startTurn(app)
+            try claude.write("m1", "One")
+            try await eventually { app.latest("m1:0") != nil }
+        }
+        try await withHelper { _, app in #expect(app.latest("m1:0") != nil) }
+    }
+
     @Test("@spec CHAT-2.31: If Claude cannot start, then the helper shall hold the messages for it and show what Claude said.")
     func aFailedStartHoldsTheMessages() async throws {
         try claude.set("fails")
@@ -367,6 +517,19 @@ struct ChatHelperTests {
             try claude.unset("fails")
             #expect(try await app.send("Hello", id: a) == .accepted)
             try await eventually { app.deliveries(a).last == .sending }
+        }
+    }
+
+    @Test func aClaudeThatRefusesToBeginIsAFailedStart() async throws {
+        try claude.set("mute")
+        try await withHelper { _, app in
+            _ = try await app.send("Hello", id: a)
+            try await eventually { !claude.requests("initialize").isEmpty }
+            let request = try #require(claude.heard().first { ($0["request"] as? [String: Any])?["subtype"] as? String == "initialize" }?["request_id"] as? String)
+            try claude.say(["type": "control_response", "response": ["subtype": "error", "request_id": request, "error": "Not now"]])
+            try await eventually { app.deliveries(a).last == .held(blocked: nil) }
+            let notices = app.records.compactMap { if case .notice(let notice) = $0.body { notice } else { nil } }
+            #expect(notices == [.init(text: "Claude couldn't start.", technicalDetail: "Not now")])
         }
     }
 

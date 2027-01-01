@@ -22,8 +22,7 @@ struct ChatHelperCommand: AsyncParsableCommand {
 
     func run() async throws {
         guard let app = Self.app(containing: Bundle.main.executableURL) else {
-            FileHandle.standardError.write(Data("Claude can run in Chat only from the Graftty app.\n".utf8))
-            throw ExitCode(ChatHelper.cannotRun)
+            throw Self.cannotRun("Claude can run in Chat only from the Graftty app.")
         }
         var configuration = ChatHelperConfiguration(
             sessionID: session.lowercased(), claude: URL(fileURLWithPath: claude), directory: FileManager.default.currentDirectoryPath,
@@ -32,9 +31,22 @@ struct ChatHelperCommand: AsyncParsableCommand {
         configuration.model = model
         configuration.effort = effort
         configuration.mode = mode
-        configuration.prompt = try promptFile.map { try String(contentsOfFile: $0, encoding: .utf8) }
+        configuration.prompt = try prompt()
         configuration.promptIsFromUser = !promptIsNotFromUser
         throw ExitCode(await ChatHelper(configuration: configuration).run())
+    }
+
+    func prompt() throws -> String? {
+        do {
+            return try promptFile.map { try String(contentsOfFile: $0, encoding: .utf8) }
+        } catch {
+            throw Self.cannotRun("Claude can't run in Chat without its first message: \(error.localizedDescription)")
+        }
+    }
+
+    private static func cannotRun(_ reason: String) -> ExitCode {
+        FileHandle.standardError.write(Data((reason + "\n").utf8))
+        return ExitCode(ChatHelper.cannotRun)
     }
 
     /// The command line tool is in the app's `Contents/Helpers`.

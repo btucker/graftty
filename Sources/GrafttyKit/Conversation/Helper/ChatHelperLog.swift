@@ -52,11 +52,11 @@ struct ChatHelperLog {
         return entry
     }
 
-    /// A message that waits comes once, where it was last reported.
+    /// A message that waits comes once, where it was last reported, and so do the settings.
     func history() -> [Entry] {
-        let waiting = Set(open.filter(\.isWaitingMessage).map(\.id))
+        let once = Set(open.filter(\.isWaitingMessage).map(\.id)).union([Self.settingsKey])
         let latest = latestLines()
-        return lines.filter { line in line.key.map { !waiting.contains($0) || latest[$0] == line.number } ?? true }.compactMap(Self.entry)
+        return lines.filter { line in line.key.map { !once.contains($0) || latest[$0] == line.number } ?? true }.compactMap(Self.entry)
     }
 
     /// Nil when the log no longer has all of them.
@@ -126,6 +126,12 @@ struct ChatHelperLog {
 
     private mutating func dropOldest() {
         let kept = Set(open.map(\.id)).union([Self.settingsKey]), latest = latestLines()
+        // Each names every command that Claude knows, and the latest replaces the others.
+        lines.removeAll { line in
+            guard line.key == Self.settingsKey, latest[Self.settingsKey] != line.number else { return false }
+            size -= line.bytes.count + 1
+            return true
+        }
         var excess = size - maximumBytes
         lines.removeAll { line in
             guard excess > 0 else { return false }
@@ -153,6 +159,7 @@ struct ChatHelperLog {
                 add(entry, Data(bytes))
             }
         }
+        lastNumber = max(lastNumber, droppedThrough)
     }
 
     /// Without the file, the log works until the helper stops.

@@ -6568,6 +6568,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.34** While Claude runs in Chat, what is typed in its pane shall reach neither Claude nor the shell.
 
+**CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.

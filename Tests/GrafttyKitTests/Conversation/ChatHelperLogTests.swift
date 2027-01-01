@@ -58,6 +58,23 @@ struct ChatHelperLogTests {
         #expect(log.history().prefix(4).map(\.event) == open)
     }
 
+    /// Each has every command that Claude knows, so they are far larger than what people say.
+    @Test func oldSettingsGoBeforeAnythingElse() {
+        func settings(_ used: Int) -> ConversationEvent {
+            .settings(.init(contextUsed: Double(used) / 100, commands: [.init(name: "help", description: String(repeating: "x", count: 1_000))]))
+        }
+        let log = log((0..<100).flatMap { [said("m\($0)"), settings($0)] }, maximumBytes: 40_000)
+        #expect(log.history().map(\.event) == (0..<100).map { said("m\($0)") } + [settings(99)])
+        #expect(log.entries(after: 3)?.first?.event == said("m2"))
+    }
+
+    @Test func anEventLargerThanTheLogDoesNotBreakTheNextOne() {
+        _ = log([said("a"), said("b"), said("c", String(repeating: "x", count: 2_000))], maximumBytes: 1_000)
+        var new = ChatHelperLog(file: file, maximumBytes: 1_000)
+        let next = new.append(said("d"))
+        #expect(new.entries(after: next.number) == [])
+    }
+
     @Test("A message that waits is in the history once, as it is now.")
     func theHistoryHasOnlyTheLatestStateOfAWaitingMessage() {
         var log = log([mine("a", .queued), mine("b", .queued), said("m"), mine("a", .held(blocked: nil))])

@@ -55,6 +55,8 @@ public actor ChatHelper {
         var isReady = false
         /// Set when the helper ends it.
         var ending: ConversationTurn.Reason?
+        /// Why it won't begin.
+        var refusal: String?
         var lastAnswer = SuspendingClock.now
         var lastWork = SuspendingClock.now
     }
@@ -69,8 +71,8 @@ public actor ChatHelper {
     private let configuration: ChatHelperConfiguration
     private let files: URL
     private var lock: ExclusiveFileLock?
-    private var queue: ChatHelperQueue
-    private var log: ChatHelperLog
+    /// Reading them also writes them, so only the helper with the lock does.
+    private var queue: ChatHelperQueue!, log: ChatHelperLog!
     private var decoder = ClaudeStreamDecoder()
     private var running: Running?
     private var isShuttingDown = false
@@ -92,8 +94,6 @@ public actor ChatHelper {
     public init(configuration: ChatHelperConfiguration) {
         self.configuration = configuration
         files = configuration.stateDirectory.appendingPathComponent("chat/\(configuration.sessionID)")
-        queue = ChatHelperQueue(file: files.appendingPathComponent("queue.json"))
-        log = ChatHelperLog(file: files.appendingPathComponent("log.jsonl"))
         model = configuration.model
         effort = configuration.effort
         mode = configuration.mode
@@ -147,7 +147,6 @@ public actor ChatHelper {
         } catch let error as POSIXError where error.code == .EWOULDBLOCK {
             throw ChatHelperError.alreadyRunning
         }
-        // Another helper can have written them since.
         queue = ChatHelperQueue(file: files.appendingPathComponent("queue.json"))
         log = ChatHelperLog(file: files.appendingPathComponent("log.jsonl"))
         if let leftover = try? JSONDecoder().decode(ChatHelperClaude.Identity.self, from: PrivateFile.read(from: claudeRecord)) {
@@ -158,8 +157,9 @@ public actor ChatHelper {
         for event in log.endingOpenWork(.cutOff) { emit(event) }
         for message in queue.messages where message.state == .held || message.state == .uncertain { report(message) }
         startClaude()
-        if let prompt = configuration.prompt, !prompt.isEmpty {
-            send(Self.promptID(configuration.sessionID), prompt, by: configuration.promptIsFromUser ? .user : .graftty) { _ in }
+        let promptID = Self.promptID(configuration.sessionID)
+        if let prompt = configuration.prompt, !prompt.isEmpty, queue[promptID] == nil {
+            send(promptID, prompt, by: configuration.promptIsFromUser ? .user : .graftty) { _ in }
         }
     }
 
@@ -208,7 +208,12 @@ public actor ChatHelper {
             return couldNotStart("\(error)")
         }
         ask("initialize") { [self] answer in
-            guard case .success = answer else { return }
+            if case .failure(let refusal) = answer {
+                guard let claude = running?.claude else { return }
+                running?.refusal = refusal.reason
+                Task { await claude.end(patience: configuration.patience.toEnd) }
+                return
+            }
             running?.isReady = true
             refreshSettings()
             deliver()
@@ -234,7 +239,7 @@ public actor ChatHelper {
         requests = [:]
         for answer in open { answer(.failure(.init(reason: "Claude stopped."))) }
         if !ended.isReady, ended.ending == nil, !isShuttingDown {
-            couldNotStart(ended.claude.complaint)
+            couldNotStart(ended.refusal ?? ended.claude.complaint)
         } else if ended.ending != nil || ended.since.duration(to: .now) >= configuration.patience.forResuming {
             startClaude()
         } else if !isShuttingDown {
@@ -340,7 +345,8 @@ public actor ChatHelper {
         case .edit(let id, let text): edit(id, text, then: reply)
         case .takeBack(let id):
             withdraw(id, then: reply) { [self] in
-                move(id, to: .takenBack)
+                try queue.change(id) { $0.state = .takenBack }
+                attachments[id] = nil
                 emit(.removed(id: id))
             }
         case .answer(let askID, let answerID, let decision, let mode, let note):
@@ -401,7 +407,7 @@ public actor ChatHelper {
             }
         } catch {
             attachments[id] = nil
-            return reply(.refused("Graftty couldn't save this message."))
+            return reply(Self.notSaved)
         }
         if let message = queue[id] { report(message) }
         startClaude()
@@ -409,34 +415,38 @@ public actor ChatHelper {
         reply(.accepted)
     }
 
+    private static let notSaved = ConversationOutcome.refused("Graftty couldn't save this message.")
+
     private static func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func edit(_ id: String, _ text: String, then reply: @escaping Reply) {
         if let blocked = queue[id]?.state == .held ? queue[id]?.blocked : nil { return reply(.refused(blocked)) }
         guard !Self.isBlank(text) || queue[id]?.attachments.isEmpty == false else { return reply(.refused("There is nothing to send.")) }
         withdraw(id, then: reply) { [self] in
-            try? queue.change(id) {
+            try queue.change(id) {
                 $0.text = text
                 if $0.state == .given { $0.state = .waiting }
             }
             if let message = queue[id] { report(message) }
-            deliver()
         }
     }
 
     /// Runs `change` once it is certain that Claude doesn't read the message.
-    private func withdraw(_ id: String, then reply: @escaping Reply, _ change: @escaping () -> Void) {
-        switch queue[id]?.state {
-        case .waiting, .held:
-            change()
+    private func withdraw(_ id: String, then reply: @escaping Reply, _ change: @escaping () throws -> Void) {
+        func finish() {
+            do { try change() } catch { return reply(Self.notSaved) }
+            deliver()
             reply(.accepted)
+        }
+        switch queue[id]?.state {
+        case .waiting, .held: finish()
         case .given:
             ask("cancel_async_message", ["message_uuid": id]) { [self] answer in
+                guard queue[id]?.state != .uncertain else { return reply(.uncertain) }
                 guard case .success(let answer) = answer, answer["cancelled"] as? Bool == true, queue[id]?.state == .given else {
                     return reply(.refused("Claude is already reading this message."))
                 }
-                change()
-                reply(.accepted)
+                finish()
             }
         case .seen: reply(.refused("Claude is already reading this message."))
         case .uncertain: reply(.uncertain)
@@ -446,7 +456,7 @@ public actor ChatHelper {
 
     /// Gives Claude every message whose time has come.
     private func deliver() {
-        guard let running, running.isReady, running.ending == nil else { return }
+        guard let running, running.isReady, running.ending == nil, !isShuttingDown else { return }
         for message in queue.messages where message.state == .waiting {
             let isFree = !isWorking && !queue.messages.contains { $0.state == .given }
             guard !message.startsNextTurn || isFree else { continue }
@@ -472,13 +482,26 @@ public actor ChatHelper {
         case .uncertain: delivery = .uncertain
         case .seen, .takenBack: return
         }
-        let actor: ConversationActor = switch message.author {
+        emit(.record(.init(id: message.id, actor: Self.actor(message.author), at: Date(), body: .message(.init(
+            text: message.text, submissionID: message.id, delivery: delivery, startsNextTurn: message.startsNextTurn, attachments: message.attachments)))))
+    }
+
+    private static func actor(_ author: ChatHelperQueue.Author) -> ConversationActor {
+        switch author {
         case .user: .user
         case .graftty: .graftty
         case .agent(let name): .peer(name: name)
         }
-        emit(.record(.init(id: message.id, actor: actor, at: Date(), body: .message(.init(
-            text: message.text, submissionID: message.id, delivery: delivery, startsNextTurn: message.startsNextTurn, attachments: message.attachments)))))
+    }
+
+    /// Claude returns a message without its author, and sometimes without its files.
+    private static func record(_ returned: ConversationRecord, of sent: ChatHelperQueue.Message) -> ConversationRecord {
+        var body = returned.body
+        if case .message(var message) = body {
+            message.attachments = sent.attachments
+            body = .message(message)
+        }
+        return .init(id: returned.id, turnID: returned.turnID, causeID: returned.causeID, actor: actor(sent.author), at: returned.at, body: body)
     }
 
     private static func block(_ image: Data) -> JSON {
@@ -601,14 +624,18 @@ public actor ChatHelper {
         let message = (try? JSONSerialization.jsonObject(with: line)) as? JSON
         let type = message?["type"] as? String
         running?.lastAnswer = .now
-        if type != "control_response" { running?.lastWork = .now }
+        if !["control_response", "keep_alive"].contains(type) { running?.lastWork = .now }
         if let task = message?["task_id"] as? String { taskIDs.insert(task) }
         claudeVersion = message?["claude_code_version"] as? String ?? claudeVersion
-        for event in decoder.decode(line) {
+        // Approving a plan changes it too.
+        if type == "system" { mode = message?["permissionMode"] as? String ?? mode }
+        for var event in decoder.decode(line) {
             if case .record(let record) = event {
-                if case .message(let body) = record.body, body.delivery == .seen, queue[record.id] != nil {
+                // A typed command comes back as a notice.
+                if let sent = queue[record.id] {
                     try? queue.change(record.id) { $0.state = .seen }
                     attachments[record.id] = nil
+                    event = .record(Self.record(record, of: sent))
                 }
                 if type == "control_request", case .ask = record.body, let id = message?["request_id"] as? String {
                     asks[record.id] = .init(requestID: id, request: message?["request"] as? JSON ?? [:])
