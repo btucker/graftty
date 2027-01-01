@@ -60,6 +60,9 @@ public protocol ControlPlatform: ControlTeamPlatform {
     /// Applies Attention handoff files already written, so an agent launch sees the turn that asked for it
     /// (CONTEXT-107). Returns once those files are applied (true) or applying them failed (false).
     @discardableResult func drainAttentionHandoff() async -> Bool
+    /// Reads the prompts that own `paneSessionName`'s input from a provider that hooks cannot fully describe.
+    /// False means the provider runs but could not be read.
+    func refreshPrompts(paneSessionName: String) async -> Bool
     /// Claude permission requests Chat can answer; nil on a host without Chat.
     var chatPermissions: ClaudeChatPermissionRegistry? { get }
     /// Local host identity `(id, label)` used by `worktree list`, `context show`, and `attention list`.
@@ -187,6 +190,7 @@ public extension ControlPlatform {
     func postUserAttention(worktreePath: String, pane: PaneSlotID?, timestamp: Date) {}
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? { nil }
     @discardableResult func drainAttentionHandoff() async -> Bool { true }
+    func refreshPrompts(paneSessionName: String) async -> Bool { true }
     var chatPermissions: ClaudeChatPermissionRegistry? { nil }
     func publishContextSnapshot(worktree: String) {
         state.enqueueContextSnapshot(worktree: worktree)

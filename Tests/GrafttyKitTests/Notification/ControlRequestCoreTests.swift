@@ -98,6 +98,8 @@ struct ControlRequestCoreTests {
             onDrainAttentionHandoff?()
             return drainSucceeds
         }
+        var onRefreshPrompts: (@MainActor (String) -> Bool)?
+        func refreshPrompts(paneSessionName: String) async -> Bool { onRefreshPrompts?(paneSessionName) ?? true }
 
         init() throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("control-core-\(UUID().uuidString)")

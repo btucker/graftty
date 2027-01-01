@@ -86,6 +86,7 @@ final class SocketRequestRouter {
     var parentMCPConnections: MCPConnectionSupervisor?
     /// Applies pending Attention handoff files before an agent launch reads the caller's turn.
     var drainPendingAttention: @MainActor () async -> Bool = { true }
+    var refreshCodexPrompts: @MainActor (String) async -> Bool = { _ in true }
     private var parentServerPublicKey: () -> String? = { nil }
 
     convenience init(
@@ -112,6 +113,7 @@ final class SocketRequestRouter {
         )
         parentMCPConnections = services.parentMCPConnections
         drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? true }
+        refreshCodexPrompts = { [weak services] in await services?.codexPrompts.refresh($0) ?? true }
         parentServerPublicKey = { [weak services] in services?.hostKey()?.publicKey.rawRepresentation.base64EncodedString() }
         onAntigravityHook = { [weak services] in services?.refreshAntigravityAttention?() }
     }
