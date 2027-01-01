@@ -6550,6 +6550,38 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
+**CHAT-2.20** When the helper starts again, it shall hold every message that it had not given to Claude until the user sends it.
+
+**CHAT-2.21** If the helper stopped after it gave a message to Claude and before Claude confirmed it, then the helper shall report the outcome as unknown.
+
+**CHAT-2.22** If a held message had files or images, or the user did not write it, then the helper shall say why it cannot be sent.
+
+**CHAT-2.23** When Graftty connects again to a Claude that runs in Chat, the helper shall send each event after the last one that Graftty has exactly once, while Claude keeps working.
+
+**CHAT-2.24** When Graftty sends a message that the helper already knows and does not hold, the helper shall not give it to Claude again, also after the helper starts again.
+
+**CHAT-2.25** When the user sends a held message, the helper shall give Claude the text of that command, and report that it was sent before its turn starts.
+
+**CHAT-2.26** When the user takes back a message that Claude has not read, the helper shall report it as removed only after Claude confirms that it dropped the message.
+
+**CHAT-2.27** If Claude's process ends during a turn, then the helper shall report within 5 seconds that the turn was cut off.
+
+**CHAT-2.28** When the user forces Claude to stop, the helper shall end Claude and everything it started, and then resume the session.
+
+**CHAT-2.29** When the helper ends, no process of Claude's group shall keep running.
+
+**CHAT-2.30** When the helper starts and a Claude of its session still runs, the helper shall end that Claude first, and leave any other process with the same number alone.
+
+**CHAT-2.31** If Claude cannot start, then the helper shall hold the messages for it and show what Claude said.
+
+**CHAT-2.32** When the user allows a command for the session, the helper shall give Claude the offered rule for that session only, and never one that stays.
+
+**CHAT-2.33** If an answer names a permission mode that Claude did not offer, then the helper shall refuse the answer.
+
+**CHAT-2.34** While Claude runs in Chat, what is typed in its pane shall reach neither Claude nor the shell.
+
+**CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
@@ -6679,6 +6711,58 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-4.43** While a task that an answered request started still runs, the application shall name it below the request and let the user stop it there.
 
 **CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
+
+### CHAT-6.x
+
+**CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
+
+**CHAT-6.2** When the user picks the picked choice again, the application shall clear the pick.
+
+**CHAT-6.3** When a question arrives, the application shall preselect a choice only if the agent suggested it and declared an effect that is reversible, removes nothing and has no limits.
+
+**CHAT-6.4** The application shall let the user send a note as the answer without picking a choice.
+
+**CHAT-6.5** When a question arrives while the user is typing, the application shall keep the draft and shall not send an answer on the next Return.
+
+**CHAT-6.6** When the user chooses to write a message instead of answering, the application shall fold the question to one line and give the message box back without answering.
+
+**CHAT-6.7** If an answer cannot be sent, then the application shall keep the choice and the note, and shall say whether sending again is safe.
+
+**CHAT-6.8** If sending an answer to a question fails twice and the agent can be restarted, then the application shall offer to restart it and send the answer as a message.
+
+**CHAT-6.9** While a choice that deletes something is picked, the application shall show what goes, what stays and what was not checked.
+
+**CHAT-6.10** While the limits of a picked choice need more room than the question has, the application shall let them scroll, keep the send button on screen, and leave a third of the height to the conversation.
+
+**CHAT-6.11** After the user answers, the application shall offer the next agent that needs the user until the user opens it, writes a message or dismisses it.
+
+**CHAT-6.12** When the user sends the same answer again after its outcome was unknown, the application shall send it with the same ID, and shall give a changed answer a new one.
+
+**CHAT-6.13** If another device already answered a question, then the application shall show that answer and shall not say that the user's own was sent.
+
+**CHAT-6.14** When the agent asks an answered question again, the application shall let the user answer it again.
+
+**CHAT-6.15** While the user looks at an earlier moment, the application shall fold an open question to one line, and answering from that line shall return to now and open the question as the user left it.
+
+**CHAT-6.20** When a plan waits for approval beside a side panel that is free, the application shall open the whole plan there once, and shall not replace what the user opened.
+
+**CHAT-6.21** The application shall offer every mode the agent offers for a plan except bypassPermissions, and shall always offer to ask for changes.
+
+**CHAT-6.22** While an approval is open, the application shall show its reason, its command or diff, and its folder, with Approve and Decline.
+
+**CHAT-6.23** The application shall offer to allow an approval for the session only while the agent names the exact rule, and shall show that rule.
+
+**CHAT-6.24** If an ask cannot be answered in Chat, then the application shall say so and offer the agent's terminal.
+
+**CHAT-6.30** The application shall give the question's sheet four heights: only its title, low at no more than two thirds of the space under the header, full, and typing.
+
+**CHAT-6.31** When the user reads back more than 60 points while the question's sheet is low, the application shall drop the sheet to its title.
+
+**CHAT-6.32** While the question is a sheet over the conversation, the application shall leave room for the covered height under the conversation's last text.
+
+**CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
+
+**CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
 
 ### CHAT-7.x
 
@@ -6905,6 +6989,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
 
 **AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
+
+**AGENT-3.75** When a Codex app server reports that a conversation waits for approval or input, the application shall show the prompt once in Needs Attention and treat its pane as waiting until a later complete reading reports that the conversation no longer waits.
+
+**AGENT-3.76** If an app server cannot be read or reports a state that the application does not know, then the application shall keep that pane's open Codex prompts.
+
+**AGENT-3.77** While a Codex subagent's conversation waits for the user, the application shall keep its prompt on the pane through the main conversation's own prompts and the end of its turn, and shall end each conversation's prompt on its own.
+
+**AGENT-3.78** When a Codex question that a hook reported is no longer waiting five seconds after it was asked, the application shall end it, including one the user declined.
+
+**AGENT-3.79** When a pane's Codex app server is no longer running, the application shall end the prompts that the server reported.
+
+**AGENT-3.80** When text is about to be typed for the user into a pane with a running Codex app server, the application shall first read that server's prompts again, and shall not type while the reading is incomplete.
 
 ### AGENT-4.x
 
