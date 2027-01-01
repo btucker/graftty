@@ -4,17 +4,23 @@ import Foundation
 /// user's work, so the conversation leaves them out.
 enum GrafttyReportCommand {
     static func matches(_ step: ConversationStep) -> Bool {
-        if step.tool.contains("graftty"), step.tool.hasSuffix("context_update") { return true }
-        return step.command.flatMap(reports) != nil
+        isReportTool(step) || step.command.flatMap(reports) != nil
     }
 
-    /// The headline of the history entry that the step reported.
+    private static func isReportTool(_ step: ConversationStep) -> Bool {
+        step.tool.contains("graftty") && step.tool.hasSuffix("context_update")
+    }
+
+    /// The headline of the history entry that the step reported. An agent's connection gives the tool's as the summary.
     static func decision(in step: ConversationStep) -> String? {
-        guard step.state == .finished, let command = step.command, command.contains("historyEntry") else { return nil }
-        return reports(command)?.lazy.compactMap { text in
-            let headline = try? JSONDecoder().decode(Report.self, from: Data(text.utf8)).historyEntry?.headline
-            return headline?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.first { !$0.isEmpty }
+        guard step.state == .finished else { return nil }
+        let headlines = isReportTool(step) ? [step.summary] : step.command.map(Self.headlines) ?? []
+        return headlines.lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+    }
+
+    private static func headlines(in command: String) -> [String?] {
+        guard command.contains("historyEntry") else { return [] }
+        return reports(command)?.map { try? JSONDecoder().decode(Report.self, from: Data($0.utf8)).historyEntry?.headline } ?? []
     }
 
     private struct Report: Decodable {
