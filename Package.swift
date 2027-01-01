@@ -166,6 +166,8 @@ let package = Package(
         .library(name: "GrafttyRemoteTestSupport", targets: ["GrafttyRemoteTestSupport"]),
     ] as [Product]).filter { !isLinux || !["appcast-updater", "Graftty", "GrafttyCommandUI", "GrafttyMobileKit", "GrafttyRemoteTestSupport", "GrafttyPushReceiver"].contains($0.name) },
     dependencies: [
+        .package(url: "https://github.com/apple/swift-certificates.git", from: "1.21.1"),
+        .package(url: "https://github.com/apple/swift-asn1.git", from: "1.7.4"),
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),
@@ -217,6 +219,8 @@ let package = Package(
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOWebSocket", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.macOS])),
+                .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.macOS])),
                 .product(name: "Stencil", package: "Stencil"),
             ] + appleKitDependencies + cryptoDependencies + containerProcessDependencies,
             exclude: isLinux ? linuxKitExclusions : [],
@@ -383,6 +387,7 @@ let package = Package(
             resources: [
                 // Agent Chat tests read these through #filePath.
                 .copy("AgentChat/ChatFixtures"),
+                .copy("Conversation/Samples"),
                 .process("Hosting/Fixtures"),
                 .copy("Web/Fixtures"),
             ],

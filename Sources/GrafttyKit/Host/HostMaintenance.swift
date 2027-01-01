@@ -9,6 +9,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     var task: Task<Void, Never>?
     var portTask: Task<Void, Never>?
     var promptTask: Task<Void, Never>?
+    var codexPromptTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
     /// Repositories with a reported change.
     var dirty: Set<String> = []
@@ -52,6 +53,13 @@ final class HostMaintenance: WorktreeMonitorDelegate {
                 guard let runtime = self?.runtime else { return }
                 await runtime.endFinishedPrompts()
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        codexPromptTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let runtime = self?.runtime else { return }
+                _ = await runtime.codexPrompts.poll()
+                try? await Task.sleep(for: .seconds(2))
             }
         }
         task = Task { [weak self] in
@@ -105,7 +113,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     }
     func repositoryChanged(_ path: String) { dirty.insert(path) }
     func worktreeContentChanged(_ path: String) { dirtyWorktrees.insert(path) }
-    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; promptTask?.cancel(); promptTask = nil; monitor.stopAll() }
+    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; promptTask?.cancel(); promptTask = nil; codexPromptTask?.cancel(); codexPromptTask = nil; monitor.stopAll() }
     nonisolated func worktreeMonitorDidDetectChange(_ monitor: WorktreeMonitor, repoPath: String) {
         Task { @MainActor [weak self] in self?.repositoryChanged(repoPath) }
     }

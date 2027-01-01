@@ -159,7 +159,9 @@ In a picture, solid white works today and dashed blue is not built. Words say so
 
 Two weights, regular and semibold. With the panel open the conversation takes 30% of the
 window, from 380 to 540. Without it, text is at most 720 wide and the message box 764, both
-centred, and they slide left when the panel opens.
+at the left edge as in the mockup, so nothing moves sideways when the panel opens. The
+window here includes the sidebar. In a split pane or beside a wide sidebar the conversation
+takes less, so that the panel keeps its 480.
 iPhone sizes follow Dynamic Type. Pressed things dim on iPhone, and rows and choices
 shade on hover on the Mac.
 
@@ -257,7 +259,8 @@ it. Answers from the Watch and from notifications keep working, for the same req
 - **A subagent's request** appears in its parent's conversation.
 - **Each request is asked once.** In Chat mode the plugin's permission hook stands aside.
 - If sending fails, the choice and note stay, and it says whether sending again is safe.
-  After a second failure the button offers to restart the agent and send.
+  After a second failure a question offers to restart the agent and send the answer as a
+  message. A plan or an approval offers the terminal instead.
 
 An agent that can't take an answer through Chat says so, and offers its terminal. That is
 the case for Codex's "implement this plan?" today.

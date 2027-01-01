@@ -527,10 +527,10 @@ launch environment (`ZMX_SESSION`, `GRAFTTY_AGENT_ID`,
 `GRAFTTY_MANAGED_AGENT_ID`, `GRAFTTY_ASSIGNMENT_ID`, provider session
 variables, and `PWD`). Unknown or model-supplied caller arguments are rejected
 before dispatch (`additionalProperties: false`).
-Mutating calls targeting a paired remote Mac go through the same Touch ID and
-remote approval gates as the CLI. The `graftty` CLI remains the canonical
-fallback for raw terminal panes, scripts, and CLI-only operations such as
-cross-project `graftty agent add --project` or `graftty worktree add --remote`.
+Attention answers and dismissals on a paired remote Mac go through the same
+Touch ID approval as the CLI. Creating a worktree there needs no approval.
+The `graftty` CLI remains the canonical fallback for raw terminal panes,
+scripts, and CLI-only operations such as cross-project `graftty agent add --project` or `graftty worktree add --remote`.
 
 ### Message agents on another Mac
 

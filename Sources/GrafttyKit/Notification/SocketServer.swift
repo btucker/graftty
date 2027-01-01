@@ -469,7 +469,7 @@ public final class SocketServer: @unchecked Sendable {
             do {
                 try SocketIO.writeAllSocket(
                     fd: fd, bytes: base, count: buffer.count,
-                    deadline: .now.advanced(by: .seconds(clientSendTimeoutSeconds))
+                    within: .seconds(clientSendTimeoutSeconds)
                 )
                 return true
             } catch {

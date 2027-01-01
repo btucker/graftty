@@ -34,6 +34,8 @@ extension SocketRequestRouter: ControlPlatform {
 
     func drainAttentionHandoff() async -> Bool { await drainPendingAttention() == .saved }
 
+    func refreshPrompts(paneSessionName: String) async -> Bool { await refreshCodexPrompts(paneSessionName) }
+
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         statsStore.stats[path]?.toWire().measuredCodeChurn
     }

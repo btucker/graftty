@@ -87,6 +87,7 @@ final class SocketRequestRouter {
     var contextHandoff = AttentionFileHandoff()
     /// Applies pending Attention handoff files before an agent launch reads the caller's turn.
     var drainPendingAttention: @MainActor () async -> AttentionDrainOutcome = { .saved }
+    var refreshCodexPrompts: @MainActor (String) async -> Bool = { _ in true }
     private var parentServerPublicKey: () -> String? = { nil }
 
     convenience init(
@@ -113,6 +114,7 @@ final class SocketRequestRouter {
         )
         parentMCPConnections = services.parentMCPConnections
         drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? .saved }
+        refreshCodexPrompts = { [weak services] in await services?.codexPrompts.refresh($0) ?? true }
         parentServerPublicKey = { [weak services] in services?.hostKey()?.publicKey.rawRepresentation.base64EncodedString() }
         onAntigravityHook = { [weak services] in services?.refreshAntigravityAttention?() }
     }
@@ -402,11 +404,7 @@ final class SocketRequestRouter {
             rememberByDefault: approvals.rememberByDefault, title: title)
         let decision = await requestHostConfirmation(prompt)
         guard decision != .deny, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
-        if decision == .remember {
-            if case let .launch(device, connection, _) = operation,
-               !remoteTeamRouter.isPreferredConnection(connection, for: device) { return false }
-            approvals.remember(grant, generation: generation)
-        }
+        if decision == .remember { approvals.remember(grant, generation: generation) }
         return true
     }
 
@@ -479,62 +477,6 @@ final class SocketRequestRouter {
         return await requestHostConfirmation(reason)
     }
 
-    /// Automatic setup only follows an origin match, so an explicit project sends nothing.
-    static func projectSetupNotice(for creation: RemoteWorktreeCreation) -> String {
-        guard creation.project == nil else { return "" }
-        let claude = creation.agentRuntime == .claude ? ", Claude preferences and global CLAUDE.md" : ""
-        return " If the host does not have this project, Graftty first copies its committed branches and tags there, including unpushed commits, with your Git author, agent skills and plugins\(claude), and installs the selected agent."
-    }
-
-    /// The relay follows the same origin match as project setup.
-    static func gitRelayNotice(for creation: RemoteWorktreeCreation) -> String {
-        guard creation.project == nil else { return "" }
-        return " While connected, a host without its own Git sign-in can fetch this repository and push branch \(quoted(creation.branchName)) with this Mac's Git access. No keys are copied."
-    }
-
-    private func authorizeLaunch(
-        _ request: RemoteWorktreeRequest, device: RemoteDeviceID, connection: UUID, label: String,
-        peer: SocketServer.RequestPeer
-    ) async -> ResponseMessage? {
-        let creation: RemoteWorktreeCreation
-        let defaultAgent: Bool
-        switch request {
-        case .create(let options): creation = options; defaultAgent = false
-        case .createWithSelection(let options, _): creation = options; defaultAgent = options.agentRuntime == nil
-        case .createDefaultAgent(let options): creation = options; defaultAgent = true
-        case .status: return nil
-        }
-        let project: String
-        if let selector = creation.project {
-            project = "project \(Self.quoted(selector))"
-        } else if let origin = creation.origin {
-            let relative = origin.transport == "ssh" && !origin.path.hasPrefix("/")
-            project = "repository \(Self.quoted(origin.identityKey))" + (relative ? " (home-relative path)" : "")
-        } else {
-            return .error("Missing destination project.")
-        }
-        let destination = "\(project) on \(Self.hostDescription(device, label: label))"
-        let revision: String
-        if creation.existing {
-            revision = " on existing branch \(Self.quoted(creation.branchName))"
-        } else {
-            revision = creation.base.map { " from \(Self.quoted($0))" } ?? ""
-        }
-        let detail = Self.launchDetail(command: creation.command,
-            runtime: creation.agentRuntime?.rawValue ?? "the remote host’s default agent",
-            prompt: creation.agentPrompt, selection: request.selection)
-        let operation = RemoteSocketApprovals.Operation.launch(device: device, connection: connection,
-            creation: creation, defaultAgent: defaultAgent, selection: request.selection)
-        // --remote with --project omits the caller path. The socket peer's
-        // live shell still has to identify a unique local worktree.
-        let caller = creation.project != nil && creation.callerWorktree.isEmpty ? nil : creation.callerWorktree
-        let setup = Self.projectSetupNotice(for: creation)
-        let approved = await authorizeRemembered(peer: peer, caller: caller, operation: operation,
-            scope: "create worktrees in \(destination) with this launch" + (setup.isEmpty ? "" : ", setting up the project there and sharing Git access for each new branch if needed,"),
-            reason: "Create worktree \(Self.quoted(creation.worktreeName))\(revision) in \(destination) and launch \(detail).\(setup)\(Self.gitRelayNotice(for: creation))")
-        return approved ? nil : approvalRefusal()
-    }
-
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         var targetBinding: PaneBinding?
@@ -542,12 +484,6 @@ final class SocketRequestRouter {
             targetBinding = PaneBinding(tree: state.worktree(forPath: path), index: index)
         }
         if let peer = SocketServer.requestPeer {
-            if case .remoteWorktree(let target, let request) = message {
-                return await remoteTeamRouter.worktree(target: target, request: request, repos: state.repos, authorize: {
-                    device, connection, label, outgoing in
-                    await self.authorizeLaunch(outgoing, device: device, connection: connection, label: label, peer: peer)
-                })
-            }
             if case .sendPane = message, targetBinding == nil {
                 return .error("No such pane in this worktree.")
             }

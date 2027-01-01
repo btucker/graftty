@@ -53,6 +53,9 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     }
 
     func stateDidChange() throws { try runtime.save() }
+    func refreshPrompts(paneSessionName: String) async -> Bool {
+        await runtime.codexPrompts.refresh(paneSessionName)
+    }
     func drainAttentionHandoff() async -> Bool { drainWaitingEvents() == .saved }
     func drainWaitingEvents() -> AttentionDrainOutcome {
         guard let handoff = runtime.maintenance?.handoff else { return .saved }

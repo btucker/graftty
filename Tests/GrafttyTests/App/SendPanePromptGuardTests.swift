@@ -92,7 +92,7 @@ struct SendPanePromptGuardTests {
 
         let response = await fixture.answer("Hold", to: question) { outcome }
 
-        #expect(response == AttentionPaneInput.drainFailure)
+        #expect(response == AttentionPaneInput.unreadPrompts)
         #expect(fixture.zmxCalls == nil)
         #expect(await fixture.launchSeesCurrentTurn { outcome } == false)
     }
