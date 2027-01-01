@@ -6536,6 +6536,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
 
+### CHAT-4.x
+
+**CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
+
+**CHAT-4.2** When a message is too large to draw at once, the application shall split it between its paragraphs, code lines and table rows, and never inside one.
+
+**CHAT-4.3** While the conversation is at its end, the application shall keep the latest text in view until the reader scrolls away, and again only once the reader is back at the very end.
+
+**CHAT-4.4** When the width of the conversation changes, the application shall keep the line being read where it is.
+
+**CHAT-4.5** While a conversation of 10,000 entries is loaded, the application shall keep at most 60 rows and redraw only the row whose text changed.
+
+**CHAT-4.6** When someone goes to a passage more than 400 points away, the application shall start 400 points from it and glide there, and stop at once when they scroll by hand.
+
+**CHAT-4.7** While the conversation has the keyboard focus, the application shall move through it with Page Up, Page Down, Home, End, Space and Shift-Space.
+
+**CHAT-4.8** While VoiceOver is on, the application shall offer every row of the conversation in order, and bring a row that is not on screen into view when VoiceOver reaches it.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

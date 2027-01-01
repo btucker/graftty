@@ -1,0 +1,323 @@
+import GrafttyProtocol
+import SwiftUI
+
+/// The scroll view under the list.
+@MainActor protocol ConversationListSurface: AnyObject {
+    var viewport: CGRect { get }
+    func setContentSize(_ size: CGSize)
+    func move(to y: CGFloat)
+    func add(_ cell: ConversationListCell)
+    func startGliding()
+    func stopGliding()
+}
+
+protocol ConversationListControl {
+    @MainActor func scroll(to rowID: String, animated: Bool)
+    @MainActor var readingLine: (rowID: String, offset: CGFloat)? { get }
+}
+
+struct ConversationListMotion {
+    let duration: Double
+    /// A longer way than this starts this far from its end.
+    let longJump: CGFloat
+}
+
+/// Places the rows of a conversation itself. NSTableView averages the heights of rows it has
+/// not asked about, and UICollectionView learns a height only once the row shows. Both move
+/// the page under a reader. Here a row is measured before it comes into view, and the page
+/// then moves by exactly what the row being read moved.
+@MainActor final class ConversationListEngine: ConversationListControl {
+    private struct Anchor { let id: String; let top: CGFloat }
+    private struct Glide { let target: String; let distance: CGFloat; let start: Double }
+    private struct Shown { let cell: ConversationListCell; var part: ConversationPart }
+
+    var render: (ConversationPart) -> AnyView = { _ in AnyView(EmptyView()) }
+    /// Called after the reader, and not arriving text, moved the page.
+    var placeChanged: () -> Void = {}
+    var reduceMotion = false
+    private(set) var isFollowing = true
+    private(set) var parts: [ConversationPart] = []
+
+    private unowned let surface: ConversationListSurface
+    private let motion: ConversationListMotion
+    private var index: [String: Int] = [:]
+    private var heights: [String: CGFloat] = [:]
+    private var measured: Set<String> = []
+    private var placement = ConversationPlacement()
+    private var shown: [String: Shown] = [:]
+    private var spare: [ConversationListCell] = []
+    private var size = CGSize.zero
+    private var glide: Glide?
+    private var restoring: (rowID: String, offset: CGFloat)?
+    private var isMoving = false
+
+    private static let overscan: CGFloat = 300
+    private static let mostSpareCells = 8
+
+    init(surface: ConversationListSurface, motion: ConversationListMotion) {
+        self.surface = surface
+        self.motion = motion
+    }
+
+    // MARK: Content
+
+    /// Pass the row someone just opened or closed as `holding`, and it stays where it is.
+    func show(_ given: [ConversationPart], holding rowID: String? = nil) {
+        var ids: Set<String> = []
+        let new = given.filter { ids.insert($0.id).inserted }
+        defer { restoreWhenPossible() }
+        let held = rowID.flatMap(anchor(on:)) ?? anchor()
+        for (old, part) in zip(parts, new) where old.id == part.id && old != part { measured.remove(part.id) }
+        if parts.count != new.count || zip(parts, new).contains(where: { $0.id != $1.id }) {
+            let known = Dictionary(parts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for part in new where known[part.id] != part { measured.remove(part.id) }
+            index = Dictionary(uniqueKeysWithValues: new.enumerated().map { ($1.id, $0) })
+            heights = heights.filter { index[$0.key] != nil }
+        }
+        parts = new
+        if rowID != nil { isFollowing = false }
+        settle(keeping: held)
+        if rowID != nil { noteWhetherAtEnd() }
+    }
+
+    /// For a change that can alter any row, such as the theme or the text size.
+    func redrawAll() {
+        let held = anchor()
+        measured = []
+        for (id, entry) in shown { entry.cell.show(render(entry.part), id: id) }
+        settle(keeping: held)
+    }
+
+    func heightChanged(_ id: String, to height: CGFloat) {
+        guard shown[id] != nil, measured.contains(id), abs((heights[id] ?? 0) - height.rounded(.up)) > 0.5 else { return }
+        let held = anchor()
+        heights[id] = height.rounded(.up)
+        settle(keeping: held)
+    }
+
+    // MARK: Moving
+
+    /// Called for every move or resize of the scroll view, whoever caused it.
+    func viewportChanged() {
+        guard !isMoving else { return }
+        if surface.viewport.size != size { return resized() }
+        readerTouched()
+        noteWhetherAtEnd()
+        settle(keeping: isFollowing ? nil : anchor())
+        placeChanged()
+    }
+
+    func viewportResized() { if !isMoving, surface.viewport.size != size { resized() } }
+
+    /// A finger on the page stops it, before it has moved.
+    func readerTouched() {
+        glide = nil
+        surface.stopGliding()
+    }
+
+    private func resized() {
+        guard surface.viewport.width > 0 else { return }
+        let held = anchor()
+        if surface.viewport.width != size.width { measured = [] }
+        size = surface.viewport.size
+        settle(keeping: held)
+        restoreWhenPossible()
+    }
+
+    private var endOffset: CGFloat { max(0, placement.height - surface.viewport.height) }
+    private func noteWhetherAtEnd() { isFollowing = surface.viewport.minY >= endOffset - 1 }
+
+    /// Takes the reader back once the row has loaded and the list has a size.
+    func restore(rowID: String, offset: CGFloat) {
+        restoring = (rowID, offset)
+        restoreWhenPossible()
+    }
+
+    private func restoreWhenPossible() {
+        guard let place = restoring, index[place.rowID] != nil, surface.viewport.width > 0 else { return }
+        restoring = nil
+        isFollowing = false
+        settle(keeping: .init(id: place.rowID, top: -place.offset))
+        noteWhetherAtEnd()
+    }
+
+    var isGliding: Bool { glide != nil }
+
+    func scroll(to rowID: String, animated: Bool) { scroll(to: rowID, animated: animated, now: CACurrentMediaTime()) }
+
+    func scroll(to rowID: String, animated: Bool, now: Double) {
+        guard let row = index[rowID] else { return }
+        isFollowing = false
+        let away = surface.viewport.minY - placement.tops[row]
+        let distance = animated && !reduceMotion ? min(max(away, -motion.longJump), motion.longJump) : 0
+        glide = distance != 0 ? .init(target: rowID, distance: distance, start: now) : nil
+        settle(keeping: .init(id: rowID, top: -distance))
+        if glide == nil { surface.stopGliding(); noteWhetherAtEnd(); placeChanged() } else { surface.startGliding() }
+    }
+
+    func scrollToStart() { if let first = parts.first { scroll(to: first.id, animated: true) } }
+
+    func glide(now: Double) {
+        guard let glide else { return surface.stopGliding() }
+        let progress = min(1, max(0, (now - glide.start) / motion.duration))
+        let left = glide.distance * pow(1 - progress, 3)
+        settle(keeping: .init(id: glide.target, top: -left))
+        if progress >= 1 {
+            self.glide = nil
+            surface.stopGliding()
+            noteWhetherAtEnd()
+            placeChanged()
+        }
+    }
+
+    func finishGlide() { if glide != nil { glide(now: .infinity) } }
+
+    enum Key { case pageUp, pageDown, home, end }
+
+    func press(_ key: Key) {
+        readerTouched()
+        let page = max(40, surface.viewport.height - 40)
+        switch key {
+        case .home: if let first = parts.first { scroll(to: first.id, animated: false) }
+        case .end: isFollowing = true; settle(keeping: nil); placeChanged()
+        case .pageUp, .pageDown:
+            guard let held = anchor(evenWhenFollowing: true) else { return }
+            isFollowing = false
+            settle(keeping: .init(id: held.id, top: held.top + (key == .pageUp ? page : -page)))
+            noteWhetherAtEnd()
+            placeChanged()
+        }
+    }
+
+    // MARK: Where the reader is
+
+    var readingLine: (rowID: String, offset: CGFloat)? {
+        guard let held = anchor(evenWhenFollowing: true), let part = index[held.id], let row = index[parts[part].place.rowID] else { return nil }
+        return (parts[row].id, surface.viewport.minY - placement.tops[row])
+    }
+
+    private func anchor(evenWhenFollowing: Bool = false) -> Anchor? {
+        if let glide, let row = index[glide.target] { return .init(id: glide.target, top: placement.tops[row] - surface.viewport.minY) }
+        guard evenWhenFollowing || !isFollowing, placement.count == parts.count else { return nil }
+        let top = surface.viewport.minY
+        let visible = placement.rows(from: top, to: surface.viewport.maxY).filter { measured.contains(parts[$0].id) }
+        // A row cut by the top edge can wrap anew above it. The first one whose top shows cannot move unseen.
+        guard let row = visible.first(where: { placement.tops[$0] >= top && placement.tops[$0] < top + surface.viewport.height / 2 }) ?? visible.first
+        else { return nil }
+        return .init(id: parts[row].id, top: placement.tops[row] - top)
+    }
+
+    private func anchor(on rowID: String) -> Anchor? {
+        index[rowID].map { .init(id: rowID, top: placement.tops[$0] - surface.viewport.minY) }
+    }
+
+    // MARK: Layout
+
+    private func settle(keeping anchor: Anchor?) {
+        size = surface.viewport.size
+        guard size.width > 0 else { return }
+        isMoving = true
+        defer { isMoving = false }
+        // Measuring can bring other rows into reach. Each pass measures at least one, so this ends.
+        while true {
+            placement.place(parts.lazy.map { self.heights[$0.id] ?? self.expectedHeight($0) })
+            move(keeping: anchor)
+            let unknown = nearRows.filter { !measured.contains(parts[$0].id) }
+            if unknown.isEmpty { break }
+            for row in unknown {
+                heights[parts[row].id] = cell(for: parts[row]).height(width: size.width).rounded(.up)
+                measured.insert(parts[row].id)
+            }
+        }
+        tile()
+    }
+
+    private var nearRows: Range<Int> {
+        placement.rows(from: surface.viewport.minY - Self.overscan, to: surface.viewport.maxY + Self.overscan)
+    }
+
+    private func move(keeping anchor: Anchor?) {
+        surface.setContentSize(.init(width: size.width, height: max(size.height, placement.height)))
+        let current = surface.viewport.minY
+        var target = current
+        if let anchor, let row = index[anchor.id] {
+            target = placement.tops[row] - anchor.top
+            // A reader pulling past an edge is left alone while nothing moved.
+            guard abs(target - current) > 0.01 else { return }
+        } else if isFollowing, current < endOffset || placement.height != followedHeight {
+            target = endOffset
+            followedHeight = placement.height
+        }
+        target = min(max(0, target), endOffset)
+        if abs(target - current) > 0.01 { surface.move(to: target) }
+    }
+
+    private var followedHeight: CGFloat = -1
+
+    private func cell(for part: ConversationPart) -> ConversationListCell {
+        if let entry = shown[part.id] {
+            if entry.part != part {
+                entry.cell.show(render(part), id: part.id)
+                shown[part.id]!.part = part
+            }
+            return entry.cell
+        }
+        let cell = spare.popLast() ?? ConversationListCell()
+        cell.heightChanged = { [weak self] in self?.heightChanged($0, to: $1) }
+        cell.show(render(part), id: part.id)
+        shown[part.id] = .init(cell: cell, part: part)
+        return cell
+    }
+
+    private func tile() {
+        let near = nearRows
+        let wanted = Set(near.map { parts[$0].id })
+        for (id, entry) in shown where !wanted.contains(id) {
+            entry.cell.view.removeFromSuperview()
+            shown[id] = nil
+            if spare.count < Self.mostSpareCells { spare.append(entry.cell) }
+        }
+        for row in near {
+            let cell = cell(for: parts[row]), frame = placement.frame(of: row, width: size.width)
+            if cell.view.frame != frame { cell.view.frame = frame }
+            if cell.view.superview == nil { surface.add(cell) }
+        }
+    }
+
+    private func expectedHeight(_ part: ConversationPart) -> CGFloat {
+        guard case .message(let record) = part.row.content, case .message(let message) = record.body else { return 40 }
+        let perLine = max(20, min(size.width, 720) / 7)
+        return (CGFloat(message.text.utf8.count) / perLine).rounded(.up) * 20 + 18
+    }
+
+    // MARK: For accessibility and tests
+
+    var shownIDs: [String] { shown.keys.sorted { index[$0]! < index[$1]! } }
+    var keptCells: Int { shown.count + spare.count }
+    func shownView(at row: Int) -> PlatformListView? { shown[parts[row].id]?.cell.view }
+    func frame(at row: Int) -> CGRect { placement.frame(of: row, width: size.width) }
+    func row(of view: PlatformListView) -> Int? { shown.first { $0.value.cell.view === view }.flatMap { index[$0.key] } }
+    func cellFrame(_ id: String) -> CGRect? { shown[id]?.cell.view.frame }
+    func topOfRow(_ id: String) -> CGFloat? { index[id].map { placement.tops[$0] } }
+
+    func reveal(row: Int) {
+        guard parts.indices.contains(row) else { return }
+        scroll(to: parts[row].id, animated: false)
+    }
+
+    func spokenText(at row: Int) -> String {
+        switch parts[row].row.content {
+        case .message(let record), .ask(let record):
+            switch record.body {
+            case .message(let message): message.text
+            case .ask(let ask): ask.questions.first?.text ?? ask.command ?? ask.why ?? ""
+            default: ""
+            }
+        case .steps(let group): "\(group.steps.count) steps"
+        case .results(let results): results.map(\.title).joined(separator: ", ")
+        case .automatic(let text): text
+        case .notice(let notice): notice.text
+        case .unknown: ""
+        }
+    }
+}
