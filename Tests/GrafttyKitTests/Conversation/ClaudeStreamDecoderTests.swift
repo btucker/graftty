@@ -203,6 +203,87 @@ struct ClaudeStreamDecoderTests {
         #expect(turns(decoder.decode(Data(internalError.utf8))) == [.ended(.failed("Claude stopped because of an error."))])
     }
 
+    private func causes(_ events: [ConversationEvent]) -> [ConversationFailureCause?] {
+        records(events).filter { if case .turn(.ended) = $0.body { true } else { false } }.map(\.failureCause)
+    }
+
+    private func limit(_ status: String, resetsAt: Int? = nil, _ more: [String: Any] = [:]) -> Data {
+        var info = more.merging(["status": status]) { $1 }
+        info["resetsAt"] = resetsAt
+        return json(["type": "rate_limit_event", "uuid": "l", "rate_limit_info": info])
+    }
+
+    /// A turn that ends with an answer of Claude's that names an error.
+    private func broken(_ id: String, _ error: String?, text: String = "Something went wrong.") -> [Data] {
+        var answer: [String: Any] = ["type": "assistant", "uuid": "u-\(id)", "message": ["id": "m-\(id)", "model": "<synthetic>", "content": [["type": "text", "text": text]]]]
+        answer["error"] = error
+        return [prompt(id, "Hello"), json(answer),
+                json(["type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "result": text, "uuid": "r-\(id)"])]
+    }
+
+    @Test("@spec CHAT-3.33: When Claude reports that a usage limit or a missing sign-in ended a turn, the application shall take the reason and the reset time from that report, never from the words of an answer.")
+    func aFailedTurnHasTheCauseThatClaudeReports() {
+        let reset = 1_800_000_000, date = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(causes(decode([limit("rejected", resetsAt: reset)] + broken("p", "rate_limit"))) == [.usageLimit(resetsAt: date)])
+        #expect(causes(decode(broken("p", "rate_limit"))) == [.usageLimit(resetsAt: nil)])
+        #expect(causes(decode(broken("p", "authentication_failed"))) == [.signedOut])
+        for words in ["You've reached your usage limit. It resets at 3 PM.", "Please run /login"] {
+            let events = decode(broken("p", "server_error", text: words) + broken("q", nil, text: words))
+            #expect(causes(events) == [nil, nil])
+            #expect(turns(events).last == .ended(.failed(words)))
+        }
+    }
+
+    @Test func aLimitArrivingBeforeTheResultCounts() {
+        var lines = broken("p", "rate_limit")
+        lines.insert(limit("rejected", resetsAt: 1_800_000_000), at: 2)
+        #expect(causes(decode(lines)) == [.usageLimit(resetsAt: Date(timeIntervalSince1970: 1_800_000_000))])
+    }
+
+    @Test func aResetTimeLastsUntilTheLimitEnds() {
+        let first = [limit("rejected", resetsAt: 1_800_000_000)] + broken("p", "rate_limit")
+        let known = ConversationFailureCause.usageLimit(resetsAt: Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(causes(decode(first + broken("q", "rate_limit"))) == [known, known])
+        let succeeded = [prompt("s", "Hello"), said("m", "Hi"), finished]
+        for end in [[limit("allowed")], [limit("allowed_warning", resetsAt: 1_900_000_000)], succeeded] {
+            #expect(causes(decode(first + end + broken("q", "rate_limit"))).last == .some(.usageLimit(resetsAt: nil)))
+        }
+    }
+
+    @Test func aLimitThatOnlyCreditsEndHasNoResetTime() {
+        let lines = [limit("rejected", resetsAt: 1_800_000_000, ["errorCode": "credits_required"])] + broken("p", "rate_limit")
+        #expect(causes(decode(lines)) == [.usageLimit(resetsAt: nil)])
+    }
+
+    @Test func anErrorThatClaudeRecoversFromIsNoCause() {
+        let failed = broken("p", "authentication_failed")
+        #expect(causes(decode([failed[0], failed[1], said("m", "Signed in again."), failed[2]])) == [nil])
+        #expect(causes(decode([failed[0], failed[1], stopped])) == [nil])
+        #expect(causes(decode([failed[0], failed[1], finished])) == [nil])
+        #expect(causes(decode(Array(failed.prefix(2)) + [stopped] + broken("q", nil))) == [nil, nil])
+    }
+
+    @Test func anErrorOfASubagentIsNotTheTurnsCause() {
+        let failed = broken("p", nil)
+        let inner = json(["type": "assistant", "uuid": "i", "error": "rate_limit", "parent_tool_use_id": "t1", "agent_id": "a1",
+                          "message": ["id": "mi", "content": [["type": "text", "text": "No."]]]])
+        #expect(causes(decode([failed[0], uses("m1", "t1", "Agent", ["description": "Look"]), inner, failed[2]])) == [nil])
+    }
+
+    @Test func aTranscriptKeepsTheCause() throws {
+        let row = json(["type": "assistant", "uuid": "a", "isApiErrorMessage": true, "error": "authentication_failed",
+                        "message": ["id": "m", "model": "<synthetic>", "content": [["type": "text", "text": "Not signed in"]]]])
+        let ask = json(["type": "user", "uuid": "p", "message": ["role": "user", "content": "Hello"]])
+        #expect(causes(try imported([ask, row])) == [.signedOut])
+    }
+
+    @Test func modelsKeepClaudesDescription() throws {
+        #expect(settings(try live("plan")).last?.models.first { $0.id == "opus" }?.about == "For complex work and everyday tasks")
+        let models: [[String: Any]] = [["value": "a", "displayName": "A"], ["value": "b", "displayName": "B", "description": " "]]
+        let answer = json(["type": "control_response", "response": ["subtype": "success", "request_id": "q", "response": ["models": models]]])
+        #expect(settings(decode([answer])).last?.models == [.init(id: "a", label: "A"), .init(id: "b", label: "B")])
+    }
+
     @Test func whatRanWhenTheTurnEndedIsStopped() throws {
         var decoder = ClaudeStreamDecoder()
         _ = decoder.decode(prompt("p1", "Hello"))
