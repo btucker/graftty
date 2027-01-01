@@ -44,7 +44,6 @@ struct MCPCommand: AsyncParsableCommand {
         } catch let error as CLIError {
             guard case .remoteWorktree(_, let request) = message else { throw error }
             switch error {
-            // A launch waits longer than other requests for approval, so its timeout is a `socketError`.
             case .socketTimeout, .socketClosedWithoutResponse, .socketError, .socketBusy:
                 return .worktreeCreateRetry(operationID: request.operationID)
             default:

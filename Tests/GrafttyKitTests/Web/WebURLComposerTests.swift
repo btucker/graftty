@@ -40,12 +40,16 @@ struct WebURLComposerTests {
         #expect(url == "https://h.ts.net:1/session/a%23b")
     }
 
-    // `authority(host:port:)` remains for the diagnostic bind-list
-    // ("Listening on …"). Its IPv6-bracketing behavior (WEB-1.10) is
-    // preserved even though baseURL/url no longer exercise it.
-    @Test("""
-    @spec WEB-1.10: The Settings pane status row ("Listening on …") shall render each listening address with its port individually (via `WebURLComposer.authority(host:port:)`), bracketing IPv6 hosts. Example: `Listening on [fd7a:115c::5]:49161, 100.64.0.5:49161`. (127.0.0.1 is no longer bound per WEB-1.1.)
-    """)
+    @Test("@spec WEB-1.8: When composing an IPv6 listener address or link, the application shall enclose the IP literal in brackets.")
+    func ipv6Links() {
+        #expect(WebURLComposer.baseURL(host: "fd00::1", port: 8799) == "https://[fd00::1]:8799/")
+        #expect(WebURLComposer.url(session: "pane", host: "::1", port: 443) == "https://[::1]:443/session/pane")
+        let origin = WebServer.RequestOrigin(host: "::1", port: 443)
+        #expect(origin.httpsSource == "https://[::1]")
+        #expect(origin.webSocketSource == "wss://[::1]")
+    }
+
+    @Test("@spec WEB-1.10: While listening on Tailscale, the application shall render each listening address with its port and bracket IPv6 hosts.")
     func authorityBracketsIPv6() {
         #expect(WebURLComposer.authority(host: "fd7a:115c::5", port: 8799)
                 == "[fd7a:115c::5]:8799")

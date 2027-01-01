@@ -86,10 +86,11 @@ struct ConversationRequestEndTests {
         #expect(requests.map { ConversationRequestEnd(of: $0)?.text } == ["Failed · Limit"])
     }
 
-    @Test func aMessageFromSeveralSendersSaysOnceThatItWasNotSent() {
+    @Test(arguments: [(true, 1), (false, 2)])
+    func aMessageFromSeveralSendersSaysOnceThatItWasNotSent(retrySafe: Bool, rows: Int) {
         let text = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
-        let requests = derived([input(text, .failed(retrySafe: true))])
-        #expect(requests.map(\.rows.count) == [2])
+        let requests = derived([input(text, .failed(retrySafe: retrySafe))])
+        #expect(requests.map(\.rows.count) == [rows])
         #expect(requests.map { ConversationRequestEnd(of: $0)?.text } == [nil])
     }
 
