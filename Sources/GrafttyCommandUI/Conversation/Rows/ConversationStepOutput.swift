@@ -80,6 +80,16 @@ struct ConversationDiffLine: Equatable, Sendable {
         }
     }
 
+    static func files(in diff: String) -> [String] {
+        let start = "diff --git "
+        return ("\n" + diff).components(separatedBy: "\n" + start).enumerated().flatMap { index, section -> [String] in
+            let named = lines(index == 0 ? String(section.dropFirst()) : start + section).filter { $0.kind == .heading && !$0.text.hasPrefix("@@") }.map(\.text)
+            guard named.isEmpty, index > 0 else { return named }
+            // A file that was only renamed, or is not text.
+            return section.split(whereSeparator: \.isNewline).first?.components(separatedBy: " b/").last.map { [$0] } ?? []
+        }
+    }
+
     private static func path(_ line: Substring, side: String) -> String {
         let path = line.dropFirst(4)
         return String(path.hasPrefix(side) ? path.dropFirst(side.count) : path)

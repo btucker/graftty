@@ -229,6 +229,112 @@ struct ConversationRowsTests {
         #expect(words(.seen, working: false) == nil)
     }
 
+    private func delivered(_ delivery: ConversationMessage.Delivery, own: Bool = true, working: Bool = true, attachments: [String] = []) -> (text: String, actions: [ConversationDeliveryText.Action])? {
+        ConversationDeliveryText.words(.init(text: "Hi", delivery: delivery, attachments: attachments), isOwn: own, isWorking: working)
+    }
+
+    @Test("""
+    @spec CHAT-4.37: While a message waits until the user sends it, the application shall show all of its text and the names of its files, and offer to send it only if the user wrote it and nothing blocks that.
+    """)
+    func showsAllOfAHeldMessage() async throws {
+        for own in [true, false] {
+            #expect(delivered(.held(blocked: nil), own: own)?.text == "Not sent yet")
+            #expect(delivered(.held(blocked: nil), own: own)?.actions == (own ? [.send, .takeBack] : [.takeBack]))
+            #expect(delivered(.held(blocked: "It had a screenshot."), own: own)?.text == "Not sent. It had a screenshot.")
+            #expect(delivered(.held(blocked: "It had a screenshot."), own: own)?.actions == [.takeBack])
+        }
+        let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
+        let text = (1 ... 40).map { "line \($0)" }.joined(separator: "\n")
+        for actor in [ConversationActor.user, .peer(name: "api")] {
+            let record = ConversationRecord(id: "r", actor: actor, body: .message(.init(text: text, delivery: .held(blocked: nil), attachments: ["plan.md", "Image"])))
+            let row = part(.message(record))
+            #expect(ConversationSpokenText.text(row, agentName: "Claude").contains("plan.md"))
+            #expect(ConversationSpokenText.text(row, agentName: "Claude").contains("Not sent yet"))
+            try await whenItSays("Not sent yet", ConversationRowView(part: row, context: context(model))) { host in
+                #expect(accessibilityContainsText("line 40", in: host))
+                #expect(!accessibilityContainsText("Show more", in: host))
+                #expect(accessibilityContainsText("plan.md", in: host))
+                #expect(accessibilityContainsText("Image", in: host))
+                guard actor == .user else {
+                    #expect(!accessibilityPress(label: "Send", in: host), "Only text that the user wrote can be released")
+                    return
+                }
+                #expect(accessibilityPress(label: "Send", in: host))
+                for _ in 0 ..< 200 where await sent.commands.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+                #expect(await sent.commands == [.send(id: "r", text: text, files: [], images: [], afterThisTurn: false)])
+            }
+        }
+    }
+
+    private actor Sent {
+        private(set) var commands: [ConversationCommand] = []
+        func take(_ command: ConversationCommand) -> ConversationOutcome { commands.append(command); return .accepted }
+    }
+
+    @Test func aMessageOfSomeoneElseSaysOnlyWhatWentWrong() {
+        #expect(delivered(.failed(retrySafe: true), own: false)?.text == "Not sent.")
+        #expect(delivered(.failed(retrySafe: true), own: false)?.actions == [], "Sending it again would make it the user's")
+        #expect(delivered(.uncertain, own: false)?.text == "It’s not known whether this message arrived.")
+        for delivery in [ConversationMessage.Delivery.sending, .queued, .sent, .seen] { #expect(delivered(delivery, own: false) == nil) }
+    }
+
+    @Test("""
+    @spec CHAT-4.38: If a message with files was not sent or is taken back to edit it, then the application shall say that the files must be attached again.
+    """)
+    func neverDropsFilesSilently() async throws {
+        let failed = delivered(.failed(retrySafe: true), attachments: ["plan.md"])
+        #expect(failed?.text == "Not sent. Attach the files again to send it.")
+        #expect(failed?.actions == [.editCopy])
+
+        let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
+        func row(_ delivery: ConversationMessage.Delivery) -> some View {
+            ConversationRowView(part: part(.message(.init(id: "r", actor: .user, body: .message(.init(text: "Read it", delivery: delivery, attachments: ["plan.md"]))))), context: context(model))
+        }
+        try await whenItSays("Attach the files again", row(.failed(retrySafe: true))) { host in
+            #expect(accessibilityPress(label: "Edit", in: host))
+            #expect(model.draft.text == "Read it")
+            #expect(await sent.commands.isEmpty)
+        }
+        model.draft.text = ""
+        try await whenItSays("Queued", row(.queued)) { host in
+            #expect(accessibilityPress(label: "Edit", in: host))
+            for _ in 0 ..< 200 where !accessibilityContainsText("You’ll have to attach the files again.", in: host) {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(accessibilityContainsText("You’ll have to attach the files again.", in: host))
+            #expect(await sent.commands.isEmpty)
+            #expect(accessibilityPress(label: "Edit anyway", in: host))
+            for _ in 0 ..< 200 where model.draft.text.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await sent.commands == [.takeBack(id: "r")])
+            #expect(model.draft.text == "Read it")
+        }
+    }
+
+    @Test("""
+    @spec CHAT-4.39: When an approval was answered, the application shall show what it was for: the command, the reason or the names of the changed files, and otherwise that it was a request for permission.
+    """, arguments: [
+        ("diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/old.png b/new.png\nsimilarity index 100%\nrename from old.png\nrename to new.png\ndiff --git a/b.bin b/b.bin\nBinary files a/b.bin and b/b.bin differ", nil, ["a.swift", "new.png", "b.bin"]),
+        ("--- a/gone.swift\n+++ /dev/null\n@@ -1 +0,0 @@\n-x", nil, ["gone.swift"]),
+        (nil, nil, ["Permission request"]), ("", nil, ["Permission request"]), (nil, "make", []),
+    ] as [(String?, String?, [String])])
+    func saysWhatAnApprovalWasFor(diff: String?, command: String?, words: [String]) {
+        let ask = ConversationAsk(kind: .approval, state: .answered(summary: "Approved"), command: command, diff: diff)
+        #expect(ConversationAskText.questions(ask) == words)
+    }
+
+    @Test("""
+    @spec CHAT-4.41: While the steps are open, the application shall say which of them the agent's own reviewer approved without the user.
+    """)
+    func saysWhoApprovedAStep() async throws {
+        let record = ConversationRecord(id: "s", actor: .agent, body: .step(.init(tool: "Bash", command: "make", state: .finished, approvedBy: "Auto-review")))
+        let parts = ConversationPart.parts(of: .init(id: "r", content: .steps(.init(steps: [record]))), isOpen: true)
+        let context = context(.init(client: SampleConversation.ordinary.client()))
+        try await whenItSays("Approved by Auto-review, not by you", ConversationRowView(part: parts[1], context: context))
+        #expect(ConversationSpokenText.text(parts[1], agentName: "Claude").contains("Approved by Auto-review, not by you"))
+        #expect(!ConversationSpokenText.text(parts[0], agentName: "Claude").contains("Approved"))
+    }
+
     @Test func aSecondTryReplacesWhatTheFirstOneSaid() async throws {
         let attempts = Attempts()
         let model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { _ in await attempts.next() }))

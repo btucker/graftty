@@ -6592,7 +6592,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.36** When an agent's message links to a file by a path or a file URL, with or without a line, the application shall open that file in the conversation's panel and never through the system.
 
+**CHAT-4.37** While a message waits until the user sends it, the application shall show all of its text and the names of its files, and offer to send it only if the user wrote it and nothing blocks that.
+
+**CHAT-4.38** If a message with files was not sent or is taken back to edit it, then the application shall say that the files must be attached again.
+
+**CHAT-4.39** When an approval was answered, the application shall show what it was for: the command, the reason or the names of the changed files, and otherwise that it was a request for permission.
+
 **CHAT-4.40** When an agent reports an entry for the history to Graftty, the application shall add its headline to the conversation's key moments, at the row before it.
+
+**CHAT-4.41** While the steps are open, the application shall say which of them the agent's own reviewer approved without the user.
 
 ## AGENT — AGENT
 

@@ -20,6 +20,8 @@ enum ConversationStepText {
         return "\(step.tool): \(path)" + (step.paths.count > 1 ? " and \(step.paths.count - 1) more" : "")
     }
 
+    static func approval(_ step: ConversationStep) -> String? { step.approvedBy.map { "Approved by \($0), not by you" } }
+
     private static func firstLine(_ text: String) -> String {
         text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
     }

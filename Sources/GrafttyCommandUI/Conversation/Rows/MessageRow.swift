@@ -15,10 +15,12 @@ struct MessageRow: View {
         VStack(alignment: .leading, spacing: 0) {
             if part.place.index == 0 { SenderLine(text: ConversationSpokenText.sender(record, in: part, agentName: context.agentName), part: part, context: context) }
             ConversationMarkdownView(text: message.text, part: part, context: context)
+            if part.place.isLast { AttachmentNames(names: message.attachments, context: context).foregroundStyle(context.palette.text) }
             if part.place.isLast, part.setting.wasCutOff {
                 Text("This answer was cut off.").conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
                     .padding(.top, ConversationMetrics.spaceBeforeList)
             }
+            if part.place.isLast { DeliveryLine(record: record, message: message, isWorking: part.setting.isWorking, context: context) }
         }
         .contextMenu { CopyMessage(part: part, context: context) }
     }
@@ -65,13 +67,13 @@ private struct UserMessage: View {
     let context: ConversationRowContext
 
     var body: some View {
-        let beginning = ConversationOwnText.beginning(of: message.text), isOpen = context.open.ids.contains(part.id)
+        let beginning = message.isHeld ? nil : ConversationOwnText.beginning(of: message.text), isOpen = context.open.ids.contains(part.id)
         VStack(alignment: .trailing, spacing: 0) {
             SenderLine(text: ConversationSpokenText.sender(record, in: part, agentName: context.agentName), part: part, context: context, isTrailing: true)
             ConversationBubble(context: context, isMarked: context.isMarked(part)) {
                 let shown = isOpen ? message.text : beginning ?? message.text
                 let text = Text(verbatim: shown).conversationText(context.metrics.body)
-                if shown.utf16.count > ConversationMetrics.longestLine { text } else { text.textSelection(.enabled) }
+                if shown.isEmpty { EmptyView() } else if shown.utf16.count > ConversationMetrics.longestLine { text } else { text.textSelection(.enabled) }
                 if beginning != nil {
                     Button(isOpen ? "Show less" : "Show more") { context.open.toggle(part.id, in: part.id) }
                         .buttonStyle(.plain)
@@ -79,11 +81,29 @@ private struct UserMessage: View {
                         .padding(.top, ConversationMetrics.spaceBeforeList)
                         .contentShape(Rectangle().inset(by: -ConversationMetrics.touchMargin))
                 }
+                AttachmentNames(names: message.attachments, context: context)
             }
             .contextMenu { CopyMessage(part: part, context: context) }
-            if let delivery = message.delivery { DeliveryLine(delivery: delivery, record: record, message: message, isWorking: part.setting.isWorking, context: context) }
+            DeliveryLine(record: record, message: message, isWorking: part.setting.isWorking, context: context)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+private extension ConversationMessage {
+    var isHeld: Bool { if case .held = delivery { true } else { false } }
+}
+
+private struct AttachmentNames: View {
+    let names: [String]
+    let context: ConversationRowContext
+
+    var body: some View {
+        ForEach(names.indices, id: \.self) { index in
+            Label { Text(verbatim: names[index]) } icon: { Image(systemName: "paperclip").accessibilityHidden(true) }
+                .conversationText(context.metrics.small)
+                .padding(.top, ConversationMetrics.spaceBeforeList)
+        }
     }
 }
 
@@ -128,57 +148,81 @@ private struct TrailingFraction: Layout {
 
 /// What became of a message.
 enum ConversationDeliveryText {
-    enum Action: Equatable { case edit, takeBack, sendAgain }
+    enum Action: Equatable { case edit, editCopy, takeBack, send, sendAgain }
 
     /// Nil when there is nothing to say any more.
-    static func words(_ message: ConversationMessage, isWorking: Bool) -> (text: String, actions: [Action])? {
+    static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool) -> (text: String, actions: [Action])? {
         guard let delivery = message.delivery else { return nil }
-        return switch delivery {
+        switch delivery {
+        case .held(nil): return ("Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
+        case .held(let reason?): return ("Not sent. \(reason)", [.takeBack])
+        case .uncertain: return ("It’s not known whether this message arrived.", [])
+        case .failed where !isOwn: return ("Not sent.", [])
+        default: return isOwn ? ownWords(message, delivery, isWorking: isWorking) : nil
+        }
+    }
+
+    private static func ownWords(_ message: ConversationMessage, _ delivery: ConversationMessage.Delivery, isWorking: Bool) -> (text: String, actions: [Action])? {
+        switch delivery {
         case .sending: ("Sending…", [])
         case .queued: (message.startsNextTurn ? "Waits for the next turn" : "Queued", [.edit, .takeBack])
         case .sent: isWorking ? ("Sent", []) : nil
         case .seen: isWorking ? ("Seen", []) : nil
-        case .failed(let isSafe): isSafe ? ("Not sent. It’s safe to send again.", [.sendAgain]) : ("Not sent.", [])
-        case .uncertain: ("It’s not known whether this message arrived.", [])
-        case .unknown: nil
+        case .failed(retrySafe: false): ("Not sent.", [])
+        case .failed where !message.attachments.isEmpty: ("Not sent. Attach the files again to send it.", [.editCopy])
+        case .failed: ("Not sent. It’s safe to send again.", [.sendAgain])
+        case .held, .uncertain, .unknown: nil
         }
     }
 }
 
 private struct DeliveryLine: View {
-    let delivery: ConversationMessage.Delivery
     let record: ConversationRecord
     let message: ConversationMessage
     let isWorking: Bool
     let context: ConversationRowContext
     @State private var refusal: String?
     @State private var isWaiting = false
+    @State private var warnsOfFiles = false
 
     var body: some View {
-        if let (text, actions) = ConversationDeliveryText.words(message, isWorking: isWorking) {
+        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking) {
             HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(refusal ?? text).conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
-                ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
+                Text(warnsOfFiles ? "You’ll have to attach the files again." : refusal ?? text)
+                    .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
+                if warnsOfFiles {
+                    Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
+                    Button("Cancel") { warnsOfFiles = false }
+                } else {
+                    ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
+                }
             }
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
-            .onChange(of: delivery) { refusal = nil }
+            .onChange(of: message.delivery) { (refusal, warnsOfFiles) = (nil, false) }
         }
     }
 
     @ViewBuilder private func button(_ action: ConversationDeliveryText.Action) -> some View {
         switch action {
-        case .edit: Button("Edit") { takeBack(toEdit: true) }
+        case .edit: Button("Edit") { if message.attachments.isEmpty { takeBack(toEdit: true) } else { warnsOfFiles = true } }
+        case .editCopy: Button("Edit", action: putInDraft)
         case .takeBack: Button("Take back") { takeBack(toEdit: false) }
-        case .sendAgain: Button("Send again") { perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn)) }
+        case .send: Button("Send", action: send)
+        case .sendAgain: Button("Send again", action: send)
         }
     }
 
+    private func send() {
+        perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn))
+    }
+
     private func takeBack(toEdit: Bool) {
-        perform(.takeBack(id: record.id)) {
-            guard toEdit else { return }
-            context.model.draft.text = [message.text, context.model.draft.text].filter { !$0.isEmpty }.joined(separator: "\n")
-        }
+        perform(.takeBack(id: record.id)) { if toEdit { putInDraft() } }
+    }
+
+    private func putInDraft() {
+        context.model.draft.text = [message.text, context.model.draft.text].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func perform(_ command: ConversationCommand, then: @escaping @MainActor () -> Void = {}) {

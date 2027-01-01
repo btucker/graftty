@@ -24,7 +24,10 @@ enum ConversationSpokenText {
         switch part.row.content {
         case .message(let record):
             guard case .message(let message) = record.body else { return "" }
-            return part.place.index == 0 ? sender(record, in: part, agentName: agentName) + ". " + message.text : message.text
+            let before = part.place.index == 0 ? [sender(record, in: part, agentName: agentName)] : []
+            let delivery = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: part.setting.isWorking)?.text
+            let after = part.place.isLast ? message.attachments + [delivery].compactMap { $0 } : []
+            return (before + [message.text] + after).joined(separator: ". ")
         case .ask(let record):
             guard case .ask(let ask) = record.body else { return "" }
             let question = ask.state == .open ? [] : ConversationAskText.questions(ask) + [ask.why, ask.command].compactMap { $0 }
@@ -42,7 +45,7 @@ enum ConversationSpokenText {
 
     private static func name(_ entry: ConversationRecord) -> String? {
         switch entry.body {
-        case .step(let step): ConversationStepText.name(step)
+        case .step(let step): [ConversationStepText.name(step), ConversationStepText.approval(step)].compactMap { $0 }.joined(separator: ". ")
         case .message(let note): note.text
         default: nil
         }

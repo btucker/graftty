@@ -70,12 +70,17 @@ private struct StepLine: View {
 
     var body: some View {
         Button { context.open.toggleStep(record, in: part.id, load: context.detail) } label: {
-            HStack(spacing: ConversationMetrics.codeRadius) {
-                Text(by + ConversationStepText.name(step)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-                outcome.fontWeight(ConversationMetrics.strong).fixedSize()
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: ConversationMetrics.codeRadius) {
+                    Text(by + ConversationStepText.name(step)).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    outcome.fontWeight(ConversationMetrics.strong).fixedSize()
+                }
+                .conversationText(context.metrics.stepCode, design: .monospaced)
+                if let approval = ConversationStepText.approval(step) {
+                    Text(approval).conversationText(context.metrics.small).multilineTextAlignment(.leading)
+                }
             }
-            .conversationText(context.metrics.stepCode, design: .monospaced)
             .padding(ConversationMetrics.stepPadding)
         }
         .buttonStyle(ConversationQuietStyle(context: context, fills: true))

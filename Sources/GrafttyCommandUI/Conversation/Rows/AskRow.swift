@@ -62,7 +62,11 @@ enum ConversationAskText {
         switch ask.kind {
         case .question: ask.questions.map(\.text)
         case .plan: ["Plan"]
-        case .approval, .unknown: []
+        case .approval:
+            if let diff = ask.diff, case let files = ConversationDiffLine.files(in: diff), !files.isEmpty { files }
+            else if ask.command == nil, ask.why?.isEmpty != false { ["Permission request"] }
+            else { [] }
+        case .unknown: []
         }
     }
 }
