@@ -431,7 +431,7 @@ test('sends attached files, and refuses more than the host takes', async () => {
     return jsonResponse({ sessionName: 's', worktreePath: '/w' });
   } });
   const { container } = render(<NewWorktreePage />);
-  await screen.findByRole('heading');
+  await screen.findByRole('heading', { name: 'Add Worktree to orchard' });
   const field = container.querySelector('input[type="file"]')!;
   fireEvent.change(field, { target: { files: [new File(['hi'], 'notes.txt')] } });
   expect(await screen.findByRole('button', { name: 'Remove notes.txt' })).toBeTruthy();
@@ -456,7 +456,7 @@ test('keeps every file added while others are still being read', async () => {
     readAsDataURL() { reads.push(() => this.onload?.()); }
   });
   const { container } = render(<NewWorktreePage />);
-  await screen.findByRole('heading');
+  await screen.findByRole('heading', { name: 'Add Worktree to orchard' });
   const field = container.querySelector('input[type="file"]')!;
   for (const name of ['first.txt', 'second.txt']) fireEvent.change(field, { target: { files: [new File(['hi'], name)] } });
   const create = screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement;
