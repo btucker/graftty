@@ -48,22 +48,24 @@ public struct ConversationDeriver: Sendable {
             turns[id, default: .init()].phase = .open
             if settings.suggestion?.turnID != id { settings.suggestion = nil }
             attach(id, cause: record.causeID, actor: record.actor)
-            turns[id]?.request.map { _ = changed.insert($0) }
+            redraw(id)
         case .ended(let reason):
             guard let id = record.turnID ?? openTurn else { return }
             if openTurn == id { openTurn = nil }
             turns[id, default: .init()].phase = .ended(reason)
             attach(id, cause: record.causeID, actor: record.actor)
-            turns[id]?.request.map { _ = changed.insert($0) }
+            redraw(id)
         }
     }
+
+    private mutating func redraw(_ turn: String) { changed.formUnion(turns[turn]?.requests ?? []) }
 
     /// A turn whose end was never reported. It can open again, for example
     /// when the connection to a working agent returns.
     private mutating func loseOpenTurn(unless id: String? = nil) {
         guard let openTurn, openTurn != id else { return }
         turns[openTurn]?.phase = .lost
-        turns[openTurn]?.request.map { _ = changed.insert($0) }
+        redraw(openTurn)
         self.openTurn = nil
     }
 
@@ -78,8 +80,9 @@ public struct ConversationDeriver: Sendable {
 
     private mutating func assign(_ turn: String, to request: Int) {
         turns[turn, default: .init()].request = request
+        turns[turn]?.requests.insert(request)
         if !requests[request].turns.contains(turn) { requests[request].turns.append(turn) }
-        changed.insert(request)
+        redraw(turn)
     }
 
     // MARK: Records
@@ -100,12 +103,16 @@ public struct ConversationDeriver: Sendable {
             if let turn = record.turnID {
                 requests[place.request].entries[place.entry].turn = turn
                 if turns[turn]?.request == nil { assign(turn, to: place.request) }
+                turns[turn]?.requests.insert(place.request)
             }
             return show(place)
         }
         let turn = record.turnID ?? openTurn
         let request = request(for: record, turn: turn)
-        if let turn, turns[turn]?.request == nil { assign(turn, to: request) }
+        if let turn {
+            if turns[turn]?.request == nil { assign(turn, to: request) }
+            turns[turn]?.requests.insert(request)
+        }
         let place = Place(request: request, entry: requests[request].entries.count)
         requests[request].entries.append(.init(record: record, turn: turn, isLaunch: places.isEmpty && record.isFromGraftty))
         places[record.id] = place
@@ -126,10 +133,8 @@ public struct ConversationDeriver: Sendable {
         case (.message, .user), (.message, .peer):
             if let current, !requests[current].isAutomatic { return current }
             if let cause = record.causeID, let place = places[cause] { return place.request }
-            if let current, let turn {
+            if current != nil, let turn {
                 // The user joined work that had no request. What follows is for them.
-                requests[current].turns.removeAll { $0 == turn }
-                changed.insert(current)
                 let request = begin(record)
                 assign(turn, to: request)
                 return request
@@ -189,7 +194,7 @@ public struct ConversationDeriver: Sendable {
         let shown = changed.filter { requests[$0].shown != nil }.sorted { requests[$0].shown! < requests[$1].shown! }
         changed = []
         for index in shown {
-            let drawn = requests[index].draw(turns)
+            let drawn = requests[index].draw(turns, index: index)
             momentsChanged = momentsChanged || drawn.moments != requests[index].moments
             resultsChanged = resultsChanged || drawn.results != requests[index].results
             requests[index].moments = drawn.moments
@@ -236,7 +241,10 @@ private struct DerivedTurn {
     }
 
     var phase = Phase.unreported
+    /// Where its new records go.
     var request: Int?
+    /// Every request that has its records. The user can join a turn that began without them.
+    var requests: Set<Int> = []
 
     var isOver: Bool {
         switch phase {
@@ -393,7 +401,7 @@ private extension DerivedRequest {
         var isEmpty = false
     }
 
-    func draw(_ turns: [String: DerivedTurn]) -> Drawn {
+    func draw(_ turns: [String: DerivedTurn], index: Int) -> Drawn {
         let visible = entries.filter(\.isVisible)
         let tasks = entries.compactMap { entry in
             if case .task(let task) = entry.record.body, task.isRunning { entry.record } else { nil }
@@ -403,7 +411,8 @@ private extension DerivedRequest {
         guard !visible.isEmpty else { return Drawn(request: request, isEmpty: true) }
 
         request.rows = automaticRow(turns) + rows(turns)
-        if state == .working, case .steps(var group)? = request.rows.last?.content {
+        let isWorkedOnHere = self.turns.contains { turns[$0]?.request == index && turns[$0]?.isOver == false }
+        if state == .working, isWorkedOnHere, case .steps(var group)? = request.rows.last?.content {
             group.isCurrent = true
             request.rows[request.rows.count - 1].content = .steps(group)
         }

@@ -169,6 +169,15 @@ struct ConversationDeriverTests {
         #expect(view.requests.map(\.state).last == .working)
     }
 
+    @Test func aQuestionLeftBehindByATurnTheUserJoinedStopsWaitingWithIt() {
+        let ask = Self.record("q", .ask(.init(kind: .question)), turn: "t1")
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.start("t1", actor: .graftty), ask, Self.you("u1")])
+        #expect(deriver.view.requests.map(\.state) == [.needsYou, .working])
+        _ = deriver.apply([Self.end("t1", .stopped)])
+        #expect(deriver.view.requests.map(\.state) == [.stopped, .stopped])
+    }
+
     @Test func anEndedConversationHasNothingWorkingAndResumes() {
         var deriver = ConversationDeriver()
         _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.task("bg", running: true, turn: "t1"), .ended(reason: "The agent exited.")])
@@ -374,5 +383,50 @@ struct ConversationDeriverTests {
         }
         #expect(tail([step(.running)]) == "ok")
         #expect(tail([step(.running), step(.finished)]) == "")
+    }
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return state ^ (state >> 29)
+        }
+    }
+
+    private static func anyEvent(_ dice: inout Dice) -> ConversationEvent {
+        let id = "r\(Int.random(in: 0..<25, using: &dice))", turn = "t\(Int.random(in: 0..<6, using: &dice))"
+        let turnID = Bool.random(using: &dice) ? turn : nil
+        let cause = Int.random(in: 0..<4, using: &dice) == 0 ? "\(["b", "s", "m\(ConversationActor.user)"].randomElement(using: &dice)!)r\(Int.random(in: 0..<25, using: &dice))" : nil
+        let actor: ConversationActor = [.agent, .agent, .agent, .user, .user, .graftty, .peer(name: "p"), .subagent(id: "s", name: nil)].randomElement(using: &dice)!
+        let flag = Bool.random(using: &dice)
+        switch Int.random(in: 0..<14, using: &dice) {
+        case 0...2: return record("m\(actor)" + id, .message(.init(text: flag ? "Looking." : "A longer reply?", isComplete: Bool.random(using: &dice))), turn: turnID, cause: cause, actor: actor)
+        case 3, 4: return step("s" + id, turn: turnID, state: flag ? .running : .failed)
+        case 5: return step("own-" + id, "graftty context update --stdin", turn: turnID)
+        case 6: return record("q" + id, .ask(.init(kind: .question, state: flag ? .open : .answered(summary: "A"))), turn: turnID)
+        case 7: return task("b" + id, running: flag, turn: turnID)
+        case 8: return record("f\(flag)" + id, .result(.init(kind: flag ? .files : .pullRequest, title: "R", target: flag ? "" : "1", state: "open")), turn: turnID)
+        case 9, 10: return start(turn, cause: cause, actor: actor)
+        case 11: return end(turn, [.completed, .stopped, .cutOff, .failed("x")].randomElement(using: &dice)!)
+        case 12: return .textDelta(id: "m\(ConversationActor.agent)" + id, delta: "é more")
+        default: return flag ? .ended(reason: "Gone") : .unknown(kind: "pulse")
+        }
+    }
+
+    @Test(arguments: 0..<200)
+    func anyOrderOfEventsGivesEveryDeviceTheSameView(seed: UInt64) {
+        var dice = Dice(state: seed)
+        let events = (0..<60).map { _ in Self.anyEvent(&dice) }
+        let whole = Self.view(events)
+        var deriver = ConversationDeriver()
+        var client = ConversationView()
+        for event in events {
+            let change = deriver.apply([event])
+            guard client.apply(change), client == deriver.view else {
+                Issue.record("seed \(seed): a change did not fit")
+                return
+            }
+        }
+        #expect(deriver.view == whole)
+        for request in whole.requests { #expect(Set(request.rows.map(\.id)).count == request.rows.count) }
     }
 }
