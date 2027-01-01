@@ -1,0 +1,223 @@
+#if os(macOS)
+import AppKit
+import GrafttyProtocol
+import GrafttyTestSupport
+import SwiftUI
+import Testing
+@testable import GrafttyCommandUI
+
+@MainActor struct MessageBoxTests {
+    private static let guess = "Also add the release notes"
+
+    @MainActor private struct Box {
+        let model: ConversationModel
+        let sent = SentState()
+        let host: NSHostingView<AnyView>
+        var editor: AgentChatPasteTextView.Editor? {
+            func find(_ view: NSView) -> AgentChatPasteTextView.Editor? { (view as? AgentChatPasteTextView.Editor) ?? view.subviews.lazy.compactMap(find).first }
+            return find(host)
+        }
+
+        func settles(_ isTrue: @MainActor () -> Bool) async -> Bool {
+            for _ in 0 ..< 300 where !isTrue() {
+                host.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return isTrue()
+        }
+
+        func says(_ words: String) async -> Bool { await settles { accessibilityContainsText(words, in: host) } }
+
+        func type(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: host.window?.windowNumber ?? 0,
+                                                      context: nil, characters: [36: "\r", 48: "\t"][code] ?? "", charactersIgnoringModifiers: [36: "\r", 48: "\t"][code] ?? "",
+                                                      isARepeat: false, keyCode: code))
+            try #require(editor).keyDown(with: event)
+        }
+    }
+
+    private func view(_ sample: SampleConversation = .ordinary, _ change: (inout ConversationView) -> Void = { _ in }) async -> ConversationView {
+        let model = ConversationModel(client: sample.client())
+        await model.open()
+        var view = model.view
+        change(&view)
+        return view
+    }
+
+    private func hosted(_ view: ConversationView, isPhone: Bool = false, isWorking: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
+                        outcome: ConversationOutcome = .accepted, _ check: (Box) async throws -> Void) async throws {
+        let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
+        let updates = AsyncStream<ConversationUpdate>.makeStream()
+        let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in outcome }))
+        await model.open()
+        model.draft.text = draft
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: isPhone ? 393 : 860, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AnyView(EmptyView())), box = Box(model: model, host: host)
+        host.rootView = AnyView(VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", isWorking: isWorking, menu: menu, openTerminal: {}, restart: {})
+        }.background(GhosttyThemeColors.fallback.background).environment(\.accessibilityEnabled, true))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        #expect(await box.settles { box.editor != nil })
+        try await check(box)
+        withExtendedLifetime(updates.continuation) {}
+    }
+
+    private func guessed(_ view: inout ConversationView) { view.settings.suggestion = .init(text: Self.guess, turnID: "t") }
+
+    @Test("""
+    @spec CHAT-7.20: While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
+    """, arguments: [false, true])
+    func showsTheSuggestion(isPhone: Bool) async throws {
+        try await hosted(view(.ordinary, guessed), isPhone: isPhone) { box in
+            #expect(await box.says("Suggestion: \(Self.guess)"))
+            box.model.draft.text = "x"
+            #expect(await box.settles { !accessibilityContainsText(Self.guess, in: box.host) })
+        }
+    }
+
+    @Test func aTurnAQuestionOrADraftRemovesTheSuggestion() async {
+        func shows(_ sample: SampleConversation, isWorking: Bool = false, draft: String = "") async -> Bool {
+            let page = ConversationPage(view: await view(sample, guessed), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
+            let updates = AsyncStream<ConversationUpdate>.makeStream()
+            let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in .accepted }))
+            await model.open()
+            model.draft.text = draft
+            return model.suggestion(isWorking: isWorking) != nil
+        }
+        #expect(await shows(.ordinary))
+        #expect(await !shows(.ordinary, isWorking: true))
+        #expect(await !shows(.ordinary, draft: "x"))
+        #expect(await !shows(.question))
+        #expect(await !shows(.working))
+        #expect(await !shows(.failure))
+    }
+
+    @Test("""
+    @spec CHAT-7.21: When the user takes the suggestion, the application shall put it in the message box without sending it.
+    """)
+    func takingFillsTheBox() async throws {
+        for code: UInt16 in [48, 124] {
+            try await hosted(view(.ordinary, guessed)) { box in
+                #expect(await box.says(Self.guess))
+                try box.type(36)
+                #expect(box.model.draft.isEmpty && box.sent.unsettled.isEmpty)
+                try box.type(code)
+                #expect(box.model.draft.text == Self.guess && box.sent.unsettled.isEmpty)
+            }
+        }
+        for isPhone in [false, true] {
+            try await hosted(view(.ordinary, guessed), isPhone: isPhone) { box in
+                #expect(await box.settles { accessibilityPress("conversation.box.take", in: box.host) })
+                #expect(box.model.draft.text == Self.guess && box.sent.unsettled.isEmpty)
+            }
+        }
+    }
+
+    @Test func returnSendsAndShiftReturnAddsALine() async throws {
+        try await hosted(view(), draft: "Hi") { box in
+            let editor = try #require(box.editor)
+            #expect(await box.settles { editor.string == "Hi" })
+            editor.setSelectedRange(.init(location: 2, length: 0))
+            try box.type(36, .shift)
+            #expect(box.model.draft.text == "Hi\n")
+            try box.type(36)
+            #expect(box.model.draft.isEmpty)
+        }
+    }
+
+    @Test func returnWhileComposingDoesNothing() async throws {
+        try await hosted(view(), draft: "Hi") { box in
+            let editor = try #require(box.editor)
+            #expect(await box.settles { editor.string == "Hi" })
+            editor.setMarkedText("に", selectedRange: .init(location: 1, length: 0), replacementRange: .init(location: 2, length: 0))
+            try box.type(36)
+            #expect(box.sent.unsettled.isEmpty && !box.model.draft.isEmpty && !editor.string.contains("\n"))
+        }
+    }
+
+    @Test func aSlashListsCommandsAndReturnFillsTheFirst() async throws {
+        try await hosted(view()) { box in
+            box.model.draft.text = "/"
+            #expect(await box.says("/review"))
+            #expect(await box.says("Open in terminal"))
+            try box.type(36)
+            #expect(box.model.draft.text == "/review ")
+            #expect(box.sent.unsettled.isEmpty)
+        }
+    }
+
+    @Test func escapeClosesTheCommandsAndKeepsTheSlash() async throws {
+        try await hosted(view(), draft: "/") { box in
+            #expect(await box.says("/review"))
+            try box.type(53)
+            #expect(await box.settles { !accessibilityContainsText("/review", in: box.host) })
+            #expect(box.model.draft.text == "/")
+        }
+    }
+
+    @Test func returnInASettingsMenuPicksOnlyWhatIsHighlighted() async throws {
+        try await hosted(view { $0.settings.capabilities = ["setMode"]; $0.settings.modes = [.init(id: "a", label: "First"), .init(id: "b", label: "Second")]; $0.settings.mode = "b" }, menu: .mode) { box in
+            #expect(await box.says("First"))
+            try box.type(36)
+            #expect(box.sent.choices.isEmpty)
+            try box.type(125)
+            try box.type(36)
+            #expect(box.sent.choices == [.mode: "a"])
+        }
+    }
+
+    @Test func stopThenForceStop() async throws {
+        try await hosted(view(.working), isWorking: true, draft: "Wait") { box in
+            #expect(await box.settles { accessibilityFrame("conversation.box.stop", in: box.host) != nil })
+            #expect(accessibilityFrame("conversation.box.send", in: box.host) != nil)
+            box.sent.stop(box.model, at: Date(timeIntervalSinceNow: -4.5))
+            #expect(await box.says("Stopping Claude"))
+            #expect(await box.says("Claude hasn’t stopped yet"))
+            #expect(accessibilityFrame("conversation.box.stop", in: box.host) == nil)
+            #expect(box.model.draft.text == "Wait")
+        }
+    }
+
+    @Test("""
+    @spec CHAT-7.8: The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
+    """)
+    func theOwnerKeepsTheDraft() async throws {
+        let first = await view()
+        try await hosted(first, draft: "Keep me") { box in
+            #expect(await box.settles { box.editor?.string == "Keep me" })
+            let root = box.host.rootView
+            box.model.draft.images = [Data([1])]
+            box.host.rootView = AnyView(EmptyView())
+            #expect(await box.settles { box.editor == nil })
+            box.host.rootView = root
+            #expect(await box.settles { box.editor?.string == "Keep me" })
+            box.sent.choose(.mode, "plan", in: box.model)
+            #expect(box.model.draft == .init(text: "Keep me", images: [Data([1])]))
+        }
+    }
+
+    @Test func theBoxGrowsAndThenScrolls() async throws {
+        try await hosted(view()) { box in
+            @MainActor func height() -> CGFloat { box.editor?.enclosingScrollView?.frame.height ?? 0 }
+            #expect(await box.settles { height() == 20 })
+            box.model.draft.text = "1\n2\n3"
+            #expect(await box.settles { height() == 60 })
+            box.model.draft.text = (1 ... 80).map(String.init).joined(separator: "\n")
+            #expect(await box.settles { height() == MessageBoxStyle(theme: .fallback).maximumTextHeight })
+        }
+    }
+
+    @Test func aChosenFileIsAttachedWhole() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try Data("words".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let provider = MessageBoxAttachment.provider(url), type = try #require(provider.composerDocumentType)
+        let document = await WorktreePromptImages<EmptyView>.document(from: provider, type: type)
+        #expect(document == .init(name: url.lastPathComponent, data: Data("words".utf8)))
+    }
+}
+#endif
