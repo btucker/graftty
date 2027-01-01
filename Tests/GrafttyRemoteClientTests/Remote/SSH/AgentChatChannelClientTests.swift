@@ -92,6 +92,8 @@ struct AgentChatChannelClientTests {
                 write(.explanation(id: id, result: .answer(question.previous.last ?? question.passage)), on: channel)
             case .interrupt:
                 write(.interrupted(accepted: true), on: channel)
+            case .conversation:
+                break
             }
         }
     }

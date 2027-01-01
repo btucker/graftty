@@ -355,7 +355,9 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     public var names: [String] { Self.named.filter { contains($0.1) }.map(\.0) }
 
     /// Whether a viewer with these features can decode `message`.
-    public func allows(_ message: AgentChatServerMessage) -> Bool { true }
+    public func allows(_ message: AgentChatServerMessage) -> Bool {
+        if case .conversation = message { contains(.conversation) } else { true }
+    }
 }
 
 public enum AgentChatEvent: Codable, Sendable, Equatable {
@@ -602,6 +604,9 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
 
     public var encodedByteLimit: Int {
         if case .submit(let submission) = self, submission.images?.isEmpty == false || submission.documents?.isEmpty == false {
+            return Self.maximumEncodedBytes
+        }
+        if case .conversation(.perform(_, .send(_, _, let files, let images, _))) = self, !files.isEmpty || !images.isEmpty {
             return Self.maximumEncodedBytes
         }
         return Self.maximumTextFrameBytes

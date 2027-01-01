@@ -115,8 +115,14 @@ public enum ConversationServerMessage: Codable, Sendable, Equatable {
 }
 
 extension ConversationFeed {
-    /// Reads the host's first reply to `open`.
+    /// Reads the host's first reply to `open`. A host that does not know the
+    /// feature ignores it, and replies as it does to today's Chat.
     public init(reply: AgentChatServerMessage, updates: AsyncStream<ConversationUpdate>) {
-        self = .unavailable("")
+        switch reply {
+        case .conversation(.attached(let page)): self = .attached(page, updates)
+        case .snapshot, .resumed: self = .olderHost
+        case .unavailable(let reason): self = .unavailable(reason)
+        default: self = .unavailable("Chat could not read the reply from the host that runs this agent.")
+        }
     }
 }

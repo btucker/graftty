@@ -52,6 +52,112 @@ extension ConversationView {
     /// Folds a change into the view a client holds. False means that the change
     /// does not fit this view, and the client has to open again without a cursor.
     public mutating func apply(_ change: ConversationChange) -> Bool {
-        false
+        if !change.removed.isEmpty { requests.removeAll { change.removed.contains($0.id) } }
+        for request in change.requests {
+            let index: Int
+            if let known = requests.lastIndex(where: { $0.id == request.id }) {
+                index = known
+                requests[index].state = request.state
+                requests[index].origin = request.origin
+                requests[index].tasks = request.tasks
+            } else {
+                index = requests.endIndex
+                requests.append(.init(id: request.id, state: request.state, origin: request.origin, tasks: request.tasks, rows: []))
+            }
+            for row in request.rows where !requests[index].apply(row) { return false }
+        }
+        if let moments = change.moments { self.moments = moments }
+        if let results = change.results { self.results = results }
+        if let settings = change.settings { self.settings = settings }
+        return true
+    }
+}
+
+private extension ConversationRequest {
+    mutating func apply(_ change: ConversationRowChange) -> Bool {
+        switch change {
+        case .upsert(let row, let after):
+            if let old = index(of: row.id) { rows.remove(at: old) }
+            guard let after else { rows.insert(row, at: 0); return true }
+            guard let index = index(of: after) else { return false }
+            rows.insert(row, at: index + 1)
+        case .appendText(let rowID, let offset, let text):
+            guard let index = index(of: rowID), case .message(var record) = rows[index].content,
+                  case .message(var message) = record.body, message.text.utf16.count == offset else { return false }
+            message.text += text
+            record.body = .message(message)
+            rows[index].content = .message(record)
+        case .steps(let rowID, let upserted, var group):
+            guard let index = index(of: rowID), case .steps(let old) = rows[index].content else { return false }
+            group.steps = old.steps
+            for step in upserted {
+                if let known = group.steps.lastIndex(where: { $0.id == step.id }) {
+                    group.steps[known] = step
+                } else {
+                    group.steps.append(step)
+                }
+            }
+            rows[index].content = .steps(group)
+        case .remove(let rowID):
+            guard let index = index(of: rowID) else { return false }
+            rows.remove(at: index)
+        case .unknown:
+            return false
+        }
+        return true
+    }
+
+    /// Changes are nearly always to the newest rows.
+    private func index(of rowID: String) -> Int? { rows.lastIndex { $0.id == rowID } }
+}
+
+extension ConversationRequestChange {
+    /// What turns `old` into `new`. Nil when they are equal.
+    init?(from old: ConversationRequest?, to new: ConversationRequest) {
+        let rows = Self.rowChanges(from: old?.rows ?? [], to: new.rows)
+        if let old, rows.isEmpty, old.state == new.state, old.origin == new.origin, old.tasks == new.tasks { return nil }
+        self.init(id: new.id, state: new.state, origin: new.origin, tasks: new.tasks, rows: rows)
+    }
+
+    private static func rowChanges(from old: [ConversationRow], to new: [ConversationRow]) -> [ConversationRowChange] {
+        let kept = Set(new.map(\.id))
+        var changes = old.filter { !kept.contains($0.id) }.map { ConversationRowChange.remove(rowID: $0.id) }
+        var remaining = old.filter { kept.contains($0.id) }[...]
+        var moved: Set<String> = []
+        var previous: String?
+        for row in new {
+            while let next = remaining.first, moved.contains(next.id) { remaining.removeFirst() }
+            if let current = remaining.first, current.id == row.id {
+                remaining.removeFirst()
+                if current != row { changes.append(smallest(from: current, to: row, after: previous)) }
+            } else {
+                moved.insert(row.id)
+                changes.append(.upsert(row, after: previous))
+            }
+            previous = row.id
+        }
+        return changes
+    }
+
+    private static func smallest(from old: ConversationRow, to new: ConversationRow, after previous: String?) -> ConversationRowChange {
+        switch (old.content, new.content) {
+        case (.message(var before), .message(let after)):
+            guard case .message(var message) = before.body, case .message(let longer) = after.body,
+                  longer.text.utf8.starts(with: message.text.utf8) else { break }
+            let offset = message.text.utf16.count
+            message.text = longer.text
+            before.body = .message(message)
+            guard before == after else { break }
+            return .appendText(rowID: new.id, utf16Offset: offset, text: String(longer.text.utf16.dropFirst(offset)) ?? "")
+        case (.steps(let before), .steps(var after)):
+            guard before.steps.count <= after.steps.count,
+                  zip(before.steps, after.steps).allSatisfy({ $0.id == $1.id }) else { break }
+            let upserted = after.steps.enumerated().filter { $0.offset >= before.steps.count || before.steps[$0.offset] != $0.element }.map(\.element)
+            after.steps = []
+            return .steps(rowID: new.id, upserted: upserted, group: after)
+        default:
+            break
+        }
+        return .upsert(new, after: previous)
     }
 }

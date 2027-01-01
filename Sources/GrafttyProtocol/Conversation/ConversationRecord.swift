@@ -108,8 +108,15 @@ public struct ConversationStep: Codable, Sendable, Equatable {
         self.removed = removed
         self.exitStatus = exitStatus
         self.outputBytes = outputBytes
-        self.outputTail = outputTail
+        self.outputTail = Self.tail(of: outputTail)
         self.state = state
+    }
+
+    private static func tail(of output: String) -> String {
+        guard output.utf8.count > maximumOutputTailBytes else { return output }
+        var bytes = output.utf8.suffix(maximumOutputTailBytes)
+        while let first = bytes.first, first & 0b1100_0000 == 0b1000_0000 { bytes.removeFirst() }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
