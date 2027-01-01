@@ -403,8 +403,10 @@ running directly is off.
 **Only Graftty may answer.** An agent's commands run as the same user, so checking the
 user is not enough. The helper accepts only the Graftty app, recognised by the system's own
 record of the calling process and the app's code signature, and not the bundled command
-line tool. Nothing that proves it is stored where an agent can read it. Reading the log
-needs the same proof. `graftty pane send` is refused while a prompt has the pane's input. This stops an agent from approving its own request through the helper. It is not a
+line tool. Nothing that proves it is stored where an agent can read it. The log is a
+private file of the user, like Claude's own transcript, so it proves nothing and only
+shows. The queue on disk isn't trusted either: after the helper restarts, waiting messages
+are held until the user sends them again. `graftty pane send` is refused while a prompt has the pane's input. This stops an agent from approving its own request through the helper. It is not a
 sandbox: an agent with unrestricted shell access can still do what the user can.
 
 **Login stays with Claude.** Graftty never offers, reads or stores a Claude login, never
