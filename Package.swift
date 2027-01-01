@@ -383,6 +383,7 @@ let package = Package(
             resources: [
                 // Agent Chat tests read these through #filePath.
                 .copy("AgentChat/ChatFixtures"),
+                .copy("Conversation/Samples"),
                 .process("Hosting/Fixtures"),
                 .copy("Web/Fixtures"),
             ],
