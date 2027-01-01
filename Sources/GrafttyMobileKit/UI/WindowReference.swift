@@ -12,11 +12,8 @@ final class WindowReference {
     /// Whether something on the page takes typing. A sheet over the page is a
     /// page of its own.
     var pageHasKeyboard: Bool {
-        func takesTyping(_ view: UIView) -> Bool {
-            (view.isFirstResponder && view is UIKeyInput) || view.subviews.contains(where: takesTyping)
-        }
         let page = sequence(first: view as UIResponder?, next: { $0?.next }).lazy.compactMap { $0 as? UIViewController }.first
-        return page.map { takesTyping($0.view) } ?? false
+        return page?.view.focusedResponder is UIKeyInput
     }
 }
 

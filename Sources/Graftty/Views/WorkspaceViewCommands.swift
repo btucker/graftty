@@ -71,8 +71,7 @@ struct WorkspaceViewCommands: View {
     }
 
     static func agentViewShortcut(besides bridge: GhosttyKeybindBridge) -> KeyboardShortcut? {
-        let chord = GrafttyNavigationShortcuts.switchAgentView
-        return bridge.allBindings.values.contains(chord) ? nil : KeyboardShortcutFromChord.shortcut(from: chord)
+        bridge.switchAgentViewChord.flatMap(KeyboardShortcutFromChord.shortcut(from:))
     }
 
     var body: some View {

@@ -134,13 +134,10 @@ struct MobileGhosttyCommandButtons: View {
         for context: MobileGhosttyCommandContext
     ) -> [MobileGhosttyCommandCandidate] {
         // One command whatever the mode is, so a second quick press still
-        // finds it. A Ghostty binding on the chord keeps it (TERM-8.22).
-        let switchAgentView = context.keybindingSet.bridge.allBindings.values.contains(GrafttyNavigationShortcuts.switchAgentView) ? nil : commandCandidate(
-            semantic: .switchAgentView,
-            label: "Switch Chat and Terminal",
-            chord: GrafttyNavigationShortcuts.switchAgentView,
-            source: .fixedPane
-        )
+        // finds it.
+        let switchAgentView = context.keybindingSet.bridge.switchAgentViewChord.flatMap {
+            commandCandidate(semantic: .switchAgentView, label: "Switch Chat and Terminal", chord: $0, source: .fixedPane)
+        }
         if context.isPhoneSession { return switchAgentView.map { [$0.value] } ?? [] }
         let arrowCandidates = WorktreeArrowCommand.allCases.map {
             commandCandidate(semantic: .worktreeArrow($0), label: $0.label, chord: $0.chord, source: .fixedWorktree)
