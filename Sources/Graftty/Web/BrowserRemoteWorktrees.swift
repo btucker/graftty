@@ -119,7 +119,7 @@ private extension WorktreeManagementRequest {
     var cloudAgentPath: String? {
         let path: String
         switch self {
-        case .open(let id), .rename(let id, _), .delete(let id, _), .setWorktreePinned(_, let id, _, _),
+        case .open(let id), .rename(let id, _), .delete(let id, _, _), .setWorktreePinned(_, let id, _, _),
              .worktreeDetail(let id, _), .acknowledge(let id, _), .addAgent(let id, _, _, _): path = id
         default: return nil
         }

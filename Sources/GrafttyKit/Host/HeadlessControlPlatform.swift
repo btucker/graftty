@@ -185,12 +185,14 @@ final class HeadlessWorktreeLifecycle: CLIWorktreeCreationPlatform, CLIWorktreeR
     func removeWorktree(
         _ path: String,
         force: Bool,
+        endProcesses: [DetachedProcess],
         beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
     ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
         do {
             return .success(try await runtime.removeWorktree(
                 path,
                 force: force,
+                endProcesses: endProcesses,
                 pruneVanished: true,
                 beforeGitRemove: beforeGitRemove
             ))

@@ -132,7 +132,15 @@ struct CloseCommandTests {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
             isARepeat: false, keyCode: 13))
-        #expect(window.performKeyEquivalent(with: event) == isEnabled)
+        func performOnceShortcutIsInstalled() async throws -> Bool {
+            for _ in 0..<500 {
+                if window.performKeyEquivalent(with: event) { return true }
+                guard isEnabled else { return false }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        #expect(try await performOnceShortcutIsInstalled() == isEnabled)
         #expect(closed == (isEnabled ? 1 : 0))
     }
 }

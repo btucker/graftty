@@ -110,6 +110,14 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
     var clearsSubagentAttention: Bool { subagentReasonValue == nil }
     /// Only false confirms no background owner. Nil for unavailable registries and legacy hooks.
     public var agentsInFlight: Bool?
+    /// Identifies the agent's own tool call that asks the user or that finished.
+    public var toolCall: String?
+    /// Identifies one request that both the socket and the file handoff can deliver.
+    public var promptID: UUID?
+    /// The hook's own clock. A busy host can handle the request after the user answered.
+    public var askedAt: Date?
+    /// The agent's tool batch or turn is over, so none of its own prompts can still be open.
+    public var endsPrompts: Bool?
 
     public init(callerWorktree: String, callerAgentID: String? = nil, runtime: TeamHookRuntime,
                 event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
@@ -118,7 +126,8 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
                 subagentsRunning: Bool = false, contextRequired: Bool? = nil,
                 subagentID: String? = nil, subagentToolCall: String? = nil,
                 subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil,
-                attentionAction: String? = nil) {
+                attentionAction: String? = nil, toolCall: String? = nil, promptID: UUID? = nil, askedAt: Date? = nil,
+                endsPrompts: Bool? = nil) {
         self.callerWorktree = callerWorktree
         self.callerAgentID = callerAgentID
         self.runtime = runtime
@@ -137,6 +146,10 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         self.subagentToolCall = subagentToolCall
         self.subagentReasonValue = subagentAttentionReason?.rawValue
         self.agentsInFlight = agentsInFlight
+        self.toolCall = toolCall
+        self.promptID = promptID
+        self.askedAt = askedAt
+        self.endsPrompts = endsPrompts
     }
 
     enum CodingKeys: String, CodingKey {
@@ -157,6 +170,10 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
         case subagentToolCall = "subagent_tool_call"
         case subagentReasonValue = "subagent_attention_reason"
         case agentsInFlight = "agents_in_flight"
+        case toolCall = "tool_call"
+        case promptID = "prompt_id"
+        case askedAt = "asked_at"
+        case endsPrompts = "ends_prompts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,7 +198,11 @@ public struct TeamHookRequest: Codable, Sendable, Equatable {
             subagentID: try container.decodeIfPresent(String.self, forKey: .subagentID),
             subagentToolCall: try container.decodeIfPresent(String.self, forKey: .subagentToolCall),
             agentsInFlight: try container.decodeIfPresent(Bool.self, forKey: .agentsInFlight),
-            attentionAction: try container.decodeIfPresent(String.self, forKey: .attentionAction)
+            attentionAction: try container.decodeIfPresent(String.self, forKey: .attentionAction),
+            toolCall: try container.decodeIfPresent(String.self, forKey: .toolCall),
+            promptID: try container.decodeIfPresent(UUID.self, forKey: .promptID),
+            askedAt: try container.decodeIfPresent(Date.self, forKey: .askedAt),
+            endsPrompts: try container.decodeIfPresent(Bool.self, forKey: .endsPrompts)
         )
         subagentReasonValue = try container.decodeIfPresent(String.self, forKey: .subagentReasonValue)
     }

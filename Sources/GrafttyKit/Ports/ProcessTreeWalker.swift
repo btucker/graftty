@@ -37,13 +37,8 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
 
     public func descendants(rootedAt roots: [pid_t]) -> [pid_t: [pid_t]] {
         guard !roots.isEmpty else { return [:] }
-        let parents = parentTable()
-        var children: [pid_t: [pid_t]] = [:]
-        var known: Set<pid_t> = []
-        for (pid, ppid) in parents {
-            children[ppid, default: []].append(pid)
-            known.insert(pid)
-        }
+        let children = children()
+        let known = Set(children.values.joined())
         var result: [pid_t: [pid_t]] = [:]
         for root in roots {
             // proc_listpids samples in two passes (size, then fill); a PID
@@ -53,18 +48,29 @@ public struct ProcessTreeWalker: ProcessTreeWalking, Sendable {
                 result[root] = []
                 continue
             }
-            var subtree: [pid_t] = [root]
-            var visited: Set<pid_t> = [root]
-            var queue: [pid_t] = [root]
-            while let next = queue.popLast() {
-                for child in children[next, default: []] where visited.insert(child).inserted {
-                    subtree.append(child)
-                    queue.append(child)
-                }
-            }
-            result[root] = subtree
+            result[root] = Self.subtree(of: root, children: children)
         }
         return result
+    }
+
+    /// Every live process's children, by parent.
+    func children() -> [pid_t: [pid_t]] {
+        var children: [pid_t: [pid_t]] = [:]
+        for (pid, parent) in parentTable() { children[parent, default: []].append(pid) }
+        return children
+    }
+
+    static func subtree(of root: pid_t, children: [pid_t: [pid_t]]) -> [pid_t] {
+        var subtree: [pid_t] = [root]
+        var visited: Set<pid_t> = [root]
+        var queue: [pid_t] = [root]
+        while let next = queue.popLast() {
+            for child in children[next, default: []] where visited.insert(child).inserted {
+                subtree.append(child)
+                queue.append(child)
+            }
+        }
+        return subtree
     }
 
     private func parentTable() -> [(pid_t, pid_t)] {

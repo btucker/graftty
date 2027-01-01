@@ -170,11 +170,11 @@ struct LatestValueBroadcastTests {
     /// queue under a bounded wait. A stuck publisher keeps the fixture alive,
     /// so the test never releases a broadcast whose lock is held.
     @Test(arguments: [false, true], PayloadReleaseAction.allCases)
-    func releasingAReplacedPayloadMayUseTheBroadcast(withObserver: Bool, action: PayloadReleaseAction) {
+    func releasingAReplacedPayloadMayUseTheBroadcast(withObserver: Bool, action: PayloadReleaseAction) async {
         let fixture = ReentrantFixture(withObserver: withObserver)
         // Proves the deinit ran and finished its re-entry, so an
         // implementation that never releases replaced payloads cannot pass.
-        let used = DispatchSemaphore(value: 0)
+        let used = ReleaseFlag()
         let usesBroadcast: @Sendable () -> Void = { [weak broadcast = fixture.broadcast] in
             guard let broadcast else { return }
             switch action {
@@ -182,16 +182,14 @@ struct LatestValueBroadcastTests {
             case .publish: broadcast.publish(Payload(onRelease: {}))
             case .finish: broadcast.finish()
             }
-            used.signal()
+            used.set()
         }
-        let published = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        let published = await finishes(within: 5) {
             fixture.broadcast.publish(Payload(onRelease: usesBroadcast))
             fixture.broadcast.publish(Payload(onRelease: {}))
-            published.signal()
         }
-        #expect(published.wait(timeout: .now() + 5) == .success)
-        #expect(used.wait(timeout: .now() + 5) == .success)
+        #expect(published)
+        #expect(used.isSet)
     }
 }
 
@@ -227,6 +225,13 @@ private func finishes(within seconds: Double, _ work: @escaping @Sendable () -> 
             if resumed.claim() { continuation.resume(returning: false) }
         }
     }
+}
+
+private final class ReleaseFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 private final class ResumeOnce: @unchecked Sendable {

@@ -107,7 +107,7 @@ struct AgentViewSwitchTests {
         #expect(!accessibilityContainsText("All agents now open in Chat", in: host))
     }
 
-    @Test("@spec LAYOUT-2.377: The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.")
+    @Test("@spec LAYOUT-2.380: The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.")
     func theDrawerIconIsNotTheTerminalIcon() {
         #expect(TerminalDrawerIcon.symbol == "rectangle.bottomthird.inset.filled")
         #expect(TerminalDrawerIcon.symbol != AgentViewSwitch.terminalSymbol)

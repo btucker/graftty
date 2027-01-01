@@ -2614,6 +2614,8 @@ struct RemoteBrowserButtonTests {
         let page = try messagePage(.terminal, sizeClass: isPhone ? .compact : .regular, control: control, reportsControl: true)
         defer { page.close() }
         try await reportOwner(.anotherDevice, of: #require(page.clients["other"]), over: page.panes.sockets[1])
+        let steps = SidebarStepController(sleep: { _ in try await Task.sleep(for: .seconds(600)) })
+        page.state.stepController = steps
         try await page.mount(opening: isPhone ? nil : origin == .iPad ? "agent" : "other", opensSheets: true)
         if origin == .homeAfterAnotherAgent || origin == .homeAfterTheAgent {
             // A terminal that left the screen stays ready behind Home.
@@ -2634,8 +2636,14 @@ struct RemoteBrowserButtonTests {
         } else {
             try await waitUntil("the agent on screen") { shownTerminal(origin == .iPad ? "agent" : "other", in: page) != nil }
         }
+        // Opening the agent ends a move through the sidebar with Command and the arrow keys.
+        if origin == .iPad {
+            steps.step(forward: true)
+            #expect(steps.isStepping)
+        }
         try await chooseMessage(with: control, in: page)
         try await waitForMessageAtTop(in: page)
+        #expect(!steps.isStepping)
         #expect(page.state.focusedPaneId == "other" && page.state.agentViews.state.visits.isEmpty)
         #expect(page.state.agentViews.state.mode == .terminal && !page.panes.sockets[1].sent.contains(.control))
         if origin == .iPadWithTheAgentOnScreen {

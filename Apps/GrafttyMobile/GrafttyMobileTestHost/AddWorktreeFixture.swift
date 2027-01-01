@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct AddWorktreeFixture: View {
     @State private var showingSheet = true
     @State private var setupCount = 0
+    @State private var environmentCopies = 0
     @State private var prompted = false
     @State private var terminalInput = Data()
     @State private var studioLoads = 0
@@ -24,7 +25,8 @@ struct AddWorktreeFixture: View {
     static let project = "Fieldnotes"
     static let lastHostKey = "addWorktree.lastHost.\(project)"
     private static let desk = Host(label: "Desk Mac", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "desk"))
-    private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!)
+    private static let studio = Host(label: "Studio Mac", baseURL: URL(string: "https://fixture.invalid")!,
+                                     remoteDeviceID: ProcessInfo.processInfo.arguments.contains("--paired-macs") ? .init(value: "studio") : nil)
     private static let runner = Host(label: "Build runner", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "runner"))
     private let transferID = UUID()
     private let fixtureBundle = Data("fixture bundle".utf8)
@@ -55,6 +57,7 @@ struct AddWorktreeFixture: View {
             List {
                 Button("Add Worktree") { showingSheet = true }
                 Text("Setups: \(setupCount)")
+                Text("Environment copies: \(environmentCopies)")
                 Text("Requests: \(receipts.count)")
                 if let openedMigration { Text(openedMigration) }
                 if arguments.contains("--live-refresh") { Text("Tick: \(refreshTick)") }
@@ -141,6 +144,7 @@ struct AddWorktreeFixture: View {
                     case .projectSetup(.receiveEnvironment("/runner/fieldnotes", _, _)) where route.host == Self.runner:
                         return .projectSetup(.started(transferID))
                     case .projectSetup(.installEnvironment(transferID)) where route.host == Self.runner:
+                        environmentCopies += 1
                         return .ok
                     case .projectSetup(.claudeProfile(.export("/desk/fieldnotes", _))) where route.host == Self.desk:
                         return .projectSetup(.claudeProfile(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))
@@ -279,6 +283,7 @@ struct AddWorktreeFixture: View {
         }
         guard let repositoryID = route.repositoryID else { return [] }
         var info = RemoteRepositoryInfo(id: repositoryID, displayName: Self.project, origin: nil, defaultBranchStatus: nil, branches: branches)
+        info.supportsRunnerEnvironment = arguments.contains("--paired-macs") ? true : nil
         if arguments.contains("--default-codex") {
             info.defaultAgentProvider = .codex
             info.installedAgents = ["codex", "claude", "antigravity"]

@@ -60,7 +60,7 @@ def capture_timeout_sample(pid, command):
     path = directory / f"runner-timeout-{pid}.sample.txt"
     try:
         subprocess.run(["/usr/bin/sample", str(pid), "1", "1", "-file", str(path)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=10, check=True)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=60, check=True)
     except (OSError, subprocess.SubprocessError) as error:
         if not path.exists():
             path.write_text(f"Could not sample timed-out helper: {error}\n")
@@ -115,9 +115,11 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout_seconds)
+            # SIGTERM can arrive after Python checks for signals but before
+            # select blocks. Return to the interpreter even if neither pipe moves.
             readable, writable, _ = select.select(
                 [process.stdout] if not pending and not ended else [],
-                [output_fd] if pending else [], [], remaining)
+                [output_fd] if pending else [], [], min(remaining, 0.1))
             if writable:
                 try:
                     pending = pending[os.write(output_fd, pending):]
@@ -244,14 +246,14 @@ def main():
     verified = verify_swift_results(inventory, result_paths)
     (evidence / "verified-swift-tests.json").write_text(json.dumps(verified, indent=2) + "\n")
     with open(os.devnull) as stdin:
-        for target in targets:
-            print(f"::group::XCTest {target}", flush=True)
-            subprocess.run(["/usr/bin/script", "-q", str(evidence / f"xctest-{target}.log"), *swift,
-                            "--disable-swift-testing", "--filter", "^" + re.escape(target) + r"\."],
-                           stdin=stdin, check=True)
-            print("::endgroup::", flush=True)
-        verified_xctests = verify_xctest_results(
-            xctest_inventory, [evidence / f"xctest-{target}.log" for target in targets])
+        # Every "swift test" command reloads the package, which takes about 10 seconds.
+        transcript = evidence / "xctest.log"
+        print(f"::group::XCTest {' '.join(targets)}", flush=True)
+        subprocess.run(["/usr/bin/script", "-q", str(transcript), *swift, "--disable-swift-testing",
+                        "--filter", "^(" + "|".join(map(re.escape, targets)) + r")\."],
+                       stdin=stdin, check=True)
+        print("::endgroup::", flush=True)
+        verified_xctests = verify_xctest_results(xctest_inventory, [transcript])
         (evidence / "verified-xctests.json").write_text(json.dumps(verified_xctests, indent=2) + "\n")
 
 

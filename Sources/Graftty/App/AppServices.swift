@@ -107,6 +107,7 @@ final class AppServices {
     /// path; this is the SIGKILL / hard-crash fallback. Retained here so
     /// the ticker outlives `startup()`. TEAM-PRESENCE-1.4.
     var presenceCleanupTicker: PollingTicker?
+    var openPromptTicker: PollingTicker?
     /// Sweeps worktrees that have remained stale for the full one-hour
     /// grace period. Retained here so the timer survives `startup()`.
     var staleWorktreeAutoDismissTicker: PollingTicker?
@@ -231,7 +232,8 @@ final class AppServices {
         let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore(), conversationBackup: DelegatedConversationBackup())
         remoteMacsModel.relayOwnershipStore = displayOwnershipStore
         self.remoteMacsModel = remoteMacsModel
-        remoteMacsModel.setTeamRouter(remoteTeamRouter)
+        remoteMacsModel.setTeamRouter(remoteTeamRouter, gitRelay: ParentGitRelay(
+            directory: AppState.defaultDirectory.appendingPathComponent("git-relay"), processes: parentMCPProcesses))
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()
 
         // Route PRStatusStore transitions through the inbox dispatcher.

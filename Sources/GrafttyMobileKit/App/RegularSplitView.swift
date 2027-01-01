@@ -21,6 +21,7 @@ struct RegularSplitView<Sidebar: View, Detail: View>: View {
     let idealSidebarWidth: CGFloat
     let maxSidebarWidth: CGFloat
     let isDarkTheme: Bool
+    let arrowKeys: WorktreeArrowKeys?
     let sidebar: Sidebar
     let detail: Detail
 
@@ -32,6 +33,7 @@ struct RegularSplitView<Sidebar: View, Detail: View>: View {
         idealSidebarWidth: CGFloat,
         maxSidebarWidth: CGFloat,
         isDarkTheme: Bool,
+        arrowKeys: WorktreeArrowKeys? = nil,
         @ViewBuilder sidebar: () -> Sidebar,
         @ViewBuilder detail: () -> Detail
     ) {
@@ -40,6 +42,7 @@ struct RegularSplitView<Sidebar: View, Detail: View>: View {
         self.idealSidebarWidth = idealSidebarWidth
         self.maxSidebarWidth = maxSidebarWidth
         self.isDarkTheme = isDarkTheme
+        self.arrowKeys = arrowKeys
         self.sidebar = sidebar()
         self.detail = detail()
     }
@@ -51,6 +54,7 @@ struct RegularSplitView<Sidebar: View, Detail: View>: View {
             idealSidebarWidth: idealSidebarWidth,
             maxSidebarWidth: maxSidebarWidth,
             isDarkTheme: isDarkTheme,
+            arrowKeys: arrowKeys,
             sidebar: sidebar,
             detail: detail,
             onSidebarWidthChange: { width in
@@ -128,8 +132,21 @@ private final class RegularSplitPrimaryHost<Content: View>: UIHostingController<
     }
 }
 
-private final class RegularSplitViewController: UISplitViewController {
+final class RegularSplitViewController: UISplitViewController {
     var onLayout: (@MainActor () -> Void)?
+    var arrowKeys: WorktreeArrowKeys?
+
+    /// UIKit asks on every key press, so this follows the focused text.
+    override var keyCommands: [UIKeyCommand]? {
+        guard let arrowKeys else { return super.keyCommands }
+        return (super.keyCommands ?? [])
+            + arrowKeys.keyCommands(over: arrowKeys.window.focusedResponder, action: #selector(performArrowCommand(_:)))
+    }
+
+    @objc func performArrowCommand(_ key: UIKeyCommand) {
+        guard let command = (key.propertyList as? String).flatMap(WorktreeArrowCommand.init(rawValue:)) else { return }
+        arrowKeys?.perform(command)
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -143,6 +160,7 @@ private struct RegularSplitControllerRepresentable<Sidebar: View, Detail: View>:
     let idealSidebarWidth: CGFloat
     let maxSidebarWidth: CGFloat
     let isDarkTheme: Bool
+    let arrowKeys: WorktreeArrowKeys?
     let sidebar: Sidebar
     let detail: Detail
     let onSidebarWidthChange: @MainActor (Double) -> Void
@@ -284,6 +302,8 @@ private struct RegularSplitControllerRepresentable<Sidebar: View, Detail: View>:
 
     func makeUIViewController(context: Context) -> UISplitViewController {
         let split = RegularSplitViewController(style: .doubleColumn)
+        split.arrowKeys = arrowKeys
+        arrowKeys?.window.splitView = split
         let coordinator = context.coordinator
         split.delegate = coordinator
         split.preferredSplitBehavior = .tile
@@ -336,6 +356,7 @@ private struct RegularSplitControllerRepresentable<Sidebar: View, Detail: View>:
     func updateUIViewController(_ split: UISplitViewController, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        (split as? RegularSplitViewController)?.arrowKeys = arrowKeys
 
         let style: UIUserInterfaceStyle = isDarkTheme ? .dark : .light
         if split.overrideUserInterfaceStyle != style {
@@ -393,6 +414,7 @@ private struct RegularSplitControllerRepresentable<Sidebar: View, Detail: View>:
         split.delegate = nil
         coordinator.primaryHost?.onLayout = nil
         (split as? RegularSplitViewController)?.onLayout = nil
+        (split as? RegularSplitViewController)?.arrowKeys = nil
     }
 }
 #endif

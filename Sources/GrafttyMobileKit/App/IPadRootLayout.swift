@@ -24,6 +24,8 @@ public struct IPadRootLayout: View {
     @Environment(\.remoteConnectionCoordinator) private var coordinator
     @Environment(\.multiHostFeed) private var feed
     @State private var showsHosts = false
+    @State private var arrowKeyWindow = WorktreeArrowKeys.Window()
+    private var stepController: SidebarStepController { appState.stepController }
     /// The host whose theme and keybindings are showing.
     @State private var presentationHostID: UUID?
     @State private var paneEnvironment: PaneEnvironment = .empty
@@ -81,7 +83,9 @@ public struct IPadRootLayout: View {
                 minSidebarWidth: projectRailWidth + 220,
                 idealSidebarWidth: max(projectRailWidth + 280, appState.sidebarWidth),
                 maxSidebarWidth: 676,
-                isDarkTheme: appState.theme.isDark
+                isDarkTheme: appState.theme.isDark,
+                arrowKeys: WorktreeArrowKeys(window: arrowKeyWindow, isStepping: { [stepController] in stepController.isStepping },
+                                             perform: performArrowCommand)
             ) {
                 Group {
                     if let feed, !feed.hosts.isEmpty {
@@ -111,7 +115,8 @@ public struct IPadRootLayout: View {
                                 selectPane(leaf)
                             },
                             onShowHosts: { showsHosts = true },
-                            session: appState.worktreeList
+                            session: appState.worktreeList,
+                            stepController: stepController
                         )
                     } else {
                         HostPickerView(store: hostStore)
@@ -144,12 +149,19 @@ public struct IPadRootLayout: View {
                               appState.selectedWorktreePath == displayedWorktreePath else { return }
                         selectPane(sessionName: sessionName)
                     },
+                    onFollowPane: { sessionName in
+                        guard selectionGeneration == appState.worktreeList.selectionGeneration,
+                              appState.selectedHostId == displayedHostID,
+                              appState.selectedWorktreePath == displayedWorktreePath else { return }
+                        showPane(sessionName: sessionName)
+                    },
                     onBackToWorktrees: {
                         showWorktreeList()
                     },
                     onNewTerminal: createDrawerTerminal,
                     onNavigateHistory: navigateHistory,
                     onOpenNextPending: {
+                        stepController.cancel()
                         Self.openNextPendingWorktree(appState: appState, liveRows: feed?.state.liveRows ?? [],
                                                      hostID: { feed?.state.hostID(for: $0) })
                     },
@@ -163,6 +175,7 @@ public struct IPadRootLayout: View {
                 .background(appState.theme.background)
             }
         }
+        .environment(stepController)
         // IPAD-1.8: route the host's ghostty theme through SwiftUI's
         // color scheme so the system-rendered sidebar-toggle button
         // (and other built-in chrome) picks contrast that matches the
@@ -224,6 +237,9 @@ public struct IPadRootLayout: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.message) }
         .onDisappear {
+            stepController.cancel()
+            // The source holds this view, which holds the controller.
+            stepController.source = nil
             paneMutations.reset()
             let previous = detachPaneEnvironment()
             Task { await previous.close() }
@@ -401,6 +417,12 @@ public struct IPadRootLayout: View {
     }
 
     private func selectPane(sessionName: String) {
+        stepController.cancel(openingNothing: true)
+        showPane(sessionName: sessionName)
+    }
+
+    /// Also runs without the user, as an opened worktree settles on a pane.
+    private func showPane(sessionName: String) {
         guard let key = selectedMutationKey, let worktree = selectedWorktree,
               canSelectWorkspacePane(sessionName) else { return }
         recordExplicitSelection()
@@ -437,6 +459,7 @@ public struct IPadRootLayout: View {
     }
 
     private func showWorktreeList() {
+        stepController.cancel()
         recordExplicitSelection()
         Self.applyBackToWorktrees(appState: appState)
     }
@@ -451,8 +474,29 @@ public struct IPadRootLayout: View {
         let worktrees = appState.latestWorktrees
         guard let path = appState.worktreeHistory.navigate(forward: forward, isAvailable: { path in
             worktrees.contains { $0.path == path }
-        }) else { return }
+        }) else { return stepController.cancel(openingNothing: true) }
+        stepController.cancel()
         selectWorktree(path: path)
+    }
+
+    private func stepThroughWorktrees(forward: Bool) {
+        // Search results are not the worktree list.
+        if !appState.sidebarNavigation.query.isEmpty { appState.sidebarNavigation.query = "" }
+        stepController.step(forward: forward)
+    }
+
+    private func performArrowCommand(_ command: WorktreeArrowCommand) {
+        let isBehindSheet = arrowKeyWindow.isBehindSheet
+        if command.isKept(byEmptyText: false, isStepping: stepController.isStepping && !isBehindSheet),
+           WorktreeArrowKeys.scrollPage(command, focused: arrowKeyWindow.focusedResponder) { return }
+        // Nothing a sheet has no use for may reach the worktrees behind it (KBD-6.10).
+        if isBehindSheet { return }
+        switch command {
+        case .back: navigateHistory(forward: false)
+        case .forward: navigateHistory(forward: true)
+        case .previous: stepThroughWorktrees(forward: false)
+        case .next: stepThroughWorktrees(forward: true)
+        }
     }
 
     private func navigateWorktree(forward: Bool) {
@@ -461,8 +505,9 @@ public struct IPadRootLayout: View {
             selectedPath: appState.selectedWorktreePath,
             forward: forward
         ) else {
-            return
+            return stepController.cancel(openingNothing: true)
         }
+        stepController.cancel()
         selectWorktree(path: path)
     }
 
@@ -486,6 +531,8 @@ public struct IPadRootLayout: View {
             navigateWorktree(forward: forward)
         case .switchAgentView:
             appState.flipAgentView()
+        case let .worktreeArrow(command):
+            performArrowCommand(command)
         }
     }
 
@@ -596,7 +643,9 @@ public struct IPadRootLayout: View {
             !selectedMobileRemovedSessionNames.contains($0.sessionName)
         })?.sessionName {
             queueSplitFocusedPane(.down, target: target)
-        } else if let host = selectedHost, let path = appState.selectedWorktreePath, let coordinator {
+        } else if let host = selectedHost, let path = appState.selectedWorktreePath {
+            stepController.cancel(openingNothing: true)
+            guard let coordinator else { return }
             Task { @MainActor in
                 do {
                     let response = try await coordinator.sendWorktreeManagement(.open(worktreeID: path), to: host)
@@ -610,6 +659,7 @@ public struct IPadRootLayout: View {
         _ direction: PaneControlRequest.SplitDirection, target explicitTarget: String? = nil
     ) {
         guard let target = explicitTarget ?? appState.focusedPaneId else { return }
+        stepController.cancel(openingNothing: true)
         queuePaneMutation(.split(direction), target: target, followingFocus: explicitTarget == nil)
     }
 
@@ -816,6 +866,7 @@ struct IPadDetailColumn: View {
     let previewTheme: GhosttyThemeColors
     let ghosttyCommandContext: MobileGhosttyCommandContext
     let onSelectPane: (String) -> Void
+    var onFollowPane: ((String) -> Void)? = nil
     let onBackToWorktrees: () -> Void
     var onNewTerminal: () -> Void = {}
     var onNavigateHistory: (Bool) -> Void = { _ in }
@@ -938,6 +989,7 @@ struct IPadDetailColumn: View {
                 },
                 ghosttyCommandContext: ghosttyCommandContext,
                 onSelectPane: onSelectPane,
+                onFollowPane: onFollowPane,
                 onBackToWorktrees: onBackToWorktrees,
                 workspaceStore: appState.workspaceStore,
                 agentViews: appState.agentViews,

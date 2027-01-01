@@ -177,7 +177,7 @@ public struct RootView: View {
         .environment(\.mobileNotificationPaneActivation, notificationPaneActivation)
         .environment(\.recentPaneActions, MobileRecentPaneActions(history: iPadAppState.recentPanes, open: { entry in
             let id = UUID()
-            navigationIntent.begin()
+            beginNavigation()
             notificationPaneActivation.cancel()
             if let pending = notifications.pendingRoute { notifications.consume(pending) }
             notifications.discardPendingPush()
@@ -233,7 +233,7 @@ public struct RootView: View {
         .onChange(of: notifications.pendingRoute) { _, route in
             if route != nil {
                 notificationPaneActivation.cancel()
-                navigationIntent.begin()
+                beginNavigation()
                 recentPaneOpeningID = nil
             }
             Task { await activateNotification() }
@@ -292,13 +292,21 @@ public struct RootView: View {
         iPadAppState.recentPanes.record(hostID: host.id, hostLabel: host.label, worktree: worktree, sessionName: pane)
     }
 
+    /// The user tapped something that opens a pane, perhaps after a fetch. A sidebar
+    /// row waiting to open would count as newer navigation and drop the tap.
+    @discardableResult
+    private func beginNavigation() -> UInt64 {
+        iPadAppState.stepController.cancel()
+        return navigationIntent.begin()
+    }
+
     private func openContextWorktree(_ path: String, source: WorktreePanes, hostID: UUID?) -> Bool {
         guard scenePhase == .active, gate.state == .unlocked,
               let hostID, hostID == iPadAppState.selectedHostId,
               let host = hostStore.hosts.first(where: { $0.id == hostID }),
               source.path == iPadAppState.selectedWorktreePath
         else { return false }
-        let intent = navigationIntent.begin()
+        let intent = beginNavigation()
         let openingID = UUID()
         notificationPaneActivation.cancel()
         recentPaneOpeningID = openingID
@@ -339,6 +347,7 @@ public struct RootView: View {
     static func applyContextWorktree(_ target: (worktree: WorktreePanes, rows: [WorktreePanes]),
                                      host: Host, feed: MultiHostFeed, appState: MobileAppModel,
                                      compact: Bool, showsProjectRail: Bool) -> NavigationPath? {
+        appState.stepController.cancel()
         applyActivationRows(target.rows, worktree: target.worktree, host: host, feed: feed, to: appState)
         let row = target.worktree
         appState.selectedHostId = host.id
@@ -428,6 +437,7 @@ public struct RootView: View {
     /// Selects the worktree, pane and project resolved by a notification or recent pane.
     static func applyActivationTarget(_ target: MobileNotificationActivation.Target, host: Host, feed: MultiHostFeed,
                                       to appState: MobileAppModel) {
+        appState.stepController.cancel()
         applyActivationRows(target.rows, worktree: target.worktree, paneID: target.pane.sessionName,
                             host: host, feed: feed, to: appState)
         let project = SidebarProjection.projects([target.worktree]).first

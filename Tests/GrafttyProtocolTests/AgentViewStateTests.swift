@@ -14,7 +14,7 @@ struct AgentViewStateTests {
         return state
     }
 
-    @Test("@spec AGENT-6.465: While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.")
+    @Test("@spec AGENT-6.540: While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.")
     func modeAvailabilityAndVisitDecideChat() {
         var state = AgentViewState()
         #expect(state.mode == .terminal)

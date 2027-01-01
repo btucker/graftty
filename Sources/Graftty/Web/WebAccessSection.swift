@@ -1,4 +1,5 @@
 import SwiftUI
+import GrafttyCommandUI
 import GrafttyKit
 import GrafttyHostAgent
 
@@ -6,6 +7,8 @@ import GrafttyHostAgent
 struct WebAccessSection: View {
     @StateObject private var settings = WebAccessSettings.shared
     @EnvironmentObject private var controller: WebServerController
+
+    @State private var publicPort = 8443
 
     private static let tailscaleAdminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
 
@@ -24,13 +27,52 @@ struct WebAccessSection: View {
             if case let .listening(_, port) = controller.status,
                let host = controller.serverHostname {
                 baseURLRow(url: WebURLComposer.baseURL(host: host, port: port))
+                if let local = controller.localApproval {
+                    BrowserGrantRow(title: "Browser on this Mac", grant: local)
+                }
             }
         } header: {
             Text("Web Access")
         } footer: {
-            Text("Serves HTTPS only. Binds to Tailscale IPs. Allows only your Tailscale identity.")
+            Text("Private HTTPS requires your Tailscale identity. A browser on this Mac also needs a one-time code because a local proxy can appear as you.")
                 .foregroundStyle(.secondary)
                 .font(.caption)
+        }
+        if case let .listening(_, port) = controller.status, let host = controller.serverHostname {
+            Section {
+                if let gateway = controller.gateway {
+                    baseURLRow(url: WebURLComposer.baseURL(host: host, port: gateway.externalPort))
+                    LabeledContent("Forward in Terminal") {
+                        Text(verbatim: "tailscale funnel --tcp=\(gateway.externalPort) tcp://127.0.0.1:\(gateway.localPort)")
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                    BrowserGrantRow(title: "Temporary browser", grant: gateway.approval)
+                    Text("Revoke access, then stop Funnel with Control-C and verify the route is gone before releasing this port, changing Web Access or quitting.")
+                        .font(.caption)
+                    Button("Funnel is stopped — release port") { controller.releaseGateway() }
+                } else {
+                    Picker("Public HTTPS port", selection: $publicPort) {
+                        ForEach([443, 8443, 10000].filter { $0 != port }, id: \.self) { value in
+                            Text(verbatim: String(value)).tag(value)
+                        }
+                    }
+                    .onChange(of: port, initial: true) { _, value in
+                        if publicPort == value { publicPort = value == 8443 ? 443 : 8443 }
+                    }
+                    .disabled(controller.startingGateway)
+                    Button("Prepare temporary access…") {
+                        Task { await controller.startGateway(port: publicPort) }
+                    }.disabled(controller.startingGateway)
+                    if controller.gatewayFailed {
+                        Text("Could not open a local port. Try again.").foregroundStyle(.red)
+                    }
+                }
+            } header: {
+                Text("Temporary Web Access via Funnel")
+            } footer: {
+                Text("Opens a loopback HTTPS listener only. Use a dedicated, unused Funnel port. Anyone with the code can control your terminals for up to eight hours. Graftty never starts or stops Funnel.")
+                    .font(.caption)
+            }
         }
     }
 
@@ -127,5 +169,81 @@ struct WebAccessSection: View {
             Link("Open Tailscale admin", destination: Self.tailscaleAdminDNSURL)
                 .font(.caption)
         }
+    }
+}
+
+private struct BrowserGrantRow: View {
+    let title: String
+    let grant: WebBrowserApproval
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            LabeledContent(title) {
+                switch grant.status {
+                case .off:
+                    Button("Issue one-time code") { grant.issue() }
+                case let .waiting(code, expires):
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(verbatim: code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        expiry("Unused code", expires)
+                    }
+                case let .redeemed(expires):
+                    expiry("Code used", expires)
+                }
+            }
+        }
+    }
+
+    private func expiry(_ label: String, _ date: Date) -> some View {
+        HStack {
+            Text("\(label) · ends \(date.formatted(date: .abbreviated, time: .standard))").font(.caption)
+            Button("Revoke", role: .destructive) { grant.revoke() }
+        }
+    }
+}
+
+struct WebActivityButton: View {
+    @EnvironmentObject private var controller: WebServerController
+    @Environment(\.openSettings) private var openSettings
+
+    @State private var showingDetails = false
+    let activity: WebServerController.Activity
+
+    var body: some View {
+        let description = switch activity {
+        case .privateWeb: "Private Web connected"
+        case .temporary: "Temporary Web connected"
+        case .both: "Private and temporary Web connected"
+        }
+        Button { showingDetails.toggle() } label: {
+            ViewThatFits(in: .horizontal) {
+                Label("Web connected", systemImage: "globe").fixedSize()
+                Image(systemName: "globe")
+            }
+            .foregroundStyle(activity == .privateWeb ? Color.green : Color.orange)
+            .padding(.horizontal, 7).frame(height: 28)
+            .modifier(WorkspaceControlGlass())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingDetails, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(description).font(.headline)
+                if activity != .privateWeb {
+                    Button("Revoke temporary access", role: .destructive) {
+                        showingDetails = false
+                        controller.gateway?.approval.revoke()
+                    }
+                }
+                Button("Web Access Settings…") {
+                    showingDetails = false
+                    SettingsSelection.shared.tab = .advanced
+                    openSettings()
+                }
+            }
+            .padding()
+        }
+        .help(description)
+        .accessibilityLabel(description)
+        .accessibilityIdentifier("header.web")
     }
 }

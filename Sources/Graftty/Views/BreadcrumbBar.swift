@@ -39,6 +39,7 @@ struct BreadcrumbBar: View {
     var onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil
     /// The app-wide Chat or Terminal mode, and how to change it.
     var agentView: (mode: AgentViewMode, flip: () -> Void)? = nil
+    var webActivity: WebServerController.Activity? = nil
     @State private var showsHistory = false
     /// A narrow header leaves out the project name and folds the ports, so that the worktree's name keeps the room.
     /// Kept instead of the width, so that a resize does not rebuild the header at every step.
@@ -89,7 +90,13 @@ struct BreadcrumbBar: View {
             // otherwise the new names would fly in over the controls beside them.
             .transaction(value: sidebarHidden) { $0.animation = nil }
             .geometryGroup()
-            Spacer(minLength: 4)
+            // The names and chips take their room first. What is left decides whether Web activity has words.
+            Spacer(minLength: 4).layoutPriority(-2)
+            if let webActivity {
+                WebActivityButton(activity: webActivity)
+                    .worktreeHeaderWashControl()
+                    .layoutPriority(-1)
+            }
             if let agentView {
                 AgentViewSwitch(mode: agentView.mode, size: CGSize(width: 60, height: 28),
                                 foreground: theme.foreground, onFlip: agentView.flip)

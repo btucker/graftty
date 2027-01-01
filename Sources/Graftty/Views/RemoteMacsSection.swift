@@ -308,6 +308,8 @@ struct RemoteMacsSection: View {
     let selectedRemoteIdentity: RemoteMacIdentity?
     var selectedRemoteWorktreePath: String?
     var selectedRemotePaneSessionName: String?
+    /// Keyboard stepping, which can draw another row as selected. Nil outside the sidebar.
+    var stepController: SidebarStepController? = nil
     let theme: GhosttyTheme
     let onSelectRemoteMac: (RemoteMac) -> Void
     var onSelectRemoteWorktree: (RemoteMac, String) -> Void = { _, _ in }
@@ -700,10 +702,11 @@ struct RemoteMacsSection: View {
         let project = projectsByID?[projectID]
             ?? projects.first { $0.id == projectID }
             ?? SidebarProject(id: projectID, repositoryID: worktree.repositoryID ?? projectID, name: worktree.repoDisplayName)
+        let isOpen = selectedRemoteIdentity == RemoteMacIdentity(remoteMac) && selectedRemoteWorktreePath == worktree.path
         return HostedWorktree(
             worktree: worktree, context: contextForWorktree(worktree), displayName: displayName, hostLabel: hostLabel, project: project,
             projectIconData: projectIcons[.init(worktree)], drawingData: drawingData(for: worktree),
-            isActive: selectedRemoteIdentity == RemoteMacIdentity(remoteMac) && selectedRemoteWorktreePath == worktree.path,
+            isActive: stepController?.drawsSelected(MergedWorktreeList.identity(worktree), isSelected: isOpen) ?? isOpen,
             isCached: isCached, theme: theme)
     }
 

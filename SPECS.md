@@ -60,6 +60,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.26** The application shall light the speech bubble's half of the Agent view switch while the mode is Chat, and the terminal's half while it is Terminal.
 
+**LAYOUT-1.27** While connected browsers show as Web activity in the Mac window header, the application shall keep the Web activity button whole, before the Agent view switch and clear of the names and chips, and shall show its words only where the names and chips are whole.
+
 ### LAYOUT-2.x — Sidebar — Repository List
 
 **LAYOUT-2.1** While project navigation is visible, the application shall display an ordered project rail beside the selected project's worktrees and offer a global attention queue.
@@ -638,11 +640,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
-**LAYOUT-2.377** The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.
+**LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
 
 **LAYOUT-2.378** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
 
 **LAYOUT-2.379** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
+
+**LAYOUT-2.380** The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1319,6 +1323,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-4.33** When `graftty worktree remove` is invoked with `--dry-run` or `--if-merged`, the application shall require the `worktree_remove_preflight` capability and dispatch the distinct `remove_worktree_guarded` wire request; evaluate main-checkout, pin, in-flight, dirty-tree (using porcelain status with untracked files enabled), and optional merge guards (cached `PRStatusStore` `.merged` whose `headSHA` matches live `HEAD` or `git merge-base --is-ancestor -- HEAD <qualifiedDefaultRef>`, failing closed otherwise); return a structured `WorktreeRemoveDryRunResult` without waking or deleting on `--dry-run`; and enforce pin and `--if-merged` guards at admission and immediately before Git worktree deletion (including after stopping any dev container).
 
 **GIT-4.34** While a temporary worktree is stale and has no creation diagnostics to show, the application shall list it in Archive under All and Deleted and exclude it from active sidebar sections and counts.
+
+**GIT-4.35** When a worktree is deleted or its stale entry is dismissed, the host shall end every process under its terminals' shells, including those in process groups or sessions of their own, sending SIGKILL to any that outlast SIGTERM.
+
+**GIT-4.36** When a worktree is deleted, the host shall leave running the processes that detached from its terminals, except those the user chose to end, and shall end a chosen process only if it is still a detached process of that worktree.
+
+**GIT-4.37** When the application lists the ignored files that deleting a worktree removes, it shall list each file or folder a tool can't make again, name build output and caches once each on a separate line, and leave out symbolic links and files identical to the main checkout's.
+
+**GIT-4.38** When the user triggers Delete Worktree while detached processes of that worktree are running, the application shall name each one with its listening ports, group those that look alike, and end only those the user chooses. The Mac shall offer a checkbox for each, off at first, and mobile shall offer a second button that ends them all. If the host doesn't report them within two seconds, then the application shall ask without them.
+
+**GIT-4.39** When `graftty worktree remove` leaves detached processes running, the application shall print the PID, name and listening ports of each, and with `--dry-run` it shall print them before removing anything.
 
 ### GIT-5.x — Creating a Worktree
 
@@ -2156,6 +2170,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.14** If xcodebuild prints its launch banner but no tests start within ten more minutes, the iOS runner shall retry once on a fresh simulator and shall never apply that deadline to running tests.
 
+**TECH-6.15** While a macOS test process runs without GRAFTTY_SHOW_TEST_WINDOWS set, the test support shall keep every window transparent and closed to mouse events, so that tests do not cover or interrupt the desktop.
+
+**TECH-6.16** When a macOS test launcher receives a termination signal while its helper is silent, the launcher shall kill the helper process group and reap the helper without waiting for the batch deadline.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
@@ -2394,7 +2412,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-1.x — Binding
 
-**WEB-1.1** When web access is enabled, the application shall bind a local HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The application shall not bind to `127.0.0.1`.
+**WEB-1.1** When private Web Access is enabled, the application shall bind its private HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The private listener shall not bind to `127.0.0.1`.
 
 **WEB-1.2** The application shall not bind to `0.0.0.0`.
 
@@ -2438,9 +2456,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-2.x — Authorization
 
-**WEB-2.1** The application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
+**WEB-2.1** While serving private Web Access, the application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
 
-**WEB-2.2** The application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
+**WEB-2.2** While serving private Web Access, the application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
 
 **WEB-2.3** When `whois` fails or the resolved LoginName differs, the application shall respond with HTTP `403 Forbidden`.
 
@@ -2456,13 +2474,25 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.9** When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.
 
+**WEB-2.10** When the Mac preauthorizes a browser, the application shall throttle redemption attempts, accept the code once for eight hours from issue, and expire access at that same deadline or on revocation or stop.
+
+**WEB-2.11** While a temporary gateway is listening, the application shall bind only loopback TLS, use the selected external HTTPS authority, and require browser approval before any host data, command or socket credential.
+
+**WEB-2.12** When a private Web Access connection comes from the Mac itself, the application shall require both Tailscale owner authorization and a separate Mac browser approval.
+
+**WEB-2.13** When browser approval expires or is revoked, the application shall close its WebSockets and refuse the old credentials.
+
+**WEB-2.14** When private Web Access stops or is reconfigured, the application shall revoke local approval and retire the temporary listener.
+
+**WEB-2.15** While authenticated WebSockets are connected, the Mac shall show private or temporary Web activity in the window header until the last corresponding socket closes.
+
 ### WEB-3.x — Protocol
 
 **WEB-3.1** The application shall serve a single static page at `/` (and `/index.html`) that bootstraps the bundled web client.
 
 **WEB-3.2** When a client requests a path outside the API and bundled asset routes, the application shall serve `index.html` with `Content-Type: text/html; charset=utf-8` so the web client can resolve routes such as `/session/<name>`.
 
-**WEB-3.3** When a client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.
+**WEB-3.3** When a private client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.
 
 **WEB-3.4** WebSocket binary frames shall carry raw PTY bytes in both directions.
 
@@ -2508,7 +2538,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.3** The client shall enter owner-aware WebSocket sessions by sending a `hello` control frame on open with a fresh display client ID, kind `.web`, role `.interactive`, visibility, and the current terminal grid. Terminal resize events shall be sent as `ownerResize(clientID, epoch, cols, rows)` only after an ownership snapshot confirms this client as display owner; follower resizes shall update local presentation without resizing the remote PTY.
 
-**WEB-5.4** When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. Access to `/sessions` shall be gated by the same Tailscale-whois authorization as every other path (`WEB-2.1` / `WEB-2.2`).
+**WEB-5.4** When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. Private access requires Tailscale owner authorization. The temporary gateway requires WEB-2.11.
 
 **WEB-5.5** The client shall size the terminal grid to fill the host element using the renderer's font metrics (`cols = floor(host.clientWidth / metrics.width)`, `rows = floor(host.clientHeight / metrics.height)`) and shall not reserve any horizontal pixels for a native scrollbar, so the canvas occupies the full viewport width and the PTY column count matches the visible grid. Rationale: ghostty-web's bundled `FitAddon` unconditionally subtracts 15 px from available width for a DOM scrollbar (`proposeDimensions()` in `ghostty-web.js`), but Ghostty renders its scrollback scrollbar as a canvas overlay — using `FitAddon` leaves a ~15 px gap on the right edge and narrows wrapping (e.g., 148 cols instead of 150 on a 1200 px viewport with 8 px cells).
 
@@ -2542,11 +2572,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-6.2** The web client shall not forward terminal mouse events or OSC 52 clipboard sync.
 
-**WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to a Tailscale-authorized peer using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
+**WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to an authorized peer with any required browser approval using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
 
 ### WEB-7.x — Adding worktrees from the web client
 
-**WEB-7.1** When a client requests `GET /repos`, the application shall respond with a JSON array of the currently-tracked repositories (one entry per top-level `RepoEntry` in `AppState.repos`) with fields `path` (opaque absolute path round-tripped on `POST /worktrees`), `displayName` (matching the native sidebar's top-level label), and optional `defaultBranchStatus` (`branchName`, `remoteRef`, `behindCount`) when the default checkout is behind its origin default branch. Access is gated by the same Tailscale-whois authorization (`WEB-2.1` / `WEB-2.2`).
+**WEB-7.1** When a client requests `GET /repos`, the application shall respond with a JSON array of the currently-tracked repositories (one entry per top-level `RepoEntry` in `AppState.repos`) with fields `path` (opaque absolute path round-tripped on `POST /worktrees`), `displayName` (matching the native sidebar's top-level label), and optional `defaultBranchStatus` (`branchName`, `remoteRef`, `behindCount`) when the default checkout is behind its origin default branch. Private access requires Tailscale owner authorization. The temporary gateway requires WEB-2.11.
 
 **WEB-7.2** When a client sends `POST /worktrees` with a JSON body `{repoPath, worktreeName, branchName}`, the application shall create a new worktree under `<repoPath>/.worktrees/<worktreeName>` on a fresh branch named `<branchName>`, starting from the repo's resolved default branch (same `GitOriginDefaultBranch` resolution the native sheet uses); discover the new worktree into `AppState.repos` so it appears in the sidebar immediately; spawn its first ghostty surface via the same `TerminalManager.createSurfaces` path the native sheet uses; and respond with `200` and `{sessionName, worktreePath}`. The `sessionName` is the `ZMX-2.1`-derived name of the first leaf, suitable for use as `/session/<sessionName>`.
 
@@ -2953,6 +2983,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **KBD-5.5** When zero or one on-disk worktree is selectable, Ctrl+Option+Tab and Ctrl+Option+Shift+Tab shall be no-ops (return nil) while their chords remain reserved; non-on-disk worktrees (.stale/.creating/.deleting) shall never be navigation targets even when they carry attention.
 
 **KBD-5.6** When no worktree is selected, Ctrl+Option+Tab shall select the first attention worktree else the first on-disk worktree, and Ctrl+Option+Shift+Tab shall select the first attention worktree scanning backward from the end else the last on-disk worktree.
+
+### KBD-6.x
+
+**KBD-6.1** The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.
+
+**KBD-6.2** When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.
+
+**KBD-6.3** When the user presses Command+Down or Command+Up, the application shall select the next or previous row in the order the sidebar shows, skipping collapsed sections and projects, worktrees being created or deleted, and worktrees on hosts that are not connected, and shall stop at the first and last row.
+
+**KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, or holds either one down on Mac, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
+
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.
+
+**KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
+
+**KBD-6.7** While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.
+
+**KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
+
+**KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
+**KBD-6.10** While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.
+
+**KBD-6.11** If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
 
 ## PR — PR/MR Status Display
 
@@ -4676,7 +4730,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### REMOTE-5.x — Web Terminal Endpoint (`/ws`)
 
-**REMOTE-5.1** When a client requests a WebSocket upgrade to `/ws`, the application shall check Tailscale peer authorization even if the client has a valid WebSocket credential.
+**REMOTE-5.1** When a private client requests a WebSocket upgrade to `/ws`, the application shall check Tailscale peer authorization even if the client has a valid WebSocket credential.
 
 **REMOTE-5.2** While a session terminal is served over `/ws`, the application shall route its terminal and ownership traffic through the same `SessionDisplayOwnershipStore` instance used by SSH-attached clients, so a take-control transition originating from either transport is visible identically to the other.
 
@@ -4934,7 +4988,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.18** When GrafttyMobile selects a closed local or relayed worktree over an authenticated management connection, the application shall open the worktree before navigating to its running pane layout.
 
-**REMOTE-13.19** While GrafttyMobile views a relayed terminal, opening or resizing the follower shall not steal downstream display ownership; input shall claim ownership when needed, ownership loss shall permit a later reclaim, and the downstream owner's authoritative grid shall be reported back through the outer session.
+**REMOTE-13.19** When the device controlling a relayed terminal reports its size, the application shall request automatic control from the pane's own host and apply that size once granted, without overriding another device's explicit takeover there; input shall claim ownership when needed, ownership loss shall permit a later reclaim, and the downstream owner's authoritative grid shall be reported back through the outer session.
 
 **REMOTE-13.20** When multiple mobile split commands complete, the application shall focus the newest split-created pane confirmed by the snapshot unless a newer explicit selection superseded it.
 
@@ -5065,6 +5119,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.100** When a Mac relays a terminal from another host, it shall attach there as itself without declaring that it opens links, bundling its hello, visibility and resume cursor into the attach.
 
 **REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
+
+**REMOTE-13.102** When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.
+
+**REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5358,6 +5416,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.72** When Update Runner syncs agent tools with skill overwrite enabled, the application shall transfer each selected provider's local user skills and plugins with overwrite requested after verifying the runner's identity.
 
+**REMOTE-22.73** If another process already holds the host lease, then the application shall report the host as busy and close only its own lock file descriptor.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.
@@ -5516,6 +5576,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-26.30** When a Linux Dev Container command is canceled or times out, the application shall stop its isolated process group, including descendants that ignore graceful termination, before reporting cancellation or timeout.
 
+**REMOTE-26.31** When a host without its own Git sign-in fetches or pushes a project launched from a Mac, the application shall carry the Git connection to that Mac, which shall reach the upstream repository with its own sign-in and report a push as successful only after the upstream repository accepts it.
+
+**REMOTE-26.32** If a host pushes through a Mac to the default branch, to a branch the Mac did not launch there, or with a deletion or non-fast-forward update, then the Mac shall reject the whole push before contacting the upstream repository or shall leave its refs unchanged.
+
+**REMOTE-26.33** If a host requests Git access for a project that the Mac did not launch there, or its access was revoked, then the Mac shall refuse the transfer and end any that is running, and shall never offer commits that exist only in the Mac's checkout.
+
+**REMOTE-26.34** When a relayed Git request is repeated because its reply was lost, the application shall return or accept the same bytes once, and shall hold further input while its bounded queue is full.
+
+**REMOTE-26.35** When a Mac offers Git access to a host, the host shall send only pushes through the Mac if it can read origin by itself, all origin traffic if it cannot, and nothing if a trial push shows that its own sign-in works, and shall leave the user's own push address in place.
+
+**REMOTE-26.36** When an approved remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
+
+**REMOTE-26.37** If a launch that added Git access for a branch later fails on the host, then the Mac shall withdraw that branch's access without waiting for the caller to check the launch.
+
 ### REMOTE-27.x — Native session replication and restore
 
 **REMOTE-27.1** While a delegated host is reachable, the application shall regularly copy worktree-associated native Claude and Codex session data to the recorded parent, excluding authentication files.
@@ -5595,6 +5669,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-28.31** When the user types or resizes an idle clone terminal, the application shall wake the next poll without overlapping terminal requests.
 
 **REMOTE-28.32** When a local user skill changes on the source host, the application shall keep the destination skill and report a collision by default, and replace the destination skill with the new version (including removed files) when overwriting existing skills is enabled, while preserving unrelated destination skills.
+
+**REMOTE-28.33** When copying Codex configuration between hosts, the application shall query installed plugins without fetching the full catalog and fall back to the CLI inventory if the installed-only API is unavailable.
 
 ### REMOTE-29.x — AWS Spot evacuation
 
@@ -5839,6 +5915,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.59** When a paired Mac sets automatic updates on a supported container runner, the runner shall persist the opt-in independently of manual update requests and report its current setting and version.
 
 **REMOTE-33.60** When the Mac receives a runner update capability, the Devices pane shall offer automatic updates and an immediate update check for that runner only.
+
+**REMOTE-33.61** Before the host sends a chat reply or update to a device, the application shall check again that the device is paired, and otherwise send nothing from the conversation.
 
 ### REMOTE-34.x
 
@@ -6442,6 +6520,78 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.3** While an iPhone session's worktree has no previews, the application shall leave the Preview button out of the session's header, keep listing the worktree's previews, and show the button when one arrives.
 
+## CHAT — Chat
+
+### CHAT-1.x — Conversation Model
+
+**CHAT-1.1** If a conversation record has a kind this version does not know, then the application shall decode it as unknown and keep the records around it.
+
+**CHAT-1.2** When the user sends a message during the agent's turn, the application shall add it to the request of that turn.
+
+**CHAT-1.3** When the user sends a message after the agent's turn ended, the application shall start a new request, also while a background task still runs.
+
+**CHAT-1.4** When an automatic turn names the task, tool or message that caused it, the application shall add it to the request of that cause.
+
+**CHAT-1.5** If an automatic turn has no known cause, then the application shall show it under a line of its own and leave the state of every request unchanged.
+
+**CHAT-1.6** When the agent follows a text of at most 200 characters in one plain paragraph with another step, the application shall treat the text as a note that folds with the steps.
+
+**CHAT-1.7** While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.
+
+**CHAT-1.8** While the agent waits for an answer, the application shall call its request one that needs the user.
+
+**CHAT-1.9** If a turn is cut off, then the application shall call its request stopped and never working.
+
+**CHAT-1.10** The application shall never show launch text as the user's words, or a command that only reports to Graftty as a step.
+
+**CHAT-1.11** The application shall say that steps changed nothing only when the worktree was compared and no file had changed.
+
+**CHAT-1.12** The application shall derive the same conversation from the same events however they are grouped.
+
+**CHAT-1.13** When something changes in a long conversation, the application shall send only the request it belongs to.
+
+**CHAT-1.14** While a request has thousands of steps, the application shall send only the text or the step that changed.
+
+**CHAT-1.15** If a change does not fit the conversation a device holds, then the application shall load the conversation again.
+
+**CHAT-1.16** When the user holds a message for the agent's next turn, the application shall show it as a request of its own that waits to start, and give that request the turn that takes the message.
+
+**CHAT-1.17** When a message is taken back, the application shall remove it, and its request if that holds nothing else.
+
+**CHAT-1.20** When a device asks for the new conversation and the host is older, the application shall show today's Chat.
+
+**CHAT-1.21** While a viewer has not asked for the new conversation, the host shall never send it one.
+
+**CHAT-1.22** The application shall read and answer a running helper of any earlier version through a message format that never changes.
+
+**CHAT-1.23** When a device opens a conversation again and the host still holds every update it missed, the application shall keep what it shows and load only those updates.
+
+**CHAT-1.30** While the theme's own colors have too little contrast, the application shall adjust conversation text to at least 4.5 to 1.
+
+**CHAT-1.31** While the window has no room for a 380 point conversation beside a 480 point panel, the application shall use the iPhone arrangement.
+
+**CHAT-1.32** While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and no turn shall take it.
+
+### CHAT-2.x
+
+**CHAT-2.1** If a process other than the Graftty app connects to the helper, then the helper shall close the connection without reading a request.
+
+**CHAT-2.2** If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
+
+**CHAT-2.3** If a process connects to the helper and then turns into the Graftty app, then the helper shall ignore every request made through that connection.
+
+**CHAT-2.4** When the helper decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.
+
+**CHAT-2.5** While the helper belongs to a build signed by a team, the helper shall refuse an app that the team did not sign.
+
+**CHAT-2.6** While the helper runs, its socket shall be readable and writable only by its user, in a folder only that user can open.
+
+**CHAT-2.7** If the Graftty app connects to the helper and another program then runs in its process, then the helper shall ignore every request that program makes.
+
+**CHAT-2.8** If the path of the helper's socket is too long for the system, then the helper shall report the length instead of starting.
+
+**CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
@@ -6496,7 +6646,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.3** When the user activates an agent-stop desktop notification, the application shall focus the pane whose session produced it, falling back to the worktree's first pane when the session no longer resolves.
 
-**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
+**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn attention and the prompts that AGENT-3.68 says are over, and older unowned legacy attention, while preserving other identified sessions, user notifications, and command-finished markers.
 
 **AGENT-3.5** When a top-level provider hook reports a bare turn Stop, the application shall record an unseen stopped turn for the worktree without creating a needs-input prompt or a waiting-for-you notification.
 
@@ -6618,6 +6768,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
+**AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
+
+**AGENT-3.69** When Claude reports that an agent's batch of tool calls is over, the application shall end that agent's own open prompts, including one the user declined, and keep its subagents' prompts and its stopped-turn card.
+
+**AGENT-3.70** When an agent's hooks report a worktree other than the one that owns its pane, the application shall record the agent's prompt on its pane and end it there.
+
+**AGENT-3.71** When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.
+
+**AGENT-3.72** While a Claude prompt is open, when the readable session status of the same Claude process changed after the prompt was asked and has shown no open dialog for one second, the application shall end that agent's own prompts and keep its subagents' prompts.
+
+**AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
+
+**AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6650,7 +6814,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.10** When `graftty worktree add --remote <Mac>` is invoked, the CLI shall accept a connected Mac name or device ID and an optional destination project, alongside the existing branch and agent launch options.
 
-**AGENT-5.11** When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and missing or ambiguous matches shall fail before mutation.
+**AGENT-5.11** When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and unknown explicit projects or ambiguous matches shall fail before mutation.
 
 **AGENT-5.12** When a CLI requests a worktree on a connected Mac, the application shall route creation and status over either an outgoing or incoming authenticated connection, preserve the operation ID across retries, and return a device-qualified message address.
 
@@ -6715,6 +6879,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-5.42** If the requested effort is unsupported by the provider, then the host shall reject the launch and identify the supported levels.
 
 **AGENT-5.43** When two agents share a worktree, the host shall retain each agent’s requested model and effort independently, publish the requested model to viewers and reuse that selection on a failed launch retry.
+
+**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile and requesting approval once.
+
+**AGENT-5.45** If automatic remote project setup fails, then the application shall report the reason to the CLI and create no worktree, and a launch sent again with that operation ID shall start over.
+
+**AGENT-5.46** While one automatic project setup runs on a host, the application shall hold later setups for that host and later launches of that project until it ends, so parallel launches of a new project share one configured checkout.
+
+**AGENT-5.47** When agent_add names a remote host over MCP, the application shall request a worktree and agent on that host for the caller's project, resend the same operation while the host prepares, and return the operation as pending if preparation outlasts the call.
+
+**AGENT-5.48** If configuring a new remote checkout fails after the host registers it, then the application shall repeat setup on the project's next launch instead of starting an agent in the unconfigured checkout.
+
+**AGENT-5.49** If the host has no default agent for the launch that set up its project, then the application shall repeat setup on the project's next launch, so that an agent named there is installed before it starts.
 
 ### AGENT-6.x
 
@@ -7504,7 +7680,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
-**AGENT-6.465** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
+**AGENT-6.465** The installed Graftty team skill shall tell agents to act on a teammate message that concerns their current task, and never to treat one as the user's approval, as permission for a denied action, or as a reason to start unrelated work.
 
 **AGENT-6.466** When the mode is set, including to the current mode, the application shall end every terminal visit.
 
@@ -7653,6 +7829,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.538** When the user flips to Chat as soon as an agent's terminal opens on iPhone or iPad, the application shall send the terminal no resize while Chat shows, and when the terminal shows again and this device still controls it, shall give it the size it has on screen.
 
 **AGENT-6.539** While the application is in Terminal mode, when the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone, the application shall open that agent's terminal and close the report unless the terminal is already on screen, scroll it to the message, start no visit and leave control of the terminal where it is.
+
+**AGENT-6.540** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
 
 ## CLI — CLI
 
@@ -8586,7 +8764,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-3.10** While the pull request is inside the Mac window header's folded chip, the application shall offer to open it, refresh it and copy its URL in that chip's menu, above the ports, or from a chip with only an icon when there are no ports.
 
-**PORTS-3.11** While the Mac window header is at least 480 points wide, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.
+**PORTS-3.11** While the Mac window header is at least 480 points wide, or 520 points while it also shows Web activity, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.
 
 ### PORTS-4.x
 

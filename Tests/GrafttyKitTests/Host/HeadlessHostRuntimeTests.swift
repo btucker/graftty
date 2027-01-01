@@ -806,8 +806,9 @@ struct HeadlessHostRuntimeTests {
         let url = "https://example.invalid/team/app.git"
         let request = WorktreeManagementRequest.setupProject(.init(origin: url, agents: []))
         let wire = try JSONDecoder().decode(WorktreeManagementRequest.self, from: JSONEncoder().encode(request))
-        guard case .repositories(let repos) = await runtime.manage(wire), let repository = repos.first else {
-            Issue.record("Runner did not return its first checkout"); return
+        let setup = await runtime.manage(wire)
+        guard case .repositories(let repos) = setup, let repository = repos.first else {
+            Issue.record("Runner did not return its first checkout: \(setup)"); return
         }
         #expect(runtime.state.repos.map(\.path) == [repository.id])
         let response = await runtime.manage(.create(repositoryID: repository.id, worktreeName: "task", branchName: "task",
@@ -880,10 +881,10 @@ struct HeadlessHostRuntimeTests {
 
     /// Retain an already-prepared environment so deletion tests do not depend
     /// on Docker or on the Git version required for container creation.
-    private func containerDeletionFixture(names: [String] = ["container"]) async throws -> ContainerDeletionFixture {
+    private func containerDeletionFixture(names: [String] = ["container"], failure: String? = nil) async throws -> ContainerDeletionFixture {
         let (root, configuration, _) = try fixture()
         try await #require(GitFixtureScope.template).initializeEmptyCheckout(at: root)
-        let executor = HostDevContainerFake()
+        let executor = HostDevContainerFake(failure: failure)
         let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: HostTerminalFake(), devContainers: .init(executor: executor))
         _ = try await runtime.registerRepository(root.path)
         for name in names {
@@ -1053,6 +1054,31 @@ struct HeadlessHostRuntimeTests {
         #expect(calls.contains { $0.starts(with: ["docker", "rm"]) })
         let discovered = try await GitWorktreeDiscovery.discover(repoPath: fixture.root.path)
         #expect(!discovered.contains { $0.path == fixture.path })
+    }
+
+    @Test("If container cleanup fails after Git removed the worktree, the host still ends the detached processes that the user chose", .timeLimit(.minutes(1)))
+    func failedContainerCleanupStillEndsChosenProcesses() async throws {
+        let fixture = try await containerDeletionFixture(failure: "cleanup")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+        shell.arguments = ["-c", "set -m; sleep 300 >/dev/null 2>&1 &"]
+        shell.currentDirectoryURL = URL(fileURLWithPath: fixture.path)
+        try shell.run()
+        // Not `waitUntilExit`: on Linux it also waits for the job that the shell leaves behind.
+        var chosen: [DetachedProcess] = []
+        for _ in 0..<250 where chosen.map(\.name) != ["sleep"] {
+            try await Task.sleep(for: .milliseconds(20))
+            chosen = await WorktreeProcesses.detached(worktreePath: fixture.path, sessionNames: [])
+        }
+        defer { for process in chosen { kill(process.pid, SIGKILL) } }
+        try #require(chosen.map(\.name) == ["sleep"])
+
+        await #expect(throws: (any Error).self) {
+            _ = try await fixture.runtime.removeWorktree(fixture.path, force: false, endProcesses: chosen)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.path))
+        #expect(!chosen.contains { WorktreeProcesses.Identity($0).isRunning })
     }
 
     @Test("A failed container stop restores its running environment before rejecting deletion", arguments: ["cancel", "timeout", "caller-cancel"])
@@ -2058,7 +2084,7 @@ struct HeadlessHostRuntimeTests {
         var clear = request
         clear.subagentAttentionReason = nil
         let t = Date()
-        try handoff.subagent(request, at: t)
+        try handoff.prompt(request, at: t)
         #expect(handoff.hasPendingEventFiles())
         // A failed write must leave the event retryable, even in the same process.
         let file = root.appendingPathComponent("state.json")
@@ -2074,13 +2100,146 @@ struct HeadlessHostRuntimeTests {
         let restored = try AppState.load(from: root)
         #expect(restored.worktree(forPath: root.path)?.paneAttention[slot] != nil)
         #expect(runtime.state.worktree(forPath: root.path)?.paneAttention[slot]?.timestamp == t)
-        try handoff.subagent(clear, at: t.addingTimeInterval(2))
-        try handoff.subagent(request, at: t)
+        try handoff.prompt(clear, at: t.addingTimeInterval(2))
+        try handoff.prompt(request, at: t)
         try runtime.consumeAttentionActivities(handoff: handoff)
         let tree = try #require(runtime.state.worktree(forPath: root.path))
         #expect(tree.paneAttention.isEmpty)
         #expect(tree.agentProgressTimes.isEmpty)
         #expect(!handoff.hasPendingEventFiles())
+    }
+
+    @Test("@spec AGENT-3.71: When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.")
+    func ownPromptSurvivesDowntime() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        func isWaiting() throws -> Bool {
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true
+        }
+        func finish(_ call: String, at date: Date) throws {
+            try handoff.progress(worktree: root.path, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, hookEvent: .postToolUse, toolCall: call)
+        }
+        let request = TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane, attentionReason: .permission, toolCall: "asked", promptID: UUID())
+        let start = Date()
+        try handoff.prompt(request, at: start)
+        #expect(try isWaiting())
+        _ = await runtime.handle(.teamHook(request))
+        try finish("sibling", at: start.addingTimeInterval(60))
+        #expect(try isWaiting())
+        try finish("asked", at: start.addingTimeInterval(61))
+        #expect(try !isWaiting())
+
+        var again = request
+        again.promptID = UUID()
+        var batch = TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane)
+        #expect(throws: (any Error).self) { try handoff.prompt(batch) }
+        batch.endsPrompts = true
+        try handoff.prompt(batch, at: start.addingTimeInterval(69))
+        try handoff.prompt(again, at: start.addingTimeInterval(70))
+        #expect(try isWaiting())
+        try handoff.prompt(batch, at: start.addingTimeInterval(71))
+        #expect(try !isWaiting())
+    }
+
+    @Test func agentThatExitsLeavesNoPrompt() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        func isWaiting() -> Bool { runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true }
+        let agent = Process()
+        agent.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        agent.arguments = ["60"]
+        try agent.run()
+        defer { agent.terminate() }
+        let pid = agent.processIdentifier
+        try runtime.presence.write(TeamPresenceRecord(teamID: "team", worktree: root.path, runtime: .codex,
+            paneSessionName: pane, pid: pid, processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(), runtimeSessionID: "session"))
+        _ = await runtime.handle(.teamHook(TeamHookRequest(callerWorktree: root.path, runtime: .codex, event: .preToolUse,
+            sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked")))
+        await runtime.endFinishedPrompts()
+        #expect(isWaiting())
+        agent.terminate()
+        agent.waitUntilExit()
+        await runtime.endFinishedPrompts()
+        #expect(!isWaiting())
+    }
+
+    /// Each change republishes every pane to the connected clients.
+    @Test func followingPromptsChangesNothingUntilOneEnds() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        var changes = 0
+        runtime.onPanesChanged = { changes += 1 }
+        await runtime.endFinishedPrompts()
+        #expect(changes == 0)
+    }
+
+    @Test func queuedStopThatKeepsThePromptDoesNotReportItsPaneBusy() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        try handoff.prompt(TeamHookRequest(callerWorktree: root.path, runtime: .antigravity, event: .preToolUse,
+            sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked"), at: start)
+        _ = try handoff.stop(worktree: root.path, agentID: nil, runtime: .antigravity, sessionID: "session", paneSessionName: pane,
+                             stopHookActive: true, subagentsRunning: true, stoppedAt: start.addingTimeInterval(1))
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        #expect(runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true)
+        #expect(runtime.agentLiveness.livenessBySession[pane] != .busy)
+    }
+
+    @Test func queuedSiblingProgressDoesNotReportTheWaitingPaneBusy() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        func isBusy(afterFinishing call: String, at date: Date) throws -> Bool {
+            try handoff.progress(worktree: root.path, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, paneSessionName: pane, hookEvent: .postToolUse, toolCall: call)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.agentLiveness.livenessBySession[pane] == .busy
+        }
+        try handoff.prompt(TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane, attentionReason: .permission, toolCall: "asked"), at: start)
+        #expect(try !isBusy(afterFinishing: "sibling", at: start.addingTimeInterval(1)))
+        #expect(try isBusy(afterFinishing: "asked", at: start.addingTimeInterval(2)))
+    }
+
+    @Test func queuedPromptFromAnotherDirectoryReportsItsPaneWaiting() async throws {
+        let (root, config, initial) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = initial
+        let entered = root.appendingPathComponent("entered").path
+        state.repos[0].worktrees.append(WorktreeEntry(path: entered, branch: "entered", state: .running))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        func isBusy(after event: TeamHookEvent, in worktree: String, reason: AgentHookAttentionReason? = nil, at date: Date) throws -> Bool {
+            try handoff.progress(worktree: worktree, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, paneSessionName: pane, hookEvent: event, attentionReason: reason)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.agentLiveness.livenessBySession[pane] == .busy
+        }
+        #expect(try isBusy(after: .userPromptSubmit, in: root.path, at: start))
+        #expect(try !isBusy(after: .permissionRequest, in: entered, reason: .permission, at: start.addingTimeInterval(1)))
     }
 
     @Test func fileStopClearsASubagentPromptOnceNoAgentCanOwnIt() async throws {

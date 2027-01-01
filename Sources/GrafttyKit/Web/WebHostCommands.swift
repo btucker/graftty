@@ -12,7 +12,7 @@ extension WorktreeManagementRequest {
     var isAvailableToBrowsers: Bool {
         switch self {
         case .agentModels, .agentCompletions, .worktreeAgentCompletions, .agentConversation, .addAgent,
-             .hostPresentation, .listRepositories, .create, .pullDefaultBranch, .open, .rename, .delete,
+             .hostPresentation, .listRepositories, .create, .pullDefaultBranch, .open, .rename, .delete, .deletionPreview,
              .acknowledge, .acknowledgeOccurrence, .explainRequest, .answerRequest, .terminalText, .worktreeDetail,
              .moveProject, .moveWorktree, .setWorktreeOrder, .setPinnedRank, .setWorktreeQueue, .setWorktreePinned,
              .setProjectRank, .projectIcon, .worktreeIcon:
@@ -37,11 +37,13 @@ extension WebServer {
     enum WebSocketTarget: Equatable, Sendable {
         case terminal(String)
         case chat
+        case presence
     }
 
     /// What a WebSocket request asks for; nil for anything the server does not serve.
     static func webSocketTarget(in uri: String) -> WebSocketTarget? {
-        uri == "/ws/chat" ? .chat : webSocketSession(in: uri).map(WebSocketTarget.terminal)
+        if uri == "/ws/presence" { return .presence }
+        return uri == "/ws/chat" ? .chat : webSocketSession(in: uri).map(WebSocketTarget.terminal)
     }
 }
 

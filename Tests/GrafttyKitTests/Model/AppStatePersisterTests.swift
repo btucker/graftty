@@ -457,9 +457,7 @@ struct AppStatePersisterWaitForNextSaveTests {
         writer.failNextWrite(with: DiskFull())
         persister.markDirty(state(selecting: "/retry-me"))
         timer.fire()
-        await writer.waitBrieflyForWrite(number: 1)
-        // Ensure the failed timer write has completed before calling waitForNextSave.
-        try await Task.sleep(for: .milliseconds(20))
+        persister.queue.sync {}
 
         try await persister.waitForNextSave()
         #expect(writer.written.map(\.selectedWorktreePath) == ["/retry-me"])

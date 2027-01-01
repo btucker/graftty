@@ -30,8 +30,8 @@ struct DeleteWorktreeConfirmationTests {
         var deleted: [String] = []
         var confirmationWindow: NSWindow?
         DeleteWorktreeConfirmation.present(worktreePath: targetPath, on: window, prompt: {
-            WorktreeDeletionPrompt(name: "task", hasRunningProcesses: false, ignoredFiles: [])
-        }) { path, host in
+            WorktreeDeletionPrompt(name: "task", hasRunningProcesses: false, preview: .init(ignoredFiles: .init()))
+        }) { path, host, _ in
             confirmationWindow = host
             deleted.append(path)
             state.removeWorktree(atPath: path)
@@ -56,7 +56,7 @@ struct DeleteWorktreeConfirmationTests {
     @spec GIT-4.2: When the user triggers "Delete Worktree", the application shall display a confirmation dialog that names the worktree, whose informative text explicitly states "This will delete the worktree but not the branch.", whose default button is Cancel, and that warns about processes still running in the worktree and about files ignored by Git, which are deleted without another warning. The dialog shall list the ignored files of a local worktree and shall warn about ignored files in general when it cannot list them.
     """)
     func confirmationNamesTheWorktreeAndWhatWillBeLost() {
-        let clean = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, ignoredFiles: [])
+        let clean = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, preview: .init(ignoredFiles: .init()))
         let config = DeleteWorktreeConfirmation.configuration(clean)
         #expect(config.messageText == "Delete “fix-login”?")
         #expect(config.informativeText == "This will delete the worktree but not the branch.")
@@ -64,7 +64,7 @@ struct DeleteWorktreeConfirmationTests {
         #expect(config.secondaryButton == "Delete Worktree")
 
         let files = [".env"] + (1...9).map { "cache-\($0)/" }
-        let busy = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: true, ignoredFiles: files).message
+        let busy = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: true, preview: .init(ignoredFiles: .init(files: files))).message
         #expect(busy.hasPrefix("This will delete the worktree but not the branch."))
         #expect(busy.contains("Processes are still running"))
         #expect(busy.contains("\n.env\n"))
@@ -72,8 +72,54 @@ struct DeleteWorktreeConfirmationTests {
         #expect(!busy.contains("cache-8/"))
         #expect(busy.hasSuffix("… (2 more)"))
 
-        let unknown = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, ignoredFiles: nil).message
+        let unknown = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, preview: nil).message
         #expect(unknown.contains("Files ignored by Git, such as .env, will also be deleted."))
+
+        let generated = WorktreeDeletionPrompt(name: "fix-login", hasRunningProcesses: false, preview: .init(
+            ignoredFiles: .init(files: [".env"], generated: [".venv", "__pycache__", "a", "b", "c", "d"]))).message
+        #expect(generated.hasSuffix("deleted:\n.env\n\nBuild output and caches will be deleted too: .venv, __pycache__, a, b, c and 1 more."))
+    }
+
+    @Test("""
+    @spec GIT-4.38: When the user triggers Delete Worktree while detached processes of that worktree are running, the application shall name each one with its listening ports, group those that look alike, and end only those the user chooses. The Mac shall offer a checkbox for each, off at first, and mobile shall offer a second button that ends them all. If the host doesn't report them within two seconds, then the application shall ask without them.
+    """)
+    func offersToEndDetachedProcesses() throws {
+        let server = DetachedProcess(pid: 10, startTime: 1, name: "node server.ts", ports: [8742])
+        let handlers = (20...21).map { DetachedProcess(pid: $0, startTime: 1, name: "chrome_crashpad_handler") }
+        let prompt = WorktreeDeletionPrompt(name: "task", hasRunningProcesses: false,
+                                            preview: .init(ignoredFiles: .init(), detachedProcesses: [server] + handlers))
+        #expect(prompt.processChoices.map(\.title) == ["node server.ts (port 8742)", "chrome_crashpad_handler × 2"])
+        #expect(prompt.messageListingProcesses.hasSuffix("node server.ts (port 8742)\nchrome_crashpad_handler × 2"))
+        #expect(!prompt.message.contains("node"))
+
+        let choices = try #require(DeleteWorktreeConfirmation.ProcessChoices(prompt))
+        #expect(choices.selected.isEmpty)
+        let buttons = choices.arrangedSubviews.compactMap { $0 as? NSButton }
+        #expect(buttons.count == 2)
+        buttons[1].state = .on
+        #expect(choices.selected == handlers)
+        #expect(choices.frame.height > 40)
+
+        let many = (1...9).map { DetachedProcess(pid: $0, startTime: 1, name: "p\($0)") }
+        let grouped = WorktreeDeletionPrompt(name: "task", hasRunningProcesses: false, preview: .init(detachedProcesses: many)).processChoices
+        #expect(grouped.count == 6)
+        #expect(grouped.last?.title == "4 more")
+        #expect(grouped.flatMap(\.processes) == many)
+    }
+
+    @Test func confirmationDoesNotWaitForAHostThatCannotAnswer() async {
+        let preview = WorktreeDeletionPreview(ignoredFiles: .init(files: [".env"]))
+        #expect(await WorktreeDeletionPreview.fetch(worktreeID: "/w") { request in
+            request == .deletionPreview(worktreeID: "/w") ? .deletionPreview(preview) : .ok
+        } == preview)
+        #expect(await WorktreeDeletionPreview.fetch(worktreeID: "/w") { _ in
+            .error(code: "unsupported", message: "", forceAllowed: false, shortStatus: nil)
+        } == nil)
+        #expect(await WorktreeDeletionPreview.fetch(worktreeID: "/w", timeout: .milliseconds(20)) { _ in
+            // Ignores cancellation, as a stuck connection does.
+            await Task.detached { try? await Task.sleep(for: .seconds(5)) }.value
+            return .deletionPreview(preview)
+        } == nil)
     }
 
     @Test func remoteRowWarnsAboutLiveAgentsAndIgnoredFiles() {
@@ -95,7 +141,7 @@ struct DeleteWorktreeConfirmationTests {
             let row = WorktreePanes(path: "/repo/task", displayName: "task", repoDisplayName: "repo", displayBranch: "task",
                                     state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
                                     agents: agent.map { [AgentSessionInfo(id: "a", name: "Agent", provider: "claude", status: $0, sessionName: "s")] })
-            return WorktreeDeletionPrompt(name: "task", localRow: row, terminalNeedsConfirmation: terminal, ignoredFiles: [])
+            return WorktreeDeletionPrompt(name: "task", localRow: row, terminalNeedsConfirmation: terminal, preview: nil)
         }
         #expect(prompt(agent: "running", terminal: false).hasRunningProcesses)
         #expect(prompt(agent: nil, terminal: true).hasRunningProcesses)

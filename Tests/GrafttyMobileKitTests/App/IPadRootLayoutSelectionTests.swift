@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 import SwiftUI
+import WebKit
 import XCTest
 import GrafttyCommandUI
 import GrafttyProtocol
@@ -10,6 +11,13 @@ import GrafttyProtocol
 @MainActor
 @Suite("IPadRootLayout selection routing")
 struct IPadRootLayoutSelectionTests {
+    private static let fixedSemantics: [MobileGhosttyCommandSemantic] = WorktreeArrowCommand.allCases.map { .worktreeArrow($0) } + [
+        .navigateWorktree(forward: true),
+        .navigateWorktree(forward: false),
+        .ghostty(.nextTab),
+        .ghostty(.previousTab),
+        .switchAgentView,
+    ]
 
     private func freshAppState() -> MobileAppModel {
         MobileAppModel(defaults: UserDefaults(suiteName: "IPadRootLayoutSelectionTests-\(UUID().uuidString)")!)
@@ -268,10 +276,89 @@ struct IPadRootLayoutSelectionTests {
             isEnabled: { _ in false }
         )
 
-        #expect(MobileGhosttyCommandButtons.renderableCommands(for: context).prefix(2).map(\.semantic) == [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
+        #expect(MobileGhosttyCommandButtons.renderableCommands(for: context).prefix(6).map(\.semantic) == Array(Self.fixedSemantics.prefix(6)))
+    }
+
+    @Test("@spec KBD-6.8: While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.")
+    func iPadListsArrowCommands() {
+        var performed: [MobileGhosttyCommandSemantic] = []
+        let context = MobileGhosttyCommandContext(
+            keybindingSet: MobileGhosttyKeybindingSet(bridge: GhosttyKeybindBridge(chords: [
+                .newSplitRight: ShortcutChord(key: "arrowup", modifiers: [.command]),
+                .newSplitDown: ShortcutChord(key: "d", modifiers: [.command, .shift]),
+            ]), source: .hostResolved),
+            perform: { performed.append($0) },
+            isEnabled: { _ in true })
+
+        let listed = MobileGhosttyCommandButtons.listedCommands(for: context)
+        #expect(listed.prefix(4).map(\.label) == ["Back", "Forward", "Previous Worktree", "Next Worktree"])
+        #expect(listed.prefix(4).map(\.input) == [
+            UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
         ])
+        #expect(listed.prefix(4).allSatisfy { $0.modifierFlags == .command })
+        // A host binding on Command+Up gives way; its other bindings stay.
+        #expect(!listed.contains { $0.semantic == .ghostty(.newSplitRight) })
+        #expect(listed.contains { $0.semantic == .ghostty(.newSplitDown) })
+
+        MobileGhosttyCommandButtons.hardwareKeyboardCommands(for: context).prefix(4).forEach { $0.perform() }
+        #expect(performed == WorktreeArrowCommand.allCases.map { .worktreeArrow($0) })
+    }
+
+    @Test("Text that can use Command and an arrow keeps it, except from a step in progress")
+    func arrowKeysOutrankOnlyIdleText() {
+        let field = UITextField(), editor = UITextView(), transcript = UITextView()
+        transcript.isEditable = false
+        transcript.text = "Done."
+        for responder in [field, editor, transcript] {
+            #expect(WorktreeArrowKeys.commands(over: responder, isStepping: false) == WorktreeArrowCommand.allCases)
+        }
+        field.text = "one"
+        editor.text = "two"
+        for responder in [field, editor] {
+            #expect(WorktreeArrowKeys.commands(over: responder, isStepping: false).isEmpty)
+            #expect(WorktreeArrowKeys.commands(over: responder, isStepping: true) == [.previous, .next])
+        }
+        // A web page's fields keep their keys, and a terminal publishes its own commands.
+        #expect(WorktreeArrowKeys.commands(over: UIView(), isStepping: true).isEmpty)
+        #expect(WorktreeArrowKeys.commands(over: nil, isStepping: true).isEmpty)
+    }
+
+    @Test("Finding the focused view looks at each view once, however deep it is")
+    func findingTheFocusedViewIsLinear() {
+        final class Counter { var visits = 0 }
+        final class NestedView: UIView {
+            var counter: Counter?
+            var holdsFocus = false
+            override var isFirstResponder: Bool {
+                counter?.visits += 1
+                return holdsFocus
+            }
+        }
+        let counter = Counter(), views = (0..<20).map { _ in NestedView() }
+        for view in views { view.counter = counter }
+        for (outer, inner) in zip(views, views.dropFirst()) { outer.addSubview(inner) }
+        views[19].holdsFocus = true
+        counter.visits = 0
+        #expect(views[0].focusedResponder === views[19])
+        #expect(counter.visits == views.count)
+    }
+
+    @Test("A web page being read takes the arrow shortcuts instead of the sidebar")
+    func webPageScrollsInsteadOfNavigating() {
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        for command in WorktreeArrowCommand.allCases {
+            #expect(WorktreeArrowKeys.scrollPage(command, focused: page.scrollView))
+            #expect(!WorktreeArrowKeys.scrollPage(command, focused: UITextField()))
+            #expect(!WorktreeArrowKeys.scrollPage(command, focused: nil))
+        }
+    }
+
+    @Test func attentionCommandsAreRenamed() {
+        let context = MobileGhosttyCommandContext(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false })
+        let attention = MobileGhosttyCommandButtons.listedCommands(for: context).filter {
+            [.navigateWorktree(forward: true), .navigateWorktree(forward: false)].contains($0.semantic)
+        }
+        #expect(attention.map(\.label) == ["Next Worktree Needing Attention", "Previous Worktree Needing Attention"])
     }
 
     @Test("fixed worktree execution is a no-op with one eligible worktree")
@@ -714,14 +801,7 @@ struct IPadRootLayoutSelectionTests {
 
         let commands = MobileGhosttyCommandButtons.renderableCommands(for: context)
 
-        #expect(commands.map(\.semantic) == [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
-            .ghostty(.nextTab),
-            .ghostty(.previousTab),
-            .switchAgentView,
-            .ghostty(.newSplitRight),
-        ])
+        #expect(commands.map(\.semantic) == Self.fixedSemantics + [.ghostty(.newSplitRight)])
         #expect(commands.contains { $0.semantic == .ghostty(.newSplitDown) } == false)
     }
 
@@ -742,13 +822,7 @@ struct IPadRootLayoutSelectionTests {
             )
         }
 
-        let fixedSemantics: [MobileGhosttyCommandSemantic] = [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
-            .ghostty(.nextTab),
-            .ghostty(.previousTab),
-            .switchAgentView,
-        ]
+        let fixedSemantics = Self.fixedSemantics
         for source in [
             MobileGhosttyKeybindingSource.loading,
             .hostResolved,
@@ -823,14 +897,9 @@ struct IPadRootLayoutSelectionTests {
         let commands = MobileGhosttyCommandButtons.hardwareKeyboardCommands(for: context)
         commands.forEach { $0.perform() }
 
-        #expect(performed == [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
-            .ghostty(.nextTab),
-            .ghostty(.previousTab),
-            .switchAgentView,
-        ])
+        #expect(performed == Self.fixedSemantics)
         #expect(commands.map(\.modifierFlags) == [
+            .command, .command, .command, .command,
             [.control, .alternate],
             [.control, .alternate, .shift],
             [.control],
@@ -851,14 +920,7 @@ struct IPadRootLayoutSelectionTests {
             perform: { _ in },
             isEnabled: { _ in true }
         )
-        #expect(MobileGhosttyCommandButtons.renderableCommands(for: staleContext).map(\.semantic) == [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
-            .ghostty(.nextTab),
-            .ghostty(.previousTab),
-            .switchAgentView,
-            .ghostty(.newSplitRight),
-        ])
+        #expect(MobileGhosttyCommandButtons.renderableCommands(for: staleContext).map(\.semantic) == Self.fixedSemantics + [.ghostty(.newSplitRight)])
 
         let loadingSet = IPadRootLayout.keybindingSetForStartingHostRefresh()
 
@@ -869,13 +931,7 @@ struct IPadRootLayoutSelectionTests {
             perform: { _ in },
             isEnabled: { _ in true }
         )
-        #expect(MobileGhosttyCommandButtons.renderableCommands(for: loadingContext).map(\.semantic) == [
-            .navigateWorktree(forward: true),
-            .navigateWorktree(forward: false),
-            .ghostty(.nextTab),
-            .ghostty(.previousTab),
-            .switchAgentView,
-        ])
+        #expect(MobileGhosttyCommandButtons.renderableCommands(for: loadingContext).map(\.semantic) == Self.fixedSemantics)
     }
 
     @Test("""

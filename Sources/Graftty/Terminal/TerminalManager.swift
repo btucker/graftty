@@ -331,10 +331,10 @@ final class TerminalManager: ObservableObject {
     /// modifiers dynamically.
     @Published private(set) var keybindBridge: GhosttyKeybindBridge =
         GhosttyKeybindBridge(resolver: { _ in nil }) {
-        didSet { cachedHistoryScrollChords = Array(keybindBridge.historyChords.values) }
+        didSet { cachedHistoryScrollChords = keybindBridge.watchedHistoryChords }
     }
 
-    /// Cached snapshot of `keybindBridge.historyChords.values` so per-key
+    /// Cached snapshot of `keybindBridge.watchedHistoryChords` so per-key
     /// dispatch avoids copying the bridge or allocating an array.
     private(set) var cachedHistoryScrollChords: [ShortcutChord] = []
 
@@ -1415,20 +1415,26 @@ final class TerminalManager: ObservableObject {
 
     /// Request close on each named surface and drop our reference. The surface itself
     /// is freed when the last strong reference to the `SurfaceHandle` drops.
-    func destroySurfaces(terminalIDs: [PaneSlotID]) {
+    /// `endingProcesses` is for a worktree that is going away: processes that a closed
+    /// pane may leave running would have nothing left to belong to.
+    func destroySurfaces(terminalIDs: [PaneSlotID], endingProcesses: Bool = false) {
         for id in terminalIDs {
-            destroySurface(terminalID: id)
+            destroySurface(terminalID: id, endingProcesses: endingProcesses)
         }
     }
 
     func destroySurface(terminalID: PaneSlotID) {
+        destroySurface(terminalID: terminalID, endingProcesses: false)
+    }
+
+    private func destroySurface(terminalID: PaneSlotID, endingProcesses: Bool) {
         ImagePreviewStore.shared.dismiss(terminalID)
         if let scanner = portScanner {
             Task { await scanner.unregisterPane(terminalID) }
         }
         surfaces[terminalID]?.requestClose()
         forgetSurfaceRuntimeState(for: terminalID)
-        killZmxSession(for: terminalID)
+        killZmxSession(for: terminalID, endingProcesses: endingProcesses)
         forgetTrackingState(for: terminalID)
         hostManagedPaneCommandHandlers[terminalID] = nil
         remoteAgentTabs[terminalID] = nil
@@ -1697,9 +1703,13 @@ final class TerminalManager: ObservableObject {
     /// the main thread because subprocess wait can take tens of ms; we
     /// don't want to block UI. Result is intentionally ignored — kill of
     /// an already-gone session is the success outcome.
-    private func killZmxSession(for terminalID: PaneSlotID) {
+    private func killZmxSession(for terminalID: PaneSlotID, endingProcesses: Bool) {
         guard let launcher = zmxLauncher, launcher.isAvailable else { return }
         guard let name = zmxSessionName(for: terminalID) else { return }
+        if endingProcesses {
+            Task.detached(priority: .utility) { await launcher.killEndingProcesses(sessionName: name) }
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
             launcher.kill(sessionName: name)
         }

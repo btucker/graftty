@@ -1,3 +1,4 @@
+import { preferences } from '../preferences';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearch, useNavigate } from '@tanstack/react-router';
 import { Icon } from '../theme/Icon';
@@ -17,11 +18,11 @@ const SELECTED_KEY = 'graftty.selected';
 const BY_PROJECT_KEY = 'graftty.selectedByProject';
 
 function lastSelected(): string | null {
-  try { return localStorage.getItem(SELECTED_KEY); } catch { return null; }
+  try { return preferences().getItem(SELECTED_KEY); } catch { return null; }
 }
 
 function lastSelectedByProject(): Record<string, string> {
-  try { return (JSON.parse(localStorage.getItem(BY_PROJECT_KEY) ?? '{}') ?? {}) as Record<string, string>; } catch { return {}; }
+  try { return (JSON.parse(preferences().getItem(BY_PROJECT_KEY) ?? '{}') ?? {}) as Record<string, string>; } catch { return {}; }
 }
 
 export function DesktopShell() {
@@ -63,7 +64,7 @@ export function DesktopShell() {
     const owner = worktree && projectOf(worktree);
     if (!owner) return;
     try {
-      localStorage.setItem(BY_PROJECT_KEY, JSON.stringify({ ...lastSelectedByProject(), [owner.id]: worktree.path }));
+      preferences().setItem(BY_PROJECT_KEY, JSON.stringify({ ...lastSelectedByProject(), [owner.id]: worktree.path }));
     } catch { /* Private browsing: a project opens its first worktree. */ }
   };
 
@@ -74,7 +75,7 @@ export function DesktopShell() {
     setEmptyProjectID(null);
     setSelectedPath(path);
     setFocusedSession(session);
-    try { localStorage.setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
+    try { preferences().setItem(SELECTED_KEY, path); } catch { /* Private browsing: selection lasts for this visit. */ }
     // This choice is newer than a worktree that still waits to be listed, which must not replace it.
     if (openedPath) void navigate({ to: '/', replace: true });
   };

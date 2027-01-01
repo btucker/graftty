@@ -41,3 +41,36 @@ public enum GrafttyNavigationShortcuts {
         return winners
     }
 }
+
+/// Worktree navigation on Command and the arrow keys, shared by the Mac and iPad.
+public enum WorktreeArrowCommand: String, CaseIterable, Sendable, Hashable {
+    case back, forward, previous, next
+
+    public var label: String {
+        switch self {
+        case .back: return "Back"
+        case .forward: return "Forward"
+        case .previous: return "Previous Worktree"
+        case .next: return "Next Worktree"
+        }
+    }
+
+    public var chord: ShortcutChord {
+        let key = switch self {
+        case .back: "arrowleft"
+        case .forward: "arrowright"
+        case .previous: "arrowup"
+        case .next: "arrowdown"
+        }
+        return ShortcutChord(key: key, modifiers: [.command])
+    }
+
+    /// Moves through the sidebar's rows rather than Back history.
+    public var isStep: Bool { self == .previous || self == .next }
+
+    /// Whether focused text keeps this command for its cursor (KBD-6.5). Empty text
+    /// has no cursor to move, and text that takes focus must not stop a step in progress.
+    public func isKept(byEmptyText isEmpty: Bool, isStepping: Bool) -> Bool {
+        !isEmpty && !(isStepping && isStep)
+    }
+}

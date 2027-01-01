@@ -6,6 +6,9 @@ public protocol HostTerminalDriver: AnyObject {
     func sessionInventory() async throws -> ZmxLauncher.SessionInventory?
     func start(_ configuration: ZmxSpawnConfiguration) async throws
     func kill(_ session: String) async throws
+    /// `kill(_:)` for a worktree that is going away. Also ends the processes under the
+    /// session's shell that would outlive it.
+    func killEndingProcesses(_ session: String) async throws
     func send(_ text: String, to session: String) async throws
     func show(_ session: String, lines: Int) async throws -> String
     func detachAll()
@@ -13,6 +16,7 @@ public protocol HostTerminalDriver: AnyObject {
 
 public extension HostTerminalDriver {
     func sessionInventory() async throws -> ZmxLauncher.SessionInventory? { nil }
+    func killEndingProcesses(_ session: String) async throws { try await kill(session) }
 }
 
 /// Bootstraps zmx daemons and detaches once each daemon is live, leaving the
@@ -116,6 +120,10 @@ public final class ZmxHostTerminalDriver: HostTerminalDriver {
         guard !remaining.contains(session) else {
             throw HostRuntimeError.invalid(result.stderr)
         }
+    }
+
+    public func killEndingProcesses(_ session: String) async throws {
+        try await launcher.endingProcesses(sessionName: session) { try await kill(session) }
     }
 
     public func send(_ text: String, to session: String) async throws {

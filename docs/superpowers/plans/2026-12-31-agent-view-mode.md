@@ -90,7 +90,7 @@ public struct AgentViewState: Equatable, Sendable {
 
 `typed(in:)` while the mode is Chat and no visit exists starts a `.typing` visit. It has no effect on screen until Chat becomes available, so nothing has to detect that moment. During a `.prompt` visit in phase `.cleared` it moves to `.staying`.
 
-- [ ] **Step 1: Write failing state tests**, each with its own `@spec` (extend from AGENT-6.465):
+- [ ] **Step 1: Write failing state tests**, each with its own `@spec` (extend from AGENT-6.466):
   - Terminal mode shows no Chat; Chat mode shows it only when available; a visit shows the terminal for that tab alone.
   - `setMode` clears visits, also when set to the current mode.
   - Typing in Chat mode before Chat is available, then `chatAvailable: true`: `showsChat` is false and `shownVisit?.reason == .typing`. Without typing, `showsChat` is true. Typing in Terminal mode starts nothing.

@@ -284,6 +284,23 @@ class MacRunnerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected_status)
                 self.assertEqual(result.stdout, b"out\xfferr\xfe")
 
+    def test_pending_termination_is_serviced_while_helper_is_silent(self):
+        child = mock.Mock(pid=123)
+
+        def interrupted_wait(readers, writers, exceptional, timeout):
+            # Model SIGTERM arriving just before the native wait begins. Python
+            # only dispatches the handler when control returns to the interpreter.
+            self.assertLess(timeout, 10, "A quiet pipe can delay cancellation past the shutdown deadline")
+            signal.raise_signal(signal.SIGTERM)
+            self.fail("Pending SIGTERM did not stop the launcher")
+
+        with mock.patch.object(mac_runner.subprocess, "Popen", return_value=child), mock.patch.object(
+                select, "select", interrupted_wait), mock.patch.object(os, "killpg") as kill, self.assertRaises(SystemExit) as status:
+            mac_runner.run_swift_testing_batch(["helper"], {})
+        self.assertEqual(status.exception.code, 143)
+        kill.assert_called_once_with(child.pid, signal.SIGKILL)
+        child.wait.assert_called_once()
+
     def test_terminating_launcher_reaps_its_running_helper(self):
         runner = str(Path(mac_runner.__file__).resolve())
         process = subprocess.Popen([sys.executable, runner, "--swift-testing-batch", "{}",
@@ -372,7 +389,7 @@ class MacPlanTests(unittest.TestCase):
 
     def test_shared_mac_resources_get_exclusive_processes(self):
         names = ["FilePreviewWindowTests", "FilePreviewWindowConstraintTests", "DedicatedChromeBackendTests",
-                 "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
+                 "MacPagedOutputDeadlockTests", "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
         ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
         batches = test_plan.mac_batches(ids)
         self.assertEqual([batch.isolated for batch in batches], [False] + [True] * len(names))

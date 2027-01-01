@@ -3,6 +3,7 @@ import ArgumentParser
 import Testing
 @testable import GrafttyCLI
 import enum GrafttyKit.NotificationMessage
+import struct GrafttyKit.RemoteWorktreeCreation
 import enum GrafttyKit.ResponseMessage
 
 @Suite("Control socket permission failures")
@@ -33,6 +34,25 @@ struct SocketClientPermissionTests {
             _ = try SocketClient.sendExpectingResponse(message, sleep: { _ in Issue.record("Unexpected retry") }, operation: operation)
         }
         #expect(attempts == 2)
+    }
+
+    @Test("A lost reply to a remote launch is resent by operation ID instead of failing the tool call")
+    func remoteLaunchSurvivesLostReply() throws {
+        let creation = RemoteWorktreeCreation(callerWorktree: "/repo", project: nil, worktreeName: "fix", branchName: "fix",
+            existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "op-1")
+        let launch = NotificationMessage.remoteWorktree(target: "Studio", request: .createDefaultAgent(creation))
+        // Launches wait longer than other requests for approval, so their timeout is a socket error.
+        let lost: [CLIError] = [.socketTimeout, .socketClosedWithoutResponse, .socketBusy,
+                                .socketError("Connection timed out after 76 seconds")]
+        for error in lost {
+            #expect(try MCPCommand.sendRetainingRemoteLaunch(launch) { _ in throw error } == .worktreeCreateRetry(operationID: "op-1"))
+            #expect(throws: CLIError.self) {
+                _ = try MCPCommand.sendRetainingRemoteLaunch(.teamList(callerWorktree: "/repo")) { _ in throw error }
+            }
+        }
+        #expect(throws: CLIError.self) {
+            _ = try MCPCommand.sendRetainingRemoteLaunch(launch) { _ in throw CLIError.appNotRunning }
+        }
     }
 
     @Test func worktreeWaitsReportDenialWithoutPolling() throws {

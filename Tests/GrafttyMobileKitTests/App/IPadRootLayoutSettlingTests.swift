@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+@testable import GrafttyCommandUI
 import GrafttyProtocol
 import SwiftUI
 import Testing
@@ -260,6 +261,98 @@ struct IPadRootLayoutSettlingTests {
         #expect(box.storageValue == "isolated-value")
         #expect(box.sidebarHorizontalClass == .compact)
         #expect(box.sidebarColorScheme == .dark)
+    }
+
+    /// UIKit gives a focused text field Command and an arrow unless a command
+    /// claims priority, so what the split view publishes decides who gets the key.
+    @Test("Focused text gives up the arrow shortcuts it has no use for, and Back and Forward change the worktree", .timeLimit(.minutes(1)))
+    func arrowShortcutsFollowFocusedText() async throws {
+        // A host that cannot be reached would report no rows at any moment, which clears the selection.
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: false)
+        defer { fixture.cleanUp() }
+        await fixture.unlock()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = UIHostingController(rootView: fixture.root)
+        window.makeKeyAndVisible()
+        let host = try #require(window.rootViewController)
+        try await awaitCommittedLayout("The split view is on screen") { firstSplitView(in: host)?.viewIfLoaded?.window === window }
+        let split = try #require(firstSplitView(in: host) as? RegularSplitViewController)
+        func offered() -> [WorktreeArrowCommand] {
+            (split.keyCommands ?? []).filter(\.wantsPriorityOverSystemBehavior)
+                .compactMap { ($0.propertyList as? String).flatMap(WorktreeArrowCommand.init(rawValue:)) }
+        }
+
+        let field = UITextField(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+        split.view.addSubview(field)
+        #expect(offered().isEmpty)
+        try #require(field.becomeFirstResponder())
+        #expect(offered() == WorktreeArrowCommand.allCases)
+        field.text = "one two"
+        #expect(offered().isEmpty)
+        field.text = ""
+
+        let state = fixture.state
+        let worktrees = ["/repo/a", "/repo/b"].map { path in
+            WorktreePanes(path: path, displayName: path, repoDisplayName: "repo", displayBranch: "main", state: .running,
+                          isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        }
+        state.latestWorktrees = worktrees
+        func select(_ path: String) async throws {
+            state.select(hostID: state.selectedHostId, worktreePath: path, paneID: nil)
+            try await awaitCommittedLayout("\(path) is in Back history") { state.worktreeHistory.recentTargets.contains(path) }
+        }
+        try await select("/repo/a")
+        try await select("/repo/b")
+        for (command, path) in [(WorktreeArrowCommand.back, "/repo/a"), (.forward, "/repo/b")] {
+            try #require(field.becomeFirstResponder())
+            let key = try #require(split.keyCommands?.first { $0.propertyList as? String == command.rawValue })
+            split.performArrowCommand(key)
+            #expect(state.selectedWorktreePath == path)
+        }
+    }
+
+    @Test("Tapping a notification gives up the row waiting to open before its worktree is found", .timeLimit(.minutes(1)))
+    func tappingANotificationGivesUpThePendingRow() async throws {
+        // Without a host there is no sidebar list to replace the rows set below.
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: false)
+        defer { fixture.cleanUp() }
+        await fixture.unlock()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.traitOverrides.verticalSizeClass = .regular
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = UIHostingController(rootView: fixture.root)
+        window.makeKeyAndVisible()
+        let host = try #require(window.rootViewController)
+        try await awaitCommittedLayout("The split view is on screen") { firstSplitView(in: host)?.viewIfLoaded?.window === window }
+
+        let worktrees = ["a", "b", "c"].map { name in
+            WorktreePanes(path: "/repo/" + name, displayName: name, repoDisplayName: "repo", displayBranch: name, state: .running,
+                          isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        }
+        let rows = MergedWorktreeList.build(rows: worktrees, availability: { _ in .reachable }, projectIsOnSeveralHosts: false)
+            .temporary.map { WorktreeStepRow(projectID: "p", row: $0) }
+        try #require(rows.count == 3)
+        let controller = SidebarStepController(clock: VirtualClock())
+        controller.source = .init(rows: { rows }, selectedID: { rows[0].row.id }, currentHold: { WorktreeActivitySections().hold },
+                                  highlight: { _ in }, returnTo: { _ in }, open: { _ in })
+        fixture.state.stepController = controller
+        for _ in 0..<2 { controller.step(forward: true) }
+        #expect(controller.highlightedID == rows[2].row.id)
+
+        let route = MobileStopNotificationRoute(hostID: UUID(), worktreePath: "/repo/d", worktreeID: nil, originDeviceID: nil, paneID: nil)
+        let tap = MobileAgentNotifications.request(for: MobileStopNotification(identifier: "stop", pushDelivery: nil,
+            timestamp: Date(), title: "", subtitle: "", body: "", route: route))
+        for _ in 0..<200 where controller.highlightedID != nil {
+            // With no host to open, the app's check at launch can discard a tap before the view sees it.
+            fixture.notifications.open(tap)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(controller.highlightedID == nil)
+        #expect(controller.hold == nil)
     }
 
     private func firstSplitView(in controller: UIViewController) -> UISplitViewController? {

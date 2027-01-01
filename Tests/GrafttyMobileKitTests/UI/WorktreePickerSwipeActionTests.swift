@@ -52,6 +52,11 @@ struct WorktreePickerSwipeActionTests {
         let body = WorktreePickerSwipeAction.delete.dialogBody(for: row)
         #expect(body.hasPrefix("This will delete the worktree but not the branch."))
         #expect(body.contains("such as .env"))
+        let known = WorktreePickerSwipeAction.delete.dialogBody(for: row, preview: .init(
+            ignoredFiles: .init(files: ["notes.md"], generated: ["dist"]),
+            detachedProcesses: [.init(pid: 9, startTime: 1, name: "node server.ts", ports: [8742])]))
+        #expect(known.contains("notes.md"))
+        #expect(known.hasSuffix("node server.ts (port 8742)"))
         #expect(WorktreePickerSwipeAction.dismiss.dialogTitle(for: row) == "Dismiss Worktree?")
         #expect(WorktreePickerSwipeAction.dismiss.dialogBody(for: row) == "This will remove this stale entry from Graftty.")
     }

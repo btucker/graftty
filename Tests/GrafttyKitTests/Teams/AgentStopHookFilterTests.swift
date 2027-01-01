@@ -122,4 +122,19 @@ struct ClaudeToolCallKeyTests {
         #expect(try key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#)
             == key(#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[],"answers":{"Ship?":"Yes"}}}"#))
     }
+
+    @Test("A question and its answer name the same tool call for every provider", arguments: [
+        ("tool_name", "AskUserQuestion"), ("tool_name", "request_user_input"), ("toolCall", "ask_question"),
+    ])
+    func questionKeepsItsToolCall(field: String, tool: String) {
+        func key(_ tool: String, answered: Bool) -> String? {
+            let input: [String: Any] = answered ? ["questions": [], "answers": ["a": "b"]] : ["questions": []]
+            let payload: [String: Any] = field == "toolCall"
+                ? ["toolCall": ["name": tool, "args": input]] : ["tool_name": tool, "tool_input": input]
+            return AgentStopHookFilter.toolCallKey(stdinJSON: payload)
+        }
+        #expect(key(tool, answered: false) != nil)
+        #expect(key(tool, answered: false) == key(tool, answered: true))
+        #expect(key(tool, answered: false) != key("Read", answered: false))
+    }
 }

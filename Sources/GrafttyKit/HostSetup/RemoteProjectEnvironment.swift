@@ -164,7 +164,58 @@ struct RemoteProjectEnvironment: Codable, Sendable {
         try await HostAgentEnvironment.executor(path: providerPath(), base: CLIRunner(terminatesOnCancellation: true))
     }
 
-    static func inventory(_ provider: TeamHookRuntime, executor: any CLIExecutor) async throws -> [InventoryEntry] {
+    private static func readInstalledCodexPlugins(environment: [String: String]) throws -> [InventoryEntry] {
+        try Task.checkCancellation()
+        let session = try CodexPluginSession(directory: URL(fileURLWithPath: NSHomeDirectory()), environment: environment)
+        let result = try session.request(2, "plugin/installed", [:])
+        guard let marketplaces = result["marketplaces"] as? [[String: Any]],
+              let errors = result["marketplaceLoadErrors"] as? [Any], errors.isEmpty else {
+            throw RemoteSkillError("Codex could not read its installed plugins.")
+        }
+        var entries: [InventoryEntry] = []
+        for market in marketplaces {
+            guard let plugins = market["plugins"] as? [[String: Any]] else {
+                throw RemoteSkillError("Missing Codex marketplace plugins.")
+            }
+            for plugin in plugins {
+                guard let installed = plugin["installed"] as? Bool, let id = plugin["id"] as? String,
+                      let enabled = plugin["enabled"] as? Bool else {
+                    throw RemoteSkillError("Invalid Codex plugin entry.")
+                }
+                guard installed else { continue }
+                let source = plugin["source"] as? [String: Any]
+                entries.append(InventoryEntry(id: id, enabled: enabled, path: source?["path"] as? String))
+            }
+        }
+        return entries
+    }
+
+    static func inventory(_ provider: TeamHookRuntime, executor: any CLIExecutor,
+                          includeSources: Bool = true) async throws -> [InventoryEntry] {
+        if provider == .codex, let environment = HostAgentEnvironment.subprocessEnvironment(for: executor) {
+            do {
+                let task = Task.detached { try readInstalledCodexPlugins(environment: environment) }
+                var entries = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                try Task.checkCancellation()
+                // plugin/installed reports package paths even for Git checkouts.
+                // Only the local marketplace registry identifies portable Git origins.
+                if includeSources, entries.contains(where: { !isBundled($0.id, .codex) }) {
+                    let registered = try await markets(.codex, executor: executor)
+                    for index in entries.indices {
+                        guard let name = try? parts(entries[index].id, provider: .codex)[1],
+                              let market = registered[name] else { continue }
+                        entries[index].localMarketplace = market.local
+                        entries[index].source = market.local ? nil : market.source
+                    }
+                }
+                return entries
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Older Codex versions may not support plugin/installed or its response shape.
+                try Task.checkCancellation()
+            }
+        }
         let out = try await executor.run(command: provider.executable, args: ["plugin", "list", "--json"], at: NSHomeDirectory(), timeout: .seconds(60))
         return try installed(provider, json: Data(out.stdout.utf8))
     }
@@ -269,7 +320,7 @@ extension RemoteProjectEnvironment {
         catch { throw RemoteSkillError("Another \(provider.displayName) plugin setup is running or its directory is unavailable. Retry setup.") }
         defer { withExtendedLifetime(lock) {} }
         func states() async throws -> [String: Bool] {
-            let entries = try await Self.inventory(provider, executor: executor)
+            let entries = try await Self.inventory(provider, executor: executor, includeSources: false)
             return Dictionary(entries.map { ($0.id, $0.enabled) }, uniquingKeysWith: { _, latest in latest })
         }
         let installed = try await states()
@@ -402,24 +453,38 @@ extension RemoteProjectEnvironment {
     static func setCodexPluginStates(_ states: [String: Bool], directory: URL) async throws {
         var environment = CLIRunner.enrichedEnvironment()
         environment["PATH"] = try await providerPath()
-        environment["GRAFTTY_CODEX_CONFIG_ADMIN"] = "1"
         let env = environment
         let task = Task.detached { try writeCodexPluginStates(states, directory: directory, environment: env) }
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
-    static func writeCodexPluginStates(_ states: [String: Bool], directory: URL, environment: [String: String]) throws {
-        let child = try DuplexSubprocess(executable: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", #"cd "$1" && exec codex app-server --listen stdio://"#, "graftty", directory.path],
-            environment: environment)
-        let stream = AgentJSONLineStream(child: child)
-        func request(_ id: Int, _ method: String, _ params: [String: Any]) throws {
+    private struct CodexPluginSession {
+        let stream: AgentJSONLineStream
+
+        init(directory: URL, environment: [String: String]) throws {
+            var environment = environment
+            environment["GRAFTTY_CODEX_CONFIG_ADMIN"] = "1"
+            let child = try DuplexSubprocess(executable: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", #"cd "$1" && exec codex app-server --listen stdio://"#, "graftty", directory.path],
+                environment: environment)
+            stream = AgentJSONLineStream(child: child)
+            try request(1, "initialize", ["clientInfo": ["name": "graftty_plugin_setup", "version": "1"]])
+            try stream.send(["method": "initialized", "params": [:]])
+        }
+
+        @discardableResult
+        func request(_ id: Int, _ method: String, _ params: [String: Any]) throws -> [String: Any] {
             try stream.send(["id": id, "method": method, "params": params])
             let reply = try stream.receive { $0["id"] as? Int == id }
-            guard reply["result"] != nil, reply["error"] == nil else { throw RemoteSkillError("Codex declined the plugin configuration change.") }
+            guard let result = reply["result"] as? [String: Any], reply["error"] == nil else {
+                throw RemoteSkillError("Codex declined the plugin request.")
+            }
+            return result
         }
-        try request(1, "initialize", ["clientInfo": ["name": "graftty_plugin_setup", "version": "1"]])
-        try stream.send(["method": "initialized", "params": [:]])
+    }
+
+    static func writeCodexPluginStates(_ states: [String: Bool], directory: URL, environment: [String: String]) throws {
+        let session = try CodexPluginSession(directory: directory, environment: environment)
         let edits = try states.sorted { $0.key < $1.key }.map { id, enabled -> [String: Any] in
             _ = try parts(id, provider: .codex)
             return ["keyPath": "plugins.\"\(id)\".enabled", "value": enabled, "mergeStrategy": "replace"]
@@ -427,7 +492,7 @@ extension RemoteProjectEnvironment {
         // Bound each pipe write and let Codex update several switches atomically.
         for offset in stride(from: 0, to: edits.count, by: 8) {
             try Task.checkCancellation()
-            try request(2 + offset, "config/batchWrite", ["edits": Array(edits[offset..<min(offset + 8, edits.count)])])
+            try session.request(2 + offset, "config/batchWrite", ["edits": Array(edits[offset..<min(offset + 8, edits.count)])])
         }
     }
 }

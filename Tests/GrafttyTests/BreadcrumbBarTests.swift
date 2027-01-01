@@ -99,7 +99,7 @@ struct BreadcrumbBarTests {
     private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat, sidebarHidden: Bool = false,
                          isCloudAgent: Bool = false, project: String? = "graftty", identity: Identity = .none,
                          name: String = "parser-error-messages-and-recovery-after-a-bad-token", ports: [UInt16] = [5173, 8080], showsPR: Bool = true, worktreePath: String = "/repo/.worktrees/parser",
-                         onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
+                         webActivity: WebServerController.Activity? = nil, onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
         let isDrawing = [.drawing, .drawingAndHost].contains(identity)
         return BreadcrumbBar(repoName: project, worktreeDisplayName: name, worktreeEmoji: [.emoji, .emojiAndHost].contains(identity) ? "\u{1F331}" : nil,
             worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: identity == .project,
@@ -113,7 +113,7 @@ struct BreadcrumbBarTests {
             hostLabel: [.host, .emojiAndHost, .drawingAndHost].contains(identity) ? "Studio Mac" : nil,
             portChips: HeaderPortChips(entries: ports.map {
                 .init(binding: PortBinding(port: $0, scope: .loopback, processName: "vite", pid: 1), session: nil)
-            }), onOpenPort: onOpenPort, agentView: (mode, flip))
+            }), onOpenPort: onOpenPort, agentView: (mode, flip), webActivity: webActivity)
     }
 
     private static let previewID = UUID(), previewPane = PaneSlotID()
@@ -196,7 +196,7 @@ struct BreadcrumbBarTests {
         element("header.chips.folded", in: content).flatMap { object($0, "accessibilityTitle") as? NSAttributedString }?.string
     }
 
-    @Test("@spec PORTS-3.11: While the Mac window header is at least 480 points wide, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.",
+    @Test("@spec PORTS-3.11: While the Mac window header is at least 480 points wide, or 520 points while it also shows Web activity, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.",
           arguments: Identity.allCases)
     func everyChipIsReachableWhateverTheIdentity(identity: Identity) async throws {
         let withPreview = try worktreeWithPreview()
@@ -206,9 +206,11 @@ struct BreadcrumbBarTests {
             defer { roomy.contentView = nil; roomy.close() }
             let roomyContent = try #require(roomy.contentView)
             let whole = try (controls + ["header.pr"]).map { try #require(frame($0, in: roomyContent)).width }
-            for (showsPR, ports) in [(true, [5173, 8080]), (true, [5173]), (true, []), (false, [5173, 8080]), (false, [5173])] as [(Bool, [UInt16])] {
-                let state = "\(identity) PR \(showsPR) ports \(ports) preview \(path == withPreview)"
-                let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, ports: ports, showsPR: showsPR, worktreePath: path), width: 480)
+            let holdings: [(showsPR: Bool, ports: [UInt16])] = [(true, [5173, 8080]), (true, [5173]), (true, []), (false, [5173, 8080]), (false, [5173])]
+            for (holding, web) in holdings.flatMap({ [($0, nil), ($0, .temporary)] }) as [((showsPR: Bool, ports: [UInt16]), WebServerController.Activity?)] {
+                let (showsPR, ports) = holding
+                let state = "\(identity) PR \(showsPR) ports \(ports) preview \(path == withPreview) web \(web != nil)"
+                let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, ports: ports, showsPR: showsPR, worktreePath: path, webActivity: web), width: web == nil ? 480 : 520)
                 defer { window.contentView = nil; window.close() }
                 let content = try #require(window.contentView)
                 let summary = foldedSummary(in: content) ?? ""
@@ -365,6 +367,31 @@ struct BreadcrumbBarTests {
         }
         #expect(changes[0].count == 1)
         #expect(changes[0] == changes[1])
+    }
+
+    @Test("@spec LAYOUT-1.27: While connected browsers show as Web activity in the Mac window header, the application shall keep the Web activity button whole, before the Agent view switch and clear of the names and chips, and shall show its words only where the names and chips are whole.",
+          arguments: [480.0, 560, 900, 1200], [false, true])
+    func webActivityLeavesTheHeaderItsRoom(width: Double, sidebarHidden: Bool) async throws {
+        let roomy = try await hosted(fullBar(webActivity: .temporary), width: 1400)
+        defer { roomy.contentView = nil; roomy.close() }
+        let roomyContent = try #require(roomy.contentView)
+        let wholeName = try #require(frame("Recent worktrees", in: roomyContent)).width
+        for path in ["/repo/.worktrees/parser", try worktreeWithPreview()] {
+            var flips = 0
+            let window = try await hosted(fullBar(sidebarHidden: sidebarHidden, worktreePath: path, webActivity: .temporary, flip: { flips += 1 }), width: width)
+            defer { window.contentView = nil; window.close() }
+            let content = try #require(window.contentView)
+            let web = try #require(frame("header.web", in: content)), toggle = try #require(frame("workspace.agentView.switch", in: content))
+            let sidebar = try #require(frame("worktree.context.open", in: content)), name = try #require(frame("Recent worktrees", in: content))
+            let chips = (["header.pr", "header.chips.folded"] + Self.portLabels).compactMap { frame($0, in: content) }
+            #expect(web.width >= 28 && abs(toggle.width - 64) < 1)
+            #expect(([name] + chips).allSatisfy { $0.maxX <= web.minX + 1 } && web.maxX <= toggle.minX && toggle.maxX < sidebar.minX)
+            #expect(sidebar.maxX <= window.frame.maxX - 12)
+            #expect(web.width < 60 || abs(name.width - wholeName) < 1, "\(web) beside \(name)")
+            if width == 1200 { #expect(web.width > 60) }
+            try click(NSPoint(x: toggle.midX, y: toggle.midY), in: window)
+            #expect(flips == 1)
+        }
     }
 
     private func snapshot(_ window: NSWindow) throws -> NSBitmapImageRep {

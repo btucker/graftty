@@ -390,7 +390,7 @@ public actor DirectSSHHostConnection {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
              .agentModels, .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
-             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText:
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText, .deletionPreview:
             return true
         case .openResource(_, let resource):
             switch resource {

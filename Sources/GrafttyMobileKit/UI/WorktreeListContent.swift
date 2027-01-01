@@ -60,6 +60,14 @@ public struct WorktreeListContent: View {
     /// Holds rows still while someone is reaching for one, so a row doesn't
     /// move out from under a finger, report, or delete confirmation when activity arrives.
     @State private var rowHold: WorktreeActivitySections.Hold?
+    /// Moves through these rows with Command+Up and Command+Down. Nil on iPhone.
+    private let stepController: SidebarStepController?
+    /// The scroll identity a step moved to, until its rows can move again.
+    @State private var stepScrollID: String?
+    /// Keyboard stepping keeps the rows in place too (KBD-6.9).
+    private var heldRows: WorktreeActivitySections.Hold? { stepController?.hold ?? rowHold }
+    /// Open queue sections and archive filter, by merged project ID.
+    @State private var queueDisclosure: [String: WorktreeQueueDisclosure] = [:]
     @State private var pointerGuard = SidebarPointerGuard()
     @State private var heldWorkingAgents: [WorkingAgent]?
     @State private var isTouchingList = false
@@ -115,17 +123,28 @@ public struct WorktreeListContent: View {
     }
 
     private func deleteConfirmation(_ wt: WorktreePanes, anchor: PendingWorktreeDelete.Anchor) -> WorktreeDeleteConfirmation {
-        WorktreeDeleteConfirmation(pending: $pendingDelete, worktree: wt, anchor: anchor) { request in
-            Task { await performDelete(worktree: request.worktree, force: false) }
+        WorktreeDeleteConfirmation(pending: $pendingDelete, worktree: wt, anchor: anchor) { request, endProcesses in
+            Task { await performDelete(worktree: request.worktree, force: false, endProcesses: endProcesses) }
         }
     }
 
     private func requestDelete(_ wt: WorktreePanes, action: WorktreePickerSwipeAction, fromTile: Bool) {
-        pendingDelete = PendingWorktreeDelete(
+        let request = PendingWorktreeDelete(
             worktree: wt,
             action: action,
-            anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile)
+            anchor: PendingWorktreeDelete.anchor(for: wt, fromTile: fromTile),
+            preview: action == .dismiss ? .answered(nil) : .asking
         )
+        pendingDelete = request
+        guard request.preview == .asking else { return }
+        // Looking is not worth waking a sleeping host.
+        let provider = feed.host(for: wt).map { feed.provider(for: $0, wake: .never) }
+        Task {
+            let preview = await WorktreeDeletionPreview.fetch(worktreeID: wt.path) {
+                try await RelayedWorktreeManagementClient.send($0, using: provider)
+            }
+            pendingDelete = PendingWorktreeDelete.answered(request, with: preview, pending: pendingDelete)
+        }
     }
 
     private struct DeleteRequestContext {
@@ -138,6 +157,7 @@ public struct WorktreeListContent: View {
         let worktreePath: String
         let stderr: String
         let shortStatus: String
+        let endProcesses: [DetachedProcess]
         let requestContext: DeleteRequestContext
     }
 
@@ -175,8 +195,10 @@ public struct WorktreeListContent: View {
         onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
         onShowTerminal: ShowTerminal? = nil,
         onShowHosts: (() -> Void)? = nil,
-        session: MobileWorktreeListSession? = nil
+        session: MobileWorktreeListSession? = nil,
+        stepController: SidebarStepController? = nil
     ) {
+        self.stepController = stepController
         self.onShowHosts = onShowHosts
         self.providedSession = session
         self.feed = feed
@@ -386,6 +408,10 @@ public struct WorktreeListContent: View {
         worktree.path == selectedWorktreePath && feed.state.hostID(for: worktree) == selectedHostID
     }
 
+    private func drawsSelected(_ worktree: WorktreePanes) -> Bool {
+        stepController?.drawsSelected(MergedWorktreeList.identity(worktree), isSelected: isSelected(worktree)) ?? isSelected(worktree)
+    }
+
     private func isOpening(_ worktree: WorktreePanes) -> Bool {
         openingWorktrees[MergedWorktreeList.identity(worktree)] != nil
     }
@@ -406,7 +432,48 @@ public struct WorktreeListContent: View {
         case error(String)
     }
 
+    // MARK: Command+Up and Command+Down
+
+    private var stepSource: SidebarStepController.Source {
+        .init(rows: { stepRows }, selectedID: { feed.state.rows.first(where: isSelected).map(MergedWorktreeList.identity) },
+              currentHold: { rowHold ?? projection.sections().hold },
+              highlight: { reveal($0) },
+              returnTo: { id in
+                  guard let projectID = merged.projectID(listing: id), selectedMergedID != projectID else { return }
+                  // Its list goes back to where it was scrolled, not to the row that was highlighted.
+                  stepScrollID = nil
+                  navigation.selectedProjectID = projectID
+              },
+              open: { step in
+                  reveal(step)
+                  beginSelectingWorktree(step.row.row)
+              })
+    }
+
+    /// Every row on screen or reachable through the rail, in displayed order.
+    private var stepRows: [WorktreeStepRow] {
+        let projection = projection
+        let currentID = stepController?.currentID
+        return projection.merged.projects.flatMap { project in
+            projection.sections(projectID: project.id, holding: heldRows)
+                .stepRows(projectID: project.id, disclosure: queueDisclosure[project: project.id],
+                          expandedPileID: expandedPinnedPile?.expandedPileID(for: project.id),
+                          selectedRowID: currentID, localDeviceID: nil,
+                          dirty: \.hasLocalEdits)
+        }
+    }
+
+    private func reveal(_ step: WorktreeStepRow) {
+        if selectedMergedID != step.projectID { navigation.showProject(step.projectID) }
+        stepScrollID = step.row.row.hasPinnedTile ? Self.shelfID(projectID: step.projectID) : Self.scrollID(step.row.row)
+    }
+
+    private static func shelfID(projectID: String) -> String { "pinned:" + projectID }
+    private static func scrollID(_ worktree: WorktreePanes) -> String { worktree.sidebar?.id ?? worktree.path }
+
     public var body: some View {
+        // Each render replaces the last one's copies of the selection and actions.
+        let _ = stepController?.source = stepSource
         presentedContent
         .onChange(of: feed.state) { _, _ in rowsChanged() }
         .task(id: selectedMergedID) { syncNavigation() }
@@ -427,19 +494,35 @@ public struct WorktreeListContent: View {
             if !holding, let rowHold, rowHold.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
                 pointerGuard.cardArrived()
             }
-            rowHold = holding ? projection.sections().hold : nil
+            rowHold = holding ? stepController?.hold ?? projection.sections().hold : nil
             heldWorkingAgents = holding && isPhone && !isSidebar && showsProjectRail && destinationProjectID(in: merged) == nil
                 ? mobileProjection.workingAgents : nil
+        }
+        .onChange(of: stepController?.hold) { held, hold in
+            guard hold == nil else { return }
+            stepScrollID = nil
+            if rowHold == nil, let held, held.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
+                pointerGuard.cardArrived()
+            }
         }
         .onChange(of: navigation.query) { _, query in
             closeReport()
             pendingDelete = nil
-            if !query.isEmpty { expandedPinnedPile = nil }
+            if !query.isEmpty {
+                expandedPinnedPile = nil
+                queueDisclosure = [:]
+            }
         }
-        .onChange(of: navigation.selectedProjectID) { _, _ in
+        .onChange(of: navigation.selectedProjectID) { _, selected in
             closeReport()
             pendingDelete = nil
             expandedPinnedPile = nil
+            // Only the rail swaps one project's sections for another's.
+            if showsProjectRail {
+                // A pushed project stays on screen whatever is selected.
+                let listed = (isSidebar ? nil : destinationProjectID(in: merged)) ?? selected
+                queueDisclosure = queueDisclosure.keeping(selected: listed, in: merged)
+            }
         }
         .onDisappear {
             session.supersedeOpens(keepingCreations: true)
@@ -475,6 +558,7 @@ public struct WorktreeListContent: View {
     private var presentedContent: some View {
         loadContent
         .onChange(of: showsProjectRail) { _, _ in
+            queueDisclosure = [:]
             selectionIntentGeneration &+= 1
             navigation.resetSelection()
         }
@@ -684,6 +768,7 @@ public struct WorktreeListContent: View {
         pendingDelete = PendingWorktreeDelete.reconciled(pendingDelete, in: list)
         syncNavigation()
         if let created = worktreeCreation.takeReadySelection(in: list, generation: selectionIntentGeneration) {
+            stepController?.cancel()
             rememberWorktree(created)
             if let host = feed.host(for: created) { onSelect(host, created) }
         }
@@ -692,7 +777,8 @@ public struct WorktreeListContent: View {
     private func rememberWorktree(_ worktree: WorktreePanes) {
         let id = merged.mergedID(forMember: SidebarProjection.projectID(worktree))
         navigation.rememberedWorktrees[id] = MergedWorktreeList.identity(worktree)
-        navigation.selectedProjectID = id
+        // A selection can arrive after a newer key press has moved on to another project's row.
+        if stepController?.highlightedID == nil { navigation.selectedProjectID = id }
     }
 
     private func consumePendingWorktreeRoute() {
@@ -1159,6 +1245,7 @@ public struct WorktreeListContent: View {
 
     private func openReportTarget(_ item: SidebarActivityItem, worktrees: [WorktreePanes],
                                   takesControl: Bool = false, inTerminal: Bool = false) async -> Bool {
+        stepController?.cancel()
         let token = navigation.beginOpening(item)
         let succeeded = await openAttention(item, worktrees: worktrees, takesControl: takesControl, inTerminal: inTerminal)
         navigation.finishOpening(token, succeeded: succeeded, navigateToProject: true)
@@ -1166,6 +1253,7 @@ public struct WorktreeListContent: View {
     }
 
     private func selectProject(_ project: SidebarProject) {
+        stepController?.cancel()
         // A sidebar pick opens one of the project's worktrees; an iPhone pick
         // only shows the project's list.
         Self.applyProjectSelection(project, navigation: navigation, session: session, keepsCreations: !isSidebar)
@@ -1294,7 +1382,7 @@ public struct WorktreeListContent: View {
                             }
                         } else {
                             ForEach(projectIDs, id: \.self) { projectID in
-                                let sections = projection.sections(projectID: projectID, holding: rowHold)
+                                let sections = projection.sections(projectID: projectID, holding: heldRows)
                                 Section {
                                     if !sections.pinned.isEmpty {
                                         pinnedTiles(sections.pinned, projectID: projectID, projection: projection)
@@ -1329,7 +1417,8 @@ public struct WorktreeListContent: View {
                                                      projectID: projectID, section: .recent)
                                         mobileTemporarySectionRows(sections.recent, section: .recent, projectID: projectID, projection: projection)
                                     }
-                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor, isSidebar: isSidebar) { item in
+                                    WorktreeQueueSections(sections: sections, color: sectionTitleColor, isSidebar: isSidebar,
+                                                          disclosure: $queueDisclosure[project: projectID]) { item in
                                         worktreeRow(item, projection: projection, inQueue: true)
                                     } branches: { parent in
                                         await unmountedBranches(on: parent.row)
@@ -1373,13 +1462,17 @@ public struct WorktreeListContent: View {
                               let anchor = SidebarWorktreeViewportRow.topVisible(in: positions.filter { $0.projectID == scrollKey }) else { return }
                         navigation.scrollAnchors[scrollKey] = anchor
                     }
+                    .onChange(of: stepScrollID) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
                     .task(id: scrollKey) {
                         restoringWorktreeScroll = true
                         defer {
                             restoringWorktreeScroll = false
                             if !Task.isCancelled { restoredWorktreeProjectID = scrollKey }
                         }
-                        guard let scrollKey, let anchor = navigation.scrollAnchors[scrollKey] else { return }
+                        // A step into this project shows the row it moved to.
+                        guard let scrollKey, let anchor = stepScrollID ?? navigation.scrollAnchors[scrollKey] else { return }
                         // List installs its new row IDs after the project changes.
                         // Restore through ScrollViewReader; List does not consume
                         // the ScrollView-only scrollPosition binding.
@@ -1417,7 +1510,7 @@ public struct WorktreeListContent: View {
     /// a long press offers the row's menu, and dragging one onto another reorders.
     private func pinnedTiles(_ rows: [MergedWorktreeRow], projectID: String, projection: SidebarListProjection) -> some View {
         let items = PinnedTilePile.items(from: rows, localDeviceID: nil)
-        let selectedRowID = rows.first(where: { isSelected($0.row) })?.id
+        let selectedRowID = rows.first(where: { drawsSelected($0.row) })?.id
         let labels = PinnedTilePile.singleTileLabels(for: items, selectedRowID: selectedRowID)
         let spacing = PinnedTile.mobileSpacing
         // Limit the available width to five columns even on a landscape phone.
@@ -1544,6 +1637,7 @@ public struct WorktreeListContent: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .moveDisabled(true)
+        .id(Self.shelfID(projectID: projectID))
     }
 
     @ViewBuilder
@@ -1622,7 +1716,10 @@ public struct WorktreeListContent: View {
         let hostBadge = isSelected ? pile.hostDisplayName(for: rep, localDeviceID: nil) : nil
         let opening = pile.rows.contains { isOpening($0.row) }
         let expand = {
-            if tileHasSettled { expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id) }
+            if tileHasSettled {
+                stepController?.cancel()
+                expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id)
+            }
         }
         return PinnedTilePileFace(
             identity: wt.iconIdentity,
@@ -1690,7 +1787,7 @@ public struct WorktreeListContent: View {
             PinnedTileFace(identity: wt.iconIdentity, project: project,
                            imageData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
                            word: word,
-                           hostBadge: badge, state: state, isSelected: isSelected(wt), isAnchor: isAnchor, isOpening: opening)
+                           hostBadge: badge, state: state, isSelected: drawsSelected(wt), isAnchor: isAnchor, isOpening: opening)
         } primaryAction: {
             open()
         }
@@ -1698,7 +1795,7 @@ public struct WorktreeListContent: View {
         .menuIndicator(.hidden)
         .modifier(report)
         .modifier(deleteConfirmation(wt, anchor: .tile))
-        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: isSelected(wt), open: open)
+        .pinnedTileAccessibility(name: row.relativeName, host: host, state: state, isSelected: drawsSelected(wt), open: open)
         .accessibilityValue(opening ? "Opening" : "")
         .id(row.id)
     }
@@ -1727,7 +1824,7 @@ public struct WorktreeListContent: View {
                 return active.isPinned && active.projectID == projectID
             },
             onHover: { _ in
-                openMobileUnpinPreviewAtTop(for: projectID, sections: projection.sections(projectID: projectID, holding: rowHold))
+                openMobileUnpinPreviewAtTop(for: projectID, sections: projection.sections(projectID: projectID, holding: heldRows))
             },
             onExit: { dragPreview.scheduleClearUnpin(for: projectID) },
             onDrop: { sourceID in _ = handleUnpinDrop(sourceID: sourceID, projectID: projectID) }
@@ -1748,6 +1845,8 @@ public struct WorktreeListContent: View {
               let leaf = request.worktree.layout?.leaves.first(where: { $0.sessionName == request.paneID })
         else { return await reveal(request) }
         closeReport()
+        // A pending KBD-6.4 step must not open its worktree over this one.
+        stepController?.cancel()
         onShowTerminal(host, request.worktree, leaf, .chosen)
         return await StagedMessageReveal.reveal(request) { onScreen(host) }
     }
@@ -1794,7 +1893,7 @@ public struct WorktreeListContent: View {
             project: member,
             projectIconData: MobileWorktreeIdentity.iconData(for: wt, in: projectIcons, drawings: worktreeDrawingCache.images),
             theme: theme,
-            isActive: isSelected(wt),
+            isActive: drawsSelected(wt),
             isOpening: isOpening(wt),
             isSidebar: isSidebar,
             inNeedsYou: inQueue ? false : unpinSection.map { $0 == .needsYou },
@@ -1852,11 +1951,11 @@ public struct WorktreeListContent: View {
                 _ = handleUnpinDrop(sourceID: sourceID, projectID: projectID)
             }
         ))
-        .id(wt.sidebar?.id ?? wt.path)
+        .id(Self.scrollID(wt))
         .background(GeometryReader { geometry in
             let frame = geometry.frame(in: .named(worktreeScrollSpace))
             Color.clear.preference(key: SidebarWorktreeViewportPreference.self, value: [
-                SidebarWorktreeViewportRow(id: wt.sidebar?.id ?? wt.path, minY: frame.minY, maxY: frame.maxY,
+                SidebarWorktreeViewportRow(id: Self.scrollID(wt), minY: frame.minY, maxY: frame.maxY,
                                            projectID: merged.mergedID(forMember: memberID))
             ])
         })
@@ -1921,6 +2020,7 @@ public struct WorktreeListContent: View {
     }
 
     private func beginSelectingWorktree(_ worktree: WorktreePanes) {
+        stepController?.cancel()
         guard let route = route(for: worktree) else {
             showErrorToast("The host for this worktree isn't connected.")
             return
@@ -2032,6 +2132,7 @@ public struct WorktreeListContent: View {
     }
 
     private func openMigratedWorktree(on host: Host, path: String) {
+        stepController?.cancel()
         closeReport()
         selectionIntentGeneration &+= 1
         let generation = selectionIntentGeneration
@@ -2058,6 +2159,7 @@ public struct WorktreeListContent: View {
 
     /// Own the request outside the sheet so dismissal never cancels creation.
     private func beginCreatingWorktree(_ submission: AddWorktreeSheetView.Submission) {
+        stepController?.cancel()
         let provider: RemoteConnectionProvider? = submission.route.provider
         let request = submission.request
         let repository = submission.repository
@@ -2129,7 +2231,7 @@ public struct WorktreeListContent: View {
     /// Issue the delete request; on success refresh in place, on
     /// forceable failure surface the Force Delete confirmation, on
     /// any other failure surface a transient error toast.
-    private func performDelete(worktree: WorktreePanes, force: Bool) async {
+    private func performDelete(worktree: WorktreePanes, force: Bool, endProcesses: [DetachedProcess]) async {
         guard let route = route(for: worktree) else {
             showErrorToast("The host for this worktree isn't connected.")
             return
@@ -2137,6 +2239,7 @@ public struct WorktreeListContent: View {
         await sendDelete(
             worktreePath: worktree.path,
             force: force,
+            endProcesses: endProcesses,
             requestContext: DeleteRequestContext(host: route.host, remoteConnectionProvider: route.provider)
         )
     }
@@ -2160,6 +2263,7 @@ public struct WorktreeListContent: View {
         await sendDelete(
             worktreePath: pending.worktreePath,
             force: true,
+            endProcesses: pending.endProcesses,
             requestContext: pending.requestContext
         )
     }
@@ -2167,17 +2271,19 @@ public struct WorktreeListContent: View {
     private func sendDelete(
         worktreePath: String,
         force: Bool,
+        endProcesses: [DetachedProcess],
         requestContext: DeleteRequestContext
     ) async {
         do {
             let response = try await RelayedWorktreeManagementClient.send(
-                .delete(worktreeID: worktreePath, force: force),
+                .delete(worktreeID: worktreePath, force: force, endProcesses: endProcesses),
                 using: requestContext.remoteConnectionProvider
             )
             guard case .deleted = response else {
                 handleRemoteDeleteResponse(
                     response,
                     worktreePath: worktreePath,
+                    endProcesses: endProcesses,
                     requestContext: requestContext
                 )
                 return
@@ -2191,6 +2297,7 @@ public struct WorktreeListContent: View {
     private func handleRemoteDeleteResponse(
         _ response: WorktreeManagementResponse,
         worktreePath: String,
+        endProcesses: [DetachedProcess],
         requestContext: DeleteRequestContext
     ) {
         switch Self.deleteFailure(for: response) {
@@ -2199,6 +2306,7 @@ public struct WorktreeListContent: View {
                 worktreePath: worktreePath,
                 stderr: stderr,
                 shortStatus: shortStatus,
+                endProcesses: endProcesses,
                 requestContext: requestContext
             )
         case let .toast(message):
@@ -2228,9 +2336,30 @@ struct PendingWorktreeDelete: Equatable {
         case removeButton
     }
 
+    /// The confirmation waits for the host to say what the deletion takes along.
+    enum Preview: Equatable {
+        case asking
+        case answered(WorktreeDeletionPreview?)
+    }
+
+    let id = UUID()
     let worktree: WorktreePanes
     let action: WorktreePickerSwipeAction
     let anchor: Anchor
+    var preview: Preview = .answered(nil)
+
+    var knownPreview: WorktreeDeletionPreview? {
+        if case .answered(let preview) = preview { preview } else { nil }
+    }
+
+    /// `pending` once the host has answered `request`. Nothing changes if the user
+    /// left the list or asked about another worktree meanwhile.
+    static func answered(_ request: Self, with preview: WorktreeDeletionPreview?, pending: Self?) -> Self? {
+        guard pending?.id == request.id else { return pending }
+        var answered = request
+        answered.preview = .answered(preview)
+        return answered
+    }
 
     static func anchor(for worktree: WorktreePanes, fromTile: Bool) -> Anchor {
         if fromTile { return .tile }
@@ -2265,10 +2394,11 @@ struct WorktreeDeleteConfirmation: ViewModifier {
     @Binding var pending: PendingWorktreeDelete?
     let worktree: WorktreePanes
     let anchor: PendingWorktreeDelete.Anchor
-    let perform: (PendingWorktreeDelete) -> Void
+    let perform: (PendingWorktreeDelete, [DetachedProcess]) -> Void
 
     private var isPresented: Bool {
-        pending?.anchor == anchor && MergedWorktreeList.isSameWorktree(pending?.worktree, worktree)
+        guard let pending, pending.preview != .asking else { return false }
+        return pending.anchor == anchor && MergedWorktreeList.isSameWorktree(pending.worktree, worktree)
     }
 
     func body(content: Content) -> some View {
@@ -2282,10 +2412,16 @@ struct WorktreeDeleteConfirmation: ViewModifier {
             titleVisibility: .visible,
             presenting: presented
         ) { request in
-            Button(request.action.buttonLabel, role: .destructive) { perform(request) }
+            let processes = request.knownPreview?.detachedProcesses ?? []
+            Button(request.action.buttonLabel, role: .destructive) { perform(request, []) }
+            if !processes.isEmpty {
+                Button("Delete and End \(processes.count) Background Process\(processes.count == 1 ? "" : "es")", role: .destructive) {
+                    perform(request, processes)
+                }
+            }
             Button("Cancel", role: .cancel) { }
         } message: { request in
-            Text(request.action.dialogBody(for: request.worktree))
+            Text(request.action.dialogBody(for: request.worktree, preview: request.knownPreview))
         }
     }
 }

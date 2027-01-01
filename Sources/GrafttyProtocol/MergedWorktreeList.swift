@@ -9,6 +9,8 @@ public struct MergedWorktreeRow: Sendable, Equatable, Identifiable {
     /// The full name, such as `spikes/old-relay`.
     public var relativeName: String { row.displayName }
     public var id: String { MergedWorktreeList.identity(row) }
+    /// Uncommitted changes, as its host last reported them.
+    public var hasLocalEdits: Bool { row.stats?.hasUncommittedChanges == true }
 }
 
 public enum MergedWorktreeList {

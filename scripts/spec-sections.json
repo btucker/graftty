@@ -32,7 +32,8 @@
     "CHROME",
     "URL",
     "IMAGE",
-    "PREVIEW"
+    "PREVIEW",
+    "CHAT"
   ],
   "sections": {
     "LAYOUT": "App Layout",
@@ -66,9 +67,11 @@
     "URL": "Worktree URL Handler",
     "IMAGE": "Native Image Preview",
     "PREVIEW": "Native File Preview",
-    "WATCH": "Apple Watch companion"
+    "WATCH": "Apple Watch companion",
+    "CHAT": "Chat"
   },
   "subsections": {
+    "CHAT.1": "Conversation Model",
     "CHROME.1": "Host profiles and ownership",
     "CHROME.2": "Phone controls",
     "CHROME.3": "Authenticated transport",

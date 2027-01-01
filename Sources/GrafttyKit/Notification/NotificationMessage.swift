@@ -93,6 +93,7 @@ public enum NotificationMessage: Sendable, Equatable {
     case listPanes(path: String)
     case listRemoteHosts
     case mcpBridge(MCPBridgeRequest)
+    case gitRelay(parent: String, request: GitRelayRequest)
     case mcpConnection(MCPConnectionRequest)
     case hostFile(host: RemoteMacConnectionSummary.ID, request: HostFileRequest)
     case remoteSkills(host: RemoteMacConnectionSummary.ID, request: RemoteSkillTransferRequest)
@@ -209,7 +210,7 @@ public extension NotificationMessage {
                          subagentsRunning: Bool = false, contextRequired: Bool? = nil,
                          subagentID: String? = nil, subagentToolCall: String? = nil,
                          subagentAttentionReason: AgentHookAttentionReason? = nil, agentsInFlight: Bool? = nil,
-                         attentionAction: String? = nil) -> Self {
+                         attentionAction: String? = nil, toolCall: String? = nil, promptID: UUID? = nil, endsPrompts: Bool? = nil) -> Self {
         .teamHook(TeamHookRequest(callerWorktree: callerWorktree, callerAgentID: callerAgentID, runtime: runtime,
                                   event: event, sessionID: sessionID, paneSessionName: paneSessionName,
                                   attentionReason: attentionReason, stopHookActive: stopHookActive,
@@ -217,7 +218,7 @@ public extension NotificationMessage {
                                   subagentsRunning: subagentsRunning, contextRequired: contextRequired,
                                   subagentID: subagentID, subagentToolCall: subagentToolCall,
                                   subagentAttentionReason: subagentAttentionReason, agentsInFlight: agentsInFlight,
-                                  attentionAction: attentionAction))
+                                  attentionAction: attentionAction, toolCall: toolCall, promptID: promptID, endsPrompts: endsPrompts))
     }
 
     static func addPane(path: String, direction: PaneSplit, command: String?, agentRuntime: TeamHookRuntime? = nil,
@@ -339,6 +340,10 @@ extension NotificationMessage: Codable {
             try container.encode(request, forKey: .request)
         case .mcpBridge(let request):
             try container.encode("mcp_bridge", forKey: .type)
+            try container.encode(request, forKey: .request)
+        case .gitRelay(let parent, let request):
+            try container.encode("git_relay", forKey: .type)
+            try container.encode(parent, forKey: .host)
             try container.encode(request, forKey: .request)
         case .hostFile(let host, let request):
             try container.encode("host_file", forKey: .type)
@@ -592,6 +597,8 @@ extension NotificationMessage: Codable {
             self = .mcpConnection(try container.decode(MCPConnectionRequest.self, forKey: .request))
         case "mcp_bridge":
             self = .mcpBridge(try container.decode(MCPBridgeRequest.self, forKey: .request))
+        case "git_relay":
+            self = .gitRelay(parent: try container.decode(String.self, forKey: .host), request: try container.decode(GitRelayRequest.self, forKey: .request))
         case "host_file":
             self = .hostFile(host: try container.decode(RemoteMacConnectionSummary.ID.self, forKey: .host), request: try container.decode(HostFileRequest.self, forKey: .request))
         case "remote_skills":
@@ -873,6 +880,8 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
     public let error: String?
     public let forceAllowed: Bool
     public let shortStatus: String?
+    /// Detached processes that the removal left running. Nil from apps that don't look for them.
+    public let remainingProcesses: [DetachedProcess]?
 
     public init(
         operationID: String,
@@ -880,7 +889,8 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         worktreePath: String,
         error: String? = nil,
         forceAllowed: Bool = false,
-        shortStatus: String? = nil
+        shortStatus: String? = nil,
+        remainingProcesses: [DetachedProcess]? = nil
     ) {
         self.operationID = operationID
         self.state = state
@@ -888,6 +898,7 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         self.error = error
         self.forceAllowed = forceAllowed
         self.shortStatus = shortStatus
+        self.remainingProcesses = remainingProcesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -896,6 +907,7 @@ public struct WorktreeRemoveStatus: Codable, Sendable, Equatable {
         case worktreePath = "worktree_path"
         case forceAllowed = "force_allowed"
         case shortStatus = "short_status"
+        case remainingProcesses = "remaining_processes"
     }
 }
 
@@ -911,6 +923,8 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
     public let isMerged: Bool?
     public let activeAgentCount: Int
     public let forceAllowed: Bool
+    /// Processes that the removal would leave running. Nil from apps that don't look for them.
+    public let detachedProcesses: [DetachedProcess]?
 
     public init(
         worktreePath: String,
@@ -921,7 +935,8 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         isPinned: Bool,
         isMerged: Bool? = nil,
         activeAgentCount: Int = 0,
-        forceAllowed: Bool = false
+        forceAllowed: Bool = false,
+        detachedProcesses: [DetachedProcess]? = nil
     ) {
         self.worktreePath = worktreePath
         self.wouldRemove = wouldRemove
@@ -932,6 +947,7 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         self.isMerged = isMerged
         self.activeAgentCount = activeAgentCount
         self.forceAllowed = forceAllowed
+        self.detachedProcesses = detachedProcesses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -944,6 +960,7 @@ public struct WorktreeRemoveDryRunResult: Codable, Sendable, Equatable {
         case isMerged = "is_merged"
         case activeAgentCount = "active_agent_count"
         case forceAllowed = "force_allowed"
+        case detachedProcesses = "detached_processes"
     }
 }
 
@@ -1144,6 +1161,7 @@ public enum ResponseMessage: Sendable, Equatable {
 
     case linuxSetupIdentity(LinuxHostTrustRequest)
     case mcpProxy(MCPProxyResponse)
+    case gitRelay(GitRelayResponse)
     case mcpConnections([MCPConnectionStatus])
     case hostFile(HostFileReply)
     case agentSkills(RemoteSkillTransferStatus)
@@ -1178,6 +1196,7 @@ public extension ResponseMessage {
         switch self {
         case .mcpConnections: "mcp_connections"
         case .mcpProxy: "mcp_proxy"
+        case .gitRelay: "git_relay"
         case .hostFile: "host_file"
         case .agentSkills: "agent_skills"
         case .compute: "compute"
@@ -1208,7 +1227,7 @@ public extension ResponseMessage {
 
 extension ResponseMessage: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, compute, placement, hostFile, agentSkills, mcpProxy, mcpConnections
+        case type, code, message, panes, output, messages, text, operation, result, identity, capabilities, hosts, compute, placement, hostFile, agentSkills, mcpProxy, mcpConnections, gitRelay
         case operationID = "operation_id"
         case teamName = "team_name"
         case members, agents, state
@@ -1228,6 +1247,8 @@ extension ResponseMessage: Codable {
             try container.encode(statuses, forKey: .mcpConnections)
         case .mcpProxy(let response):
             try container.encode(response, forKey: .mcpProxy)
+        case .gitRelay(let response):
+            try container.encode(response, forKey: .gitRelay)
         case .hostFile(let reply):
             try container.encode(reply, forKey: .hostFile)
         case .agentSkills(let status):
@@ -1294,6 +1315,8 @@ extension ResponseMessage: Codable {
             self = .mcpConnections(try container.decode([MCPConnectionStatus].self, forKey: .mcpConnections))
         case "mcp_proxy":
             self = .mcpProxy(try container.decode(MCPProxyResponse.self, forKey: .mcpProxy))
+        case "git_relay":
+            self = .gitRelay(try container.decode(GitRelayResponse.self, forKey: .gitRelay))
         case "host_file":
             self = .hostFile(try container.decode(HostFileReply.self, forKey: .hostFile))
         case "agent_skills":

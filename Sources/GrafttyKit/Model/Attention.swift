@@ -20,18 +20,38 @@ public struct Attention: Codable, Sendable, Equatable {
     /// Identical concurrent calls have no distinct PermissionRequest IDs.
     var waitForBatch: Bool?
 
+    struct PromptCall: Codable, Sendable, Equatable {
+        let toolCall: String?
+        var promptID: UUID?
+        var reason: AgentHookAttentionReason?
+        var text: String
+        var askedAt: Date
+        var waitForBatch: Bool?
+    }
+    /// The agent's own tool calls that wait for an answer, oldest first. Nil for one unknown call.
+    private var promptCalls: [PromptCall]?
+    private var openCalls: [PromptCall] {
+        promptCalls ?? [PromptCall(toolCall: nil, text: text, askedAt: timestamp)]
+    }
+
     public init(
         text: String,
         timestamp: Date,
         clearAfter: TimeInterval? = nil,
         source: AttentionSource = .userNotify,
-        providerSessionKey: String? = nil
+        providerSessionKey: String? = nil,
+        toolCall: String? = nil,
+        promptID: UUID? = nil,
+        reason: AgentHookAttentionReason? = nil
     ) {
         self.text = text
         self.timestamp = timestamp
         self.clearAfter = clearAfter
         self.source = source
         self.providerSessionKey = providerSessionKey
+        if toolCall != nil {
+            promptCalls = [PromptCall(toolCall: toolCall, promptID: promptID, reason: reason, text: text, askedAt: timestamp)]
+        }
     }
 
     /// AGENT-3.61: an open prompt inside a Claude subagent.
@@ -52,9 +72,35 @@ public struct Attention: Codable, Sendable, Equatable {
     /// A snapshot may skip any number of intermediate fronts. Each reveal
     /// must sort after the one it replaces, even when a hook removed it.
     func removing(where isRemoved: (Attention) -> Bool) -> Attention? {
-        var remaining = openItems.filter { !isRemoved($0) }
+        updatingItems { isRemoved($0) ? nil : $0 }
+    }
+
+    /// What is left of this session's prompts once `end` is over (AGENT-3.68).
+    func ending(_ end: AgentPromptEnd, of isOwned: (Attention) -> Bool, at date: Date) -> Attention? {
+        updatingItems { item in
+            guard item.source == .agentStop, isOwned(item) else { return item }
+            let calls = item.openCalls
+            let remaining = calls.filter { call in
+                guard call.askedAt <= date else { return true }
+                switch end {
+                case .all: return false
+                case .toolCall(let toolCall): return call.toolCall != toolCall || call.waitForBatch == true
+                }
+            }
+            guard remaining != calls else { return item }
+            guard let latest = remaining.last else { return nil }
+            var kept = item
+            kept.promptCalls = remaining
+            kept.text = latest.text
+            return kept
+        }
+    }
+
+    private func updatingItems(_ update: (Attention) -> Attention?) -> Attention? {
+        let items = openItems.map(update)
+        var remaining = items.compactMap { $0 }
         guard !remaining.isEmpty else { return nil }
-        if isRemoved(self) {
+        if items[0] == nil {
             remaining[0].displayedAt = (displayedAt ?? timestamp.timeIntervalSinceReferenceDate).nextUp
         }
         return Self.showing(remaining)
@@ -78,7 +124,47 @@ public struct Attention: Codable, Sendable, Equatable {
             items[index].waitForBatch = true
         }
         if request.timestamp >= items[index].timestamp { items[index].text = request.text }
+        if !request.isSubagentPrompt { items[index].addCalls(of: request) }
         return Self.showing(items)
+    }
+
+    private mutating func addCalls(of request: Attention) {
+        var calls = openCalls
+        for asked in request.openCalls {
+            if let index = calls.firstIndex(where: { $0.toolCall == asked.toolCall }) {
+                if Self.repeats(asked, calls[index]) { calls[index].waitForBatch = true }
+                if asked.askedAt >= calls[index].askedAt {
+                    calls[index].text = asked.text
+                    calls[index].askedAt = asked.askedAt
+                }
+            } else {
+                calls.append(asked)
+            }
+        }
+        if promptCalls != nil || request.promptCalls != nil { promptCalls = calls }
+    }
+
+    /// Claude reports a question through two hooks, but a permission only through one.
+    private static func repeats(_ asked: PromptCall, _ open: PromptCall) -> Bool {
+        asked.waitForBatch == true || (asked.toolCall != nil && asked.reason == .permission
+            && (asked.promptID == nil || asked.promptID != open.promptID))
+    }
+
+    func isSecondDelivery(_ request: Attention) -> Bool {
+        let delivered = Set(openItems.flatMap(\.openCalls).compactMap(\.promptID))
+        return request.openCalls.contains { $0.promptID.map(delivered.contains) == true }
+    }
+
+    /// A dismissed prompt is still open, so the same call asking again is a second one.
+    mutating func waitForBatchIfRepeating(_ dismissed: Attention) {
+        guard let dismissed = dismissed.openItems.first(where: { $0.providerSessionKey == providerSessionKey }) else { return }
+        promptCalls = promptCalls?.map { call in
+            var call = call
+            if dismissed.openCalls.contains(where: { $0.toolCall == call.toolCall && Self.repeats(call, $0) }) {
+                call.waitForBatch = true
+            }
+            return call
+        }
     }
 
     /// Shows this item over `existing`, keeping the prompts it does not answer:
@@ -88,9 +174,15 @@ public struct Attention: Codable, Sendable, Equatable {
         // The shell reports a finished command once the agent itself has exited,
         // so nobody can answer its prompts anymore.
         guard source != .commandFinished else { return self }
-        if isSubagentPrompt, let existing, existing.timestamp > timestamp {
+        if source == .agentStop, let existing, existing.timestamp > timestamp {
             // A queued hook can predate a notification or another request.
             var items = existing.openItems
+            // One pane or worktree shows only the newest prompt of its top-level agents.
+            if !isSubagentPrompt {
+                let isTopLevelPrompt = { (item: Attention) in item.source == .agentStop && !item.isSubagentPrompt }
+                if items.contains(where: { isTopLevelPrompt($0) && $0.timestamp > timestamp }) { return existing }
+                items.removeAll(where: isTopLevelPrompt)
+            }
             items.insert(self, at: items.firstIndex { $0.timestamp < timestamp } ?? items.endIndex)
             return Self.showing(items) ?? existing
         }
@@ -115,7 +207,7 @@ public struct Attention: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case text, timestamp, clearAfter, source, providerSessionKey, covered, displayedAt, waitForBatch
+        case text, timestamp, clearAfter, source, providerSessionKey, covered, displayedAt, waitForBatch, promptCalls
     }
 
     // Custom decode so a persisted payload from before `source` existed
@@ -130,6 +222,7 @@ public struct Attention: Codable, Sendable, Equatable {
         providerSessionKey = try c.decodeIfPresent(String.self, forKey: .providerSessionKey)
         displayedAt = try c.decodeIfPresent(Double.self, forKey: .displayedAt)
         waitForBatch = try c.decodeIfPresent(Bool.self, forKey: .waitForBatch)
+        promptCalls = try c.decodeIfPresent([PromptCall].self, forKey: .promptCalls)
         covered = try c.decodeIfPresent([Attention].self, forKey: .covered)
     }
 

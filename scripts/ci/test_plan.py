@@ -28,6 +28,8 @@ MAC_ISOLATED_SUITES = {
     "FilePreviewCollectionTests", "FilePreviewWindowTests", "GhosttyClipboardReadTests",
     # Launches a SwiftUI app in a child process and repeatedly shows and hides preview windows.
     "FilePreviewWindowConstraintTests",
+    # Renders in child processes and fails if a frame or key echo is 40 to 100 ms late.
+    "MacPagedOutputDeadlockTests",
     "PairingVisibilityObserverWindowTests", "TerminalFocusBindingSyncTests",
     # Real browser processes.
     "CodexBrowserLauncherTests", "DedicatedChromeBackendTests",

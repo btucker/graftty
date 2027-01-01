@@ -29,6 +29,7 @@ struct MainWindow: View {
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     let remoteMacsModel: RemoteMacsModel
 
+    @EnvironmentObject private var webController: WebServerController
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
     @Environment(\.agentChatService) private var chatService
@@ -41,6 +42,7 @@ struct MainWindow: View {
     @State private var requestedRemoteAgent: String?
     @State private var cloudSelection = CloudAgentSelection()
     @State private var sidebarNavigation: SidebarNavigationState
+    @State private var stepController = SidebarStepController()
     @State private var inputRequestDismissals = WorkspaceInputRequestDismissals()
     @State private var chatModels = WorkspaceChatTab.makeStore()
 
@@ -128,7 +130,7 @@ struct MainWindow: View {
                 worktree: snapshot, identity: RemoteMacIdentity(remote), focused: focusedRemoteTerminalID,
                 onFocus: { terminalID in
                     if let terminalID {
-                        attentionOpenGeneration &+= 1
+                        supersedePendingOpens(openingNothing: true)
                         remoteViewer.focusTerminal(terminalID)
                     } else if isActiveWorkspaceWindow {
                         terminalManager.clearFocus()
@@ -200,8 +202,8 @@ struct MainWindow: View {
                 onOpenAttention: openAttentionTarget,
                 onSelectAgent: selectAgent,
                 onNavigationIntent: {
+                    supersedePendingOpens()
                     pendingRemoteNotificationActivation = nil
-                    attentionOpenGeneration &+= 1
                     routeSelector.cancel()
                 },
                 onSelectRemoteMac: selectRemoteMac,
@@ -218,7 +220,8 @@ struct MainWindow: View {
                 onDeleteWorktree: deleteWorktreeWithConfirmation,
                 onAddWorktree: addWorktree,
                 pendingAddWorktree: $pendingAddWorktree,
-                navigation: sidebarNavigation
+                navigation: sidebarNavigation,
+                stepController: stepController
             )
             .trackSidebarWidth(to: Binding(
                 get: { appState.sidebarWidth },
@@ -306,7 +309,7 @@ struct MainWindow: View {
                         onFocusTerminal: { terminalID in
                             guard selectedWorktree?.id == worktreeID,
                                   worktree.wrappedValue.splitTree.containsLeaf(terminalID) else { return }
-                            attentionOpenGeneration &+= 1
+                            supersedePendingOpens(openingNothing: true)
                             // A remote pane selection shows no connecting
                             // screen, so this terminal can be focused while
                             // one resolves; the focus supersedes it.
@@ -369,6 +372,7 @@ struct MainWindow: View {
             .environment(inputRequestDismissals)
             .environment(\.workspaceChatModels, chatModels)
             .environment(workspaceWindow.decisionStore)
+            .environment(stepController)
         }
         // Tint the NSWindow to match the terminal theme: background color,
         // transparent titlebar + full-size content view, and NSAppearance
@@ -406,6 +410,8 @@ struct MainWindow: View {
         .focusedSceneValue(\.addWorktreeAction, addWorktreeAction)
         .focusedSceneValue(\.addRepositoryAction, addRepository)
         .focusedSceneValue(\.worktreeNavAction, worktreeNavAction)
+        .focusedSceneValue(\.worktreeArrowAction, WorktreeArrowAction(
+            isStepping: { [stepController] in stepController.isStepping }, perform: performArrowCommand))
         .focusedSceneValue(\.sidebarToggle, WorkspacePartToggle(isShown: columnVisibility != .detailOnly) {
             withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
         })
@@ -472,6 +478,7 @@ struct MainWindow: View {
         }
         .onChange(of: appState.selectedWorktreePath) { _, path in
             guard isActiveWorkspaceWindow, path != selectedLocalWorktreePath else { return }
+            stepController.cancel()
             if let path {
                 guard let worktree = appState.worktree(forPath: path), showLocalWorktree(worktree) else { return }
                 ensureVisibleSurfaces(for: path)
@@ -749,9 +756,35 @@ struct MainWindow: View {
         }
     }
 
+    private func performArrowCommand(_ command: WorktreeArrowCommand, isRepeat: Bool) {
+        switch command {
+        case .back: navigateWorktreeHistory(forward: false)
+        case .forward: navigateWorktreeHistory(forward: true)
+        case .previous: stepThroughWorktrees(forward: false, isRepeat: isRepeat)
+        case .next: stepThroughWorktrees(forward: true, isRepeat: isRepeat)
+        }
+    }
+
+    private func stepThroughWorktrees(forward: Bool, isRepeat: Bool) {
+        // Search results are not the worktree list.
+        if !sidebarNavigation.query.isEmpty { sidebarNavigation.query = "" }
+        stepController.step(forward: forward, isRepeat: isRepeat)
+    }
+
+    /// The user opened something else, so neither a stepped-to row waiting to
+    /// open nor a report still loading may take over later. With `openingNothing`,
+    /// they only returned to the worktree already open.
+    private func supersedePendingOpens(openingNothing: Bool = false) {
+        stepController.cancel(openingNothing: openingNothing)
+        attentionOpenGeneration &+= 1
+    }
+
     private func navigateWorktreeHistory(forward: Bool) {
         worktreeHistory.record(currentNavigationTarget)
-        guard let target = worktreeHistory.navigate(forward: forward, isAvailable: isHistoryTargetAvailable) else { return }
+        guard let target = worktreeHistory.navigate(forward: forward, isAvailable: isHistoryTargetAvailable) else {
+            return stepController.cancel(openingNothing: true)
+        }
+        stepController.cancel()
         selectHistoryTarget(target)
     }
 
@@ -863,7 +896,8 @@ struct MainWindow: View {
             onOpenPort: remotePortOpener(mac: mac, row: remote),
             agentView: (AgentViewStore.shared.state.mode, {
                 AgentViewStore.shared.flip(focusedAgentHasChat: workspaceWindow.focusedAgentHasChat(in: appState))
-            })
+            }),
+            webActivity: webController.activity
         )
     }
     private func previewCatalogRequest(identity: RemoteMacIdentity?, snapshot: WorktreePanes?) -> ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? {
@@ -1130,7 +1164,7 @@ struct MainWindow: View {
     /// the sidebar's per-pane title rows so clicking "claude" under a
     /// worktree both activates that worktree and focuses Claude's pane.
     private func openAttentionTarget(_ item: SidebarActivityItem) async -> Bool {
-        attentionOpenGeneration &+= 1
+        supersedePendingOpens()
         let generation = attentionOpenGeneration
         routeSelector.cancel()
         if let route = remoteMacsModel.relayRouter.resolveWorktree(item.worktreeID),
@@ -1282,6 +1316,7 @@ struct MainWindow: View {
     @discardableResult
     private func selectWorktree(_ path: String, acknowledging: Bool, inspectingCreation: Bool = true,
                                 openingTerminal: Bool = false) -> Bool {
+        stepController.cancel()
         pendingRemoteNotificationActivation = nil
         guard workspaceWindow.window != nil,
               let worktree = appState.worktree(forPath: path) else { return false }
@@ -1389,8 +1424,8 @@ struct MainWindow: View {
     }
 
     private func showRemoteMac(_ remoteMac: RemoteMac, pendingNotificationID: UUID? = nil) {
+        supersedePendingOpens()
         routeSelector.cancel()
-        attentionOpenGeneration &+= 1
         leaveLocalSelectionForRemote()
         remoteViewer.selectRemoteMac(remoteMac)
 
@@ -1414,8 +1449,8 @@ struct MainWindow: View {
     /// Opens a remote worktree. A sleeping host takes a moment to wake and
     /// may not be on this network, so the wait and any failure show on screen.
     private func selectRemoteWorktree(_ remoteMac: RemoteMac, worktreePath: String) {
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
-        attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .worktree),
             source: sourceWorktree(remoteMac, path: worktreePath),
@@ -1440,7 +1475,7 @@ struct MainWindow: View {
     }
 
     private func selectCloudAgent(_ rowID: String) {
-        attentionOpenGeneration &+= 1
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
         routeSelector.cancel()
         cloudSelection.select(rowID) {
@@ -1460,25 +1495,30 @@ struct MainWindow: View {
     ) {
         if worktree.state != .stale {
             guard let host = workspaceWindow.window else { return }
-            let config = DeleteWorktreeConfirmation.configuration(WorktreeDeletionPrompt(row: worktree))
-            SheetAlert.present(config, on: host) { response in
-                guard response == .secondary else { return }
-                performDeleteRemoteWorktree(remoteMac, worktree: worktree)
+            DeleteWorktreeConfirmation.present(worktreePath: worktree.path, on: host, prompt: {
+                let preview = await WorktreeDeletionPreview.fetch(worktreeID: worktree.path) {
+                    try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac), request: $0)
+                }
+                return WorktreeDeletionPrompt(row: worktree, preview: preview)
+            }) { _, _, processes in
+                performDeleteRemoteWorktree(remoteMac, worktree: worktree, endProcesses: processes)
             }
             return
         }
-        performDeleteRemoteWorktree(remoteMac, worktree: worktree)
+        performDeleteRemoteWorktree(remoteMac, worktree: worktree, endProcesses: [])
     }
 
     private func performDeleteRemoteWorktree(
         _ remoteMac: RemoteMac,
-        worktree: WorktreePanes
+        worktree: WorktreePanes,
+        endProcesses: [DetachedProcess]
     ) {
         Task { @MainActor in
             let response = await remoteMacsModel.deleteWorktree(
                 on: remoteMac,
                 worktreePath: worktree.path,
-                force: false
+                force: false,
+                endProcesses: endProcesses
             )
             guard case let .error(_, message, forceAllowed, shortStatus) = response
             else { return }
@@ -1495,7 +1535,8 @@ struct MainWindow: View {
                 let forced = await remoteMacsModel.deleteWorktree(
                     on: remoteMac,
                     worktreePath: worktree.path,
-                    force: true
+                    force: true,
+                    endProcesses: endProcesses
                 )
                 if let forcedMessage = forced.errorMessage {
                     presentRemoteWorktreeError(forcedMessage)
@@ -1511,8 +1552,8 @@ struct MainWindow: View {
     }
 
     private func selectRemotePane(_ remoteMac: RemoteMac, worktreePath: String, sessionName: String) {
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = nil
-        attentionOpenGeneration &+= 1
         routeSelector.select(
             .init(remoteMac: remoteMac, worktreePath: worktreePath, target: .pane(sessionName: sessionName)),
             source: sourceWorktree(remoteMac, path: worktreePath),
@@ -1542,6 +1583,8 @@ struct MainWindow: View {
             } else { selectRemoteWorktree(remoteMac, worktreePath: known.path) }
             return
         }
+        // A stepped-to row that opened while this connects would drop the notification.
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = event
         Task { @MainActor in
             do {
@@ -1739,7 +1782,7 @@ struct MainWindow: View {
         func dismiss() async {
             await StaleWorktreeDismissal.dismiss(
                 worktreeID: worktree.id, appState: $appState,
-                destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0) },
+                destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0, endingProcesses: true) },
                 clearPRStatus: { prStatusStore.clear(worktreePath: $0) },
                 clearStats: {
                     statsStore.clear(worktreePath: $0)
@@ -1900,7 +1943,7 @@ struct MainWindow: View {
     /// is idempotent so the eventual callback is harmless.
     private func deleteWorktreeWithConfirmation(_ worktreePath: String, on host: NSWindow) {
         DeleteWorktreeConfirmation.present(worktreePath: worktreePath, on: host, prompt: {
-            let ignoredFiles = await GitWorktreeIgnoredFiles.list(worktreePath: worktreePath)
+            let preview = await appState.deletionPreview(worktreePath: worktreePath)
             // Read the row after the lookup. It can change or go away meanwhile.
             guard let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == worktreePath } }),
                   let worktree = repo.worktrees.first(where: { $0.path == worktreePath }) else { return nil }
@@ -1908,9 +1951,9 @@ struct MainWindow: View {
                 name: sidebarLabel(for: worktree, in: repo),
                 localRow: localRow(atPath: worktreePath),
                 terminalNeedsConfirmation: terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves),
-                ignoredFiles: ignoredFiles)
-        }) { path, window in
-            performDeleteWorktree(path, on: window)
+                preview: preview)
+        }) { path, window, processes in
+            performDeleteWorktree(path, on: window, endProcesses: processes)
         }
     }
 
@@ -1969,11 +2012,12 @@ struct MainWindow: View {
     /// the caller confirms deletion. Surfaces failures via an error
     /// alert. `force` is set internally on retry from
     /// the GIT-4.4 dialog; see GIT-4.12.
-    private func performDeleteWorktree(_ worktreePath: String, on host: NSWindow, force: Bool = false) {
+    private func performDeleteWorktree(_ worktreePath: String, on host: NSWindow, force: Bool = false, endProcesses: [DetachedProcess]) {
         Task { @MainActor [weak host] in
             let result = await DeleteWorktreeFlow.delete(
                 worktreePath: worktreePath,
                 force: force,
+                endProcesses: endProcesses,
                 appState: $appState,
                 terminalManager: terminalManager,
                 statsStore: statsStore,
@@ -1992,7 +2036,7 @@ struct MainWindow: View {
                 let config = ForceDeleteAlert.gitFailedForceableConfiguration(stderr: stderr, status: status)
                 SheetAlert.present(config, on: host) { response in
                     guard response == .secondary else { return }
-                    performDeleteWorktree(worktreePath, on: host, force: true)
+                    performDeleteWorktree(worktreePath, on: host, force: true, endProcesses: endProcesses)
                 }
             case .failure(.gitFailedFinal(let msg)):
                 NSLog("[Graftty] performDeleteWorktree: %@", msg)
@@ -2013,7 +2057,7 @@ struct MainWindow: View {
                 // TERM-1.3: use the sidebar label, which also names detached worktrees.
                 return await WorktreeStopConfirmation.ask(name: sidebarLabel(for: worktree, in: repo), work: work,
                                                           on: workspaceWindow.window)
-            }, destroySurfaces: terminalManager.destroySurfaces)
+            }, destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0) })
         }
     }
 

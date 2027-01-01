@@ -199,11 +199,48 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         paneAttention[pane]?.awaitsAnswer == true || dismissedPrompts?[pane] != nil
     }
 
+    var openPromptSessionKeys: [String] {
+        ([attention].compactMap { $0 } + paneAttention.values + (dismissedPrompts ?? [:]).values)
+            .flatMap(\.openItems)
+            .compactMap { $0.source == .agentStop ? $0.providerSessionKey.map(AgentHookAttentionIdentity.sessionKey(of:)) : nil }
+    }
+
+    /// Returns whether the provider's observation ended a prompt (AGENT-3.72, AGENT-3.74).
+    mutating func endPrompts(observed observation: AgentPromptObservation, ownedBy sessionKey: String) -> Bool {
+        let changed: Bool
+        switch observation {
+        case .dialogClosed(let date):
+            changed = endPrompts(.all, ownedBy: sessionKey, at: date)
+        case .processEnded(let date):
+            changed = updateAttention {
+                $0.ending(.all, of: { item in
+                    item.providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: sessionKey) } == true
+                }, at: date)
+            }
+        }
+        guard changed, case .dialogClosed = observation else { return changed }
+        for index in agents.indices where agents[index].status == .waiting {
+            let agent = agents[index]
+            let key = AgentHookAttentionIdentity.key(
+                runtime: agent.provider, sessionID: agent.providerSessionID, callerAgentID: agent.nativeAgentID)
+            guard key == sessionKey, let slot = agent.paneSlotID, !hasOpenPrompt(in: slot, ownedBy: sessionKey) else { continue }
+            agents[index].observeWaiting(false)
+        }
+        return true
+    }
+
+    func hasOpenPrompt(in pane: PaneSlotID, ownedBy sessionKey: String) -> Bool {
+        [paneAttention[pane], dismissedPrompts?[pane]].compactMap { $0 }.flatMap(\.openItems).contains {
+            $0.source == .agentStop && $0.providerSessionKey == sessionKey
+        }
+    }
+
     private mutating func rememberDismissed(_ attention: Attention, in pane: PaneSlotID) {
         for prompt in attention.openItems.reversed() where prompt.source == .agentStop {
             if dismissedPrompts == nil { dismissedPrompts = [:] }
             let existing = dismissedPrompts?[pane]
-            dismissedPrompts?[pane] = prompt.covering(existing)
+            let merged = prompt.isSubagentPrompt ? nil : existing?.recordingOverlap(with: prompt)
+            dismissedPrompts?[pane] = merged ?? prompt.covering(existing)
         }
     }
     public var paneSessions: [PaneSlotID: PaneSessionID]
@@ -632,14 +669,17 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
             existing = self.attention
         }
         var attention = attention
+        if let existing, existing.source == .commandFinished, existing.timestamp >= attention.timestamp { return false }
         if attention.isSubagentPrompt {
-            if let existing, existing.source == .commandFinished, existing.timestamp >= attention.timestamp { return false }
             if let pane, let dismissed = dismissedPrompts?[pane]?.openItems.first(where: {
                 $0.providerSessionKey == attention.providerSessionKey
             }) {
                 guard attention.timestamp > dismissed.timestamp else { return false }
                 attention.waitForBatch = true
             }
+        } else if let pane, let dismissed = dismissedPrompts?[pane] {
+            guard !dismissed.isSecondDelivery(attention) else { return false }
+            attention.waitForBatchIfRepeating(dismissed)
         }
         if let updated = existing?.recordingOverlap(with: attention) {
             if let pane { paneAttention[pane] = updated } else { self.attention = updated }
@@ -718,12 +758,13 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return unreadAgentNotices.count != before
     }
 
-    /// @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
+    /// @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn attention and the prompts that AGENT-3.68 says are over, and older unowned legacy attention, while preserving other identified sessions, user notifications, and command-finished markers.
     /// Finds attention by its persisted owner rather than re-resolving the
     /// provider's current pane, which may have moved since the prompt began.
     @discardableResult
     public mutating func clearAgentStopAttention(
         providerSessionKey: String?,
+        ended: AgentPromptEnd = .all,
         progressedAt: Date = Date()
     ) -> Bool {
         guard let providerSessionKey else { return false }
@@ -765,12 +806,15 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         // Restored overlays predating session ownership use the same
         // timestamp-guarded fallback as legacy stopped-turn reports above.
         let cleared = updateAttention {
-            $0.removing {
-                $0.source == .agentStop && $0.timestamp <= progressedAt
-                    && ($0.providerSessionKey == nil || $0.providerSessionKey == providerSessionKey)
-            }
+            $0.removing { $0.source == .agentStop && $0.providerSessionKey == nil && $0.timestamp <= progressedAt }?
+                .ending(ended, of: { $0.providerSessionKey == providerSessionKey }, at: progressedAt)
         }
         return changed || cleared
+    }
+
+    @discardableResult
+    mutating func endPrompts(_ end: AgentPromptEnd, ownedBy sessionKey: String, at date: Date) -> Bool {
+        updateAttention { $0.ending(end, of: { $0.providerSessionKey == sessionKey }, at: date) }
     }
 
     /// Clears the prompt a subagent raised for one tool call, all of its prompts

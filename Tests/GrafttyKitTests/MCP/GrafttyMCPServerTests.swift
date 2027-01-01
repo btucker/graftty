@@ -891,6 +891,49 @@ struct GrafttyMCPServerTests {
         try await agentTask.value
     }
 
+    @Test("@spec AGENT-5.47: When agent_add names a remote host over MCP, the application shall request a worktree and agent on that host for the caller's project, resend the same operation while the host prepares, and return the operation as pending if preparation outlasts the call.", .timeLimit(.minutes(1)))
+    func agentAddTargetsRemoteHost() async throws {
+        func isRemote(_ message: NotificationMessage) -> Bool {
+            if case .remoteWorktree = message { true } else { false }
+        }
+        func makeServer(_ recorder: DispatchRecorder, retries: Int, wait: Duration) -> GrafttyMCPServer {
+            GrafttyMCPServer(callerIdentity: Self.sampleCallerIdentity(), dependencies: .init(send: { message in
+                await recorder.recordMessage(message)
+                guard case .remoteWorktree(_, let request) = message else {
+                    return .capabilities(ControlCapability.allCases.map(\.rawValue))
+                }
+                let sent = await recorder.messages().filter { if case .remoteWorktree = $0 { true } else { false } }.count
+                if sent <= retries { return .worktreeCreateRetry(operationID: request.operationID) }
+                return .worktreeCreate(.init(operationID: request.operationID, state: .pending,
+                    worktreePath: "/host/app/.worktrees/fix", messageAddress: "graftty-mac://studio/fix"))
+            }, resolveCallerWorktree: { _ in "/repo/.worktrees/task" }, resolveCallerAgentID: { _, _ in "codex-a1b2c3d4e5f6" },
+            sleep: { _ in }, remoteLaunchWait: wait))
+        }
+        let recorder = DispatchRecorder()
+        let server = makeServer(recorder, retries: 2, wait: .seconds(30))
+        let reply = try await server.callTool(name: "agent_add", arguments: [
+            "name": "fix", "remote": "Studio", "provider": "claude", "prompt": "Fix it"])
+        #expect(reply.isError != true)
+        #expect(String(describing: reply.content).contains("graftty-mac://studio/fix"))
+        let requests = await recorder.messages().filter(isRemote)
+        #expect(requests.count == 3 && requests.allSatisfy { $0 == requests[0] })
+        guard case .remoteWorktree(let target, .create(let creation)) = try #require(requests.first) else {
+            Issue.record("Expected remote creation"); return
+        }
+        #expect(target == "Studio" && creation.callerWorktree == "/repo/.worktrees/task" && creation.project == nil)
+        #expect(creation.agentRuntime == .claude && creation.agentPrompt == "Fix it")
+
+        let slow = makeServer(DispatchRecorder(), retries: .max, wait: .zero)
+        let id = UUID().uuidString.lowercased()
+        let pending = try await slow.callTool(name: "agent_add", arguments: [
+            "name": "fix", "remote": "Studio", "operationID": .string(id)])
+        #expect(pending.isError != true)
+        #expect(String(describing: pending.content).contains(id))
+        let conflict = try await slow.callTool(name: "agent_add", arguments: [
+            "name": "fix", "remote": "Studio", "worktree": "peer"])
+        #expect(conflict.isError == true)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func toolErrorsAreIsolatedWithoutCrashingServer() async throws {
         struct BoomError: Error, LocalizedError {

@@ -34,7 +34,7 @@ import GrafttyRemoteClient
         case .agentModels(_, let target):
             return target?.hasPrefix("relay-repository-") == true || target?.hasPrefix("relay-worktree-") == true
         case .addAgent(let worktreeID, _, _, _), .agentConversation(let worktreeID, _, _), .worktreeAgentCompletions(let worktreeID), .openResource(let worktreeID, _), .open(let worktreeID),
-             .delete(let worktreeID, _), .rename(let worktreeID, _),
+             .delete(let worktreeID, _, _), .deletionPreview(let worktreeID), .rename(let worktreeID, _),
              .acknowledge(let worktreeID, _), .acknowledgeOccurrence(let worktreeID, _, _), .worktreeIcon(let worktreeID, _, _),
              .worktreeDetail(let worktreeID, _),
              .explainRequest(let worktreeID, _), .answerRequest(let worktreeID, _, _, _, _), .terminalText(let worktreeID, _, _):
@@ -680,9 +680,12 @@ extension GrafttyApp {
                     return .ok
                 } catch { return .renameFailure(error) }
 
-            case let .delete(worktreeID, force):
+            case .deletionPreview(let worktreeID):
+                return .deletionPreview(await worktreeManagement.deletionPreview(worktreePath: worktreeID))
+
+            case let .delete(worktreeID, force, endProcesses):
                 return await WorktreeManagementResponse(removal: worktreeManagement.delete(
-                    worktreePath: worktreeID, force: force, allowPinned: false))
+                    worktreePath: worktreeID, force: force, allowPinned: false, endProcesses: endProcesses))
 
             case let .acknowledge(worktreeID, paneID):
                 return await MainActor.run {

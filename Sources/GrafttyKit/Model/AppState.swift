@@ -215,12 +215,14 @@ public struct AppState: Codable, Sendable, Equatable {
     public mutating func clearAgentStopAttention(
         worktreePath: String,
         providerSessionKey: String?,
+        ended: AgentPromptEnd = .all,
         progressedAt: Date = Date()
     ) -> Bool {
         guard let providerSessionKey else { return false }
         return updateWorktree(atPath: worktreePath) {
             $0.clearAgentStopAttention(
                 providerSessionKey: providerSessionKey,
+                ended: ended,
                 progressedAt: progressedAt
             )
         }
