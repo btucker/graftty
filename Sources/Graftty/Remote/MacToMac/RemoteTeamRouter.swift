@@ -39,7 +39,7 @@ final class RemoteTeamRouter {
     /// Copies the project at a local path to the device and returns its registered path there.
     var setUpProject: (@MainActor (RemoteDeviceID, String, Set<TeamHookRuntime>) async throws -> String)?
     enum GitRelayShare { case unavailable, existing, added }
-    /// Records that the user approved work on a branch of the local project at this path.
+    /// Lets the device use Git access for one branch of the local project at this path.
     var allowGitRelay: (@MainActor (RemoteDeviceID, String, RemoteWorktreeCreation) async -> GitRelayShare)?
     var withdrawGitRelay: (@MainActor (RemoteDeviceID, RemoteWorktreeCreation) async -> Void)?
     var launchPollInterval = Duration.seconds(2)
@@ -155,8 +155,7 @@ final class RemoteTeamRouter {
 
     func worktree(
         target: String, request: RemoteWorktreeRequest, repos: [RepoEntry],
-        readOrigin: GitRepositoryOrigin.Loader? = nil,
-        authorize: (@MainActor (RemoteDeviceID, UUID, String, RemoteWorktreeRequest) async -> ResponseMessage?)? = nil
+        readOrigin: GitRepositoryOrigin.Loader? = nil
     ) async -> ResponseMessage {
         let cutoff = Date().addingTimeInterval(-60 * 60)
         worktreeTargets = worktreeTargets.filter { $0.value.lastUsed > cutoff }
@@ -181,7 +180,6 @@ final class RemoteTeamRouter {
         }
         // Pin before reading Git metadata, which suspends this actor too.
         worktreeTargets[request.operationID] = (device, Date())
-        // The first request was approved, so polling it must not ask again.
         switch setupOperations[request.operationID] {
         case .running:
             return .worktreeCreateRetry(operationID: request.operationID)
@@ -189,7 +187,7 @@ final class RemoteTeamRouter {
             // The host has fresher progress than the retained reply, also for MCP, which polls by resending the launch.
             return await dispatch(.status(operationID: request.operationID), to: device)
         case .finished(_, reported: true) where request.creation != nil:
-            // The caller already saw this failure, so this is a retry. It needs approval again.
+            // The caller already saw this failure, so this is a retry.
             setupOperations[request.operationID] = nil
         case .finished(let response, _):
             setupOperations[request.operationID] = .finished(response, reported: true)
@@ -207,16 +205,8 @@ final class RemoteTeamRouter {
             case .status: outgoing = request
             }
         } catch { return .error(String(describing: error)) }
-        guard let route = preferredRoute(for: device) else {
+        guard preferredRoute(for: device) != nil else {
             return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
-        }
-        // Authorize the pinned device and resolved project, never a mutable nickname.
-        if let authorize {
-            let refusal = await authorize(device, route.id, savedHostName(device) ?? route.label, outgoing)
-            guard isPreferredConnection(route.id, for: device) else {
-                return .error("The destination connection changed. Retry the request.")
-            }
-            if let refusal { return refusal }
         }
         guard let setUpProject, let target = setupTarget(for: outgoing, on: device, in: repos) else {
             return await launch(outgoing, on: device, in: repos)
@@ -355,10 +345,6 @@ final class RemoteTeamRouter {
         } catch {
             return .error("Remote worktree operation \(request.operationID) was not acknowledged and may still finish. Check the destination before creating another worktree. Both Macs must support remote worktree creation: \(error)")
         }
-    }
-
-    func isPreferredConnection(_ id: UUID, for device: RemoteDeviceID) -> Bool {
-        preferredRoute(for: device)?.id == id
     }
 
     private func preferredRoute(for device: RemoteDeviceID) -> Route? {

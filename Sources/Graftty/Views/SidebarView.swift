@@ -794,7 +794,8 @@ struct SidebarView: View {
         }
         .onAppear {
             terminalManager.paneWebURL = { [appState = $appState, webController] terminalID in
-                guard case let .listening(_, port) = webController.status, let host = webController.serverHostname else { return nil }
+                guard let endpoint = webController.endpoints.first else { return nil }
+                let (host, port) = (endpoint.host, endpoint.port)
                 return Self.paneWebURL(terminalID: terminalID, repos: appState.wrappedValue.repos, host: host, port: port)
             }
         }

@@ -255,6 +255,13 @@ struct AgentChatBroadcaster {
         emit(.queuedMessages(queuedMessages))
     }
 
+    /// For an agent that keeps the queue itself.
+    mutating func setQueuedMessages(_ messages: [AgentChatQueuedMessage]) {
+        guard !isEnded, messages != queuedMessages else { return }
+        queuedMessages = messages
+        emit(.queuedMessages(messages))
+    }
+
     mutating func cancelQueued(submissionID: String) -> Bool {
         guard !isEnded, queuedInFlight != submissionID,
               let index = queuedMessages.firstIndex(where: { $0.id == submissionID }) else { return false }

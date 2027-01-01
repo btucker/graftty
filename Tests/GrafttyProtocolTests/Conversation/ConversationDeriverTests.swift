@@ -176,7 +176,104 @@ struct ConversationDeriverTests {
         }
     }
 
+    @Test("@spec CHAT-3.23: When the agent asks something while it answers a Why, the application shall show that work as a request that needs the user, without the Why's instructions, and shall keep it after the answer.")
+    func aWhyThatAsksSomethingShows() {
+        let ask = { (state: ConversationAsk.State) in Self.record("q", .ask(.init(kind: .question, state: state)), turn: "t2") }
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.end("t1"),
+                           Self.you("w", AgentChatWhy.invocation(UUID())), Self.start("t2"), Self.says("a2", "Let me look.", turn: "t2")])
+        #expect(deriver.view.requests.map(\.id) == ["u1"])
+        _ = deriver.apply([ask(.open)])
+        #expect(deriver.view.requests.map(\.state) == [.done, .needsYou])
+        #expect(deriver.view.requests.last?.rows.map(\.id) == ["a2", "q"])
+        _ = deriver.apply([ask(.answered(summary: "Yes")), Self.end("t2")])
+        #expect(deriver.view.requests.map(\.state) == [.done, .done])
+        #expect(deriver.view.requests.last?.rows.map(\.id) == ["a2", "q"])
+    }
+
     // MARK: State
+
+    private static func ask(_ id: String, _ state: ConversationAsk.State = .open, by actor: ConversationActor = .subagent(id: "s", name: "Helper")) -> ConversationEvent {
+        record(id, .ask(.init(kind: .approval, state: state, command: "make")), turn: "t1", actor: actor)
+    }
+
+    private static func askStates(_ view: ConversationView) -> [ConversationAsk.State] {
+        view.requests.flatMap(\.rows).compactMap {
+            guard case .ask(let record) = $0.content, case .ask(let ask) = record.body else { return nil }
+            return ask.state
+        }
+    }
+
+    @Test("@spec CHAT-3.26: While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.")
+    func aSubagentsQuestionOutlivesTheStoppedTurn() {
+        let stop = Self.end("t1", .stopped)
+        for events in [[stop, Self.ask("q")], [Self.ask("q"), stop]] {
+            var deriver = ConversationDeriver()
+            _ = deriver.apply(Self.working + events)
+            #expect(Self.askStates(deriver.view) == [.open])
+            #expect(deriver.view.requests.map(\.state) == [.needsYou])
+            #expect(!deriver.view.isTurnRunning)
+            var ended = deriver
+            _ = ended.apply([.ended(reason: "The agent exited.")])
+            #expect(Self.askStates(ended.view) == [.interrupted])
+            _ = deriver.apply([Self.ask("q", .withdrawn)])
+            #expect(Self.askStates(deriver.view) == [.withdrawn])
+            #expect(deriver.view.requests.map(\.state) == [.stopped])
+        }
+        #expect(Self.askStates(Self.view(Self.working + [Self.ask("q", by: .agent), stop])) == [.interrupted])
+    }
+
+    @Test func aSubagentsQuestionEndsWithTheAgentsProcess() {
+        let view = Self.view(Self.working + [Self.ask("q"), Self.end("t1", .cutOff)])
+        #expect(Self.askStates(view) == [.interrupted])
+        #expect(view.requests.map(\.state) == [.stopped])
+    }
+
+    private static let whyAtWork = [you("u1"), start("t1"), end("t1"), you("w", AgentChatWhy.invocation(UUID())), start("t2")]
+    private static let joinedMidTurn = [you("u1", turn: "t1"), step("s1", turn: "t1", state: .running)]
+    private static let askedMidTurn = [you("u1", turn: "t1"), record("q", .ask(.init(kind: .question)), turn: "t1")]
+
+    @Test("@spec CHAT-3.25: While the agent is in a turn, the application shall count it as working, also while it waits for an answer, answers a Why, or began the turn before Graftty connected.")
+    func aTurnRunsUntilItEnds() {
+        let question = Self.record("q", .ask(.init(kind: .question)), turn: "t1")
+        for events in [Self.working, Self.working + [question], [Self.start("t1")], Self.whyAtWork, Self.joinedMidTurn, Self.askedMidTurn] {
+            #expect(Self.view(events).isTurnRunning)
+        }
+        let over: [[ConversationEvent]] = [
+            [], [Self.you("u1")],
+            Self.working + [Self.end("t1")],
+            Self.working + [.ended(reason: "The agent exited.")],
+            Self.whyAtWork + [Self.end("t2")],
+            Self.joinedMidTurn + [Self.step("s1", turn: "t1"), Self.end("t1")],
+            Self.joinedMidTurn + [.ended(reason: "The agent exited.")],
+            Self.askedMidTurn + [.ended(reason: "The agent exited.")],
+            Self.working + [Self.task("bg", running: true, turn: "t1"), Self.end("t1")],
+            [Self.you("u1"), Self.record("sub", .turn(.started), turn: "s", actor: .subagent(id: "s", name: "Helper"))],
+        ]
+        for events in over { #expect(!Self.view(events).isTurnRunning) }
+    }
+
+    @Test func aWorkingRequestMeansThatATurnRuns() {
+        let streams = [
+            Self.working + [Self.task("bg", running: true, turn: "t1"), Self.end("t1"), Self.you("u2"), Self.start("t2"), Self.says("a2", "Done.", turn: "t2"), Self.end("t2")],
+            Self.whyAtWork + [Self.record("q", .ask(.init(kind: .question)), turn: "t2"), Self.end("t2"), Self.held("h"), Self.start("t3"), .ended(reason: "The agent exited.")],
+            Self.joinedMidTurn + [Self.you("u2"), Self.start("t2"), Self.end("t2"), Self.step("s1", turn: "t1")],
+            [.textDelta(id: "a1", delta: "Hi"), .textDelta(id: "a1", delta: " there"), Self.start("t1", actor: .graftty), Self.start("t2"), Self.end("t1"), Self.end("t2")],
+            Self.askedMidTurn + [.ended(reason: "The agent exited."), Self.step("s2", turn: "t1", state: .running), Self.unsent("m", .failed(retrySafe: true)), Self.unsent("m", .sending)],
+        ]
+        for events in streams {
+            var deriver = ConversationDeriver()
+            var followed = ConversationView()
+            for event in events {
+                let change = deriver.apply([event])
+                let works = deriver.view.requests.contains { $0.state == .working }
+                #expect(!works || deriver.view.isTurnRunning, "after \(event)")
+                let applied = followed.apply(change)
+                #expect(applied)
+                #expect(followed == deriver.view)
+            }
+        }
+    }
 
     @Test("@spec CHAT-1.7: While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.")
     func aRunningTaskKeepsARequestFromBeingDone() {
@@ -705,6 +802,26 @@ struct ConversationDeriverTests {
         #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["And the guide", "Then the docs", "Both done."], ["Thanks", "Sure."]])
     }
 
+    @Test(arguments: [false, true])
+    func aMessageThatFailedAndIsSentAgainIsTheNewestRequest(duringATurn: Bool) {
+        let failed = Self.unsent("m", .failed(retrySafe: true))
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(duringATurn ? Self.working + [failed, Self.end("t1")] : Self.working + [Self.end("t1"), failed])
+        _ = deriver.apply([Self.you("u2"), Self.start("t2"), Self.says("a2", "Newer.", turn: "t2"), Self.end("t2")])
+        _ = deriver.apply([Self.unsent("m", .sending), Self.start("t3", cause: "m"), Self.unsent("m", .seen, turn: "t3"),
+                           Self.says("a3", "Docs done.", turn: "t3"), Self.end("t3")])
+        #expect(Self.texts(deriver.view.requests.last) == ["Then the docs", "Docs done."])
+        #expect(Self.texts(deriver.view.requests.dropLast().last) == ["Fix the test", "Newer."])
+        #expect(deriver.view.requests.flatMap { Self.texts($0) }.filter { $0 == "Then the docs" }.count == 1)
+    }
+
+    @Test func aFailedMessageThatATurnTookKeepsItsPlace() {
+        let view = Self.view([Self.unsent("m", .failed(retrySafe: false)), Self.start("t1", cause: "m"), Self.end("t1"),
+                              Self.you("u2"), Self.start("t2"), Self.end("t2"), Self.unsent("m", .seen)])
+        #expect(Self.texts(view.requests.first) == ["Then the docs"])
+        #expect(view.requests.count == 2)
+    }
+
     @Test func aMessageSentAgainForLaterWaitsBehindTheOnesQueuedBeforeIt() {
         let view = Self.view(Self.working + [
             Self.unsent("m"), Self.held("u2", "And the guide"),
@@ -811,10 +928,64 @@ struct ConversationDeriverTests {
         }
     }
 
+    @Test(arguments: [
+        (ConversationMessage.Delivery.failed(retrySafe: false), ConversationMessage.Delivery.held(blocked: nil)),
+        (.failed(retrySafe: false), .queued), (.failed(retrySafe: false), .failed(retrySafe: true)), (.seen, .failed(retrySafe: true)),
+    ])
+    func anOlderStateDoesNotOfferToSendAMessageAgain(known: ConversationMessage.Delivery, late: ConversationMessage.Delivery) {
+        let events = Self.working + [Self.unsent("m", known)]
+        #expect(Self.view(events + [Self.unsent("m", late)]) == Self.view(events))
+    }
+
+    @Test func aMessageThatATurnWorksOnIsNotOfferedAgain() {
+        let failed = Self.unsent("m", .failed(retrySafe: true)), start = Self.start("t1", cause: "m")
+        for events in [[failed, start], [Self.unsent("m", .sending), start, failed]] {
+            var deriver = ConversationDeriver()
+            _ = deriver.apply(events)
+            guard case .message(let message)? = deriver.record("m")?.body else { Issue.record("The message is gone"); return }
+            #expect(message.delivery == .sent)
+            #expect(deriver.view.requests.map(\.state) == [.working])
+        }
+    }
+
+    @Test func aMessageSentAgainDoesNotRepeatTheRowsItPasses() {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(Self.working + [Self.unsent("m", .failed(retrySafe: true)), Self.says("a1", "One.", turn: "t1"), Self.says("a2", "Two.", turn: "t1")])
+        var followed = deriver.view
+        let change = deriver.apply([Self.unsent("m", .sending)])
+        #expect(change.requests.flatMap(\.rows).count == 1)
+        let fits = followed.apply(change)
+        #expect(fits)
+        #expect(followed == deriver.view)
+        #expect(followed.requests.last?.rows.last?.id == "m")
+    }
+
+    @Test func aMessageThatFailedDuringAnAutomaticTurnDoesNotTakeItsAnswer() {
+        let automatic = [Self.start("t1", actor: .graftty), Self.says("a1", "Checking.", turn: "t1")]
+        for before in [[], [Self.unsent("m")]] {
+            let view = Self.view(automatic + before + [Self.unsent("m", .failed(retrySafe: true)), Self.says("a2", "All good.", turn: "t1"), Self.end("t1")])
+            #expect(view.requests.map { Self.texts($0) } == [["Checking.", "All good."], ["Then the docs"]])
+            #expect(view.requests.map(\.state) == [.done, .failed("The message wasn't sent.")])
+        }
+    }
+
     @Test func aWaitingMessageShowsAllItsText() {
         let text = "Looks good\n\n<graftty-system-message>Push it</graftty-system-message>\n\n" + WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this")
         let view = Self.view(Self.working + [Self.unsent("m", .queued, text: text), Self.end("t1"), Self.unsent("m", text: text)])
         #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], [text]])
+    }
+
+    @Test("@spec CHAT-3.28: While a message that failed can be sent again, the application shall show all the text that sending it again delivers.")
+    func aFailedMessageThatCanBeSentAgainShowsAllItsText() {
+        let text = "Looks good\n\n" + WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this")
+        let parts = ["Looks good", "Review this"]
+        func shown(_ deliveries: ConversationMessage.Delivery...) -> [String] {
+            Self.view(deliveries.map { Self.unsent("m", $0, text: text) }).requests.flatMap { Self.texts($0) }
+        }
+        #expect(shown(.sending) == parts)
+        #expect(shown(.sending, .failed(retrySafe: true)) == [text])
+        #expect(shown(.sending, .failed(retrySafe: true), .sending) == parts)
+        #expect(shown(.sending, .failed(retrySafe: false)) == parts)
     }
 
     @Test(arguments: [ConversationActor.user, .graftty])
@@ -828,11 +999,12 @@ struct ConversationDeriverTests {
         #expect(view.requests.first?.state == .failed("The message wasn't sent."))
     }
 
-    @Test func aMessageOfSeveralSendersThatWasNotSentTakesNoTurn() {
+    @Test(arguments: [true, false])
+    func aMessageOfSeveralSendersThatWasNotSentTakesNoTurn(retrySafe: Bool) {
         let input = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
-        let view = Self.view([Self.unsent("m", text: input), Self.unsent("m", .failed(retrySafe: true), text: input), Self.you("u3", "And the guide"),
+        let view = Self.view([Self.unsent("m", text: input), Self.unsent("m", .failed(retrySafe: retrySafe), text: input), Self.you("u3", "And the guide"),
                               Self.start("t3"), Self.says("a3", "Done.", turn: "t3"), Self.end("t3")])
-        #expect(view.requests.map { Self.texts($0) } == [["Then the docs", "Review this"], ["And the guide", "Done."]])
+        #expect(view.requests.map { Self.texts($0) } == [retrySafe ? [input] : ["Then the docs", "Review this"], ["And the guide", "Done."]])
         #expect(view.requests.map(\.state) == [.failed("The message wasn't sent."), .done])
     }
 
@@ -1002,5 +1174,25 @@ struct ConversationDeriverTests {
         #expect(deriver.view == whole)
         #expect(Set(whole.requests.map(\.id)).count == whole.requests.count)
         for request in whole.requests { #expect(Set(request.rows.map(\.id)).count == request.rows.count) }
+    }
+
+    @Test func aResultsRowNamesTheChangedFilesItShows() {
+        func files(_ id: String, _ target: String, turn: String) -> ConversationEvent {
+            Self.record(id, .result(.init(kind: .files, title: "Files", target: target)), turn: turn)
+        }
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([
+            Self.you("u1"), Self.start("t1"), files("f1", "a", turn: "t1"), files("f2", "b", turn: "t1"), files("empty", "", turn: "t1"),
+            Self.record("p1", .result(.init(kind: .pullRequest, title: "PR", target: "1")), turn: "t1"), Self.end("t1"),
+            Self.you("u2"), Self.start("t2"), files("f3", "", turn: "t2"), Self.end("t2"),
+        ])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1-results") == ["f1", "f2"])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u2-results") == [])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u9-results") == [])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1") == [])
+
+        // The row shows the same files once, as they were last.
+        _ = deriver.apply([files("f4", "a", turn: "t1")])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1-results") == ["f2", "f4"])
     }
 }
