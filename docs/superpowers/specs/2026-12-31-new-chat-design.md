@@ -10,7 +10,7 @@ the answer in similar-looking text, content is missing, pages stall, and some th
 only be done in the terminal.
 
 The new Chat rests on one promise: **you always know where things stand, and you can act
-in one press.**
+without hunting or typing.**
 
 It is built from scratch where today's design is the cause: the conversation model, the
 screen and Claude's connection. Parts that work are kept.
@@ -25,7 +25,7 @@ agent sessions, the source of T3 Code, and a survey of competing products.
 | About a quarter of Claude's turns began with a message marked as the user's. The rest came from finished tasks, other agents and hooks | Organise by the user's request, not by the agent's turn |
 | In a sample of 40 finished turns, about half ended in a progress report with work still running | "Replied" and "done" are different states |
 | In 126 of 675 finished Codex turns a stop hook replaced or blanked the last message. T3 Code's users report answers hidden by folding | Never decide what to hide from position alone |
-| 45% of first messages after 10 minutes away approve, answer or ask to ship. The median is 7 words | One press for those, with free text beside them |
+| 45% of first messages after 10 minutes away approve, answer or ask to ship. The median is 7 words | Those need no typing, with free text beside them |
 | A median of 5 agents are active at once, and 43% of consecutive messages go to a different agent | Moving between agents is a main action |
 | 28% of messages are sent while the agent works, and most extend the previous one | Follow-ups join the request |
 | The user was lost when a term, the problem or a link was missing. Answer length did not matter | Questions carry their background. Links and previews have a fixed home |
@@ -51,7 +51,8 @@ Two experiments ran on 2026-12-31 with Claude Code 2.1.358.
 ## Non-goals for the first version
 
 - Undo of a whole request. It follows directly, with its own design.
-- Chat for agents on Linux hosts and in dev containers. They keep today's behaviour.
+- The helper on Linux hosts and in dev containers. Those agents keep today's behaviour
+  until a later project, so today's connections stay in the code for them.
 - A code editor in Chat, and restyling the sidebar.
 
 ## Anti-goals
@@ -80,6 +81,11 @@ looks and behaves. They live outside Git because they contain real session text.
 screen is compared with them side by side before it merges, and a difference is either
 fixed or shown to the user.
 
+The files are `prototype-3` (Mac) and `prototype-phone` in this worktree's
+`.design-sprint/chat-canvas`, with the screens still to be drawn added to them (see
+Delivery). Where this document and a mockup disagree, the mockup wins on looks, motion and
+handling, and this document wins on what is shown, what folds and what is safe.
+
 The mockup drew one decision with hand-made content. This design adds what it left open:
 ordinary work, many requests, long sessions and missing content.
 
@@ -94,13 +100,13 @@ ordinary work, many requests, long sessions and missing content.
 │          │ ‹ 10:14 You asked │ 10:20 PR opened │ Now        › │ key moments
 │          ├──────────────────────────┬─────────────────────────┤
 │          │ You  Fix the flaky test  │ The side panel          │
-│          │ ▸ Worked 14m · 31 steps  │ picture, plan, diff,    │
+│          │ ▸ 31 steps · 2 files     │ picture, plan, diff,    │
 │          │ Fixed. The tests now…    │ file, preview or page   │
 │          │ [2 files +18 −6] [PR ✓]  │                         │
 │          │ ── New since you left ── │                         │
 │          │ Full test suite passed.  │                         │
 │          │ ┌ Merge PR #1260? ─────┐ │                         │
-│          │ │ Why · [Merge] [Not…] │ │                         │
+│          │ │ ○ Merge  ○ Not yet   │ │                         │
 │          │ └──────────────────────┘ │                         │
 │          │ Message…                 │                         │
 │          │ Opus · High · Ask · 62%  │                         │
@@ -111,30 +117,71 @@ ordinary work, many requests, long sessions and missing content.
 the sheet up unfolds the panel's content above the choices. Other panel content opens as
 a sheet. Key moments are listed under Context.
 
+The iPhone sheet stops at four heights: only its title, low (at most two thirds of the
+space under the header), full, and typing. Reading back more than 60 pt drops it to its
+title. While typing, the picked choice moves into the message box as a chip.
+
 **Width decides the arrangement, not the device.** With room for a 380 pt conversation
 and a 480 pt panel they sit side by side. Otherwise the iPhone arrangement is used, also
-in split panes, small Mac windows and narrow iPads. At least a third of the column stays
-conversation. With nothing to show, the conversation has the whole width.
+in split panes, small Mac windows and narrow iPads. On the Mac, at least a third of the
+column's height stays conversation while a question is open. With nothing to show, the conversation has the whole width.
 
-**Colour** follows the Ghostty theme, as in the mockup. "Needs you" is the theme's yellow,
-adjusted for contrast, through one shared colour that the sidebar's marks use too.
+**Colour** comes from the Ghostty theme, adjusted for contrast. Each colour has one job:
+
+| Role | Meaning | Theme source | In the mockup |
+|---|---|---|---|
+| Yellow | Needs you. Nothing else is outlined in it | palette 3 | `#f0c674` |
+| Blue | Your words, your pick, the main action, and "planned" | palette 4 | `#81a2be` |
+| Red | Failed or blocked | palette 1 | `#e06c75` |
+| Quiet, dim | Steps, times, sources | foreground over background | `#babbbe`, `#787c83` |
+| Sunk, raised, selected | Surfaces | background, darker or lighter | `#1d2129`, `#3c4047`, `#575a61` |
+
+In a picture, solid white works today and dashed blue is not built. Words say so too.
+
+**Type and space**, in points, shared by everyone who builds a part:
+
+| | Mac | iPhone |
+|---|---|---|
+| Body | 14/20 | 17/22 |
+| Small | 13/18 | 15/20 and 13/18 |
+| Question title | 16/22 | 20/25 |
+| Panel title | 24/30 | 17/22 |
+| Code | 13/18 | 15/20 inline, 13/18 in steps |
+| Side padding | 24 left, 20 right | 18 |
+| Between messages | 18 | 18 |
+| Your bubble | at most 86% wide, radius 14 | at most 86%, radius 17, one corner 5 |
+| Question | radius 12, 1 pt outline | sheet radius 16, yellow top edge |
+| Choice | radius 8 | radius 12 |
+| Main button | 36 high, radius 8 | 34 circle in a 44 target |
+| Header | 52 | 54 and the safe area |
+
+Two weights, regular and semibold. With the panel open the conversation takes 30% of the
+window, from 380 to 540. Without it, text is at most 720 wide and the message box 764.
+iPhone sizes follow Dynamic Type. Pressed things dim on iPhone, and rows and choices
+shade on hover on the Mac.
+
+**Keys.** Mac: Return sends, Shift-Return adds a line, left and right step through key
+moments, up and down move between choices or agents, and Escape goes back one level.
+iPhone: Return adds a line and Command-Return sends.
 
 ### A request
 
 Everything done for one thing you asked stays together, however often the agent stops
 and starts.
 
-- **Your words** in a bubble. Follow-ups sent before the agent replies, or while it works
-  on this request, join it. A message sent when nothing is running starts a new request.
-- **Automatic turns** from finished tasks, hooks and other agents join the request they
-  belong to. Without a link between them, that is the latest request. They show as one
-  quiet line with the sender, or not at all when they carry nothing for a reader.
+- **Your words** in a bubble. A message sent during the agent's turn joins the request. One
+  sent after the turn ended starts a new request, also when a background task still runs.
+- **Automatic turns** from finished tasks, hooks and other agents join the request that a
+  task, tool or message ID links them to. Without such a link they get their own quiet
+  line, and never change the state of a request. They don't show at all when they carry
+  nothing for a reader.
 - **An assignment from another agent** is a request too, labelled with who sent it.
 - **Launch text and Graftty's own commands** never appear as your words or as steps.
   A small "Started by Graftty" line opens the launch text.
-- **State** is one of: waiting to start, working, needs you, still running in the
-  background, done, stopped, failed. Done requires that nothing is still running. What is
-  running is named, and a background task can be stopped on its own.
+- **State** is one of: waiting to start, working, needs you, replied with something still
+  running, done, stopped, failed. Done requires that nothing it started is still running.
+  What is running is named, such as "Replied · dev server running", and can be stopped on
+  its own.
 - **Results** sit under the answer: changed files with line counts, pull requests,
   previews and links. A panel list collects them all, newest first, so nothing has to be
   found by scrolling.
@@ -163,7 +210,8 @@ Commands show the agent's description when there is one, without shell wrappers.
 - The conversation opens at the first thing you haven't seen, under a line "New since you
   left". If nothing is new, it opens at the latest request.
 - The reading position belongs to you, not the device: reading on the iPhone moves it on
-  the Mac. Text counts as read once it has been on screen in a focused app.
+  the Mac. Text counts as read once it has been on screen while someone used that device
+  in the last minute. The position only moves forward.
 - If the agent needs you, the question is in its place whatever the scroll position.
 - One key, and one button on iPhone, goes to the next agent that needs you. Nothing opens
   by itself.
@@ -177,15 +225,22 @@ through `historyEntry` join them. Choosing one takes the conversation there and 
 
 ### Questions, plans and approvals
 
-One view draws them all, above the message box. Needs you, the banner, notifications,
-the agent card and the iPhone Home screen lead to it and do not answer on their own.
+One view draws them all, in the place of the message box as in the mockup, with its own
+field for a note. Needs you, the banner, the agent card and the iPhone Home screen lead to
+it. Answers from the Watch and from notifications keep working, for the same request.
 
-- **It waits.** No question times out in Chat. It stays when you write about something
-  else or switch agents, and a message sent meanwhile is held or sent as you choose.
+- **It waits.** No question times out in Chat, and it stays when you switch agents.
+- **Pick, see, send.** Choices are rows. Picking one shows in the panel what it changes,
+  and the button then names it: "Send “Merge”". Picking it again clears it. A plain
+  approval of a command has its buttons directly.
+- **Something else to say?** A note alone can be sent as the answer. "Write a message
+  instead" folds the question to its bar and gives the message box back, without
+  answering. The bar also shows while you look at an earlier moment.
+- **After sending,** a strip offers the next agent that needs you.
 - **It starts with why.** An ask shows the problem before the question. Text the agent
   wrote just before a question stays visible above it.
-- **Choices are buttons** that name what happens. Free text is always beside them.
-  Graftty sends the answer to the agent. It doesn't merge or delete anything itself.
+- **Choices name what happens.** Graftty sends the answer to the agent. It doesn't merge
+  or delete anything itself.
 - **Nothing is preselected** unless the agent declared that the choice deletes, publishes
   and sends nothing. A choice that deletes says what goes, what stays and what was not
   checked. Limits and catches are separate lists that link to the words behind them.
@@ -197,6 +252,7 @@ the agent card and the iPhone Home screen lead to it and do not answer on their 
 - **A subagent's request** appears in its parent's conversation.
 - **Each request is asked once.** In Chat mode the plugin's permission hook stands aside.
 - If sending fails, the choice and note stay, and it says whether sending again is safe.
+  After a second failure the button offers to restart the agent and send.
 
 An agent that can't take an answer through Chat says so, and offers its terminal. That is
 the case for Codex's "implement this plan?" today.
@@ -210,6 +266,9 @@ the case for Codex's "implement this plan?" today.
 - A message the agent hasn't seen can be edited or taken back, where the connection allows.
 - **Stop** ends the turn and keeps unseen messages and background tasks. If nothing
   happens within 5 seconds, "Force stop" appears.
+- Each message keeps its ID and its outcome for the life of the conversation, so sending
+  it again can never deliver it twice. If the helper stops before the agent confirms a
+  message, its outcome is unknown and the message says so.
 - Drafts, attachments and unsent messages survive switching agents, modes and devices
   going offline. Nothing is resent automatically when its fate is unknown.
 
@@ -231,7 +290,8 @@ Commands that Claude lists as terminal-only are offered as "Open in terminal".
   kinds: boxes with lines, tiles, and sets of images. A plain SVG still works and fades.
   Graftty's instructions ask for one only when a drawing explains the choice better.
 - Any image, diagram or picture opens full screen with pinch, double-tap and trackpad
-  zoom, and closes with a drag, Close or Escape.
+  zoom, and closes with a drag, Close or Escape. Limits and catches are never left out
+  for lack of space. They scroll or move below.
 - In Terminal mode the panel opens beside the terminal. "Open in window" moves the
   content to the preview window, which uses the same viewer.
 
@@ -265,35 +325,62 @@ Antigravity ── local server ─────┘    (on the owning Mac)  ├�
 A hidden `graftty` subcommand, with its logic in GrafttyKit, replaces `claude` in the
 pane's launch command. It keeps running when Graftty quits or updates.
 
-- **Chat mode:** it runs the user's installed `claude` with stream-json in and out and
-  answers permission prompts over that stream.
-- **Terminal mode:** it runs `claude --resume` in the pane. Its work is then only to
-  switch back and to report the exit.
+- **In Chat** it runs the user's installed `claude` with stream-json in and out and
+  answers permission prompts over that stream. The pane shows a short page, "Claude is
+  running in Chat", with the way to Claude's terminal. Typing there goes nowhere else.
+- **In Claude's terminal** it runs `claude --resume` in the pane. Its work is then only to
+  move back and to report the exit.
 - **Managed identity, assignment, hooks and peer messages** keep working as today.
-- **Every feature that types into Claude's pane asks the helper first.** In Chat mode the
-  text goes through the stream, and success is reported only when Claude has accepted it.
-- **Switching** happens between turns. If Claude is working, the choices are to switch
-  when it finishes or to stop it. If background commands or subagents are running, they
-  are named, and switching waits for a yes. Only one Claude process ever runs per session.
+- **Every feature that types into Claude's pane asks the helper first.** In Chat the text
+  becomes a message, and the caller is told it is queued, with an ID to follow. Raw keys
+  are refused with a clear error.
+- **It owns the queue.** Waiting messages and the outcome of sent ones are on disk, and
+  survive moves, restarts of Graftty and reboots.
+- **Only one Claude runs per session.** The helper records its process and start time and
+  checks them before it resumes. If the helper itself died, the leftover is ended first.
 - **Ending:** closing the pane, stopping the worktree or an exit ends Claude's whole
-  process group. After a reboot the saved mode is restored, and a turn or question that
+  process group. After a reboot the saved place is restored, and a turn or question that
   was cut off says so.
 - **The log** holds recent events on disk, owner-only and bounded. A client asks for
   everything after the last event it has. Older history comes from Claude's transcript.
-- **Versions:** an old helper must work with a newer app, so the protocol is versioned
-  from the first release. An incompatible helper finishes its turn and is then replaced.
+- **Versions:** a small core never changes: read the state, answer, stop, move. So a newer
+  app can always answer an older helper. A helper is replaced only when Claude is idle
+  with nothing in the background, or after a yes.
+
+### Chat, Terminal and where Claude runs
+
+*(Proposed on 2026-12-31, waiting for the user's answer.)* These are two things:
+
+- **The Chat and Terminal switch changes only this device's view**, for every agent, as
+  designed in `ui-toggle-mode-change`. Flipping it never restarts anything.
+- **Where Claude runs** belongs to that one Claude, and is the same on every device. In
+  Terminal view, a Claude running in Chat shows its page, with "Open in Claude's
+  terminal". That moves this Claude only. In Chat view, a Claude in its terminal shows the
+  same conversation through the live terminal connection, with "Run in Chat".
+
+Moving takes about a second and happens between turns. If Claude is working, the choices
+are to move when it finishes or to stop it. Background commands, subagents and unsent
+text in the terminal are named first, and moving waits for a yes.
+
+### Claude through its live terminal
+
+Today's connection stays a permanent, second way in. It serves a Claude that runs in its
+terminal, one that the user started in a shell, and agents already running at an update.
+It feeds the same screen, says what it can't do there, and offers to move the agent into
+Chat. If Anthropic's answer is no, or hasn't come by the release, it is the default and
+running directly is off.
 
 **Only Graftty may answer.** An agent's commands run as the same user, so checking the
-user is not enough. The helper refuses any process descended from its own pane, and the
-app proves itself with something the agent isn't given. Reading the log needs the same
-proof. This stops an agent from approving its own request through the helper. It is not a
+user is not enough. The helper accepts only the Graftty app, recognised by the system's own
+record of the calling process and the app's code signature, and not the bundled command
+line tool. Nothing that proves it is stored where an agent can read it. Reading the log
+needs the same proof. `graftty pane send` is refused while a prompt has the pane's input. This stops an agent from approving its own request through the helper. It is not a
 sandbox: an agent with unrestricted shell access can still do what the user can.
 
 **Login stays with Claude.** Graftty never offers, reads or stores a Claude login, never
 changes the binary and never pays for usage. Anthropic's help page says that direct use
 counts against the plan's normal limits. Its terms don't clearly cover an app like
-Graftty, so the user asks Anthropic before release. **Fallback:** today's connection to
-Claude's live terminal feeds the same new screen. A setting selects it.
+Graftty, so the user asks Anthropic before release.
 
 ### The conversation model
 
@@ -307,7 +394,11 @@ stable ID, and steps and messages record which agent or subagent produced them.
 - **Every list of kinds has an unknown case** that decodes and shows. Today one unknown
   kind closes the iPhone's connection.
 - Clients ask for the new model through `AgentChatFeatures`. Today's clients and the web
-  keep receiving today's items, derived from the same records.
+  keep receiving today's items, derived from the same records, in a sequence of their own.
+  For them, work that only runs in the background counts as idle, so they can still send.
+- A new app connected to an older Mac shows today's screen for it.
+- Connections say what they can do, and the screen shows what is missing instead of
+  failing.
 - History loads in pages. Output, diffs and images are sent when opened.
 - Updates are gathered for up to 50 ms and carry only what changed.
 
@@ -368,9 +459,9 @@ out and redrawn, because then people have to find their place again.
 |---|---|---|
 | You pick an answer or a key moment | Boxes that stay slide to their new positions | 200 ms, ease-out |
 | | New lines draw themselves from start to end | 170 ms, after 70 ms |
-| | Other new parts fade in | 140 ms, after 80 ms |
+| | Other new parts fade in | 140 ms on Mac, 120 ms on iPhone, after 80 ms |
 | | Parts that leave fade out | 80 ms |
-| You jump to a moment or a source | The conversation glides there, then the passage is marked, and the mark fades | 200 ms, mark fades over 200 ms |
+| You jump to a moment or a source | The conversation glides there, then the passage is marked, and the mark fades. A jump of more than 400 pt starts 400 pt away | 200 ms, mark holds 1.5 s and fades over 200 ms |
 | An agent has something to show | The picture slides in beside the conversation, and the row of moments drops in | 200 ms, from 48 pt and 16 pt away |
 | The picture goes full screen or back | It grows from its place, each part moving to its larger position. A drag down follows the finger | 200 ms, ease-out |
 | The question folds or opens | It moves and fades between one line and the full question | 200 ms |
@@ -401,33 +492,35 @@ so the app can tell what stayed. A picture delivered as a flat image can only fa
 
 Markdown parsing, highlighting and diffs, the paste editor and attachments, question
 forms and shared drafts, sending and reconnecting, the iPhone and paired-Mac transport,
-and the preview viewer. Today's rows, bubbles, scroll views and request cards are not.
+Claude's live terminal connection, and the preview viewer. Today's rows, bubbles, scroll views and request cards are not.
 
 ## Delivery
 
 The new Chat sits behind a per-device setting until it beats today's. Work is split so
 that most of it can happen at once, in separate worktrees with their own pull requests.
 
-1. **Agree on the seams.** One pull request with the conversation model, the client and
-   helper protocols, made-up sample sessions at the sizes above, and the setting. Nothing
-   visible changes. The list trial and the live checks below run alongside it.
-2. **Build in parallel against the samples:**
-   - the helper and Claude's connection
-   - deriving requests, states and folding, and serving them to clients
-   - the conversation list and its rows
-   - questions, plans and approvals
-   - the message box and controls
-   - the side panel, picture and full screen
-   - Codex's connection
-   - Antigravity's connection
-   - the iPhone arrangement
-3. **Join them.** Claude on the Mac first, for the user's daily use, then iPhone, then
-   Codex and Antigravity as each passes. This waits for the Chat and Terminal switch in
-   `ui-toggle-mode-change`, which changes the same screens.
-4. **Undo a request**, then move the web client, then remove today's Chat.
+0. **Clear the way.** Merge `ui-toggle-mode-change`. Draw the parts the mockups never
+   showed: ordinary work over several requests, "New since you left", results, the controls
+   row, an approval, a plan, and the page in Claude's pane. The user approves them.
+1. **Agree on the seams.** One pull request with the record types and their unknown cases,
+   the rules for requests and states, the helper's fixed core, the client feature with its
+   own sequence, a connection interface with a stand-in that plays samples, made-up sample
+   sessions at the sizes above, the new screen's empty parts, shared type, colour and
+   motion values, and the setting. Nothing visible changes. The list trial and the live
+   checks below run alongside it.
+2. **Build in parallel against the samples,** each in new files of its own:
+   - first: the helper and Claude's direct connection; deriving and serving the model,
+     which alone changes today's host, service and broadcaster; the list and its rows; Codex
+   - then: questions, plans and approvals; the message box and controls; the side panel
+     with full screen; Antigravity; Claude's live terminal feeding the new model
+3. **Join them.** Claude on the Mac first, for the user's daily use, then iPhone and iPad,
+   then Codex and Antigravity as each passes, then cloud agents, which use today's screen.
+4. **Undo a request**, then the web client, then remove today's screen.
 
-How many run at once is limited by this Mac, where local builds wait for each other.
-The plan sets the number and the order.
+About four worktrees at once, with two building. Local builds share one lock, and all
+iPhone checks run on one machine. Each piece has its own spec number range (`CHAT-1`,
+`CHAT-2`, …). `SPECS.md` is regenerated, never merged by hand. Only the iPhone piece
+changes the Xcode project. Pull requests merge one at a time.
 
 ### Check first
 
