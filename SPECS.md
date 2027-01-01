@@ -5040,7 +5040,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
 
-**REMOTE-13.102** While the user has not chosen a configuration source, mobile Add Worktree shall copy configuration only to a runner, and only from the project's sole other reachable checkout.
+**REMOTE-13.102** When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.
 
 **REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
 
