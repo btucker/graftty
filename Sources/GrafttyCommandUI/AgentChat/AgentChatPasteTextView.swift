@@ -12,15 +12,19 @@ struct AgentChatPasteTextView {
     var focus: Binding<Bool>
     var foreground: Color
     var editorLabel: String
+    /// The Mac's system body text is smaller than the new Chat's. iPhone keeps the system's.
+    var textSize: ConversationMetrics.TextSize?
     var handleKey: (KeyEquivalent, EventModifiers) -> Bool
     @Environment(\.pasteComposerImages) private var pasteImages
 
     init(text: Binding<String>, focus: Binding<Bool>, foreground: Color, editorLabel: String = "Message",
+         textSize: ConversationMetrics.TextSize? = nil,
          handleKey: @escaping (KeyEquivalent, EventModifiers) -> Bool) {
         _text = text
         self.focus = focus
         self.foreground = foreground
         self.editorLabel = editorLabel
+        self.textSize = textSize
         self.handleKey = handleKey
     }
 }
@@ -186,6 +190,8 @@ extension AgentChatPasteTextView: NSViewRepresentable {
             case 125: key = .downArrow
             case 126: key = .upArrow
             case 53: key = .escape
+            case 48: key = .tab
+            case 124: key = .rightArrow
             default: key = nil
             }
             var modifiers: EventModifiers = []
@@ -271,6 +277,15 @@ extension AgentChatPasteTextView: NSViewRepresentable {
         view.isRichText = false
         view.allowsUndo = true
         view.font = .preferredFont(forTextStyle: .body)
+        if let textSize {
+            let font = NSFont.systemFont(ofSize: textSize.size), paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = max(0, textSize.line - NSLayoutManager().defaultLineHeight(for: font))
+            view.font = font
+            view.defaultParagraphStyle = paragraph
+            view.typingAttributes[.paragraphStyle] = paragraph
+            // A scroller of the wide kind would make the text narrower than the copy that sets the height.
+            scroll.autohidesScrollers = true
+        }
         view.delegate = context.coordinator
         view.setAccessibilityLabel(editorLabel)
         return scroll
