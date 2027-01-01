@@ -11,7 +11,7 @@ import Testing
 /// returned with no retry, so the web server never came online until the user
 /// manually toggled Web Access — which is exactly the "server didn't come back"
 /// symptom this suite guards against.
-@Suite("@spec WEB-1.14: While web access is enabled and the latest server bring-up attempt failed with a transient dependency error (Tailscale daemon unreachable or not answering status, MagicDNS name not yet published, or certificate not yet mintable), the application shall automatically retry bring-up with capped exponential backoff until it succeeds or web access is disabled.")
+@Suite("@spec WEB-1.14: While Tailscale Web Access is enabled and the latest server bring-up attempt failed with a transient dependency error (Tailscale daemon unreachable or not answering status, MagicDNS name not yet published, or certificate not yet mintable), the application shall automatically retry bring-up with capped exponential backoff until it succeeds or web access is disabled.")
 struct WebServerControllerRetryTests {
 
     @Test func transientColdBootFailuresAreRetryable() {
