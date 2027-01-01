@@ -38,6 +38,8 @@ import Testing
         .init(name: "failed", state: .failed("The disk is full")),
         .init(name: "stopped", state: .stopped),
         .init(name: "offline", draft: .init(text: "First this"), connection: .unavailable("The Mac is asleep."), act: { $1.send(in: $0); $0.draft.text = "And then" }),
+        .init(name: "lost", draft: .init(text: "And then"),
+              connection: .attached(.init(view: .init(), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t")), AsyncStream { $0.finish() })),
         .init(name: "uncertain", draft: .init(text: "Ship it"), outcome: .uncertain, act: { $1.send(in: $0) }),
         .init(name: "refused", draft: .init(text: "Ship it"), outcome: .refused("The agent is gone."), act: { $1.send(in: $0) }),
         .init(name: "attachments", draft: .init(text: "See these", files: [.init(name: "report.pdf", data: Data(count: 90_000))])),

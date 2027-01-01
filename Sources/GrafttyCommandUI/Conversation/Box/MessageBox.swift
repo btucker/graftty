@@ -149,12 +149,17 @@ public struct MessageBox: View {
                 trailing(buttons(suggestion: suggestion), suggestion)
             }
         }
+        .padding(.top, hasAttachmentRow ? style.attachmentsTop : 0)
         .padding(style.fieldInset)
         .background(style.palette.raised, in: shape)
         .overlay { shape.strokeBorder(isFocused ? style.palette.dim : style.palette.hairline, lineWidth: style.border).allowsHitTesting(false) }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { boxFrame = $0 }
         .overlay(alignment: .top) { openCard }
         .zIndex(1)
+    }
+
+    private var hasAttachmentRow: Bool {
+        !model.draft.files.isEmpty || !model.draft.images.isEmpty || sent.preparation.isLoading || sent.preparation.error != nil
     }
 
     private func hint(_ suggestion: ConversationSettings.Suggestion?) -> String {

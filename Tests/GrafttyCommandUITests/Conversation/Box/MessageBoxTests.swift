@@ -237,6 +237,29 @@ import Testing
         }
     }
 
+    /// The colors from the top of the window to its bottom at `x`, each with its height in points.
+    private func stripes(in host: NSView, x: CGFloat) throws -> [CGFloat] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsHigh) / host.bounds.height
+        var stripes: [(color: NSColor, height: CGFloat)] = []
+        for y in 0 ..< bitmap.pixelsHigh {
+            let color = try #require(bitmap.colorAt(x: Int(x * scale), y: y))
+            if stripes.last?.color == color { stripes[stripes.count - 1].height += 1 / scale } else { stripes.append((color, 1 / scale)) }
+        }
+        return stripes.map(\.height)
+    }
+
+    @Test(arguments: [false, true]) func anAttachmentKeepsClearOfTheEdgeOfTheBox(isPhone: Bool) async throws {
+        try await hosted(view(), isPhone: isPhone) { box in
+            box.model.draft.files = [.init(name: "report.pdf", data: Data(count: 9))]
+            #expect(await box.says("report.pdf"))
+            let besideTheIcon: CGFloat = isPhone ? 37 : 53
+            let firstWideStripe = try stripes(in: box.host, x: besideTheIcon).dropFirst().first { $0 > 2 }
+            #expect(try #require(firstWideStripe) < 16)
+        }
+    }
+
     @Test func sendingRemovesTheErrorOfAnAttachment() async throws {
         try await hosted(view(), draft: "Hi") { box in
             let paste = try #require(box.editor?.pasteImages)

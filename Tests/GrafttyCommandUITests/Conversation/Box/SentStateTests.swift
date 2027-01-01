@@ -110,6 +110,14 @@ import Testing
         #expect(model.draft.text == "Half a thought" && sent.refusal == "Not now.")
     }
 
+    @Test func aCommandOfAMenuThatIsTakenBackStaysOutOfTheDraft() {
+        let model = ConversationModel(client: SampleConversation.ordinary.client())
+        model.draft.text = "Half a thought"
+        sent.send(.init(name: "compact", description: ""), in: model)
+        sent.takeBack(sent.unsettled[0].id, in: model)
+        #expect(sent.unsettled.isEmpty && model.draft.text == "Half a thought")
+    }
+
     private func keepMainThreadBusy(for seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     @Test func anAnswerBesideTheEndOfTheWaitIsKept() async {

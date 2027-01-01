@@ -37,6 +37,7 @@ struct MessageBoxStyle {
     let border: CGFloat = 1
     var radius: CGFloat { value(16, 23) }
     var fieldInset: CGFloat { value(6, 1) }
+    var attachmentsTop: CGFloat { value(0, 10) }
     var fieldGap: CGFloat { value(4, 0) }
     var circle: CGFloat { value(32, metrics.mainButtonHeight) }
     var target: CGFloat { value(32, metrics.mainButtonTarget) }
