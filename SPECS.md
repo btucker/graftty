@@ -7878,7 +7878,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.525** When an iPad window changes between regular and compact width, the application shall keep the visit to the agent's terminal and the notice about a change of mode.
 
-**AGENT-6.526** When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.
+**AGENT-6.526** When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, whatever other windows open, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.
 
 **AGENT-6.527** While the application is in Chat mode, when the user presses Open terminal on iPhone Home, the application shall open the agent in its terminal as a visit, which ends with the prompt if the agent needs input and stays until the user ends it otherwise, and keep the mode.
 
@@ -7890,7 +7890,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
 
-**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor an error from pasting into its terminal, and when the terminal shows, the application shall show that error, and Take Control if this device does not control the terminal.
+**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor the progress of a paste into its terminal nor an error from one, and when the terminal shows, the application shall show that progress or error, and Take Control if this device does not control the terminal.
 
 **AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.
 

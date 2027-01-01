@@ -111,6 +111,11 @@ struct WorkspaceViewCommandsTests {
         #expect(!window.focusedAgentHasChat(in: AppState()))
         window.remoteAgentHasChat = true
         #expect(window.focusedAgentHasChat(in: AppState()))
+
+        // A paired Mac's shell was in front when the window left for a page with nothing selected.
+        window.remoteAgentHasChat = false
+        window.leaveRemoteWorktree()
+        #expect(window.focusedAgentHasChat(in: AppState()))
     }
 
     @Test("@spec LAYOUT-1.25: While several Mac windows are open, the application shall show the notice about a change of mode only in the active one.")

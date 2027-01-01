@@ -50,6 +50,13 @@ final class WorkspaceWindowSelection {
         return worktree.offersChat(in: pane)
     }
 
+    /// Forgets the tab in front once no paired Mac's worktree is selected. Its view has gone and reports nothing more.
+    func leaveRemoteWorktree() {
+        remotePaneID = nil
+        closeRemoteTab = nil
+        remoteAgentHasChat = true
+    }
+
     func bringForward() {
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)

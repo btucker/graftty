@@ -26,11 +26,11 @@ public final class AgentViewStore {
     @ObservationIgnored private(set) var visitEnd: Task<Void, Never>?
     /// The wait that will dismiss the latest notice, whichever windows show it.
     @ObservationIgnored private(set) var noticeEnd: Task<Void, Never>?
-    /// The wait that will give up on an agent that never reaches its window's stage.
+    /// The latest wait that will give up on an agent that never reaches its window's stage.
     @ObservationIgnored private(set) var arrivalEnd: Task<Void, Never>?
     @ObservationIgnored private var stages: [UUID: Set<AgentTabKey>] = [:]
-    /// The agent a window is opening for a visit, until the window shows it.
-    @ObservationIgnored private var arrival: (tab: AgentTabKey, window: UUID)?
+    /// The agent each window is opening for a visit, until the window shows it.
+    @ObservationIgnored private var arrivals: [UUID: (tab: AgentTabKey, end: Task<Void, Never>)] = [:]
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private let announcer: @MainActor (String) -> Void
@@ -68,33 +68,33 @@ public final class AgentViewStore {
     public func setStage(_ tabs: Set<AgentTabKey>?, owner: UUID) {
         stages[owner] = tabs
         // An empty stage is only the page between two agents.
-        if arrival?.window == owner, tabs?.isEmpty != true { endArrival() }
+        if tabs?.isEmpty != true { endArrival(in: owner) }
         keepVisits()
     }
 
     private func keepVisits() {
         var onStage = stages.values.reduce(into: Set<AgentTabKey>()) { $0.formUnion($1) }
-        if let arrival { onStage.insert(arrival.tab) }
+        onStage.formUnion(arrivals.values.map(\.tab))
         update { $0.keepVisits(onStage: onStage) }
     }
 
     private func awaitArrival(of tab: AgentTabKey, in window: UUID) {
-        endArrival()
+        endArrival(in: window)
         if stages[window]?.contains(tab) != true {
-            arrival = (tab, window)
-            arrivalEnd = Task { [weak self, sleep] in
+            let end = Task { [weak self, sleep] in
                 do { try await sleep(Self.arrivalLimit) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                arrival = nil
+                arrivals[window] = nil
                 keepVisits()
             }
+            arrivals[window] = (tab, end)
+            arrivalEnd = end
         }
         keepVisits()
     }
 
-    private func endArrival() {
-        arrival = nil
-        arrivalEnd?.cancel()
+    private func endArrival(in window: UUID) {
+        arrivals.removeValue(forKey: window)?.end.cancel()
     }
 
     /// Shows this agent's terminal while the others stay in Chat. Reports

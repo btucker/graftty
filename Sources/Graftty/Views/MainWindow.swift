@@ -452,10 +452,7 @@ struct MainWindow: View {
             worktreeHistory.record(target)
             if let previous, previous != target { WorktreeDepartureStore.shared.left(previous.departureKey) }
             if let target { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
-            if selectedRemoteWorktreePath == nil {
-                workspaceWindow.remotePaneID = nil
-                workspaceWindow.closeRemoteTab = nil
-            }
+            if selectedRemoteWorktreePath == nil { workspaceWindow.leaveRemoteWorktree() }
         }
         .onChange(of: coversPanes, initial: true) { _, covers in workspaceWindow.coversPanes = covers }
         .onChange(of: tabsOnStage, initial: true) { _, tabs in

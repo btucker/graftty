@@ -1778,7 +1778,7 @@ struct RemoteBrowserButtonTests {
             try await waitUntil("the first layout's resize") { page.hostHasTerminalSize }
             // A flip brings the keyboard to the terminal, so it starts there.
             let open = page.terminalSize
-            try #require(page.terminals.first?.terminalView.becomeFirstResponder())
+            try #require(page.terminals.first?.terminalView.becomeFirstResponder() == true)
             try await waitUntil("the keyboard's resize") { page.terminalSize != open && page.hostHasTerminalSize }
         }
         for mode in [AgentViewMode.chat, .terminal, .chat, .terminal] {
@@ -2013,8 +2013,10 @@ struct RemoteBrowserButtonTests {
                       attentionSource: asking ? .agentStop : nil)
             }
             func agent(_ name: String, title: String, launched: Bool? = nil) -> AgentSessionInfo {
-                AgentSessionInfo(id: name, name: title, provider: "codex", status: "running", sessionName: name,
-                                 launched: launched, chatAvailable: chatAvailable)
+                var agent = AgentSessionInfo(id: name, name: title, provider: "codex", status: "running", sessionName: name,
+                                             launched: launched, chatAvailable: chatAvailable)
+                agent.chatConversationID = "thread-\(name)"
+                return agent
             }
             let shell = leaf("shell", title: "shell")
             let finished = AgentSessionInfo(id: "done", name: "done", provider: "codex", status: "closed", sessionName: nil,
@@ -2098,6 +2100,20 @@ struct RemoteBrowserButtonTests {
         }
         page.open("agent")
         try await waitUntil("another agent's Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+    }
+
+    /// AGENT-6.279: it has no Chat to open, but its host can still answer.
+    @Test("An agent that a person started in an iPhone shell offers Why? for text selected in its terminal", .timeLimit(.minutes(1)))
+    func anAgentInAPhoneShellOffersWhy() async throws {
+        let page = try PhonePage()
+        defer { page.panes.close() }
+        page.show(agents: false)
+        page.open("shell")
+        try page.mount()
+        try await waitUntil("the shell") { !page.terminals.isEmpty }
+        #expect(page.terminals.first?.onExplainSelection == nil)
+        page.show(agents: false, shellAgent: .startedByHand)
+        try await waitUntil("Why?") { page.terminals.first?.onExplainSelection != nil }
     }
 
     enum TerminalOwner: CaseIterable { case thisDevice, anotherDevice, nobody }
@@ -2935,7 +2951,7 @@ struct RemoteBrowserButtonTests {
         return page
     }
 
-    @Test("@spec AGENT-6.533: While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor an error from pasting into its terminal, and when the terminal shows, the application shall show that error, and Take Control if this device does not control the terminal.",
+    @Test("@spec AGENT-6.533: While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor the progress of a paste into its terminal nor an error from one, and when the terminal shows, the application shall show that progress or error, and Take Control if this device does not control the terminal.",
           .timeLimit(.minutes(1)), arguments: [false, true], [TerminalOwner.anotherDevice, .nobody])
     func chatNeverOffersControl(iPad: Bool, owner: TerminalOwner) async throws {
         let page = try await chatPage(iPad: iPad, owner: owner)
@@ -2954,6 +2970,27 @@ struct RemoteBrowserButtonTests {
         try await waitUntil("Chat without them") {
             page.terminals.isEmpty && button("Take Control", in: page) == nil && button(pasteError, in: page) == nil
         }
+    }
+
+    /// AGENT-6.533, for a paste that the host has yet to confirm.
+    @Test("Chat on iPhone and iPad hides the progress of a paste into its terminal", .timeLimit(.minutes(1)), arguments: [false, true])
+    func chatHidesAPasteInProgress(iPad: Bool) async throws {
+        let page = try await chatPage(iPad: iPad, owner: .thisDevice)
+        defer { page.panes.close() }
+        let progress = "Pasting image…"
+        page.state.flipAgentView()
+        try await waitUntil("the terminal") { page.hostSeesTerminal && page.hostHasTerminalSize }
+        page.agentClient.handleTextFrame(WebControlEnvelope.imagePaste(.available).encoded())
+        page.agentClient.sendImagePaste(Data([1]))
+        try await waitUntil("the progress") { button(progress, in: page) != nil }
+
+        page.state.flipAgentView()
+        try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(page.agentClient.imagePasteProgress == 1)
+        #expect(button(progress, in: page) == nil)
+        page.state.flipAgentView()
+        try await waitUntil("the progress again") { !page.terminals.isEmpty && button(progress, in: page) != nil }
     }
 
     @Test("@spec AGENT-6.534: When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.",

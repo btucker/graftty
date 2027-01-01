@@ -523,17 +523,23 @@ struct SingleSessionView: View {
         }
     }
     private var completedAgent: AgentSessionInfo? { sessionAgent.flatMap { $0.isCompleted ? $0 : nil } }
-    /// The agent whose conversation the host can show in Chat for this tab.
-    private var chatAgent: AgentSessionInfo? {
+    private var phoneRow: WorktreePanes? { attentionWorktrees.first { $0.path == step.worktreePath } ?? terminalSheetWorktree }
+    /// The agent in this tab whose conversation the host can read.
+    private var conversationAgent: AgentSessionInfo? {
         guard !isTerminalSheet else { return nil }
         // An iPad pane doesn't follow its host's rows. The worktree view says when it shows Chat.
         if isEmbeddedPane { return embeddedChatAgent }
-        guard let row = attentionWorktrees.first(where: { $0.path == step.worktreePath }) ?? terminalSheetWorktree else { return nil }
+        return phoneRow?.chatAgent(session: step.sessionName)
+    }
+    /// The agent that this tab can show in Chat. One that a person started in a shell stays a terminal.
+    private var chatAgent: AgentSessionInfo? {
+        guard let agent = conversationAgent else { return nil }
+        guard !isEmbeddedPane, let row = phoneRow else { return agent }
         let layout = appState?.workspaceStore.sidebarLayout(hostID: step.host.id, worktree: row) ?? .initial(for: row)
-        return row.offersChat(step.sessionName, in: layout) ? row.chatAgent(session: step.sessionName) : nil
+        return row.offersChat(step.sessionName, in: layout) ? agent : nil
     }
     private var explainSelection: ((String) -> Void)? {
-        guard let agent = chatAgent, let conversation = agent.chatConversationID,
+        guard let agent = conversationAgent, let conversation = agent.chatConversationID,
               let path = step.worktreePath, let coordinator else { return nil }
         let model = embeddedChatModel ?? chatModel
         let host = step.host
@@ -824,7 +830,8 @@ struct SingleSessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if let client, isPaneFocused {
+                // AGENT-6.533: a paste is the terminal's, and its error can say that control of it changed.
+                if !showsChat, let client, isPaneFocused {
                     if let progress = client.imagePasteProgress {
                         VStack(spacing: 6) {
                             let noun = client.imagePasteIsFile ? "file" : "image"
@@ -835,8 +842,7 @@ struct SingleSessionView: View {
                         .frame(maxWidth: 260)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                         .padding(.top, topOverlayInset)
-                    } else if !showsChat, let error = client.imagePasteError {
-                        // AGENT-6.533: it can say that control of the terminal changed.
+                    } else if let error = client.imagePasteError {
                         HStack {
                             Text(error).font(.callout)
                             Button { client.imagePasteError = nil } label: {

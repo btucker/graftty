@@ -128,9 +128,9 @@ struct AgentViewStoreTests {
     }
 
     /// What the window asked to open an agent does before the agent is on its stage.
-    enum Arrival: CaseIterable { case arrives, goesElsewhere, closes, neverArrives, asksForAnother }
+    enum Arrival: CaseIterable { case arrives, goesElsewhere, closes, neverArrives, asksForAnother, anotherWindowAsks }
 
-    @Test("@spec AGENT-6.526: When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.", .timeLimit(.minutes(1)), arguments: Arrival.allCases)
+    @Test("@spec AGENT-6.526: When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, whatever other windows open, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.", .timeLimit(.minutes(1)), arguments: Arrival.allCases)
     func aVisitWaitsForItsAgentToArrive(_ arrival: Arrival) async throws {
         let (defaults, name) = try scratchDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -163,6 +163,15 @@ struct AgentViewStoreTests {
             store.visit(left, reason: .prompt, needsInput: true, opening: window)
             #expect(store.state.visits.keys.map(\.session) == [left.session])
             store.endVisit(left)
+        case .anotherWindowAsks:
+            let right = AgentTabKey(host: nil, worktreePath: "/repo/wt", session: "right")
+            store.visit(right, reason: .chosen, needsInput: false, opening: otherWindow)
+            #expect(Set(store.state.visits.keys) == [tab, right], "Each window waits for its own agent")
+            store.setStage([right], owner: otherWindow)
+            store.setStage([tab], owner: window)
+            #expect(Set(store.state.visits.keys) == [tab, right])
+            store.setStage([], owner: otherWindow)
+            store.setStage([], owner: window)
         }
         #expect(store.state.visits.isEmpty)
         // Opening the agent later follows the mode.
