@@ -21,15 +21,21 @@ public struct AskHost {
     public var openTerminal: (@MainActor () -> Void)?
     /// Restarts the agent and sends it this text as a message. Its open question ends.
     public var restart: (@MainActor (String) async -> ConversationOutcome)?
+    /// Set only while the user looks at an earlier moment. The question is one line until they are back.
+    public var goToNow: (@MainActor () -> Void)?
 
     public init(agentName: String = "The agent", next: Next? = nil, openNext: (@MainActor () -> Void)? = nil,
-                openTerminal: (@MainActor () -> Void)? = nil, restart: (@MainActor (String) async -> ConversationOutcome)? = nil) {
+                openTerminal: (@MainActor () -> Void)? = nil, restart: (@MainActor (String) async -> ConversationOutcome)? = nil,
+                goToNow: (@MainActor () -> Void)? = nil) {
         self.agentName = agentName
         self.next = next
         self.openNext = openNext
         self.openTerminal = openTerminal
         self.restart = restart
+        self.goToNow = goToNow
     }
+
+    @MainActor func folds(_ model: ConversationModel) -> Bool { model.isQuestionFolded || goToNow != nil }
 }
 
 private struct AskHostKey: EnvironmentKey {

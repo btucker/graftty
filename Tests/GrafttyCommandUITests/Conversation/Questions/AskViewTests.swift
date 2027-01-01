@@ -24,6 +24,7 @@ struct AskViewTests {
 
         let model: ConversationModel
         let store = WorktreeDecisionStore()
+        let moment = Moment()
         let window: NSWindow
         private(set) var host: NSView
         private let show: (CGSize) -> Void
@@ -58,9 +59,9 @@ struct AskViewTests {
             let screen = ConversationScreen(model: model, slots: .init(
                 list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: .fallback)) },
                 box: { AnyView(TestBox(model: $0)) }), theme: .fallback)
-            let store = store
+            let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
-                screen.environment(store).environment(\.askHost, agent).environment(\.accessibilityEnabled, true)
+                AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
                     .frame(width: size.width, height: size.height)
             }
             var hosting = NSHostingView(rootView: root(size))
@@ -143,6 +144,22 @@ struct AskViewTests {
                 window.sendEvent(try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
             }
+        }
+    }
+
+    /// Stands in for the strip of moments.
+    @MainActor @Observable fileprivate final class Moment {
+        var isEarlier = false
+    }
+
+    private struct AtMoment: View {
+        let moment: Moment
+        let host: AskHost
+        let screen: ConversationScreen
+        var body: some View {
+            var host = host
+            if moment.isEarlier { host.goToNow = { moment.isEarlier = false } }
+            return screen.environment(\.askHost, host)
         }
     }
 
@@ -235,6 +252,39 @@ struct AskViewTests {
             await chat.press("open")
             #expect(chat.says("Send “Merge”"))
             #expect(chat.editor("Message") == nil)
+        }
+    }
+
+    @Test("""
+    @spec CHAT-6.15: While the user looks at an earlier moment, the application shall fold an open question to one line, and answering from that line \
+    shall return to now and open the question as the user left it.
+    """, arguments: [wide, narrow])
+    func anEarlierMomentFoldsTheQuestion(size: CGSize) async throws {
+        try await withChat(SampleConversation.question.events, size: size) { chat in
+            await chat.press("choice.0.0")
+            chat.moment.isEarlier = true
+            await chat.settle()
+            #expect(chat.shows("open") && !chat.shows("send"))
+            #expect(chat.editor("Message") != nil)
+            #expect(chat.inset == 0)
+            await chat.press("open")
+            #expect(!chat.moment.isEarlier)
+            #expect(chat.says("Send “Merge”"))
+        }
+    }
+
+    @Test func aQuestionTheUserFoldedStaysFoldedAfterAnEarlierMoment() async throws {
+        try await withChat(SampleConversation.question.events) { chat in
+            await chat.press("fold")
+            for isEarlier in [true, false] {
+                chat.moment.isEarlier = isEarlier
+                await chat.settle()
+                #expect(chat.shows("open") && !chat.shows("send"))
+            }
+            chat.moment.isEarlier = true
+            await chat.settle()
+            await chat.press("open")
+            #expect(!chat.moment.isEarlier && chat.shows("send"))
         }
     }
 

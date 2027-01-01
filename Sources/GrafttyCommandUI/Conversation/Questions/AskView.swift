@@ -81,7 +81,10 @@ struct AskActions {
     }
 
     func writeMessage() { model.isQuestionFolded = true }
-    func openQuestion() { model.isQuestionFolded = false }
+    func openQuestion() {
+        model.isQuestionFolded = false
+        host.goToNow?()
+    }
 }
 
 /// Keeps the answer and the conversation in step, and draws the arrangement that fits.
@@ -94,10 +97,12 @@ private struct AskPresenter: View {
     private var answer: AskAnswer { actions.answer }
     private var model: ConversationModel { actions.model }
 
+    private var isFolded: Bool { actions.host.folds(model) }
+
     var body: some View {
         let style = AskStyle(metrics: arrangement == .stacked ? .phone : .mac, theme: theme)
         ZStack(alignment: .bottom) {
-            if model.isQuestionFolded {
+            if isFolded {
                 AskBar(title: actions.content.title, style: style, open: actions.openQuestion)
                     .transition(.opacity.combined(with: .offset(y: -8)))
             } else if arrangement == .stacked {
@@ -107,7 +112,7 @@ private struct AskPresenter: View {
                     .transition(.opacity.combined(with: .offset(y: 24)))
             }
         }
-        .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: model.isQuestionFolded)
+        .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: isFolded)
         .onAppear(perform: appear)
         .onDisappear { if !model.view.isOpen(answer.askID) { answer.hasClosed = true } }
         .onChange(of: model.isQuestionFolded) { answer.fold(model.isQuestionFolded) }

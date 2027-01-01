@@ -7,6 +7,7 @@ public struct ConversationScreen: View {
     private let slots: ConversationSlots
     private let theme: GhosttyThemeColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.askHost) private var askHost
     @State private var readBack = ConversationReadBack()
     @State private var coveredHeight: CGFloat = 0
 
@@ -20,7 +21,7 @@ public struct ConversationScreen: View {
         GeometryReader { geometry in
             let arrangement = ConversationMetrics.arrangement(width: geometry.size.width)
             let hasRoom = arrangement == .sideBySide
-            let hasSheet = !hasRoom && model.openAsk != nil && !model.isQuestionFolded
+            let hasSheet = !hasRoom && model.openAsk != nil && !askHost.folds(model)
             HStack(spacing: 0) {
                 conversation(height: geometry.size.height, hasSheet: hasSheet)
                     .frame(width: hasRoom && model.panel != nil ? ConversationMetrics.conversationWidth(window: geometry.size.width) : nil)
@@ -55,7 +56,7 @@ public struct ConversationScreen: View {
                 }
             }
             if model.openAsk == nil { AskOffer(model: model, theme: theme) }
-            if model.openAsk == nil || model.isQuestionFolded { slots.box(model) }
+            if model.openAsk == nil || askHost.folds(model) { slots.box(model) }
         }
         .environment(readBack)
     }
