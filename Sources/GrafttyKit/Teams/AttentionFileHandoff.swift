@@ -120,6 +120,15 @@ public enum AttentionFileActivityEvent: Sendable {
     }
 }
 
+/// How far a drain of the waiting agent events got.
+public enum AttentionDrainOutcome: Sendable, Equatable {
+    /// Some waiting events may be missing from the state in memory.
+    case readFailed
+    /// The state in memory has every event, but the files stay for a retry.
+    case saveFailed
+    case saved
+}
+
 public enum AttentionFileHandoffError: Error {
     case unsafeDirectory
     case invalidRecap

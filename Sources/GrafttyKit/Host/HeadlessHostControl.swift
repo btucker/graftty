@@ -409,7 +409,7 @@ public extension HeadlessHostRuntime {
                 return .ok
             case .closePane(let path, let index): try await closePane(target: paneSession(path, index: index))
             case .sendPane(let path, let index, let text, let enter):
-                guard await controlPlatform.drainAttentionHandoff() else {
+                guard controlPlatform.drainWaitingEvents() != .readFailed else {
                     return await PaneSendPromptGuard.drainFailure(in: maintenance?.handoff ?? AttentionFileHandoff())
                 }
                 guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }

@@ -60,7 +60,7 @@ struct AttentionHandoffDrainTests {
                 sawPermission = true
             }
         }, persist: {})
-        #expect(await drain.drainAndWait())
+        #expect(await drain.drainAndWait() == .saved)
         #expect(sawPermission)
     }
 
@@ -81,9 +81,43 @@ struct AttentionHandoffDrainTests {
         defer { try? FileManager.default.removeItem(at: root) }
         struct DiskFull: Error {}
         let failing = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: { throw DiskFull() })
-        #expect(await failing.drainAndWait() == false)
+        #expect(await failing.drainAndWait() == .saveFailed)
         let working = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: {})
-        #expect(await working.drainAndWait() == true)
+        #expect(await working.drainAndWait() == .saved)
+    }
+
+    @Test func drainAndWaitReportsEventsItCouldNotRead() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        let drain = AttentionHandoffDrain(handoff: handoff, apply: { _ in }, persist: {})
+        #expect(await drain.drainAndWait() == .readFailed)
+    }
+
+    /// Its own events arrived after the failed pass had read the folder.
+    @Test func aCallerThatJoinsDuringAFailedSaveIsToldItsEventsWereNotRead() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        struct DiskFull: Error {}
+        let save = GatedSave()
+        defer { save.finishAll() }
+        var joined = false
+        let drain = AttentionHandoffDrain(
+            handoff: handoff, applyBatch: { _ in .init(didMutateState: true) },
+            persist: { _ in
+                await save.save()
+                throw DiskFull()
+            },
+            flushInFlightPersist: { joined = true })
+        let first = Task { await drain.drainAndWait() }
+        await waitUntil { save.started == 1 }
+        try #require(save.started == 1)
+        let second = Task { await drain.drainAndWait() }
+        await waitUntil { joined }
+        try #require(joined)
+        save.finishAll()
+        #expect(await first.value == .saveFailed)
+        #expect(await second.value == .readFailed)
     }
 
     @Test func aSuccessfulSaveRemovesTheEvent() async throws {
@@ -159,7 +193,7 @@ struct AttentionHandoffDrainTests {
         #expect(applied == 2)
         save.finishAll()
         await first.value
-        #expect(await launch.value)
+        #expect(await launch.value == .saved)
         #expect(waited)
         #expect(try handoff.takeActivities { _ in }.isEmpty)
     }
@@ -255,7 +289,7 @@ struct AttentionHandoffDrainTests {
         try handoff.progress(worktree: "/repo", agentID: "codex-3", runtime: .codex, sessionID: nil)
         _ = await drain.drain()
         save.finishAll()
-        #expect(await waiter.value == true, "waiter should resume once pass 2 finishes, not wait for pass 3")
+        #expect(await waiter.value == .saved, "waiter should resume once pass 2 finishes, not wait for pass 3")
         await waitUntil { save.started == 3 }
         try #require(save.started == 3)
         save.finishAll()

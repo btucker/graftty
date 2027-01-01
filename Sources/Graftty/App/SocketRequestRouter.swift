@@ -86,7 +86,7 @@ final class SocketRequestRouter {
     var parentMCPConnections: MCPConnectionSupervisor?
     var contextHandoff = AttentionFileHandoff()
     /// Applies pending Attention handoff files before an agent launch reads the caller's turn.
-    var drainPendingAttention: @MainActor () async -> Bool = { true }
+    var drainPendingAttention: @MainActor () async -> AttentionDrainOutcome = { .saved }
     private var parentServerPublicKey: () -> String? = { nil }
 
     convenience init(
@@ -112,7 +112,7 @@ final class SocketRequestRouter {
             chatPermissions: services.claudeChatPermissions
         )
         parentMCPConnections = services.parentMCPConnections
-        drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? true }
+        drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? .saved }
         parentServerPublicKey = { [weak services] in services?.hostKey()?.publicKey.rawRepresentation.base64EncodedString() }
         onAntigravityHook = { [weak services] in services?.refreshAntigravityAttention?() }
     }
@@ -560,7 +560,7 @@ final class SocketRequestRouter {
         }
         if case .sendPane = message {
             if !PaneSendPromptGuard.eventsAreApplied {
-                guard await drainAttentionHandoff() else { return await PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+                guard await drainPendingAttention() != .readFailed else { return await PaneSendPromptGuard.drainFailure(in: contextHandoff) }
             }
             guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
         }

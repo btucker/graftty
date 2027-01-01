@@ -819,6 +819,48 @@ struct HeadlessHostRuntimeTests {
         #expect(terminals.sent.map(\.text) == ["ls\r"])
     }
 
+    @Test("@spec AGENT-3.82: If the application read and applied every waiting agent event but could not save its state, then it shall still check a pane send against the recorded prompts, and shall type the text when none is open.",
+          arguments: [false, true])
+    func sendPaneContinuesWhenOnlyTheSaveFails(hasPrompt: Bool) async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        let session = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        runtime.maintenance?.stop()
+        let start = Date()
+        try handoff.progress(worktree: root.path, agentID: nil, runtime: .claude, sessionID: "session", progressedAt: start)
+        if hasPrompt {
+            try handoff.prompt(TeamHookRequest(
+                callerWorktree: root.path, runtime: .claude, event: .permissionRequest, sessionID: "session",
+                paneSessionName: session, attentionReason: .permission, toolCall: "asked"), at: start.addingTimeInterval(1))
+        }
+        let file = root.appendingPathComponent("state.json")
+        let backup = root.appendingPathComponent("saved-state.json")
+        try FileManager.default.moveItem(at: file, to: backup)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+        let expected = hasPrompt
+            ? ResponseMessage.error("The agent in this pane is waiting for an answer. Answer it in Graftty.") : .ok
+
+        #expect(await send() == expected)
+        #expect(await send() == expected)
+        #expect(terminals.sent.count == (hasPrompt ? 0 : 2))
+        #expect(handoff.hasPendingEventFiles())
+        #expect(await runtime.controlPlatform.drainAttentionHandoff() == false)
+
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: backup, to: file)
+        #expect(await runtime.controlPlatform.drainAttentionHandoff())
+        #expect(!handoff.hasPendingEventFiles())
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: session))
+        #expect(try AppState.load(from: root).worktree(forPath: root.path)?.promptOwnsInput(in: slot) == hasPrompt)
+    }
+
     @Test func sendPaneTypesNothingOnceTheRequestExpired() async throws {
         let (root, configuration, initialState) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

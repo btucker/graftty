@@ -54,7 +54,7 @@ struct SendPanePromptGuardTests {
     @Test func refusesAPromptThatArrivesWithThePendingHandoff() async throws {
         let fixture = try Fixture(prompt: nil)
 
-        let response = await fixture.route("1") { fixture.openPrompt(); return true }
+        let response = await fixture.route("1") { fixture.openPrompt(); return .saved }
 
         #expect(response == .error(Self.refusal))
         #expect(fixture.zmxCalls == nil)
@@ -63,10 +63,38 @@ struct SendPanePromptGuardTests {
     @Test func refusesWhenPendingPromptsCannotBeChecked() async throws {
         let fixture = try Fixture(prompt: nil)
 
-        let response = await fixture.route("1") { false }
+        let response = await fixture.route("1") { .readFailed }
 
         #expect(response == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
         #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test func sendsWhenTheEventsWereAppliedButNotSaved() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        #expect(await fixture.route("pnpm test") { .saveFailed } == .ok)
+        #expect(fixture.zmxCalls == "send \(fixture.sessionName) pnpm test\r")
+    }
+
+    @Test func refusesAnUnsavedPrompt() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        let response = await fixture.route("1") { fixture.openPrompt(); return .saveFailed }
+
+        #expect(response == .error(Self.refusal))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test(arguments: [AttentionDrainOutcome.readFailed, .saveFailed])
+    func answersAndLaunchesStillNeedASave(outcome: AttentionDrainOutcome) async throws {
+        let fixture = try Fixture(prompt: nil)
+        let question = fixture.askQuestion()
+
+        let response = await fixture.answer("Hold", to: question) { outcome }
+
+        #expect(response == AttentionPaneInput.drainFailure)
+        #expect(fixture.zmxCalls == nil)
+        #expect(await fixture.launchSeesCurrentTurn { outcome } == false)
     }
 
     enum PromptEnd: CaseIterable {
@@ -92,7 +120,7 @@ struct SendPanePromptGuardTests {
     @Test func doesNotSendToThePaneThatTookTheIndexDuringTheCheck() async throws {
         let fixture = try Fixture(prompt: nil)
 
-        let response = await fixture.route("pnpm test") { fixture.closeFirstPane(); return true }
+        let response = await fixture.route("pnpm test") { fixture.closeFirstPane(); return .saved }
 
         #expect(response == .error("The target pane changed. Retry the request."))
         #expect(fixture.zmxCalls == nil)
@@ -102,7 +130,7 @@ struct SendPanePromptGuardTests {
         let fixture = try Fixture(prompt: nil)
 
         let response = await SocketServer.$requestIsActive.withValue({ false }) {
-            await fixture.route("pnpm test") { true }
+            await fixture.route("pnpm test") { .saved }
         }
 
         #expect(response == .error("The socket request expired."))
@@ -117,7 +145,7 @@ struct SendPanePromptGuardTests {
         let response = await fixture.answer("Hold", to: question) {
             drains += 1
             if drains > 1 { fixture.clearQuestion() }
-            return true
+            return .saved
         }
 
         #expect(response == .ok)
@@ -220,22 +248,27 @@ struct SendPanePromptGuardTests {
         func clearQuestion() { state.repos[0].worktrees[0].unseenAgentStop = nil }
 
         func answer(_ text: String, to question: SidebarAttentionOccurrence,
-                    drain: @escaping @MainActor () async -> Bool) async -> WorktreeManagementResponse {
+                    drain: @escaping @MainActor () async -> AttentionDrainOutcome) async -> WorktreeManagementResponse {
             await AttentionAnswerDelivery.deliver(
                 worktreeID: Self.path, paneID: sessionName, occurrence: question, text: text, platform: makeRouter(drain: drain))
         }
 
-        func send(_ text: String, to index: Int = 1) async -> ResponseMessage? {
-            await route(text, to: index) { true }
+        /// An agent launch reads the caller's turn only after this succeeds.
+        func launchSeesCurrentTurn(drain: @escaping @MainActor () async -> AttentionDrainOutcome) async -> Bool {
+            await makeRouter(drain: drain).drainAttentionHandoff()
         }
 
-        func route(_ text: String, to index: Int = 1, drain: @escaping @MainActor () async -> Bool) async -> ResponseMessage? {
+        func send(_ text: String, to index: Int = 1) async -> ResponseMessage? {
+            await route(text, to: index) { .saved }
+        }
+
+        func route(_ text: String, to index: Int = 1, drain: @escaping @MainActor () async -> AttentionDrainOutcome) async -> ResponseMessage? {
             await makeRouter(drain: drain)
                 .handleRequest(.sendPane(path: Self.path, index: index, text: text, pressEnter: true))
         }
 
         /// `drain` stands in for applying the hook files that are waiting when the request arrives.
-        private func makeRouter(drain: @escaping @MainActor () async -> Bool) -> SocketRequestRouter {
+        private func makeRouter(drain: @escaping @MainActor () async -> AttentionDrainOutcome) -> SocketRequestRouter {
             let inbox = TeamInbox(rootDirectory: directory.appendingPathComponent("inbox"))
             let branches = RemoteBranchStore()
             let router = SocketRequestRouter(
