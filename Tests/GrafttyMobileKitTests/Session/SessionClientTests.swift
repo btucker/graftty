@@ -3317,7 +3317,7 @@ struct SessionClientTests {
 
     enum TypingWithoutControl: CaseIterable { case hiddenBeforeTheRequestLeaves, anotherDeviceTakesControl, controlArrivesWhileHidden, neverHidden }
 
-    @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands first.",
+    @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands or the connection is replaced first.",
           .timeLimit(.minutes(1)), arguments: TypingWithoutControl.allCases)
     func aHiddenTerminalDropsUnsentTyping(_ typing: TypingWithoutControl) async throws {
         let ws = FakeWS()

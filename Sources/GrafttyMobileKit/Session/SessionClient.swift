@@ -377,6 +377,17 @@ public final class SessionClient {
         return ownershipSnapshot?.isOwnerless == true
     }
 
+    /// A term of control as one connection saw it. A restarted host can repeat
+    /// its epochs, so an epoch alone does not identify a term across connections.
+    struct OwnershipTerm: Equatable {
+        fileprivate let connection: DisplayClientID
+        fileprivate let epoch: UInt64
+    }
+
+    var ownershipTerm: OwnershipTerm? {
+        ownershipSnapshot.map { OwnershipTerm(connection: displayClientID, epoch: $0.epoch) }
+    }
+
     public var canTakeControl: Bool {
         role == .fullscreen && (isFollower || isOwnerless)
     }

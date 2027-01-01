@@ -2993,19 +2993,53 @@ struct RemoteBrowserButtonTests {
         try await waitUntil("the progress again") { !page.terminals.isEmpty && button(progress, in: page) != nil }
     }
 
-    @Test("@spec AGENT-6.534: When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.",
-          .timeLimit(.minutes(1)), arguments: [TerminalOwner.anotherDevice, .nobody])
-    func chatHoldsARequestForControl(owner: TerminalOwner) async throws {
+    /// What happens to the terminal while Chat holds a request to control it.
+    enum HeldRequest: CaseIterable { case followed, ownerless, taken, takenAndReleased, reconnected }
+
+    @Test("@spec AGENT-6.534: When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once. If another device gains control first, or controls the terminal after this device connects again, then the application shall drop the request.",
+          .timeLimit(.minutes(1)), arguments: HeldRequest.allCases)
+    func chatHoldsARequestForControl(_ held: HeldRequest) async throws {
         let page = try PhonePage(mode: .chat, connects: false, reportsControl: true)
         defer { page.panes.close() }
         let socket = page.agentSocket
         func requests() -> Int { socket.sent.filter { $0 == .control }.count }
-        try await reportOwner(owner, in: page)
+        try await reportOwner(held == .ownerless ? .nobody : .anotherDevice, in: page)
         page.open("agent", takesControl: true)
         try page.mount()
         try await waitUntil("Chat without a connection") { button("Show Terminal", in: page) != nil }
         try await Task.sleep(for: .milliseconds(400))
         #expect(requests() == 0)
+
+        switch held {
+        case .followed, .ownerless: break
+        case .taken: try await reportOwner(.anotherDevice, in: page, epoch: 2)
+        case .takenAndReleased:
+            try await reportOwner(.anotherDevice, in: page, epoch: 2)
+            try await Task.sleep(for: .milliseconds(200))
+            try await reportOwner(.nobody, in: page, epoch: 3)
+        case .reconnected:
+            // A host that restarted can repeat its epochs.
+            page.agentClient.forceReconnectNow()
+            try await waitUntil("a second connection") {
+                socket.sent.filter { $0 == .hello(visible: false) }.count == 2
+            }
+            try await reportOwner(.anotherDevice, in: page)
+        }
+        if ![.followed, .ownerless].contains(held) {
+            try await Task.sleep(for: .milliseconds(200))
+            _ = button("Show Terminal", in: page)?.accessibilityActivate()
+            try await waitUntil("the terminal") { !page.terminals.isEmpty && button("Take Control", in: page) != nil }
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(requests() == 0, "The request overrode the other device")
+            // The view behind the button has the same label.
+            let takeControl = accessibilityObjects(in: page.panes.controller.view)
+                .first { $0.accessibilityLabel == "Take Control" && $0.accessibilityTraits.contains(.button) }
+            #expect(try #require(takeControl).accessibilityActivate())
+            try await waitUntil("the user's own request") { requests() > 0 }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(requests() == 1)
+            return
+        }
 
         _ = button("Show Terminal", in: page)?.accessibilityActivate()
         try await waitUntil("the request for control") { requests() > 0 && !page.terminals.isEmpty }

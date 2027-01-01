@@ -155,10 +155,17 @@ struct SingleSessionView: View {
     @Environment(\.recentPaneActions) private var recentPaneActions
     @State private var recordedRecentVisit = false
     @State private var handledControlOnOpen = false
+    /// The first term of control seen since the open that asked for control.
+    @State private var controlOnOpenTerm: SessionClient.OwnershipTerm?
+    /// AGENT-6.534: another device gained control since then, or may have while this one was disconnected.
+    private var controlOnOpenWasOvertaken: Bool {
+        guard let controlOnOpenTerm, let client, let term = client.ownershipTerm else { return false }
+        return term != controlOnOpenTerm && client.isFollower
+    }
     private var canHandleControlOnOpen: Bool {
         guard let client else { return false }
         return Self.shouldTakeControlOnOpen(
-            requested: step.takesControl, handled: handledControlOnOpen, isPaneFocused: isPaneFocused,
+            requested: step.takesControl, handled: handledControlOnOpen || controlOnOpenWasOvertaken, isPaneFocused: isPaneFocused,
             isLive: client.connectionState == .live, isEligible: client.isOwner || client.canTakeControl,
             showsChat: showsChat
         )
@@ -1015,6 +1022,14 @@ struct SingleSessionView: View {
                 detachSession()
             }
             .onChange(of: connection) { _, _ in recordRecentVisit() }
+            .onChange(of: client?.ownershipTerm, initial: true) { _, term in
+                guard step.takesControl, !handledControlOnOpen, let term else { return }
+                if controlOnOpenTerm == nil {
+                    controlOnOpenTerm = term
+                } else if controlOnOpenWasOvertaken {
+                    handledControlOnOpen = true
+                }
+            }
             .onChange(of: canHandleControlOnOpen, initial: true) { _, ready in
                 guard ready, canHandleControlOnOpen, let client else { return }
                 handledControlOnOpen = true

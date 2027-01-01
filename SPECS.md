@@ -3364,7 +3364,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.84** When the terminal shows again after the host got a size from this device, and its layout changes within about a second, the application shall send the new size only once the layout has stayed unchanged for half a second, so that the keyboard that comes back with the terminal does not resize it on the way.
 
-**IOS-4.85** When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands first.
+**IOS-4.85** When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands or the connection is replaced first.
 
 **IOS-4.86** When the terminal shows after this device gained control of it while it was hidden, the application shall send the terminal's size before any input typed since. When the host already has the size, input shall leave at once and no resize shall follow.
 
@@ -7894,7 +7894,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor the progress of a paste into its terminal nor an error from one, and when the terminal shows, the application shall show that progress or error, and Take Control if this device does not control the terminal.
 
-**AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.
+**AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once. If another device gains control first, or controls the terminal after this device connects again, then the application shall drop the request.
 
 **AGENT-6.535** When an agent opens in Chat on iPhone or iPad, the application shall leave its terminal with the device that controls it, or with none, by reporting the terminal hidden from its first message to the host and sending no input, no resize and no request for control.
 
