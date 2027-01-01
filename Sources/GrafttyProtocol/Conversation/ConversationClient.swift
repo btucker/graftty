@@ -57,6 +57,8 @@ public enum ConversationCommand: Codable, Sendable, Equatable {
     case stop, forceStop
     case stopTask(id: String)
     case setModel(String), setEffort(String), setMode(String)
+    /// Plans to go on when the usage limit resets, or cancels that. An agent that can do it has `ConversationSettings.continueAfterLimit`.
+    case continueAfterLimit(Bool)
     case read(rowID: String)
     case runInChat
     case openInTerminal(AgentMove)

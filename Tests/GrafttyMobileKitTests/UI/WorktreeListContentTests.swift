@@ -109,6 +109,16 @@ struct WorktreeListContentTests {
 
     }
 
+    @Test("A selection reported after the user chose from it does not cancel that choice")
+    func lateSelectionKeepsTheChoice() {
+        let session = MobileWorktreeListSession()
+        let choice = session.choose(whileShowing: "/shown")
+        session.selectionMoved(to: "/shown")
+        #expect(session.selectionGeneration == choice)
+        session.selectionMoved(to: "/elsewhere")
+        #expect(session.selectionGeneration != choice)
+    }
+
     /// A feed reading one host's frames, with no real connections.
     private func makeFeed(_ stream: AsyncStream<RemoteWorktreeUpdate>) -> MultiHostFeed {
         let feed = MultiHostFeed(coordinator: nil, updates: { _ in stream })

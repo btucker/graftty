@@ -59,6 +59,10 @@ struct ClaudeStreamDecoder {
     private var folder: String?
     private var turnID: String?
     private var lastTurnID: String?
+    /// The `error` of Claude's newest message in this turn.
+    private var error: String?
+    /// When the usage limit that Claude is at resets. Claude reports it only when it changes.
+    private var limitResetsAt: Date?
     /// Whether `init` announced the turn that comes next. Nil while nothing tells.
     private var isTurnAnnounced: Bool?
     /// What came back before its turn was announced. Claude answers a group in one turn, which has the last one's ID.
@@ -100,6 +104,7 @@ struct ClaudeStreamDecoder {
                 unansweredTasks = []
                 earlyMessages = []
             }
+            if kind == "rate_limit_event", let info = message["rate_limit_info"] as? JSON { limitResetsAt = Self.resetTime(info) }
             return []
         case .notSupported, nil: return unknown(kind, id: message["uuid"] as? String)
         case .shown: break
@@ -132,6 +137,7 @@ struct ClaudeStreamDecoder {
 
     private mutating func begin(_ id: String, causeID: String?, actor: ConversationActor, at: Date?) -> [ConversationEvent] {
         turnID = id
+        error = nil
         return change { $0.suggestion = nil }
             + [.record(.init(id: id + "-started", turnID: id, causeID: causeID, actor: actor, at: at, body: .turn(.started)))]
     }
@@ -157,8 +163,26 @@ struct ClaudeStreamDecoder {
         }
         self.turnID = nil
         lastTurnID = turnID
-        events.append(.record(.init(id: turnID + "-ended", turnID: turnID, actor: .agent, at: at, body: .turn(.ended(Self.reason(message))))))
+        let reason = Self.reason(message)
+        if reason == .completed { limitResetsAt = nil }
+        events.append(.record(.init(id: turnID + "-ended", turnID: turnID, actor: .agent, at: at, failureCause: failureCause(of: reason),
+                                    body: .turn(.ended(reason)))))
         return events
+    }
+
+    private func failureCause(of reason: ConversationTurn.Reason) -> ConversationFailureCause? {
+        guard case .failed = reason else { return nil }
+        return switch error {
+        case "rate_limit": .usageLimit(resetsAt: limitResetsAt)
+        case "authentication_failed": .signedOut
+        default: nil
+        }
+    }
+
+    /// Nil when Claude isn't at a limit, or when waiting doesn't end it.
+    private static func resetTime(_ info: JSON) -> Date? {
+        guard info["status"] as? String == "rejected", info["errorCode"] as? String != "credits_required" else { return nil }
+        return (info["resetsAt"] as? Double).map(Date.init(timeIntervalSince1970:))
     }
 
     /// Claude couldn't begin a turn at all.
@@ -337,7 +361,10 @@ struct ClaudeStreamDecoder {
         let isCommandOutput = !actor.isSubagent && turnID == nil && earlyMessages.isEmpty
             && body["model"] as? String == "<synthetic>" && message["error"] == nil
         var events = takeBack(message["supersedes"])
-        if !actor.isSubagent, !isCommandOutput { events += beginAutomaticTurn(id, at: at) }
+        if !actor.isSubagent, !isCommandOutput {
+            events += beginAutomaticTurn(id, at: at)
+            error = message["error"] as? String
+        }
         if let usage = message["context_usage"] as? JSON, !actor.isSubagent,
            let used = Self.share(usage["total_tokens"], of: usage["raw_max_tokens"]) {
             events += change { $0.contextUsed = used }
@@ -612,7 +639,9 @@ struct ClaudeStreamDecoder {
             if let models {
                 $0.models = models.compactMap { model in
                     guard let id = model["value"] as? String else { return nil }
-                    return .init(id: id, label: model["displayName"] as? String ?? id, efforts: model["supportedEffortLevels"] as? [String] ?? [])
+                    let about = (model["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return .init(id: id, label: model["displayName"] as? String ?? id, about: about?.isEmpty == false ? about : nil,
+                                 efforts: model["supportedEffortLevels"] as? [String] ?? [])
                 }
             }
             if let applied { $0.effort = applied["effort"] as? String }

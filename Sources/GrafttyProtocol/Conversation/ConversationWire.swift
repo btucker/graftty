@@ -315,6 +315,26 @@ extension ConversationTurn.Reason: ConversationWireEnum {
     }
 }
 
+extension ConversationFailureCause: ConversationWireEnum {
+    static func unrecognized(_ name: String) -> Self { .unknown(name) }
+    static func known(_ wire: WireCase) throws -> Self? {
+        switch wire.name {
+        case "usageLimit": .usageLimit(resetsAt: try wire.optional("resetsAt"))
+        case "signedOut": .signedOut
+        case "notResponding": .notResponding
+        default: nil
+        }
+    }
+    var wire: WireContent {
+        switch self {
+        case .usageLimit(let resetsAt): .fields("usageLimit", ["resetsAt": resetsAt])
+        case .signedOut: .name("signedOut")
+        case .notResponding: .name("notResponding")
+        case .unknown(let name): .name(name)
+        }
+    }
+}
+
 // MARK: Events, rows and changes
 
 extension ConversationEvent: ConversationWireEnum {
@@ -440,6 +460,7 @@ extension ConversationCommand: ConversationWireEnum {
         case "setModel": .setModel(try wire.content())
         case "setEffort": .setEffort(try wire.content())
         case "setMode": .setMode(try wire.content())
+        case "continueAfterLimit": .continueAfterLimit(try wire.content())
         case "read": .read(rowID: try wire.field("rowID"))
         case "runInChat": .runInChat
         case "openInTerminal": .openInTerminal(try wire.content())
@@ -460,6 +481,7 @@ extension ConversationCommand: ConversationWireEnum {
         case .setModel(let model): .content("setModel", model)
         case .setEffort(let effort): .content("setEffort", effort)
         case .setMode(let mode): .content("setMode", mode)
+        case .continueAfterLimit(let isPlanned): .content("continueAfterLimit", isPlanned)
         case .read(let rowID): .fields("read", ["rowID": rowID])
         case .runInChat: .name("runInChat")
         case .openInTerminal(let move): .content("openInTerminal", move)

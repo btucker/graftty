@@ -500,7 +500,7 @@ public actor ChatHelper {
     private func perform(_ command: ConversationCommand, by author: ChatHelperQueue.Author, then reply: @escaping Reply) {
         switch command {
         case .edit, .takeBack, .read, .runInChat, .openInTerminal, .unknown: break
-        case .send, .answer, .stop, .forceStop, .stopTask, .setModel, .setEffort, .setMode:
+        case .send, .answer, .stop, .forceStop, .stopTask, .setModel, .setEffort, .setMode, .continueAfterLimit:
             guard isInChat else { return reply(Self.isInTerminal) }
         }
         switch command {
@@ -534,7 +534,7 @@ public actor ChatHelper {
         case .read: reply(.accepted)
         case .runInChat: moveToChat(then: reply)
         case .openInTerminal(let move): self.move(move, then: reply)
-        case .unknown: reply(.refused("This version of Graftty can't do this yet."))
+        case .continueAfterLimit, .unknown: reply(.refused("This version of Graftty can't do this yet."))
         }
     }
 

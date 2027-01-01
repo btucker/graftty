@@ -113,6 +113,7 @@ struct ChatHelperMoveTests {
             let reason = ConversationOutcome.refused("Claude runs in its terminal. Run it in Chat to do this here.")
             #expect(try await app.send("Hello again", id: UUID().uuidString.lowercased()) == reason)
             #expect(try await app.perform(.setModel("haiku")) == reason)
+            #expect(try await app.perform(.continueAfterLimit(true)) == reason)
             #expect(try await app.perform(.takeBack(id: b)) == .accepted)
             #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
             #expect(!claude.wasStarted(3))

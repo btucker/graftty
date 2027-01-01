@@ -6654,6 +6654,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
 
+**CHAT-3.29** When a usage limit resets and the user planned to continue, the application shall send the agent one message to go on, and only once.
+
+**CHAT-3.30** If it is not known when a usage limit resets, then the application shall refuse to plan a continuation and shall not hold a message for it.
+
+**CHAT-3.31** While a usage limit with a known reset time lasts, the application shall hold what the user sends until the reset, and shall then send it once, in place of a planned continuation.
+
+**CHAT-3.32** When a turn fails or is cut off for a reason that the agent reports, the application shall give its request that reason as well as its state.
+
+**CHAT-3.33** When Claude reports that a usage limit or a missing sign-in ended a turn, the application shall take the reason and the reset time from that report, never from the words of an answer.
+
+**CHAT-3.34** If an agent cannot continue by itself or it is not known when its usage limit resets, then the application shall refuse to plan a continuation.
+
+**CHAT-3.35** When the user takes a message back and then sends it again, the application shall pass it to the agent again.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
@@ -6725,6 +6739,94 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-4.43** While a task that an answered request started still runs, the application shall name it below the request and let the user stop it there.
 
 **CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
+
+### CHAT-6.x
+
+**CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
+
+**CHAT-6.2** When the user picks the picked choice again, the application shall clear the pick.
+
+**CHAT-6.3** When a question arrives, the application shall preselect a choice only if the agent suggested it and declared an effect that is reversible, removes nothing and has no limits.
+
+**CHAT-6.4** The application shall let the user send a note as the answer without picking a choice.
+
+**CHAT-6.5** When a question arrives while the user is typing, the application shall keep the draft and shall not send an answer on the next Return.
+
+**CHAT-6.6** When the user chooses to write a message instead of answering, the application shall fold the question to one line and give the message box back without answering.
+
+**CHAT-6.7** If an answer cannot be sent, then the application shall keep the choice and the note, and shall say whether sending again is safe.
+
+**CHAT-6.8** If sending an answer to a question fails twice and the agent can be restarted, then the application shall offer to restart it and send the answer as a message.
+
+**CHAT-6.9** While a choice that deletes something is picked, the application shall show what goes, what stays and what was not checked.
+
+**CHAT-6.10** While the limits of a picked choice need more room than the question has, the application shall let them scroll, keep the send button on screen, and leave a third of the height to the conversation.
+
+**CHAT-6.11** After the user answers, the application shall offer the next agent that needs the user until the user opens it, writes a message or dismisses it.
+
+**CHAT-6.12** When the user sends the same answer again after its outcome was unknown, the application shall send it with the same ID, and shall give a changed answer a new one.
+
+**CHAT-6.13** If another device already answered a question, then the application shall show that answer and shall not say that the user's own was sent.
+
+**CHAT-6.14** When the agent asks an answered question again, the application shall let the user answer it again.
+
+**CHAT-6.15** While the user looks at an earlier moment, the application shall fold an open question to one line, and answering from that line shall return to now and open the question as the user left it.
+
+**CHAT-6.20** When a plan waits for approval beside a side panel that is free, the application shall open the whole plan there once, and shall not replace what the user opened.
+
+**CHAT-6.21** The application shall offer every mode the agent offers for a plan except bypassPermissions, and shall always offer to ask for changes.
+
+**CHAT-6.22** While an approval is open, the application shall show its reason, its command or diff, and its folder, with Approve and Decline.
+
+**CHAT-6.23** The application shall offer to allow an approval for the session only while the agent names the exact rule, and shall show that rule.
+
+**CHAT-6.24** If an ask cannot be answered in Chat, then the application shall say so and offer the agent's terminal.
+
+**CHAT-6.30** The application shall give the question's sheet four heights: only its title, low at no more than two thirds of the space under the header, full, and typing.
+
+**CHAT-6.31** When the user reads back more than 60 points while the question's sheet is low, the application shall drop the sheet to its title.
+
+**CHAT-6.32** While the question is a sheet over the conversation, the application shall leave room for the covered height under the conversation's last text.
+
+**CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
+
+**CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
+
+### CHAT-7.x
+
+**CHAT-7.1** While the agent works, the application shall show Stop in the message box whether or not it holds a draft, show Send beside it once there is something to send, and offer Force stop when nothing has stopped for 5 seconds.
+
+**CHAT-7.2** When the user presses Return in the message box, the application on the Mac shall send the message, or add a line with Shift, and the application on iPhone shall add a line, or send with Command.
+
+**CHAT-7.3** When the host refuses a message, the application shall put its text and attachments back into the message box before anything written since, and say why it was refused.
+
+**CHAT-7.4** If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, say that sending it again can deliver it twice, and send it again under a new ID when the user asks.
+
+**CHAT-7.5** When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
+
+**CHAT-7.6** While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again, except that on iPhone it shall leave this out while the user types.
+
+**CHAT-7.7** While the connection is lost, the application shall keep each sent message on the device, let the user take it back, and deliver it once, in order, when the connection returns.
+
+**CHAT-7.8** The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
+
+**CHAT-7.20** While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
+
+**CHAT-7.21** When the user takes the suggestion, the application shall put it in the message box without sending it.
+
+**CHAT-7.40** The application shall show the permission mode at the left below the message box, and the model with its effort and the context used at the right, and leave out what the agent does not report.
+
+**CHAT-7.41** While an agent cannot change a setting from Chat, the application shall show its value as text that cannot be pressed.
+
+**CHAT-7.42** The application shall never offer the permission mode that skips every permission, also when the agent does.
+
+**CHAT-7.43** While an agent shares its session with its terminal, the application shall say in the settings menus that a change also applies there.
+
+**CHAT-7.44** The application shall show the share of context used as a number beside its ring while the pointer is over it, and always from 80 percent.
+
+**CHAT-7.45** When the user types a slash as the first character of a message, the application shall list the agent's commands and skills that match until the name ends.
+
+**CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
 
 ## AGENT — AGENT
 
