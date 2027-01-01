@@ -222,15 +222,25 @@ public final class SentState {
             let outcome = await model.perform(command)
             guard choosing[setting] == attempt else { return }
             choosing[setting] = nil
-            switch outcome {
-            case .accepted: if model.view.settings.value(of: setting) == value { choices[setting] = nil }
-            case .refused(let reason):
+            if let trouble = Self.trouble(outcome) {
                 choices[setting] = nil
-                refusal = reason
-            case .uncertain, .alreadyAnswered, .unknown:
+                refusal = trouble
+            } else if model.view.settings.value(of: setting) == value {
                 choices[setting] = nil
-                refusal = "It’s not known whether that worked."
             }
+        }
+    }
+
+    func continueAfterLimit(_ isPlanned: Bool, in model: ConversationModel) {
+        refusal = nil
+        Task { if let trouble = Self.trouble(await model.perform(.continueAfterLimit(isPlanned))) { refusal = trouble } }
+    }
+
+    private static func trouble(_ outcome: ConversationOutcome) -> String? {
+        switch outcome {
+        case .accepted: nil
+        case .refused(let reason): reason
+        case .uncertain, .alreadyAnswered, .unknown: "It’s not known whether that worked."
         }
     }
 

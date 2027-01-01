@@ -6868,6 +6868,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.8** The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
 
+**CHAT-7.9** While a usage limit with a known reset time stops an agent that can continue by itself, the application shall offer above the message box to continue at that time, and once this is planned, say so and offer to cancel it.
+
 **CHAT-7.20** While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
 
 **CHAT-7.21** When the user takes the suggestion, the application shall put it in the message box without sending it.
@@ -6885,6 +6887,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-7.45** When the user types a slash as the first character of a message, the application shall list the agent's commands and skills that match until the name ends.
 
 **CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
+
+**CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
 
 ## AGENT — AGENT
 

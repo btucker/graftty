@@ -48,10 +48,10 @@ import Testing
     }
 
     private func hosted(_ view: ConversationView, isPhone: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
-                        outcome: ConversationOutcome = .accepted, _ check: (Box) async throws -> Void) async throws {
+                        outcome: ConversationOutcome = .accepted, client: ConversationClient? = nil, _ check: (Box) async throws -> Void) async throws {
         let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
         let updates = AsyncStream<ConversationUpdate>.makeStream()
-        let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in outcome }))
+        let model = ConversationModel(client: client ?? .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in outcome }))
         await model.open()
         model.draft.text = draft
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: isPhone ? 393 : 860, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
@@ -183,6 +183,41 @@ import Testing
             #expect(await box.settles(hasStop))
             box.updates.yield(.init(sequence: 1, change: .init(isTurnRunning: false)))
             #expect(await box.settles { !hasStop() })
+        }
+    }
+
+    @Test("""
+    @spec CHAT-7.9: While a usage limit with a known reset time stops an agent that can continue by itself, the application shall offer above the message box to continue at that time, and once this is planned, say so and offer to cancel it.
+    """, arguments: [false, true])
+    func continuingAfterALimitCanBePlannedAndCancelled(isPhone: Bool) async throws {
+        try await hosted(.init(), isPhone: isPhone, client: SampleConversation.failure.client()) { box in
+            func press() async -> Bool { await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) } }
+            #expect(await box.says("Usage limit reached"))
+            #expect(await press())
+            #expect(await box.says("Claude continues"))
+            #expect(box.model.view.settings.continuesAt != nil)
+            #expect(await press())
+            #expect(await box.says("Usage limit reached"))
+            #expect(box.model.view.settings.continuesAt == nil)
+        }
+    }
+
+    @Test func aRefusalToContinueIsShown() async throws {
+        let limited = ConversationView(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: .distantFuture), origin: .user, rows: [])],
+                                       settings: .init(capabilities: [ConversationSettings.continueAfterLimit]))
+        for (outcome, words) in [(ConversationOutcome.refused("Not now."), "Not now."), (.uncertain, "It’s not known whether that worked.")] {
+            try await hosted(limited, outcome: outcome) { box in
+                #expect(await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) })
+                #expect(await box.says(words))
+            }
+        }
+    }
+
+    @Test func theLineChangesWhenTheLimitResets() async throws {
+        let resetsAt = Date(timeIntervalSinceNow: 3)
+        try await hosted(.init(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: resetsAt), origin: .user, rows: [])])) { box in
+            #expect(await box.says("The usage limit has reset"))
+            #expect(Date() >= resetsAt)
         }
     }
 
