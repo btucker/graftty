@@ -4,6 +4,71 @@ import Testing
 @testable import GrafttyKit
 
 struct RemoteProjectEnvironmentTests {
+    @Test("@spec REMOTE-28.33: When copying Codex configuration between hosts, the application shall query installed plugins without fetching the full catalog and fall back to the CLI inventory if the installed-only API is unavailable.", arguments: [true, false])
+    func installedCodexPlugins(includeLocal: Bool) async throws {
+        let local = includeLocal ? #"{"name":"flowers","plugins":[{"id":"lily@flowers","enabled":false,"installed":true,"source":{"type":"local","path":"/lily"}}]},"# : ""
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        try fixture.write("codex", #"""
+        #!/bin/sh
+        case "$*" in
+          "app-server --listen stdio://")
+            [ "$GRAFTTY_CODEX_CONFIG_ADMIN" = 1 ] || exit 1
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r initialized
+            read -r query
+            case "$query" in *installed*) ;; *) exit 1 ;; esac
+            echo '{"id":2,"result":{"marketplaceLoadErrors":[],"marketplaces":[\#(local){"name":"garden","plugins":[{"id":"rose@garden","installed":true,"enabled":true,"source":{"type":"git","url":"https://example.invalid/rose.git","path":null}},{"id":"seed@garden","installed":false,"enabled":false}]}]}}'
+            ;;
+          "plugin marketplace list --json")
+            [ ! -e "$0.registry" ] || exit 1
+            : > "$0.registry"
+            echo '{"marketplaces":[{"name":"flowers","marketplaceSource":{"sourceType":"local","source":"/flowers"}},{"name":"garden","marketplaceSource":{"sourceType":"git","source":"https://example.invalid/garden.git"}}]}'
+            ;;
+          *) exit 1 ;;
+        esac
+        """#, executable: true)
+        let executor = HostAgentEnvironment.executor(path: fixture.root.path, base: CLIRunner())
+        let entries = try await RemoteProjectEnvironment.inventory(.codex, executor: executor)
+        #expect(entries.count == (includeLocal ? 2 : 1))
+        if includeLocal {
+            let lily = try #require(entries.first { $0.id == "lily@flowers" })
+            #expect(!lily.enabled && lily.localMarketplace && lily.path == "/lily")
+        }
+        let rose = try #require(entries.first { $0.id == "rose@garden" })
+        #expect(rose.enabled && !rose.localMarketplace && rose.source == "https://example.invalid/garden.git")
+
+        // Verification only needs state. The fixture refuses a second registry query.
+        let profile = RemoteProjectEnvironment(author: .init(), provider: .codex,
+            plugins: [.init(id: "rose@garden", enabled: true)])
+        let issues = try await profile.installPlugins(root: fixture.root.appendingPathComponent("managed"), executor: executor)
+        #expect(issues.isEmpty)
+    }
+
+    @Test func olderCodexFallsBackToCLIInventory() async throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        try fixture.write("codex", #"""
+        #!/bin/sh
+        if [ "$1" = app-server ]; then
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r initialized
+            read -r query
+            echo '{"id":2,"error":{"code":-32601,"message":"Method not found"}}'
+        elif [ "$*" = "plugin list --json" ]; then
+            echo '{"installed":[{"pluginId":"rose@garden","enabled":false,"installed":true}]}'
+        else
+            exit 1
+        fi
+        """#, executable: true)
+        let executor = HostAgentEnvironment.executor(path: fixture.root.path, base: CLIRunner())
+        let entries = try await RemoteProjectEnvironment.inventory(.codex, executor: executor)
+        #expect(entries.map(\.id) == ["rose@garden"])
+        #expect(entries.first?.enabled == false)
+    }
+
     @Test("@spec REMOTE-28.30: When applying Git author configuration to a remote checkout, the application shall reject author names and email addresses that begin with a hyphen.")
     func authorRejectsLeadingDash() throws {
         #expect(throws: RemoteSkillError.self) { try RemoteProjectEnvironment.Author(name: "-name").validate() }
