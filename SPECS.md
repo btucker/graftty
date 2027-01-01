@@ -6590,6 +6590,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.39** While a Claude that runs in Chat waits for an answer, the application shall refuse text for its pane and give none of it to Claude.
 
+**CHAT-2.41** When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.
+
+**CHAT-2.42** When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.
+
+**CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.

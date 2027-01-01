@@ -16,7 +16,8 @@ public enum PaneTextDelivery {
         await deliver(text, id: id, by: author) { try await HelperLink.open(sessionID: session, stateDirectory: stateDirectory) }
     }
 
-    static func deliver(_ text: String, id: String, by author: ChatHelperQueue.Author, open: HelperLink.Open) async -> ConversationOutcome {
+    static func deliver(_ text: String, id: String, by author: ChatHelperQueue.Author, patience: Duration = .seconds(10),
+                        open: HelperLink.Open) async -> ConversationOutcome {
         let link: HelperLink
         do { link = try await open() } catch let error as POSIXError where [.ENOENT, .ECONNREFUSED].contains(error.code) {
             return .refused("Claude no longer runs in Chat.")
@@ -25,7 +26,15 @@ public enum PaneTextDelivery {
         } catch {
             return .refused("Claude doesn't respond right now. Try again.")
         }
-        defer { link.close() }
+        // Closing the link ends the wait below.
+        let deadline = Task {
+            guard (try? await Task.sleep(for: patience, clock: .suspending)) != nil else { return }
+            link.close()
+        }
+        defer {
+            deadline.cancel()
+            link.close()
+        }
         let request = UUID()
         var isGiven = false
         func send(_ message: some Encodable) { if let line = try? JSONEncoder().encode(message) { link.send(line) } }

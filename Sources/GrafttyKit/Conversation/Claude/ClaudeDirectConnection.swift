@@ -21,6 +21,8 @@ public actor ClaudeDirectConnection: ConversationConnection {
 
     private static let waits: [Duration] = [.zero, .milliseconds(100), .milliseconds(500)] + Array(repeating: .seconds(2), count: 10)
 
+    /// For the answer to a command. A Claude that hangs never gives one.
+    private let patience: Duration
     private let open: HelperLink.Open
     private let transcript: @Sendable () -> URL?
     private var phase = Phase.connecting
@@ -36,7 +38,8 @@ public actor ClaudeDirectConnection: ConversationConnection {
         self.init(open: { try await HelperLink.open(sessionID: sessionID, stateDirectory: stateDirectory) }, transcript: transcript)
     }
 
-    init(open: @escaping HelperLink.Open, transcript: @escaping @Sendable () -> URL?) {
+    init(patience: Duration = .seconds(30), open: @escaping HelperLink.Open, transcript: @escaping @Sendable () -> URL?) {
+        self.patience = patience
         self.open = open
         self.transcript = transcript
     }
@@ -149,6 +152,11 @@ public actor ClaudeDirectConnection: ConversationConnection {
         switch phase {
         case .connected(let link):
             let id = UUID()
+            let deadline = Task { [patience] in
+                guard (try? await Task.sleep(for: patience, clock: .suspending)) != nil else { return }
+                commands.removeValue(forKey: id)?.resume(returning: .uncertain)
+            }
+            defer { deadline.cancel() }
             return await withCheckedContinuation { continuation in
                 commands[id] = continuation
                 send(ChatHelperRequest(perform: .init(id: id, command: command)), on: link)

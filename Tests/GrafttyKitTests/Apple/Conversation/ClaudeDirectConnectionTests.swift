@@ -2,6 +2,7 @@ import Foundation
 @testable import GrafttyKit
 import GrafttyProtocol
 import GrafttyTestSupport
+import os
 import Testing
 
 /// The app's connection to a real helper, which runs a stand-in for Claude.
@@ -68,13 +69,14 @@ struct ClaudeDirectConnectionTests {
 
     @Test("@spec CHAT-2.36: When Graftty connects to a Claude that runs in Chat, the application shall show what Claude saved before the helper's history once, and then the helper's history.")
     func whatClaudeSavedComesBeforeTheLog() async throws {
-        try save([asked("old", "Before"), wrote("m0", ["type": "text", "text": "Old answer"], after: "old"),
-                  asked(a, "Hello", after: "row-m0"), wrote("m1", ["type": "text", "text": "One"], after: a)])
+        let old = [asked("old", "Before"), wrote("m0", ["type": "text", "text": "Old answer"], after: "old")]
+        try save(old)
         try await withHelper { _, links in
             let first = connect(links), early = try await follow(first)
             try await startTurn(first, early)
             try claude.write("m1", "One")
             try await eventually { early.ids.contains("m1:0") }
+            try save(old + [asked(a, "Hello", after: "row-m0"), wrote("m1", ["type": "text", "text": "One"], after: a)])
 
             let later = try await follow(connect(links))
             try await eventually { later.isLoaded }
@@ -196,6 +198,46 @@ struct ClaudeDirectConnectionTests {
         #expect(await connection.detail("nothing", offset: 0) == nil)
     }
 
+    // MARK: A helper that stays silent
+
+    private func outcome(of work: @escaping @Sendable () async -> ConversationOutcome) async throws -> ConversationOutcome? {
+        let outcome = OSAllocatedUnfairLock<ConversationOutcome?>(initialState: nil)
+        Task {
+            let result = await work()
+            outcome.withLock { $0 = result }
+        }
+        try? await eventually(within: .seconds(10)) { outcome.withLock { $0 } != nil }
+        return outcome.withLock { $0 }
+    }
+
+    @Test func textIsRefusedWhenTheHelperStaysSilent() async throws {
+        let links = Links(nil)
+        defer { links.breakAll() }
+        let outcome = try await outcome { await PaneTextDelivery.deliver("Hello", id: "a", by: .user, patience: .milliseconds(100)) { try links.open() } }
+        #expect(outcome == .refused("Claude doesn't respond right now. Try again."))
+        #expect(!links.sent.contains { $0.perform != nil })
+    }
+
+    @Test func textThatTheHelperNeverConfirmsHasNoKnownResult() async throws {
+        let links = Links(nil)
+        defer { links.breakAll() }
+        links.onOpen = HelperCoreState(sessionID: "s", build: "1", claudeVersion: nil, isIdle: true, background: [], openAsks: [], placement: "chat")
+        let outcome = try await outcome { await PaneTextDelivery.deliver("Hello", id: "a", by: .user, patience: .milliseconds(100)) { try links.open() } }
+        #expect(outcome == .uncertain)
+        #expect(links.sent.filter { $0.perform != nil }.count == 1)
+    }
+
+    @Test func aCommandThatTheHelperNeverAnswersIsNotRepeated() async throws {
+        let links = Links(nil)
+        defer { links.breakAll() }
+        let connection = ClaudeDirectConnection(patience: .milliseconds(100), open: { try links.open() }, transcript: { nil })
+        let seen = try await follow(connection)
+        try await eventually { links.sent.contains { $0.follow != nil } }
+        #expect(try await outcome { await connection.perform(.stop) } == .uncertain)
+        #expect(links.sent.filter { $0.perform != nil }.count == 1)
+        #expect(!seen.isFinished && links.count == 1)
+    }
+
     // MARK: The link
 
     @Test func aLinkCarriesWholeLinesBothWays() async throws {
@@ -270,6 +312,8 @@ private final class Links: @unchecked Sendable {
     private var ends: [(requests: AsyncStream<Data>.Continuation, lines: AsyncStream<Data>.Continuation)] = []
     private var requests: [Data] = []
     private var error: (any Error)?
+    /// What the helper says at once.
+    var onOpen: HelperCoreState?
 
     init(_ helper: ChatHelper?) { self.helper = helper }
 
@@ -284,6 +328,7 @@ private final class Links: @unchecked Sendable {
         if let failure { throw failure }
         let (requests, input) = AsyncStream<Data>.makeStream(), (lines, output) = AsyncStream<Data>.makeStream()
         lock.withLock { ends.append((input, output)) }
+        if let onOpen { replyLine(onOpen) }
         if let helper {
             Task {
                 await helper.serve(requests) { output.yield($0) }

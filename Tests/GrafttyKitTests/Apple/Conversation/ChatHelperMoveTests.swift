@@ -1,0 +1,241 @@
+import Foundation
+@testable import GrafttyKit
+import GrafttyProtocol
+import GrafttyTestSupport
+import Testing
+
+/// Claude moves between Chat and its terminal in the same pane.
+@Suite(.timeLimit(.minutes(2)))
+struct ChatHelperMoveTests {
+    private let folder: URL
+    private let claude: StandInClaude
+    private var configuration: ChatHelperConfiguration
+    private let a = "11111111-1111-4111-8111-111111111111", b = "22222222-2222-4222-8222-222222222222"
+
+    init() throws {
+        folder = try makeTempDir(prefix: "chat-move").resolvingSymlinksInPath()
+        let bin = folder.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        claude = try StandInClaude(in: bin)
+        configuration = ChatHelperConfiguration(
+            sessionID: UUID().uuidString.lowercased(), claude: claude.executable, directory: folder.path,
+            environment: ["PATH": "/usr/bin:/bin", "CLAUDE_CONFIG_DIR": folder.path, "GRAFTTY_CHAT_DIRECT": "1"],
+            helperBundle: folder, build: "1.2.3", stateDirectory: folder)
+        configuration.patience.toEnd = .milliseconds(500)
+    }
+
+    private func withPane(_ body: (ChatHelper, StandInApp, Pane) async throws -> Void) async throws {
+        let pane = try Pane(), helper = ChatHelper(configuration: configuration)
+        let page = ChatHelperPage(input: pane.inside, output: pane.inside)
+        defer { page.close() }
+        await helper.use(page)
+        try await helper.start()
+        let app = StandInApp(helper)
+        do {
+            try await app.follow()
+            try await body(helper, app, pane)
+        } catch {
+            await helper.shutDown()
+            throw error
+        }
+        await helper.shutDown()
+    }
+
+    private func startTurn(_ app: StandInApp) async throws {
+        #expect(try await app.send("Hello", id: a) == .accepted)
+        try await eventually { claude.messages() == [a] }
+        try claude.take(a)
+        try await eventually { app.latest(a + "-started") == .turn(.started) }
+    }
+
+    private func isRunning(_ pid: pid_t) -> Bool { ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) != nil }
+
+    private func save(_ rows: [[String: Any]]) throws {
+        let project = folder.appendingPathComponent("projects/\(ClaudeTranscriptLocator.slug(folder.path))")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let lines = try rows.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        try (lines.joined(separator: "\n") + "\n").write(
+            to: project.appendingPathComponent("\(configuration.sessionID).jsonl"), atomically: true, encoding: .utf8)
+    }
+
+    private func asked(_ id: String, _ text: String, after parent: String? = nil) -> [String: Any] {
+        ["type": "user", "uuid": id, "parentUuid": parent as Any? ?? NSNull(), "message": ["role": "user", "content": text]]
+    }
+
+    private func wrote(_ id: String, _ text: String, after parent: String) -> [String: Any] {
+        ["type": "assistant", "uuid": "row-\(id)", "parentUuid": parent,
+         "message": ["id": id, "role": "assistant", "content": [["type": "text", "text": text]]]]
+    }
+
+    private func placement(_ app: StandInApp) async throws -> String? {
+        let count = app.states.count
+        app.send(HelperCoreRequest.state)
+        try await eventually { app.states.count > count }
+        return app.states.last?.placement
+    }
+
+    @Test("@spec CHAT-2.41: When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.")
+    func movingWaitsUntilClaudeIsIdle() async throws {
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            try save([asked(a, "Hello")])
+            let first = try await claude.processes().claude
+            try claude.say(["type": "system", "subtype": "background_tasks_changed", "tasks": [["task_id": "t"]]],
+                           ["type": "system", "subtype": "task_started", "task_id": "t", "description": "Run the server"])
+            try await eventually { app.latest("task-t") != nil }
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            try claude.finish()
+            try await eventually { app.latest(a + "-ended") != nil }
+            #expect(try await placement(app) == "chat")
+            #expect(app.states.last?.background == ["Run the server"])
+            #expect(!claude.wasStarted(2) && isRunning(first))
+
+            try claude.say(["type": "system", "subtype": "task_notification", "task_id": "t", "status": "completed", "summary": "Done"])
+            try await eventually { claude.wasStarted(2) }
+            #expect(!isRunning(first))
+            #expect(claude.arguments(2).starts(with: ["--resume", configuration.sessionID]) && !claude.arguments(2).contains("-p"))
+            #expect(!claude.environment(2).contains("GRAFTTY_CHAT_DIRECT"))
+            #expect(try await placement(app) == "terminal")
+        }
+    }
+
+    @Test("@spec CHAT-2.42: When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.")
+    func movingAtOnceStopsClaude() async throws {
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            #expect(try await app.send("Later", id: b, afterThisTurn: true) == .accepted)
+            let first = try await claude.processes().claude
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            try await eventually { claude.wasStarted(2) }
+            #expect(!isRunning(first) && !claude.wasStarted(3))
+            #expect(app.latest(a + "-ended") == .turn(.ended(.stopped)))
+            #expect(app.deliveries(b).last == .held(blocked: nil))
+            let reason = ConversationOutcome.refused("Claude runs in its terminal. Run it in Chat to do this here.")
+            #expect(try await app.send("Hello again", id: UUID().uuidString.lowercased()) == reason)
+            #expect(try await app.perform(.setModel("haiku")) == reason)
+            #expect(try await app.perform(.takeBack(id: b)) == .accepted)
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            #expect(!claude.wasStarted(3))
+        }
+    }
+
+    @Test("@spec CHAT-2.43: When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.")
+    func whatHappenedInTheTerminalIsInChat() async throws {
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            try claude.write("m1", "One")
+            try claude.finish()
+            try await eventually { app.latest(a + "-ended") != nil }
+            try save([asked(a, "Hello"), wrote("m1", "One", after: a)])
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            try await eventually { claude.wasStarted(2) }
+            let second = try await claude.processes(2).claude
+            try save([asked(a, "Hello"), wrote("m1", "One", after: a), asked(b, "In the terminal", after: "row-m1"), wrote("m2", "Two", after: b)])
+
+            #expect(try await app.perform(.runInChat) == .accepted)
+            try await eventually { claude.wasStarted(3) }
+            #expect(!isRunning(second))
+            #expect(claude.arguments(3).contains("-p") && claude.arguments(3).contains("--resume") && claude.arguments(3).contains(configuration.sessionID))
+            let messages = app.records.map(\.id).filter { [b, "m1:0", "m2:0"].contains($0) }
+            #expect(messages == ["m1:0", b, "m2:0"])
+            #expect(try await placement(app) == "chat")
+            #expect(try await app.send("Back", id: UUID().uuidString.lowercased()) == .accepted)
+            try await eventually { claude.messages(3).count == 1 }
+        }
+    }
+
+    @Test func aMessageThatClaudeSavedWasRead() async throws {
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            #expect(try await app.send("Also this", id: b) == .accepted)
+            try await eventually { claude.messages() == [a, b] }
+        }
+        try save([asked(a, "Hello"), wrote("m1", "One", after: a), asked(b, "Also this", after: "row-m1"), wrote("m2", "Two", after: b)])
+        try await withPane { _, app, _ in
+            #expect(app.deliveries(b).last == .seen)
+            #expect(app.latest("m2:0") != nil)
+            let again = try await app.send("Also this", id: b)
+            #expect(again == .accepted && claude.messages(2) == [])
+        }
+    }
+
+    @Test func everyVersionOfTheAppCanMoveClaude() async throws {
+        try await withPane { _, app, _ in
+            _ = try await claude.processes()
+            app.send(HelperCoreRequest.move(.stopNow))
+            try await eventually { app.states.last?.placement == "terminal" }
+            _ = try await claude.processes(2)
+            app.send(HelperCoreRequest.move(.stopNow))
+            try await eventually { app.states.last?.placement == "chat" }
+            try await eventually { claude.wasStarted(3) }
+        }
+    }
+
+    @Test func theEndOfClaudeInItsTerminalEndsTheHelper() async throws {
+        try await withPane { helper, app, _ in
+            try await startTurn(app)
+            try claude.set("exits", "7")
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            for _ in 0..<500 where await helper.exitStatus == nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(await helper.exitStatus == 7)
+            #expect(!claude.wasStarted(3))
+        }
+    }
+
+    @Test func aHelperThatEndsAlsoEndsClaudeInItsTerminal() async throws {
+        var second: pid_t = 0
+        try await withPane { _, app, _ in
+            _ = try await claude.processes()
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            second = try await claude.processes(2).claude
+        }
+        #expect(second > 0 && !isRunning(second))
+    }
+
+    @Test func claudeStaysInChatWhenItsTerminalCannotOpen() async throws {
+        let helper = ChatHelper(configuration: configuration)
+        try await helper.start()
+        let app = StandInApp(helper)
+        try await app.follow()
+        #expect(try await app.perform(.openInTerminal(.stopNow)) == .refused("Claude's terminal can't open here."))
+        #expect(!claude.wasStarted(2))
+        await helper.shutDown()
+    }
+
+    @Test func thePaneHasItsOwnSettingsInTheTerminalAndAfterTheHelper() async throws {
+        let pane = try Pane(), before = pane.settings
+        let page = ChatHelperPage(input: pane.inside, output: pane.inside)
+        page.open()
+        page.close()
+        #expect(pane.settings == before)
+        var changed = termios()
+        tcgetattr(pane.inside, &changed)
+        cfmakeraw(&changed)
+        tcsetattr(pane.inside, TCSANOW, &changed)
+        page.open()
+        page.close()
+        #expect(pane.settings == before)
+    }
+}
+
+private final class Pane: @unchecked Sendable {
+    let outside: Int32, inside: Int32
+
+    init() throws {
+        var outside: Int32 = -1, inside: Int32 = -1
+        try #require(openpty(&outside, &inside, nil, nil, nil) == 0)
+        (self.outside, self.inside) = (outside, inside)
+    }
+
+    deinit {
+        close(outside)
+        close(inside)
+    }
+
+    var settings: [tcflag_t] {
+        var settings = termios()
+        tcgetattr(inside, &settings)
+        // The system sets PENDIN itself.
+        return [settings.c_iflag, settings.c_oflag, settings.c_lflag & ~tcflag_t(PENDIN)]
+    }
+}

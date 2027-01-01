@@ -63,6 +63,16 @@ public actor ChatHelper {
 
     private struct Refusal: Error { let reason: String }
 
+    private enum Placement {
+        case chat
+        /// It goes to its terminal once it is idle.
+        case leavingChat
+        case moving
+        case terminal(ChatHelperTerminal)
+    }
+
+    private static let isInTerminal = ConversationOutcome.refused("Claude runs in its terminal. Run it in Chat to do this here.")
+
     private struct OpenAsk {
         let requestID: String
         let request: JSON
@@ -75,6 +85,8 @@ public actor ChatHelper {
     private var queue: ChatHelperQueue!, log: ChatHelperLog!
     private var decoder = ClaudeStreamDecoder()
     private var running: Running?
+    private var placement = Placement.chat
+    private var page: ChatHelperPage?
     private var isShuttingDown = false
     private var claudeVersion: String?
     private var model: String?
@@ -89,7 +101,7 @@ public actor ChatHelper {
     private var requests: [String: (Result<JSON, Refusal>) -> Void] = [:]
     private var taskIDs: Set<String> = []
     private var stopped: CheckedContinuation<Int32, Never>?
-    private var exitStatus: Int32?
+    private(set) var exitStatus: Int32?
 
     public init(configuration: ChatHelperConfiguration) {
         self.configuration = configuration
@@ -100,6 +112,9 @@ public actor ChatHelper {
     }
 
     // MARK: Running
+
+    /// Without a page, Claude can't move to its terminal.
+    func use(_ page: ChatHelperPage) { self.page = page }
 
     public func run() async -> Int32 {
         let signals = [SIGHUP, SIGINT, SIGTERM].map { number in
@@ -113,6 +128,8 @@ public actor ChatHelper {
         let socket = HelperSocket(
             sessionID: configuration.sessionID, helperBundle: configuration.helperBundle, stateDirectory: configuration.stateDirectory
         ) { [weak self] connection in await self?.serve(connection.requests) { connection.send($0) } }
+        let page = ChatHelperPage(input: STDIN_FILENO, output: STDOUT_FILENO)
+        use(page)
         do {
             try await start { try socket.start() }
         } catch {
@@ -120,7 +137,6 @@ public actor ChatHelper {
             FileHandle.standardError.write(Data("Claude can't run in Chat: \(error)\n".utf8))
             return Self.cannotRun
         }
-        let page = ChatHelperPage(input: STDIN_FILENO, output: STDOUT_FILENO)
         page.open()
         let sleepWatch = Task { await watchForSleep() }
         let status = await withCheckedContinuation { continuation in
@@ -154,6 +170,7 @@ public actor ChatHelper {
         }
         // From here to the end nothing waits, so the app finds a helper that is complete.
         try listen()
+        catchUp()
         for event in log.endingOpenWork(.cutOff) { emit(event) }
         for message in queue.messages where message.state == .held || message.state == .uncertain { report(message) }
         startClaude()
@@ -165,6 +182,12 @@ public actor ChatHelper {
 
     func shutDown() async {
         isShuttingDown = true
+        if case .terminal(let terminal) = placement {
+            await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
+            page?.give(to: getpgrp())
+            // Closing the page restores the pane.
+            page?.open()
+        }
         if let claude = running?.claude { await claude.end(patience: configuration.patience.toEnd) }
         while running != nil { try? await Task.sleep(for: .milliseconds(10)) }
         lock = nil
@@ -182,12 +205,15 @@ public actor ChatHelper {
 
     private var claudeRecord: URL { files.appendingPathComponent("claude.json") }
 
-    private func startClaude() {
-        guard running == nil, !isShuttingDown else { return }
+    private var transcript: URL? {
         let home = configuration.environment["HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
         let claudeDirectory = configuration.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
-        let transcript = ClaudeTranscriptLocator.transcript(
+        return ClaudeTranscriptLocator.transcript(
             sessionID: configuration.sessionID, worktreePath: configuration.directory, projectsDirectory: claudeDirectory.appendingPathComponent("projects"))
+    }
+
+    private func startClaude() {
+        guard running == nil, !isShuttingDown, isInChat else { return }
         do {
             let claude = try ChatHelperClaude(
                 executable: configuration.claude,
@@ -244,6 +270,96 @@ public actor ChatHelper {
             startClaude()
         } else if !isShuttingDown {
             for message in queue.messages where message.state == .waiting { move(message.id, to: .held) }
+        }
+    }
+
+    // MARK: Moving
+
+    private var isInChat: Bool {
+        switch placement {
+        case .chat, .leavingChat: true
+        case .moving, .terminal: false
+        }
+    }
+
+    private func move(_ move: AgentMove, then reply: @escaping Reply) {
+        switch placement {
+        case .terminal: return reply(.accepted)
+        case .moving: return reply(.refused("Claude is moving. Try again in a moment."))
+        case .chat, .leavingChat: break
+        }
+        guard page?.isTerminal == true else { return reply(.refused("Claude's terminal can't open here.")) }
+        guard move == .stopNow || isIdle else {
+            placement = .leavingChat
+            return reply(.accepted)
+        }
+        placement = .moving
+        Task { reply(await openTerminal()) }
+    }
+
+    private func moveIfIdle() {
+        if case .leavingChat = placement, isIdle { move(.whenIdle) { _ in } }
+    }
+
+    private func openTerminal() async -> ConversationOutcome {
+        for message in queue.messages where message.state == .waiting { move(message.id, to: .held) }
+        await endClaude(as: .stopped)
+        guard !isShuttingDown, let page else { return .refused("Claude is closing.") }
+        page.close()
+        do {
+            var environment = configuration.environment
+            environment["GRAFTTY_CHAT_DIRECT"] = nil
+            let terminal = try ChatHelperTerminal(
+                executable: configuration.claude,
+                arguments: ClaudeStream.terminalArguments(
+                    sessionID: configuration.sessionID, resume: transcript != nil, model: model, effort: effort, mode: mode),
+                environment: environment, directory: configuration.directory, pane: page)
+            try? PrivateFile.write(JSONEncoder().encode(terminal.identity), to: claudeRecord)
+            placement = .terminal(terminal)
+            Task {
+                let status = await terminal.exit.value
+                if case .terminal(let current) = placement, current === terminal, !isShuttingDown { stop(with: status) }
+            }
+            return .accepted
+        } catch {
+            page.open()
+            placement = .chat
+            startClaude()
+            return .refused("Claude's terminal couldn't open: \(error.localizedDescription)")
+        }
+    }
+
+    private func moveToChat(then reply: @escaping Reply) {
+        switch placement {
+        case .moving: return reply(.refused("Claude is moving. Try again in a moment."))
+        case .chat, .leavingChat:
+            placement = .chat
+            return reply(.accepted)
+        case .terminal(let terminal):
+            placement = .moving
+            Task {
+                await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
+                _ = await terminal.exit.value
+                try? FileManager.default.removeItem(at: claudeRecord)
+                page?.give(to: getpgrp())
+                page?.open()
+                catchUp()
+                placement = .chat
+                startClaude()
+                reply(isShuttingDown ? .refused("Claude is closing.") : .accepted)
+            }
+        }
+    }
+
+    /// Reports what Claude did while nobody followed it.
+    private func catchUp() {
+        guard let saved = transcript.flatMap({ try? ClaudeTranscriptImport.events(at: $0) }) else { return }
+        let known = Set(log.history().compactMap { if case .record(let record) = $0.event { record.id } else { nil } })
+        // Graftty reads what is older than the log by itself.
+        let last = saved.lastIndex { if case .record(let record) = $0 { known.contains(record.id) } else { false } } ?? saved.endIndex
+        for (index, event) in saved.enumerated() {
+            guard case .record(let record) = event, index > last || queue[record.id]?.state == .uncertain else { continue }
+            emit(.record(settle(record)))
         }
     }
 
@@ -321,7 +437,9 @@ public actor ChatHelper {
 
     private func perform(_ request: HelperCoreRequest, then reply: @escaping () -> Void) {
         switch request {
-        case .state, .move: reply()
+        case .state: reply()
+        case .move(let move):
+            if case .terminal = placement { moveToChat { _ in reply() } } else { self.move(move) { _ in reply() } }
         case .stop: perform(.stop, by: .user) { _ in reply() }
         case .answer(let askID, let answerID, let decision):
             perform(.answer(askID: askID, answerID: answerID, decision: decision, mode: nil, note: nil), by: .user) { _ in reply() }
@@ -331,14 +449,28 @@ public actor ChatHelper {
     private var state: HelperCoreState {
         let openAsks = log.open.filter { if case .ask = $0.body { true } else { false } }
         let background = log.open.compactMap { if case .task(let task) = $0.body { task.name } else { nil } }
-        let isIdle = !isWorking && openAsks.isEmpty && !queue.messages.contains { $0.state == .waiting || $0.state == .given }
-        return .init(sessionID: configuration.sessionID, build: configuration.build, claudeVersion: claudeVersion, isIdle: isIdle,
-                     background: background, openAsks: openAsks, placement: "chat")
+        return .init(sessionID: configuration.sessionID, build: configuration.build, claudeVersion: claudeVersion, isIdle: isInChat && isIdle,
+                     background: background, openAsks: openAsks, placement: isInChat ? "chat" : "terminal")
+    }
+
+    /// Nothing runs or waits, also not in the background.
+    private var isIdle: Bool {
+        !queue.messages.contains { $0.state == .waiting || $0.state == .given } && !log.open.contains { record in
+            switch record.body {
+            case .turn, .ask, .task: true
+            case .message, .step, .result, .notice, .unknown: false
+            }
+        }
     }
 
     private var isWorking: Bool { log.open.contains { if case .turn = $0.body { true } else { false } } }
 
     private func perform(_ command: ConversationCommand, by author: ChatHelperQueue.Author, then reply: @escaping Reply) {
+        switch command {
+        case .edit, .takeBack, .read, .runInChat, .openInTerminal, .unknown: break
+        case .send, .answer, .stop, .forceStop, .stopTask, .setModel, .setEffort, .setMode:
+            guard isInChat else { return reply(Self.isInTerminal) }
+        }
         switch command {
         case .send(let id, let text, let files, let images, let afterThisTurn):
             send(id, text, files: files, images: images, afterThisTurn: afterThisTurn, by: author, then: reply)
@@ -367,8 +499,10 @@ public actor ChatHelper {
         case .setMode(let mode):
             guard mode != ClaudeStream.forbiddenMode else { return reply(.refused("Graftty doesn't use this mode.")) }
             change("set_permission_mode", ["mode": mode], then: reply) { [self] in self.mode = mode }
-        case .read, .runInChat: reply(.accepted)
-        case .openInTerminal, .unknown: reply(.refused("This version of Graftty can't do this yet."))
+        case .read: reply(.accepted)
+        case .runInChat: moveToChat(then: reply)
+        case .openInTerminal(let move): self.move(move, then: reply)
+        case .unknown: reply(.refused("This version of Graftty can't do this yet."))
         }
     }
 
@@ -436,6 +570,7 @@ public actor ChatHelper {
         func finish() {
             do { try change() } catch { return reply(Self.notSaved) }
             deliver()
+            moveIfIdle()
             reply(.accepted)
         }
         switch queue[id]?.state {
@@ -492,6 +627,14 @@ public actor ChatHelper {
         case .graftty: .graftty
         case .agent(let name): .peer(name: name)
         }
+    }
+
+    /// What Claude returns or saved, it has read. A typed command comes back as a notice.
+    private func settle(_ returned: ConversationRecord) -> ConversationRecord {
+        guard let sent = queue[returned.id] else { return returned }
+        try? queue.change(returned.id) { $0.state = .seen }
+        attachments[returned.id] = nil
+        return Self.record(returned, of: sent)
     }
 
     /// Claude returns a message without its author, and sometimes without its files.
@@ -631,12 +774,7 @@ public actor ChatHelper {
         if type == "system" { mode = message?["permissionMode"] as? String ?? mode }
         for var event in decoder.decode(line) {
             if case .record(let record) = event {
-                // A typed command comes back as a notice.
-                if let sent = queue[record.id] {
-                    try? queue.change(record.id) { $0.state = .seen }
-                    attachments[record.id] = nil
-                    event = .record(Self.record(record, of: sent))
-                }
+                event = .record(settle(record))
                 if type == "control_request", case .ask = record.body, let id = message?["request_id"] as? String {
                     asks[record.id] = .init(requestID: id, request: message?["request"] as? JSON ?? [:])
                 }
@@ -651,6 +789,7 @@ public actor ChatHelper {
             deliver()
         default: break
         }
+        moveIfIdle()
     }
 
     /// Claude would wait for an answer forever.
