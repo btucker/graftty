@@ -6,7 +6,7 @@ public struct WorktreeContextActions {
     public let openWorktree: (String, WorktreePanes) -> Bool
     /// Scrolls the worktree's agent terminal to a timeline message. False when the
     /// pane is unavailable or the message is not in its loaded scrollback.
-    public let revealInTerminal: (@MainActor (TerminalRevealRequest) async -> Bool)?
+    public var revealInTerminal: (@MainActor (TerminalRevealRequest) async -> Bool)?
     /// Types an answer into the asking agent's pane on its host. Returns nil once
     /// the host accepts it, else the message to show; nil when this client can't answer.
     public let answerQuestion: (@MainActor (AttentionAnswer) async -> String?)?

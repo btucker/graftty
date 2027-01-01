@@ -84,7 +84,8 @@ keep their finished page in either mode.
   stage, it becomes a terminal visit instead, so the view never changes under
   their typing and the strip says why. A new agent follows the same rule.
 - Shells are always terminals. Cloud agents are always Chat. The switch stays
-  visible and still works while one of them is on stage.
+  visible and still works while one of them is on stage. The iPhone's shell sheet
+  covers the session and has its own header, so it has no switch.
 - A flip sends nothing to any agent or host, keeps each view's unsent text, and
   does not change who controls a terminal.
 - After a flip, keyboard focus goes to the focused agent's new view on Mac and
@@ -111,6 +112,10 @@ Chat can't answer some prompts, such as a plan review. "Answer in Terminal" and
 "Show Terminal" in Chat start a visit: that one agent shows its terminal while
 the mode stays Chat. A strip above the terminal says "Answering in Terminal.
 Other agents stay in Chat." and has a "Back to Chat" button.
+
+A control that names the terminal does what it says: "Open terminal" on Home and
+"Show in terminal" in the Context open that agent's terminal as a visit too, and
+leave the mode alone. Opening an agent any other way follows the mode.
 
 For an agent whose Chat arrived while someone was typing, the strip says "Chat is
 ready. Other agents are in Chat." with the same button.

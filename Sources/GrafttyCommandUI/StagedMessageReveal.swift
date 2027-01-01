@@ -19,4 +19,13 @@ public enum StagedMessageReveal {
         }
         return false
     }
+
+    /// Scrolls to the message in an agent that was in Chat a moment ago. Its
+    /// terminal takes time to appear and to load its rows.
+    public static func reveal(_ request: TerminalRevealRequest,
+                              terminal: () -> (any TerminalScrollback)?) async -> Bool {
+        await reveal(attempts: 40) {
+            await terminal()?.reveal(eventID: request.eventID, messages: request.messages) ?? false
+        }
+    }
 }

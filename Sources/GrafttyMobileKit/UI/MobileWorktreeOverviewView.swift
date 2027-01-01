@@ -216,7 +216,7 @@ private struct MobileAgentCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens this agent's terminal")
+        .accessibilityHint("Opens this agent")
     }
 }
 #endif

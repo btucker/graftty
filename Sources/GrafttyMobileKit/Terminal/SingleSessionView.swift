@@ -147,14 +147,11 @@ struct SingleSessionView: View {
     let onBackToWorktrees: (() -> Void)?
     private let fontSizeStore: TerminalFontSizeStore
     private let sidebarNavigation: SidebarNavigationState?
-    /// The app-wide Chat or Terminal mode, which the iPhone's session follows.
+    /// The window's model, whose Chat or Terminal mode the iPhone's session follows.
     /// An iPad pane leaves it to the worktree view that holds the pane.
-    private let agentViews: AgentViewStore
-    /// Names this screen in `AgentViewStore.setStage`.
-    @State private var stageOwner = UUID()
+    private let appState: MobileAppModel?
+    private var agentViews: AgentViewStore { appState?.agentViews ?? .shared }
     @State private var window = WindowReference()
-    /// The notice this screen's own change of mode published. Other windows leave it out.
-    @State private var agentViewNoticeID: UUID?
     @Environment(\.recentPaneActions) private var recentPaneActions
     @State private var recordedRecentVisit = false
     @State private var handledControlOnOpen = false
@@ -296,7 +293,7 @@ struct SingleSessionView: View {
         sidebarNavigation: SidebarNavigationState? = nil,
         retainedPanes: RetainedPaneClientPool<RetainedMobilePane>? = nil,
         attentionWorktrees: [WorktreePanes] = [],
-        agentViews: AgentViewStore? = nil,
+        appState: MobileAppModel? = nil,
         initialClient: SessionClient? = nil,
         initialController: TerminalController? = nil,
         initialKeyboardBottomInset: CGFloat = 0,
@@ -325,7 +322,7 @@ struct SingleSessionView: View {
         self.fontSizeStore = fontSizeStore
         self.sidebarNavigation = sidebarNavigation
         self.retainedPanes = retainedPanes
-        self.agentViews = agentViews ?? .shared
+        self.appState = appState
         self.remoteConnectionProvider = remoteConnectionProvider
         self.previewManagementTransport = previewManagementTransport
         self._attentionWorktrees = State(initialValue: attentionWorktrees)
@@ -352,7 +349,7 @@ struct SingleSessionView: View {
             }
         }
         .overlay(alignment: .top) {
-            if isFullScreen, agentViews.notice.map({ $0.id == agentViewNoticeID }) ?? true {
+            if isFullScreen, appState?.showsAgentViewNotice == true {
                 AgentViewNotice(store: agentViews)
                     .foregroundStyle(terminalTheme.foreground)
                     .environment(\.colorScheme, terminalTheme.isDark ? .dark : .light)
@@ -569,23 +566,20 @@ struct SingleSessionView: View {
         agentViews.state.visitorsNeedingInput(among: agentTab.map { [$0] } ?? [], key: { $0 }, needsInput: { _ in agentNeedsInput })
     }
 
-    /// Changes the mode for every agent. It is not a tap on this one, so it
-    /// acknowledges nothing and sends nothing to the host.
-    private func flipAgentView() {
-        agentViews.flip(focusedAgentHasChat: chatAgent != nil)
-        agentViewNoticeID = agentViews.notice?.id
-    }
-
     private var agentViewSwitch: some View {
         AgentViewSwitch(mode: agentViews.state.mode, size: AgentViewSwitch.touchSize,
-                        foreground: terminalTheme.foreground, onFlip: flipAgentView)
+                        foreground: terminalTheme.foreground, onFlip: { appState?.flipAgentView() })
     }
 
     /// Ties this screen to the app-wide mode: the agent it has on stage, its
     /// prompts during a visit, and the keyboard command.
     private var modeTracker: some View {
         WindowReader(window: window).accessibilityHidden(true)
-            .modifier(AgentStage(views: agentViews, tabs: { agentTab.map { [$0] } ?? [] }, owner: stageOwner))
+            .background {
+                if let appState {
+                    Color.clear.modifier(AgentStage(window: appState, tabs: { agentTab.map { [$0] } ?? [] }, sizeClass: .compact))
+                }
+            }
             .onChange(of: visitNeedsInput, initial: true) { _, visits in
                 for (tab, needsInput) in visits { agentViews.needsInput(needsInput, in: tab) }
             }
@@ -597,7 +591,7 @@ struct SingleSessionView: View {
         return MobileGhosttyCommandContext(
             keybindingSet: appliedPresentation.map { GhosttyKeybindingsFetcher.pairedPresentation($0.keybindings) } ?? .bundledFallback,
             isPhoneSession: true,
-            perform: { if $0 == .switchAgentView { flipAgentView() } },
+            perform: { [appState] in if $0 == .switchAgentView { appState?.flipAgentView() } },
             isEnabled: { _ in false })
     }
 

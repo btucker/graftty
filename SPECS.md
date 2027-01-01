@@ -7582,7 +7582,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.511** If an agent on iPad returns to its terminal or loses focus before its Chat could take the keyboard, then the application shall drop that request, so that Chat does not open the keyboard later.
 
-**AGENT-6.512** When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it.
+**AGENT-6.512** When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it, and send the terminal no input, no resize and no request for control, only whether it is visible.
 
 **AGENT-6.513** While two iPad windows are side by side, when the mode changes, the application shall move the keyboard only in the active window.
 
@@ -7592,7 +7592,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.516** When the user opens an agent on iPhone, the application shall show it in the current Chat or Terminal mode and start no terminal visit, and when the user presses the Agent view switch, every agent that offers Chat shall follow.
 
-**AGENT-6.517** While a session is open on iPhone, the application shall show the whole Agent view switch, 72 by 44 points, in the header, whether an agent with or without Chat, a finished agent or a shell is open, and shall keep it before the sidebar button and shorten the agent's name rather than either control.
+**AGENT-6.517** While a session is open on iPhone without the shell sheet over it, the application shall show the whole Agent view switch, 72 by 44 points, in the header, whether an agent with or without Chat, a finished agent or a shell is open, and shall keep it before the sidebar button and shorten the agent's name rather than either control.
 
 **AGENT-6.518** When the mode changes on iPhone, the application shall leave the on-screen keyboard down if it was down, and if it was up shall keep it up for the agent's new view.
 
@@ -7602,11 +7602,27 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.521** When Chat becomes available on iPhone for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
 
-**AGENT-6.522** When the mode changes on iPhone, the application shall send nothing to the host, leave control of the terminal with the device that has it, and keep an unsent message.
+**AGENT-6.522** When the mode changes on iPhone, the application shall acknowledge nothing, leave control of the agent's terminal with the device that has it, send the terminal no input, no resize and no request for control, only whether it is visible, and keep an unsent message.
 
 **AGENT-6.523** When the user changes the mode on iPhone, the application shall show the notice under the session's header without moving the page, and shall say when the open agent has no Chat.
 
-**AGENT-6.524** When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard, and shall offer no other application command there.
+**AGENT-6.524** When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard.
+
+**AGENT-6.525** When an iPad window changes between regular and compact width, the application shall keep the visit to the agent's terminal and the notice about a change of mode.
+
+**AGENT-6.526** When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.
+
+**AGENT-6.527** While the application is in Chat mode, when the user presses Open terminal on iPhone Home, the application shall open the agent in its terminal as a visit, which ends with the prompt if the agent needs input and stays until the user ends it otherwise, and keep the mode.
+
+**AGENT-6.528** When the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone while its agent shows Chat, the application shall open that agent's terminal as a visit, close the report and scroll the terminal to the message once it is there, and keep the mode.
+
+**AGENT-6.529** When the user closes the shell sheet over an agent's Chat on iPhone and then changes the mode, the application shall leave the on-screen keyboard down.
+
+**AGENT-6.530** While a window shows its notice about a change of mode on iPhone, when the user opens another agent in that window, the application shall keep showing the notice.
+
+**AGENT-6.531** When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall only scroll it.
+
+**AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
 
 ## CLI — CLI
 

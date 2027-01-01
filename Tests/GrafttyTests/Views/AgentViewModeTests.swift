@@ -1,7 +1,7 @@
 import Testing
 import GrafttyKit
 import GrafttyProtocol
-import GrafttyCommandUI
+@testable import GrafttyCommandUI
 import SwiftUI
 import AppKit
 import Observation
@@ -353,6 +353,100 @@ struct AgentViewModeTests {
         }
     }
 
+    enum HistoryControl: CaseIterable { case line, button }
+
+    @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall only scroll it.",
+          arguments: HistoryControl.allCases, [AgentViewMode.chat, .terminal])
+    func theHistoryShowsAMessageInTheTerminal(control: HistoryControl, mode: AgentViewMode) async throws {
+        // The asked agent is behind another one, so its visit begins before it is on stage.
+        let front = PaneSlotID(), asked = PaneSlotID()
+        var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
+                                  splitTree: SplitTree(root: .leaf(front)).inserting(asked, at: front, direction: .horizontal))
+        entry.agents = [front, asked].map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+        entry.paneSessions = [front: PaneSessionID(), asked: PaneSessionID()]
+        let group = WorkspaceLayout<PaneSlotID>.Group(sessions: [front, asked], selected: front)
+        entry.workspaceLayout = WorkspaceLayout(root: .group(group.id), groups: [group])
+        entry.focusedPaneSlotID = front
+        let suite = "GrafttyTests.HistoryVisit.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // No wait for the agent to arrive runs out, however slow the run is.
+        let views = AgentViewStore(defaults: defaults, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
+        views.setMode(mode, focusedAgentHasChat: true)
+        let model = PromptModel(entry), window = UUID(), terminal = FakeScrollback()
+        let message = "Restore the scrollback after reconnecting"
+        var history = WorktreeHistory()
+        history.record(.init(text: control == .line ? message
+            : "<graftty-peer-message agent=\"/repo/layout#claude\">\(message)</graftty-peer-message>", at: Date()))
+        var lookups = 0
+        let actions = WorktreeContextActions(openWorktree: { _, _ in false }, revealInTerminal: { request in
+            await MacMessageReveal.reveal(request, chatTab: model.entry.showsChat(in: asked, views: views.state) ? model.entry.agentTab(asked) : nil,
+                views: views, window: window, openAgent: { _ = model.entry.showAgentTab(entry.agents[1].id) },
+                // The terminal is on screen from the third look.
+                terminal: { lookups += 1; return (terminal, lookups > 2) })
+        })
+        let page = hosted(VStack {
+            WorktreeBriefContent(context: Self.context(path: entry.path, history: history)).frame(height: 300)
+            PromptPage(model: model, views: views)
+        }
+        .onChange(of: model.entry.tabsOnStage, initial: true) { _, tabs in views.setStage(tabs, owner: window) }
+        .environment(\.worktreeContextActions, actions).environment(\.accessibilityEnabled, true))
+        defer { page.contentView = nil; page.close() }
+        try await settle(page)
+        let content = try #require(page.contentView)
+        if control == .button {
+            try #require(press(content) { $0.contains(message) })
+            try await settle(page)
+            try #require(press(content) { $0 == "Show in terminal" })
+        } else {
+            try #require(press(content) { $0 == message })
+        }
+        for _ in 0..<100 where terminal.scrolledTo == nil { try await Task.sleep(for: .milliseconds(30)) }
+        try await settle(page)
+
+        #expect(terminal.scrolledTo == 2)
+        #expect(lookups == (mode == .chat ? 3 : 1))
+        #expect(views.state.mode == mode)
+        #expect(views.state.visits.mapValues(\.reason) == (mode == .chat ? [model.entry.agentTab(asked): .chosen] : [:]))
+        #expect(model.entry.workspaceLayout?.isOnStage(asked) == (mode == .chat))
+        #expect(model.entry.showsChat(in: asked, views: views.state) == false)
+    }
+
+    private static func context(path: String, history: WorktreeHistory) -> SidebarWorktreeContext {
+        let leaf = PaneLayoutNode.leaf(sessionName: "asked", title: "Agent", attentionText: nil, isBusy: false, attentionSource: nil)
+        let stop = SidebarAgentStop(agentName: "Agent", stoppedAt: Date(), recap: .init(title: "Agents", completed: "Ready", next: "Review"),
+                                    paneSlotID: "slot", providerSessionKey: "key")
+        let row = WorktreePanes(path: path, displayName: "chat", repoDisplayName: "Repo", displayBranch: "chat",
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: leaf,
+            sidebar: .init(id: path, projectID: "repo", paneIDs: ["asked": "slot"], lastAgentStop: stop, history: history),
+            agents: [AgentSessionInfo(id: "asked", name: "Agent", provider: "codex", status: "running", sessionName: "asked", chatAvailable: true)])
+        let suite = "GrafttyTests.History.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return SidebarNavigationState(prefix: "history", defaults: UserDefaults(suiteName: suite)!).worktreeContext(row)
+    }
+
+    /// Presses the hosted button whose label matches.
+    private func press(_ element: NSObject, where matches: (String) -> Bool) -> Bool {
+        func value<T>(_ name: String) -> T? {
+            let selector = NSSelectorFromString(name)
+            guard element.responds(to: selector) else { return nil }
+            return element.perform(selector)?.takeUnretainedValue() as? T
+        }
+        let label: String? = value("accessibilityLabel"), role: String? = value("accessibilityRole")
+        if let label, role == NSAccessibility.Role.button.rawValue, matches(label) {
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+            return element.responds(to: selector) && unsafeBitCast(element.method(for: selector), to: Press.self)(element, selector)
+        }
+        let children: [NSObject] = value("accessibilityChildren") ?? []
+        return children.contains { press($0, where: matches) }
+    }
+
     @Test func aChatBehindAZoomedPaneIsNotOnStage() {
         let chat = PaneSlotID(), other = PaneSlotID()
         var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
@@ -438,6 +532,23 @@ struct AgentViewModeTests {
         let (entry, slot) = worktree(provider: provider)
         #expect(entry.showsChat(in: slot, views: scratchAgentViews(.chat).state))
     }
+}
+
+/// A terminal whose third row holds the message.
+@MainActor
+private final class FakeScrollback: TerminalScrollback {
+    private(set) var scrolledTo: Int?
+
+    func scrollbackRows(limit: Int) -> ScrollbackRows? {
+        ScrollbackRows(rows: ["Working", "Working", "> Restore the scrollback after reconnecting", "Working"], firstRow: 0, totalRows: 4)
+    }
+    func captureScrollback(fromRow: Int, limit: Int) -> ScrollbackRowDecoder {
+        let rows = scrollbackRows(limit: limit)
+        return { rows }
+    }
+    func scrollbackState() -> ScrollbackState? { nil }
+    func firstRowText() -> String? { "Working" }
+    func scroll(toRow row: Int) { scrolledTo = row }
 }
 
 @MainActor @Observable

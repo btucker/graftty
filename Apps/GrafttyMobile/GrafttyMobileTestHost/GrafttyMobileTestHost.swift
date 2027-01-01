@@ -198,11 +198,11 @@ private struct AgentViewFixture: View {
             sidebar: .init(id: "sample", projectID: "sample", emoji: "🧭"), agents: agents)
     }
 
-    /// The app's root view makes the same choice, so a change of size class mounts another layout.
     /// The simulator can deliver a whole launch's keys without their modifiers.
     /// This chord is the fixture's own, so a test can tell that from a fault.
     @State private var chordsArrive = false
 
+    /// The app's root view makes the same choice, so a change of size class mounts another layout.
     @ViewBuilder private var root: some View {
         switch sizeClass {
         case .regular: IPadRootLayout(hostStore: store, appState: state)
@@ -216,7 +216,7 @@ private struct AgentViewFixture: View {
         NavigationStack(path: $path) {
             Text("Worktrees").navigationDestination(for: SessionStep.self) { step in
                 SingleSessionView(step: step, navigationPath: $path, retainedPanes: pool, attentionWorktrees: [row],
-                                  agentViews: Self.agentViews)
+                                  appState: state)
                     .id(step.paneIdentity)
             }
         }

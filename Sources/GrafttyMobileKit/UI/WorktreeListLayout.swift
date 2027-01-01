@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import GrafttyProtocol
+import GrafttyCommandUI
 import SwiftUI
 
 struct SidebarWorktreeViewportRow: Equatable {
@@ -22,12 +23,19 @@ struct SidebarWorktreeViewportPreference: PreferenceKey {
 
 /// A row's or tile's report, a popover that becomes a sheet on iPhone.
 struct ReportPopover: ViewModifier {
+    typealias Reveal = @MainActor (TerminalRevealRequest, (TerminalRevealRequest) async -> Bool) async -> Bool
     @Binding var isPresented: Bool
+    /// Shows a message of the report in the terminal, given the window's own action.
+    let reveal: Reveal
     @ViewBuilder let content: () -> MobileWorktreeReportContent
 
     func body(content view: Content) -> some View {
         view.popover(isPresented: $isPresented, arrowEdge: .leading) {
             content().presentationCompactAdaptation(.sheet)
+                .transformEnvironment(\.worktreeContextActions) { actions in
+                    guard let onScreen = actions?.revealInTerminal else { return }
+                    actions?.revealInTerminal = { await reveal($0, onScreen) }
+                }
         }
     }
 }

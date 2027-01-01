@@ -199,9 +199,12 @@ public struct RootView: View {
             recordSelectedPane()
         }
         .onChange(of: iPadAppState.latestWorktrees) { _, _ in recordSelectedPane() }
-        .onChange(of: horizontalSizeClass) { previous, current in
+        .onChange(of: horizontalSizeClass, initial: true) { previous, current in
+            iPadAppState.sizeClass = current == .regular ? .regular : .compact
             guard previous == .regular, current != .regular else { return }
             syncCompactNavigationToSelection()
+            // A session reports its own stage, however late it appears. No other screen does.
+            if Self.compactSelection(appState: iPadAppState, hosts: hostStore.hosts)?.session == nil { iPadAppState.clearStage() }
         }
         .onChange(of: gate.state) { _, _ in
             updateConnectionAccess()
@@ -620,7 +623,7 @@ public struct RootView: View {
                                       },
                                       sidebarNavigation: iPadAppState.sidebarNavigation, retainedPanes: retainedPanes,
                                       attentionWorktrees: Self.sessionRows(for: step, appState: iPadAppState),
-                                      agentViews: iPadAppState.agentViews,
+                                      appState: iPadAppState,
                                       remoteConnectionProvider: notificationConnectionProvider)
                         .id(step.paneIdentity)
                         .onAppear {
@@ -661,6 +664,11 @@ public struct RootView: View {
                 navigationPath.append(WorktreeStep(host: host, worktree: worktree, project: project))
             },
             onSelectPaneTakingControl: { selectPane($0, $1, $2, takesControl: true) },
+            onShowTerminal: { host, worktree, leaf, reason in
+                iPadAppState.visitTerminal(leaf.sessionName, hostID: host.id, worktree: worktree, reason: reason)
+                selectPane(host, worktree, leaf, takesControl: false)
+            },
+            showsTerminal: iPadAppState.showsTerminal,
             session: iPadAppState.worktreeList
         )
         .task {

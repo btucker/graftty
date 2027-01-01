@@ -171,7 +171,8 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         idle.terminate()
     }
 
-    /// @spec AGENT-6.524: When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard, and shall offer no other application command there.
+    /// The chord through the simulator's own keyboard, which can skip. The spec is
+    /// `thePhoneChordFlipsTheMode` in `RemoteBrowserButtonTests`.
     func testShortcutFlipsOncePerPressOnIPhone() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone session screen")
         for arguments in [[], ["--finished"]] {

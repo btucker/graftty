@@ -12,6 +12,7 @@ public final class AgentViewStore {
     private static let noticeCountKey = "agents.viewModeNotices"
     private static let noticeLimit = 3
     private static let noticeLifetime: Duration = .milliseconds(2500)
+    private static let arrivalLimit: Duration = .seconds(5)
 
     public struct Notice: Equatable, Identifiable {
         public let id: UUID
@@ -25,7 +26,11 @@ public final class AgentViewStore {
     @ObservationIgnored private(set) var visitEnd: Task<Void, Never>?
     /// The wait that will dismiss the latest notice, whichever windows show it.
     @ObservationIgnored private(set) var noticeEnd: Task<Void, Never>?
+    /// The wait that will give up on an agent that never reaches its window's stage.
+    @ObservationIgnored private(set) var arrivalEnd: Task<Void, Never>?
     @ObservationIgnored private var stages: [UUID: Set<AgentTabKey>] = [:]
+    /// The agent a window is opening for a visit, until the window shows it.
+    @ObservationIgnored private var arrival: (tab: AgentTabKey, window: UUID)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private let announcer: @MainActor (String) -> Void
@@ -62,16 +67,44 @@ public final class AgentViewStore {
     /// The agents one window has on stage, or nil once the window has closed.
     public func setStage(_ tabs: Set<AgentTabKey>?, owner: UUID) {
         stages[owner] = tabs
-        let onStage = stages.values.reduce(into: Set<AgentTabKey>()) { $0.formUnion($1) }
+        // An empty stage is only the page between two agents.
+        if arrival?.window == owner, tabs?.isEmpty != true { endArrival() }
+        keepVisits()
+    }
+
+    private func keepVisits() {
+        var onStage = stages.values.reduce(into: Set<AgentTabKey>()) { $0.formUnion($1) }
+        if let arrival { onStage.insert(arrival.tab) }
         update { $0.keepVisits(onStage: onStage) }
+    }
+
+    private func awaitArrival(of tab: AgentTabKey, in window: UUID) {
+        endArrival()
+        if stages[window]?.contains(tab) != true {
+            arrival = (tab, window)
+            arrivalEnd = Task { [weak self, sleep] in
+                do { try await sleep(Self.arrivalLimit) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                arrival = nil
+                keepVisits()
+            }
+        }
+        keepVisits()
+    }
+
+    private func endArrival() {
+        arrival = nil
+        arrivalEnd?.cancel()
     }
 
     /// Shows this agent's terminal while the others stay in Chat. Reports
     /// `needsInput` at once, because the prompt that opened the terminal may be
-    /// answered before the next render reports it.
-    public func visit(_ tab: AgentTabKey, reason: AgentTerminalVisit.Reason, needsInput: Bool) {
+    /// answered before the next render reports it. `window` is opening the agent
+    /// for this visit, which waits a few seconds for it to arrive on its stage.
+    public func visit(_ tab: AgentTabKey, reason: AgentTerminalVisit.Reason, needsInput: Bool, opening window: UUID? = nil) {
         update { $0.visit(tab, reason: reason) }
         self.needsInput(needsInput, in: tab)
+        if let window, state.visits[tab] != nil { awaitArrival(of: tab, in: window) }
     }
 
     public func endVisit(_ tab: AgentTabKey) {

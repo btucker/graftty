@@ -102,6 +102,15 @@ public struct IPadRootLayout: View {
                             },
                             navigation: appState.sidebarNavigation,
                             navigationWindowWidth: appState.navigationWindowWidth,
+                            onShowTerminal: { host, worktree, leaf, reason in
+                                adoptHost(host)
+                                appState.visitTerminal(leaf.sessionName, hostID: host.id, worktree: worktree, reason: reason)
+                                // The stage must hold the agent from its first report.
+                                appState.workspaceStore.stage(leaf.sessionName, hostID: host.id, worktree: worktree)
+                                selectWorktree(worktree)
+                                selectPane(leaf)
+                            },
+                            showsTerminal: appState.showsTerminal,
                             onShowHosts: { showsHosts = true },
                             session: appState.worktreeList
                         )
@@ -174,7 +183,7 @@ public struct IPadRootLayout: View {
         ), when: !hostStore.hosts.isEmpty && appState.columnVisibility == .all)
         .focusedSceneValue(\.mobileGhosttyCommandContext, ghosttyCommandContext)
         .background { MobileUnlistedCommandShortcuts(context: ghosttyCommandContext) }
-        .modifier(AgentStage(views: appState.agentViews, tabs: { appState.tabsOnStage }, owner: appState.agentStageOwner))
+        .modifier(AgentStage(window: appState, tabs: { appState.tabsOnStage }, sizeClass: .regular))
         .task(id: HostPresentationRefreshKey(
             hostID: selectedHost?.id,
             isReady: LiveSessionReadiness.isActive(

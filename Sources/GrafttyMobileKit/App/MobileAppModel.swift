@@ -48,7 +48,11 @@ public final class MobileAppModel {
     /// The Chat or Terminal mode and its terminal visits, shared by every window.
     let agentViews: AgentViewStore
     /// Names this window in `AgentViewStore.setStage`.
-    let agentStageOwner = UUID()
+    private let agentStageOwner = UUID()
+    /// The screen whose agents are on this window's stage.
+    @ObservationIgnored private var stageScreen: UUID?
+    /// The width whose layout the window shows, or nil without a root view.
+    @ObservationIgnored var sizeClass: UserInterfaceSizeClass?
     /// The notice this window's own change of mode published. Other windows leave it out.
     private(set) var agentViewNoticeID: UUID?
     public var navigationWindowWidth: Double = 1100
@@ -132,6 +136,35 @@ public final class MobileAppModel {
         return Set(layout.sessions.filter(layout.isOnStage).map {
             AgentTabKey(hostID: hostID, worktreePath: worktree.path, session: $0)
         })
+    }
+
+    func putOnStage(_ tabs: Set<AgentTabKey>, by screen: UUID) {
+        stageScreen = screen
+        agentViews.setStage(tabs, owner: agentStageOwner)
+    }
+
+    /// Does nothing once another screen has put its agents on stage, or while the
+    /// layout for the window's new width has yet to: a screen's removal can be
+    /// reported before or after the next one appears.
+    func leaveStage(_ screen: UUID, of layout: UserInterfaceSizeClass) {
+        if stageScreen == screen, sizeClass == nil || sizeClass == layout { clearStage() }
+    }
+
+    func clearStage() {
+        stageScreen = nil
+        agentViews.setStage([], owner: agentStageOwner)
+    }
+
+    func closeStage() {
+        stageScreen = nil
+        agentViews.setStage(nil, owner: agentStageOwner)
+    }
+
+    /// Starts a visit to the terminal of an agent this window is about to open,
+    /// so that the agent never shows its Chat first.
+    func visitTerminal(_ session: String, hostID: UUID, worktree: WorktreePanes, reason: AgentTerminalVisit.Reason) {
+        agentViews.visit(.init(hostID: hostID, worktreePath: worktree.path, session: session),
+                         reason: reason, needsInput: reason == .prompt, opening: agentStageOwner)
     }
 
     /// Changes the mode for every agent. Selecting a pane would also clear its

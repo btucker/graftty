@@ -127,6 +127,49 @@ struct AgentViewStoreTests {
         #expect(store.state.visits[tab] == nil)
     }
 
+    /// What the window asked to open an agent does before the agent is on its stage.
+    enum Arrival: CaseIterable { case arrives, goesElsewhere, closes, neverArrives, asksForAnother }
+
+    @Test("@spec AGENT-6.526: When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.", .timeLimit(.minutes(1)), arguments: Arrival.allCases)
+    func aVisitWaitsForItsAgentToArrive(_ arrival: Arrival) async throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("chat", forKey: AgentViewStore.modeKey)
+        var waits: [Duration] = []
+        // Each wait is over as soon as the test awaits it.
+        let store = AgentViewStore(defaults: defaults, sleep: { waits.append($0) })
+        let window = UUID(), otherWindow = UUID()
+        let left = AgentTabKey(host: nil, worktreePath: "/repo/wt", session: "left")
+        store.setStage([left], owner: window)
+
+        store.visit(tab, reason: .chosen, needsInput: false, opening: window)
+        store.setStage([left], owner: otherWindow)
+        store.setStage([], owner: window)
+        #expect(store.state.visits.keys.map(\.session) == [tab.session], "Its window has shown nothing else yet")
+
+        switch arrival {
+        case .arrives:
+            store.setStage([tab], owner: window)
+            store.setStage([tab, left], owner: window)
+            await store.arrivalEnd?.value
+            #expect(store.state.visits[tab]?.reason == .chosen)
+            store.setStage([], owner: window)
+        case .goesElsewhere: store.setStage([left], owner: window)
+        case .closes: store.setStage(nil, owner: window)
+        case .neverArrives:
+            await store.arrivalEnd?.value
+            #expect(waits == [.seconds(5)])
+        case .asksForAnother:
+            store.visit(left, reason: .prompt, needsInput: true, opening: window)
+            #expect(store.state.visits.keys.map(\.session) == [left.session])
+            store.endVisit(left)
+        }
+        #expect(store.state.visits.isEmpty)
+        // Opening the agent later follows the mode.
+        store.setStage([tab], owner: window)
+        #expect(store.state.showsChat(tab, chatAvailable: true))
+    }
+
     @Test("@spec AGENT-6.476: When a prompt visit's prompt clears, the application shall end the visit two seconds later without waiting for another event.")
     func clearedPromptEndsVisitOnItsOwn() async throws {
         let (defaults, name) = try scratchDefaults()
