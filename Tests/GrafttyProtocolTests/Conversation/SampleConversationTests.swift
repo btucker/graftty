@@ -158,7 +158,7 @@ struct SampleConversationTests {
     func aKnownMessageIsSentAgainOnlyWhenItCertainlyDidNotArrive(
         before: ConversationMessage.Delivery, expected: ConversationOutcome, after: ConversationMessage.Delivery
     ) async throws {
-        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: before)
+        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: before, attachments: ["plan.md"])
         let client = SampleConversation.client(events: [.record(.init(id: "mine", actor: .user, body: .message(waiting)))])
         let outcome = await client.perform(.send(id: "mine", text: "Thanks", files: [], images: [], afterThisTurn: false))
         #expect(outcome == expected)
@@ -168,5 +168,23 @@ struct SampleConversationTests {
             return
         }
         #expect(message.delivery == after)
+        #expect(message.attachments == ["plan.md"])
+    }
+
+    @Test(arguments: [nil, "It had a screenshot."])
+    func aMessageThatWaitsCanBeTakenBack(reason: String?) async throws {
+        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: .held(blocked: reason))
+        let client = SampleConversation.client(events: [.record(.init(id: "mine", actor: .user, body: .message(waiting)))])
+        #expect(await client.perform(.takeBack(id: "mine")) == .accepted)
+        #expect(try await Self.attach(client).0.view.requests.isEmpty)
+    }
+
+    @Test func aSentMessageNamesItsFiles() async throws {
+        let client = SampleConversation.ordinary.client()
+        let files = [AgentChatDocument(name: "plan.md", data: Data())]
+        #expect(await client.perform(.send(id: "mine", text: "Read it", files: files, images: [Data()], afterThisTurn: false)) == .accepted)
+        guard case .message(let record)? = try await Self.attach(client).0.view.requests.last?.rows.first?.content,
+              case .message(let message) = record.body else { Issue.record("the message is gone"); return }
+        #expect(message.attachments == ["plan.md", "Image"])
     }
 }

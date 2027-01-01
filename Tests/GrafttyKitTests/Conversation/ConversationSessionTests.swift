@@ -393,6 +393,29 @@ struct ConversationSessionTests {
         #expect(await connection.performed.count == 1)
     }
 
+    @Test("@spec CHAT-3.27: When the user sends files or images with a message, the application shall name them with the message on every device, also after the message was held and sent again.")
+    func aMessageNamesItsFiles() async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        let files = [AgentChatDocument(name: "plan.md", data: Data())]
+        #expect(await session.perform(.send(id: "m1", text: "Hi", files: files, images: [Data()], afterThisTurn: false)) == .accepted)
+        for delivery in [ConversationMessage.Delivery.held(blocked: nil), .sent] {
+            connection.emit(message(delivery))
+            await session.waitForDelivery(delivery, of: "m1")
+            guard case .message(let shown)? = await session.view.record("m1")?.body else { Issue.record("The message is gone"); return }
+            #expect(shown.attachments == ["plan.md", "Image"])
+            #expect(await session.perform(Self.release) == .accepted)
+        }
+    }
+
+    @Test func aMessageThatWaitsCanBeTakenBack() async throws {
+        let connection = ScriptedConnection(history: [message(.held(blocked: "It had a screenshot."))])
+        let session = try await session(connection)
+        #expect(await session.perform(.takeBack(id: "m1")) == .accepted)
+        #expect(await connection.performed == [.takeBack(id: "m1")])
+    }
+
     @Test func aKnownMessageThatIsNotHeldIsNotDeliveredAgain() async throws {
         let connection = ScriptedConnection()
         let session = try await session(connection)
@@ -483,6 +506,15 @@ final class Counter: @unchecked Sendable {
     private var value = 0
     var count: Int { lock.withLock { value } }
     func next() -> Int { lock.withLock { value += 1; return value } }
+}
+
+private extension ConversationView {
+    func record(_ rowID: String) -> ConversationRecord? {
+        for row in requests.flatMap(\.rows) where row.id == rowID {
+            if case .message(let record) = row.content { return record }
+        }
+        return nil
+    }
 }
 
 private extension ConversationSession {

@@ -6590,6 +6590,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.26** While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.
 
+**CHAT-3.27** When the user sends files or images with a message, the application shall name them with the message on every device, also after the message was held and sent again.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
