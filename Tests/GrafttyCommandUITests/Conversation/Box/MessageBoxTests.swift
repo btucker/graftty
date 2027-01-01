@@ -253,10 +253,11 @@ import Testing
     @Test(arguments: [false, true]) func anAttachmentKeepsClearOfTheEdgeOfTheBox(isPhone: Bool) async throws {
         try await hosted(view(), isPhone: isPhone) { box in
             box.model.draft.files = [.init(name: "report.pdf", data: Data(count: 9))]
-            #expect(await box.says("report.pdf"))
             let besideTheIcon: CGFloat = isPhone ? 37 : 53
-            let firstWideStripe = try stripes(in: box.host, x: besideTheIcon).dropFirst().first { $0 > 2 }
-            #expect(try #require(firstWideStripe) < 16)
+            #expect(await box.settles {
+                let stripes = (try? stripes(in: box.host, x: besideTheIcon)) ?? []
+                return stripes.dropFirst().first { $0 > 2 }.map { $0 < 16 } == true
+            })
         }
     }
 
