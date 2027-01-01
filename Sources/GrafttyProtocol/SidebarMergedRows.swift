@@ -116,6 +116,11 @@ public struct SidebarMergedRows: Sendable {
         rowsByProject.first { _, rows in rows.contains { $0.path == path && $0.origin?.deviceID == host } }?.key
     }
 
+    /// The project that lists the row with this `MergedWorktreeRow.id`.
+    public func projectID(listing rowID: String) -> String? {
+        rowsByProject.first { _, rows in rows.contains { MergedWorktreeList.identity($0) == rowID } }?.key
+    }
+
     /// Each project's temporary rows as they stand, to hand back as `frozenOrder`.
     public func temporaryOrder() -> [String: [String]] {
         Dictionary(uniqueKeysWithValues: projects.map { ($0.id, sections(for: $0.id).temporary.map(\.id)) })

@@ -624,6 +624,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
+**LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -2949,6 +2951,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **KBD-5.5** When zero or one on-disk worktree is selectable, Ctrl+Option+Tab and Ctrl+Option+Shift+Tab shall be no-ops (return nil) while their chords remain reserved; non-on-disk worktrees (.stale/.creating/.deleting) shall never be navigation targets even when they carry attention.
 
 **KBD-5.6** When no worktree is selected, Ctrl+Option+Tab shall select the first attention worktree else the first on-disk worktree, and Ctrl+Option+Shift+Tab shall select the first attention worktree scanning backward from the end else the last on-disk worktree.
+
+### KBD-6.x
+
+**KBD-6.1** The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.
+
+**KBD-6.2** When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.
+
+**KBD-6.3** When the user presses Command+Down or Command+Up, the application shall select the next or previous row in the order the sidebar shows, skipping collapsed sections and projects, worktrees being created or deleted, and worktrees on hosts that are not connected, and shall stop at the first and last row.
+
+**KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, or holds either one down on Mac, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
+
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.
+
+**KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
+
+**KBD-6.7** While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.
+
+**KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
+
+**KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
+**KBD-6.10** While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.
+
+**KBD-6.11** If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
 
 ## PR — PR/MR Status Display
 

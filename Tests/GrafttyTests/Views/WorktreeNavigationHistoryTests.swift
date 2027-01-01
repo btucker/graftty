@@ -65,6 +65,19 @@ struct WorktreeNavigationHistoryTests {
         #expect(history.recentTargets.contains(remote))
     }
 
+    @Test("@spec KBD-6.2: When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.")
+    func arrowKeysStepThroughVisits() throws {
+        let identity = RemoteMacIdentity(id: .init(value: "mac"), fingerprint: try .init(rawBytes: Data(repeating: 1, count: 32)))
+        let remote = WorktreeNavigationTarget.remote(identity, "/r")
+        var history = WorktreeNavigationHistory()
+        [a, remote, b].forEach { history.record($0) }
+        #expect(history.navigate(forward: true) == nil)
+        #expect(history.navigate(forward: false) == remote)
+        #expect(history.navigate(forward: false) == a)
+        #expect(history.navigate(forward: false) == nil)
+        #expect(history.navigate(forward: true) == remote)
+    }
+
     @Test("Unavailable intermediate visits do not navigate back to the current worktree")
     func skipDuplicateExposedByRemoval() {
         var history = WorktreeNavigationHistory()
