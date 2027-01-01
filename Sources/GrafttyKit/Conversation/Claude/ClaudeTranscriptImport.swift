@@ -1,0 +1,166 @@
+import Foundation
+import GrafttyProtocol
+
+/// Reads a session that Claude saved. Its rows hold the same messages as the
+/// stream in a slightly different form, so the stream's decoder reads them too.
+enum ClaudeTranscriptImport {
+    /// Stands for the end of a turn that the transcript doesn't have.
+    static let cutOff = "graftty_cut_off"
+
+    static func events(at url: URL) throws -> [ConversationEvent] {
+        let lines = try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n"))
+        let takenBack = linesTakenBack(lines)
+        var reader = Reader()
+        for (number, line) in lines.enumerated() where !takenBack.contains(number) {
+            if let row = row(line) { reader.read(row) }
+        }
+        reader.endTurn()
+        return reader.events
+    }
+
+    private static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
+        (try? JSONSerialization.jsonObject(with: Data(line))) as? ClaudeStreamDecoder.JSON
+    }
+
+    /// When the user goes back, Claude leaves the later rows in the file and goes on from an earlier one. So only
+    /// the prompts on the way back from the last prompt count. Every other row belongs to the prompt that it follows.
+    private static func linesTakenBack(_ lines: [Data]) -> IndexSet {
+        var promptOfRow: [String: Int] = [:], promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
+        var current: Int?, last: Int?
+        for (number, line) in lines.enumerated() {
+            guard let row = row(line), let id = row["uuid"] as? String, row["isSidechain"] as? Bool != true else { continue }
+            var prompt = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
+            let blocks = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"] as? [ClaudeStreamDecoder.JSON] ?? []
+            if row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
+                promptBefore[number] = prompt
+                prompt = number
+                last = number
+            }
+            promptOfRow[id] = prompt
+            if let prompt { followers[prompt, default: []].insert(number) }
+            current = prompt
+        }
+        while let prompt = last {
+            followers[prompt] = nil
+            last = promptBefore[prompt]
+        }
+        return followers.values.reduce(into: []) { $0.formUnion($1) }
+    }
+
+    private struct Reader {
+        typealias JSON = ClaudeStreamDecoder.JSON
+
+        private(set) var events: [ConversationEvent] = []
+        private var decoder = ClaudeStreamDecoder()
+        private var ending: JSON = ["terminal_reason": cutOff]
+        private var folder: String?
+        private var lastTimestamp: String?
+
+        mutating func read(_ row: JSON) {
+            let isForClaudeOnly = ["isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"].contains { row[$0] as? Bool == true }
+            guard !isForClaudeOnly else { return }
+            if let cwd = row["cwd"] as? String, cwd != folder {
+                folder = cwd
+                feed(["type": "system", "subtype": "init", "cwd": cwd])
+            }
+            switch row["type"] as? String {
+            case "user": user(row)
+            case "assistant": assistant(row)
+            case "attachment": attachment(row)
+            case "system" where row["subtype"] as? String == "compact_boundary":
+                if isTurnOver { endTurn() }
+                feed(row)
+            default: return
+            }
+            lastTimestamp = row["timestamp"] as? String ?? lastTimestamp
+        }
+
+        mutating func endTurn() {
+            var result = ending
+            result["type"] = "result"
+            result["timestamp"] = lastTimestamp
+            feed(result)
+            feed(["type": "system", "subtype": "init"])
+            ending = ["terminal_reason": cutOff]
+        }
+
+        private var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
+
+        private mutating func feed(_ message: JSON) { events += decoder.decode(message) }
+
+        private mutating func user(_ row: JSON) {
+            let content = (row["message"] as? JSON)?["content"], blocks = content as? [JSON] ?? []
+            if blocks.contains(where: { $0["type"] as? String == "tool_result" }) { return toolResult(row, blocks) }
+            let text = content as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if row["interruptedByCancel"] as? Bool == true || text.hasPrefix("[Request interrupted by user") {
+                ending = ["terminal_reason": "aborted_streaming"]
+                return
+            }
+            let origin = ClaudeStreamDecoder.origin(of: text, row["origin"])
+            guard row["isMeta"] as? Bool != true || ClaudeStreamDecoder.bringsNews(origin), row["rowSource"] as? String != "harness" else { return }
+            if isTurnOver || ClaudeTranscriptDecoder.terminalCommand(text) == nil { endTurn() }
+            take(row, id: row["uuid"], text, content: content, origin: origin)
+        }
+
+        private mutating func toolResult(_ row: JSON, _ blocks: [JSON]) {
+            var row = row
+            row["tool_use_result"] = row["toolUseResult"]
+            if row["toolDenialKind"] is String {
+                row["message"] = ["content": blocks.map { $0.merging(["wasDenied": true]) { $1 } }]
+            }
+            feed(row)
+        }
+
+        /// A message that Claude took during a turn.
+        private mutating func attachment(_ row: JSON) {
+            guard let attachment = row["attachment"] as? JSON, attachment["type"] as? String == "queued_command" else { return }
+            let prompt = attachment["prompt"]
+            let text = prompt as? String ?? (prompt as? [JSON] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            let isTask = attachment["commandMode"] as? String == "task-notification"
+            guard isTask || attachment["commandMode"] as? String == "prompt", !text.isEmpty || prompt is [JSON] else { return }
+            let origin = isTask ? (attachment["origin"] as? JSON ?? [:]).merging(["kind": "task-notification"]) { $1 } : ClaudeStreamDecoder.origin(of: text, attachment["origin"])
+            let isMeta = [row, attachment].contains { $0["isMeta"] as? Bool == true }
+            guard !isMeta || ClaudeStreamDecoder.bringsNews(origin) else { return }
+            take(row, id: attachment["source_uuid"] ?? row["uuid"], text, content: prompt, origin: origin)
+        }
+
+        private mutating func take(_ row: JSON, id: Any?, _ text: String, content: Any?, origin: JSON?) {
+            if origin?["kind"] as? String == "task-notification" { taskEnded(row, text, run: origin?["runId"]) }
+            var message: JSON = ["type": "user", "isReplay": true, "message": ["content": content ?? text]]
+            message["uuid"] = id
+            message["timestamp"] = row["timestamp"]
+            message["origin"] = origin
+            feed(message)
+        }
+
+        private mutating func taskEnded(_ row: JSON, _ text: String, run: Any?) {
+            func value(_ tag: String) -> String? {
+                guard let open = text.range(of: "<\(tag)>"), let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex) else { return nil }
+                return String(text[open.upperBound..<close.lowerBound])
+            }
+            var message: JSON = ["type": "system", "subtype": "task_notification"]
+            message["run_id"] = run
+            message["task_id"] = value("task-id")
+            message["tool_use_id"] = value("tool-use-id")
+            message["status"] = value("status")
+            message["timestamp"] = row["timestamp"]
+            feed(message)
+        }
+
+        private mutating func assistant(_ row: JSON) {
+            var row = row
+            row["supersedes"] = row["supersedesUuids"]
+            feed(row)
+            let message = row["message"] as? JSON
+            let last = (message?["content"] as? [JSON])?.last
+            if row["isApiErrorMessage"] as? Bool == true {
+                ending = ["terminal_reason": "api_error", "is_error": true]
+                ending["result"] = last?["text"]
+            } else if last?["type"] as? String == "text", message?["stop_reason"] as? String != "tool_use" {
+                ending = ["terminal_reason": "completed", "subtype": "success"]
+            } else {
+                ending = ["terminal_reason": cutOff]
+            }
+        }
+    }
+}
