@@ -273,8 +273,10 @@ struct AgentChatServiceTests {
             connection = service.connection(worktreePath: path, agentID: agent.id, features: .fullChat)
         }
 
-        func message(_ id: String, _ text: String, mode: AgentChatSubmissionMode? = nil) -> AgentChatSubmission {
-            AgentChatSubmission(binding: binding, submissionID: id, text: text, mode: mode)
+        func message(
+            _ id: String, _ text: String, mode: AgentChatSubmissionMode? = nil, documents: [AgentChatDocument] = []
+        ) -> AgentChatSubmission {
+            AgentChatSubmission(binding: binding, submissionID: id, text: text, mode: mode, documents: documents)
         }
 
         /// The agent asks for something that Chat can answer.
@@ -294,6 +296,15 @@ struct AgentChatServiceTests {
                 claude.status = .waiting
             default:
                 codex.push(#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-new","itemId":"i","command":"swift test"}}"#)
+            }
+        }
+
+        /// The latest message as the provider got it.
+        var lastMessage: String {
+            switch agent.provider {
+            case .antigravity: "\(antigravity.calls("SendUserCascadeMessage").last ?? [:])"
+            case .claude: claude.messages.last ?? ""
+            default: "\(codex.sent("turn/start").last ?? [:])"
             }
         }
 
@@ -335,7 +346,9 @@ struct AgentChatServiceTests {
         var io: ClaudePaneIO {
             ClaudePaneIO(readScreen: { [self] in
                 let (text, normal) = lock.withLock { (box, leftInsertMode) }
-                if !text.isEmpty { return try Self.screen("single-line").replacingOccurrences(of: "fix the login bug", with: text) }
+                // Claude Code indents each line after the first.
+                let drawn = text.replacingOccurrences(of: "\n", with: "\r\n  ")
+                if !text.isEmpty { return try Self.screen("single-line").replacingOccurrences(of: "fix the login bug", with: drawn) }
                 return try Self.screen(normal ? "vim-normal" : "empty-placeholder")
             }, send: { [self] keys in
                 lock.withLock {
@@ -353,9 +366,9 @@ struct AgentChatServiceTests {
         }
     }
 
-    @Test("@spec AGENT-6.205: When an authenticated viewer sends a message, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.",
-          arguments: [TeamHookRuntime.codex, .claude, .antigravity])
-    func chatActsWhileAnotherDisplayControlsTheTerminal(provider: TeamHookRuntime) async throws {
+    @Test("@spec AGENT-6.205: When an authenticated viewer sends a message or a file, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.",
+          arguments: [TeamHookRuntime.codex, .claude, .antigravity], [false, true])
+    func chatActsWhileAnotherDisplayControlsTheTerminal(provider: TeamHookRuntime, attachesFile: Bool) async throws {
         let tab = try ControlledAgent(provider)
         defer { try? FileManager.default.removeItem(at: tab.directory) }
         let ownership = SessionDisplayOwnershipStore(), phone = DisplayClientID("phone")
@@ -365,7 +378,9 @@ struct AgentChatServiceTests {
         let before = ownership.snapshot(sessionName: tab.sessionName)
 
         #expect(attached(await tab.connection.open()) != nil)
-        #expect(await tab.connection.submit(tab.message("s1", "Start")) == .accepted)
+        let files = attachesFile ? [AgentChatDocument(name: "notes.txt", data: Data("hello".utf8))] : []
+        #expect(await tab.connection.submit(tab.message("s1", "Start", documents: files)) == .accepted)
+        #expect(tab.lastMessage.contains("notes.txt") == attachesFile)
         #expect(await tab.connection.submit(tab.message("s2", "Redirect", mode: .steer)) == .accepted)
         #expect(await tab.connection.interrupt(tab.binding))
         await tab.ask()

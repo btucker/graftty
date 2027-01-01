@@ -2972,8 +2972,9 @@ struct SessionClientTests {
         #expect(envelopes(ws).filter { $0 == takeover }.count == 1)
     }
 
-    @Test("A request for control waits until the host knows that the terminal is visible", .timeLimit(.minutes(1)))
-    func controlFollowsAPendingVisibilityReport() async throws {
+    @Test("A request for control waits until the host knows that the terminal is visible, even if it is hidden again first",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func controlFollowsAPendingVisibilityReport(returnsToChat: Bool) async throws {
         let ws = DelayedReceiveWS(holdVisibility: true)
         let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
         client.start()
@@ -2990,14 +2991,27 @@ struct SessionClientTests {
                 }
             }
         }
+        func requests() -> Int { controls().filter { if case .takeControl = $0 { true } else { false } }.count }
         client.setVisibility(.hidden)
         client.setVisibility(.visible)
         client.takeControl()
         try await waitUntil("the held report") { ws.visibilityPending }
         try await expectNever("a request before the report", for: .milliseconds(200)) { !controls().isEmpty }
+        if returnsToChat {
+            client.setVisibility(.hidden)
+            ws.releaseVisibility()
+            try await waitUntil("the report that it is hidden") { ws.visibilityPending && controls() == [.visibility(.visible)] }
+            ws.releaseVisibility()
+            try await waitUntil("the host to know") { controls().last == .visibility(.hidden) }
+            try await expectNever("a request while hidden", for: .milliseconds(200)) { requests() > 0 }
+            client.setVisibility(.visible)
+            try await waitUntil("the next held report") { ws.visibilityPending }
+            try await expectNever("a request before that report", for: .milliseconds(200)) { requests() > 0 }
+        }
         ws.releaseVisibility()
-        try await waitUntil("both") { controls().count == 2 }
-        #expect(controls().first == .visibility(.visible))
+        try await waitUntil("the request") { requests() > 0 }
+        #expect(controls().dropLast().last == .visibility(.visible))
+        try await expectNever("a second request", for: .milliseconds(200)) { requests() > 1 }
     }
 
     @Test("@spec IOS-4.40: When a follower presenting an authoritative canvas requests display control, the application shall claim at the canvas's authoritative grid rather than a memoized pre-canvas viewport, so the claim itself never resizes the PTY; the confirmed physical viewport that follows carries the owner's real grid.")
@@ -3213,7 +3227,7 @@ struct SessionClientTests {
         clock.advance(by: SessionClient.ownerResizeQuietWindow)
     }
 
-    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no ownerResize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one ownerResize with the latest grid, unless the host already has that size.",
+    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
           .timeLimit(.minutes(1)), arguments: [false, true])
     func aHiddenTerminalKeepsItsResizeForLater(isQueuedBehindInput: Bool) async throws {
         let ws = FakeWS(), clock = VirtualClock()
@@ -3257,6 +3271,48 @@ struct SessionClientTests {
         try await passQuietWindow(clock)
         try await checkForExtraResizes(clock: clock, ws: ws)
         #expect(ownerResizes(ws) == [latest])
+    }
+
+    @Test("A reconnect sends the terminal's size again, even if the host restarted and repeats an epoch", .timeLimit(.minutes(1)))
+    func aReconnectSendsAKnownSizeAgain() async throws {
+        let receiver = DelayedReceiveWS()
+        let first = FakeWS(receiver: receiver), second = FakeWS()
+        let sequence = WebSocketSequence([first, second])
+        let client = SessionClient(sessionName: "s", webSocketFactory: { try sequence.next() }, backoffSchedule: [0])
+        client.start()
+        defer { client.stop() }
+        primeViewport(client, columns: 47, rows: 40)
+        for ws in [first, second] {
+            let clientID = try await confirmOwner(client, ws: ws, epoch: 1)
+            try await waitUntil("the size") { !ownerResizes(ws).isEmpty }
+            #expect(ownerResizes(ws) == [.ownerResize(clientID: clientID, epoch: 1, cols: 47, rows: 40)])
+            if ws === first {
+                try await waitUntil("the first connection to listen") { receiver.receiveCalls == 1 }
+                receiver.fail(URLError(.networkConnectionLost))
+                try await waitUntil("a lost connection") { !client.isOwner }
+            }
+        }
+    }
+
+    @Test("A host without terminal control also gets no resize while the terminal is hidden", .timeLimit(.minutes(1)))
+    func aHiddenLegacyTerminalKeepsItsResizeForLater() async throws {
+        let ws = LegacyWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        try await waitUntil("a connection") { client.isOwner }
+        primeViewport(client, columns: 132, rows: 44)
+        client.sendSoftwareKeyboardText("x")
+        try await waitUntil("the first size") { ws.resizes.count == 1 }
+
+        client.setVisibility(.hidden)
+        primeViewport(client, columns: 120, rows: 40)
+        primeViewport(client, columns: 120, rows: 25)
+        try await expectNever("a resize while hidden") { ws.resizes.count > 1 }
+        client.setVisibility(.visible)
+        try await waitUntil("the latest size") { ws.resizes.count > 1 }
+        try await expectNever("another resize") { ws.resizes.count > 2 }
+        #expect(ws.resizes.last.map { [$0.cols, $0.rows] } == [120, 25])
     }
 
     @Test("A resize held while the terminal is hidden is dropped when another device takes control", .timeLimit(.minutes(1)))
@@ -3331,7 +3387,7 @@ struct SessionClientTests {
         #expect(binaryFrames(ws).contains(Data("a".utf8)))
     }
 
-    @Test("@spec IOS-4.42: While the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.")
+    @Test("@spec IOS-4.42: While the terminal is visible and the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.")
     func inputTypedDuringParkedOwnerTransitionResizeStaysBehindItAndEarlierQueuedInput() async throws {
         let ws = FakeWS()
         let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
@@ -3512,7 +3568,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-4.24: When an ownership snapshot promotes this client from non-owner to display owner, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
+    @spec IOS-4.24: When an ownership snapshot promotes this client from non-owner to display owner while the terminal is visible, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
     """)
     func becomingOwnerPushesCurrentViewport() async throws {
         let ws = FakeWS()

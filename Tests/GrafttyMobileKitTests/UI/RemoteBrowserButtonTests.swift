@@ -2766,24 +2766,24 @@ struct RemoteBrowserButtonTests {
         return page
     }
 
-    @Test("@spec AGENT-6.533: While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor a notice that control of its terminal changed, and while the agent shows its terminal and this device does not control it, the application shall show Take Control.",
+    @Test("@spec AGENT-6.533: While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor an error from pasting into its terminal, and when the terminal shows, the application shall show that error, and Take Control if this device does not control the terminal.",
           .timeLimit(.minutes(1)), arguments: [false, true], [TerminalOwner.anotherDevice, .nobody])
     func chatNeverOffersControl(iPad: Bool, owner: TerminalOwner) async throws {
         let page = try await chatPage(iPad: iPad, owner: owner)
         defer { page.panes.close() }
-        let interrupted = "Image paste was interrupted because pane control changed."
-        page.agentClient.imagePasteError = interrupted
+        let pasteError = owner == .nobody ? "The image is too large." : "Image paste was interrupted because pane control changed."
+        page.agentClient.imagePasteError = pasteError
         try await Task.sleep(for: .milliseconds(300))
         #expect(button("Take Control", in: page) == nil)
-        #expect(button(interrupted, in: page) == nil)
+        #expect(button(pasteError, in: page) == nil)
 
         page.state.flipAgentView()
         try await waitUntil("the terminal's controls") {
-            !page.terminals.isEmpty && button("Take Control", in: page) != nil && button(interrupted, in: page) != nil
+            !page.terminals.isEmpty && button("Take Control", in: page) != nil && button(pasteError, in: page) != nil
         }
         page.state.flipAgentView()
         try await waitUntil("Chat without them") {
-            page.terminals.isEmpty && button("Take Control", in: page) == nil && button(interrupted, in: page) == nil
+            page.terminals.isEmpty && button("Take Control", in: page) == nil && button(pasteError, in: page) == nil
         }
     }
 
@@ -2855,6 +2855,26 @@ struct RemoteBrowserButtonTests {
             #expect(conversation() === list && abs(list.contentOffset.y - offset.y) < 1, "\(owner)")
         }
         #expect(page.agentSocket.sent.count == sent)
+    }
+
+    @Test("A file goes out from Chat while another device controls the terminal, and the terminal is left alone",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func chatSendsAFileWithoutControl(iPad: Bool) async throws {
+        let page = try await chatPage(iPad: iPad, owner: .anotherDevice)
+        defer { page.panes.close() }
+        let chat = page.agentChat
+        let owner = page.agentClient.ownershipSnapshot
+        try await waitUntil("the conversation") { chat.snapshot != nil }
+        let sent = try await sentDuring(page.agentSocket) {
+            chat.draftDocuments = [.init(name: "notes.txt", data: Data("hello".utf8))]
+            // Let the page react to the file.
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(chat.canSend)
+            await chat.send()
+        }
+        #expect(chat.draftDocuments.isEmpty)
+        #expect(page.agentClient.ownershipSnapshot == owner)
+        #expect(sent == [])
     }
 
     @Test("@spec AGENT-6.538: When the user flips to Chat as soon as an agent's terminal opens on iPhone or iPad, the application shall send the terminal no resize while Chat shows, and when the terminal shows again and this device still controls it, shall give it the size it has on screen.",
@@ -2949,8 +2969,9 @@ private extension AgentPageViews {
 private func suppliedChat(asking: Bool, items: [AgentChatItem] = []) -> (AgentSessionInfo) -> AgentChatConnection {
     { agent in
         let request = AgentChatPendingRequest(id: "1", kind: .other, summary: "Pick a color?", canAnswerInChat: false)
-        let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: items,
+        var snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: items,
                                          requests: asking ? [request] : [])
+        snapshot.supportsDocuments = true
         let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
         return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
     }

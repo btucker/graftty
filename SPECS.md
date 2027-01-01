@@ -3198,7 +3198,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.23** When an ownership snapshot arrives whose epoch is older than the most recently applied snapshot, the application shall ignore it, so a reordered broadcast cannot revert the owner or grid the client already advanced past. Owner resizes keep the same epoch; an equal-epoch snapshot is applied only when its revision is not lower than the last applied (see IOS-4.27).
 
-**IOS-4.24** When an ownership snapshot promotes this client from non-owner to display owner, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
+**IOS-4.24** When an ownership snapshot promotes this client from non-owner to display owner while the terminal is visible, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
 
 **IOS-4.25** When a visible interactive iOS client opens a worktree with no explicit controller, the application shall make it the display owner without requiring a Take Control action.
 
@@ -3228,7 +3228,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.41** When owner promotion's confirmed physical viewport is followed within the quiet window by further viewport changes (the software keyboard sliding in), the application shall send one ownerResize carrying the latest grid and then the queued input, preserving the IOS-4.24 ordering without an intermediate resize.
 
-**IOS-4.42** While the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.
+**IOS-4.42** While the terminal is visible and the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.
 
 **IOS-4.43** When GrafttyMobile sends an owner resize, the application shall include the terminal's pixel width and height derived from its cell pixel size so the host PTY reports the phone's real pixel geometry.
 
@@ -3304,7 +3304,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
 
-**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no ownerResize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one ownerResize with the latest grid, unless the host already has that size.
+**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
 
 **IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
 
@@ -7118,7 +7118,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.204** While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.
 
-**AGENT-6.205** When an authenticated viewer sends a message, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.
+**AGENT-6.205** When an authenticated viewer sends a message or a file, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.
 
 **AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
@@ -7636,7 +7636,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
 
-**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor a notice that control of its terminal changed, and while the agent shows its terminal and this device does not control it, the application shall show Take Control.
+**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor an error from pasting into its terminal, and when the terminal shows, the application shall show that error, and Take Control if this device does not control the terminal.
 
 **AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.
 

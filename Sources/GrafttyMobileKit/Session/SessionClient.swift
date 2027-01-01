@@ -281,11 +281,13 @@ public final class SessionClient {
     private var ownerTransitionResizePending = false
     /// IOS-4.82: a resize came due while the terminal was hidden. It goes out when the terminal shows.
     @ObservationIgnored
-    private var owesOwnerResize = false
+    private var owesResize = false
     private struct OwnerResize: Equatable {
         let cols, rows: UInt16
         let pixels: TerminalPixelSize
-        let epoch, transport: UInt64
+        let epoch: UInt64
+        /// New for each connection. A host that restarts can repeat an epoch.
+        let client: DisplayClientID
     }
     /// The size that the host has from this connection and term of control.
     @ObservationIgnored
@@ -299,6 +301,8 @@ public final class SessionClient {
         private var byteCount = 0
         enum Takeover: Sendable {
             case awaitingSnapshot
+            /// AGENT-6.534: the terminal was hidden before the request could leave.
+            case awaitingTerminal
             case requested(baseEpoch: UInt64)
         }
 
@@ -1554,9 +1558,19 @@ public final class SessionClient {
         let effective: TerminalVisibility = role == .preview && visibility == .visible ? .preview : visibility
         guard currentVisibility != effective else { return }
         currentVisibility = effective
-        if effective == .visible { sendOwedOwnerResize() }
+        reportVisibility(effective)
+        guard effective == .visible else { return }
+        sendOwedResize()
+        // After the report, because the request waits for it.
+        if case .awaitingTerminal = pendingInput.takeover {
+            pendingInput.takeover = nil
+            requestTakeControl()
+        }
+    }
+
+    private func reportVisibility(_ visibility: TerminalVisibility) {
         guard !stopped, ws != nil else { return }
-        pendingVisibilityToSend = effective
+        pendingVisibilityToSend = visibility
         guard visibilitySendTask == nil else { return }
         let generation = transportGeneration
         visibilitySendTask = Task { @MainActor [weak self] in
@@ -1759,16 +1773,19 @@ public final class SessionClient {
         }
         pendingInput.takeover = .requested(baseEpoch: epoch)
         let ready = wsReadyTask
-        let visibility = visibilitySendTask
         let clientID = displayClientID
         Task { @MainActor [weak self] in
             let ws = await ready?.value
             // AGENT-6.534: the host refuses control to a device that it thinks shows no terminal.
-            await visibility?.value
+            while let report = self?.visibilitySendTask { await report.value }
             guard let ws, ws.supportsWebControlTextFrames,
                   self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true,
                   self?.isOwner == false, case .requested(let currentEpoch) = self?.pendingInput.takeover,
                   currentEpoch == epoch else { return }
+            guard self?.currentVisibility == .visible else {
+                self?.pendingInput.takeover = .awaitingTerminal
+                return
+            }
             await ws.takeControl(clientID: clientID, kind: .ios, cols: Int(grid.cols), rows: Int(grid.rows))
         }
     }
@@ -1812,23 +1829,31 @@ public final class SessionClient {
         ownerResizeCoalescer = nil
         pendingOwnerResize = nil
         ownerTransitionResizePending = false
-        owesOwnerResize = false
+        owesResize = false
     }
 
-    private func sendOwedOwnerResize() {
-        guard owesOwnerResize else { return }
-        owesOwnerResize = false
-        guard isOwner, let epoch = ownershipSnapshot?.epoch, let viewport = lastIOSViewport else { return }
+    private func sendOwedResize() {
+        guard owesResize, let viewport = lastIOSViewport else { return }
+        owesResize = false
+        guard ownershipTransportMode != .legacy else {
+            sendLegacyResizeToServer(cols: viewport.cols, rows: viewport.rows)
+            return
+        }
+        guard isOwner, let epoch = ownershipSnapshot?.epoch else { return }
         scheduleCoalescedOwnerResize(cols: viewport.cols, rows: viewport.rows, pixels: lastIOSViewportPixels, epoch: epoch)
     }
 
     /// The last check before a resize leaves, because the terminal can be hidden while it waits its turn.
-    private func shouldSend(_ resize: OwnerResize) -> Bool {
+    private func canResizeNow() -> Bool {
         guard currentVisibility == .visible else {
-            owesOwnerResize = true
+            owesResize = true
             return false
         }
-        guard sentOwnerResize != resize else { return false }
+        return true
+    }
+
+    private func shouldSend(_ resize: OwnerResize) -> Bool {
+        guard canResizeNow(), sentOwnerResize != resize else { return false }
         sentOwnerResize = resize
         return true
     }
@@ -1929,12 +1954,12 @@ public final class SessionClient {
                     case let .ownerResize(cols, rows, pixels, epoch):
                         guard ws.supportsWebControlTextFrames, let id = self?.displayClientID,
                               self?.shouldSend(.init(cols: cols, rows: rows, pixels: pixels,
-                                                     epoch: epoch, transport: generation)) == true else { continue }
+                                                     epoch: epoch, client: id)) == true else { continue }
                         self?.diagnosticOwnerResizeRequests &+= 1
                         await ws.ownerResize(clientID: id, epoch: epoch,
                             cols: Int(cols), rows: Int(rows), pixels: pixels)
                     case let .legacyResize(cols, rows):
-                        guard !ws.supportsWebControlTextFrames else { continue }
+                        guard !ws.supportsWebControlTextFrames, self?.canResizeNow() == true else { continue }
                         await ws.resize(cols: Int(cols), rows: Int(rows))
                     }
                 }
