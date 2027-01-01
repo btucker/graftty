@@ -87,6 +87,15 @@ struct ClaudeDirectConnectionTests {
         }
     }
 
+    @Test func whatClaudeSavedNoLongerRuns() async throws {
+        try save([asked("old", "Watch the log")] + watchedCommand(after: "old"))
+        try await withHelper { _, links in
+            let seen = try await follow(connect(links))
+            try await eventually { seen.isLoaded }
+            #expect(seen.records.last { $0.id == "task-log" }?.body == .task(.init(name: "Watch the log", isRunning: false)))
+        }
+    }
+
     @Test func aNewConversationIsAlsoLoaded() async throws {
         try await withHelper { _, links in
             let seen = try await follow(connect(links))

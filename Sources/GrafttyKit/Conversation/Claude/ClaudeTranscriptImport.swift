@@ -20,6 +20,7 @@ enum ClaudeTranscriptImport {
             if let row = row(line) { reader.read(row) }
         }
         reader.endTurn()
+        reader.endBackgroundTasks()
         return reader
     }
 
@@ -92,6 +93,9 @@ enum ClaudeTranscriptImport {
             feed(["type": "system", "subtype": "init"])
             ending = ["terminal_reason": cutOff]
         }
+
+        /// Claude doesn't save that it left a task behind.
+        mutating func endBackgroundTasks() { feed(["type": "system", "subtype": "background_tasks_changed", "tasks": [JSON]()]) }
 
         private var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
 

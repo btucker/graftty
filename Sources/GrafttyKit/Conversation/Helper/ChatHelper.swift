@@ -67,7 +67,7 @@ public actor ChatHelper {
         case chat
         /// It goes to its terminal once it is idle.
         case leavingChat
-        case moving
+        case moving(Task<Void, Never>)
         case terminal(ChatHelperTerminal)
     }
 
@@ -182,11 +182,13 @@ public actor ChatHelper {
 
     func shutDown() async {
         isShuttingDown = true
+        if case .moving(let move) = placement { await move.value }
         if case .terminal(let terminal) = placement {
+            let isRunning = terminal.identity.isRunning
             await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
             page?.give(to: getpgrp())
-            // Closing the page restores the pane.
-            page?.open()
+            // Closing the page restores what a Claude that was ended left.
+            if isRunning { page?.open() }
         }
         if let claude = running?.claude { await claude.end(patience: configuration.patience.toEnd) }
         while running != nil { try? await Task.sleep(for: .milliseconds(10)) }
@@ -293,8 +295,7 @@ public actor ChatHelper {
             placement = .leavingChat
             return reply(.accepted)
         }
-        placement = .moving
-        Task { reply(await openTerminal()) }
+        placement = .moving(Task { reply(await openTerminal()) })
     }
 
     private func moveIfIdle() {
@@ -336,18 +337,18 @@ public actor ChatHelper {
             placement = .chat
             return reply(.accepted)
         case .terminal(let terminal):
-            placement = .moving
-            Task {
+            placement = .moving(Task {
                 await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
                 _ = await terminal.exit.value
                 try? FileManager.default.removeItem(at: claudeRecord)
                 page?.give(to: getpgrp())
                 page?.open()
                 catchUp()
+                for event in log.endingOpenWork(.cutOff) { emit(event) }
                 placement = .chat
                 startClaude()
                 reply(isShuttingDown ? .refused("Claude is closing.") : .accepted)
-            }
+            })
         }
     }
 

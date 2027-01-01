@@ -159,6 +159,36 @@ struct ChatHelperMoveTests {
         }
     }
 
+    @Test func whatRanInTheTerminalEndsWithIt() async throws {
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            try claude.finish()
+            try await eventually { app.latest(a + "-ended") != nil }
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            _ = try await claude.processes(2)
+            try save([asked(a, "Hello"), asked(b, "Watch the log", after: a)] + watchedCommand(after: b))
+            #expect(try await app.perform(.runInChat) == .accepted)
+            #expect(app.latest("task-log") == .task(.init(name: "Watch the log", isRunning: false)))
+            _ = try await claude.processes(3)
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            try await eventually { claude.wasStarted(4) }
+        }
+    }
+
+    @Test func aHelperThatEndsWaitsForTheMove() async throws {
+        try await withPane { helper, app, _ in
+            _ = try await claude.processes()
+            try claude.set("lingers")
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            let second = try await claude.processes(2).claude
+            app.send(ChatHelperRequest(perform: .init(id: UUID(), command: .runInChat)))
+            let isMoving = try await app.perform(.runInChat)
+            #expect(isMoving == .refused("Claude is moving. Try again in a moment."))
+            await helper.shutDown()
+            #expect(!isRunning(second) && !claude.wasStarted(3))
+        }
+    }
+
     @Test func everyVersionOfTheAppCanMoveClaude() async throws {
         try await withPane { _, app, _ in
             _ = try await claude.processes()
@@ -172,13 +202,17 @@ struct ChatHelperMoveTests {
     }
 
     @Test func theEndOfClaudeInItsTerminalEndsTheHelper() async throws {
-        try await withPane { helper, app, _ in
+        try await withPane { helper, app, pane in
             try await startTurn(app)
             try claude.set("exits", "7")
             #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
             for _ in 0..<500 where await helper.exitStatus == nil { try await Task.sleep(for: .milliseconds(10)) }
             #expect(await helper.exitStatus == 7)
             #expect(!claude.wasStarted(3))
+            _ = pane.shown()
+            await helper.shutDown()
+            // Claude's last words stay.
+            #expect(pane.shown() == "")
         }
     }
 
@@ -225,6 +259,14 @@ private final class Pane: @unchecked Sendable {
         var outside: Int32 = -1, inside: Int32 = -1
         try #require(openpty(&outside, &inside, nil, nil, nil) == 0)
         (self.outside, self.inside) = (outside, inside)
+        _ = fcntl(outside, F_SETFL, O_NONBLOCK)
+    }
+
+    /// What was written since the last time.
+    func shown() -> String {
+        var bytes = [UInt8](repeating: 0, count: 64 * 1024)
+        let count = read(outside, &bytes, bytes.count)
+        return String(decoding: bytes.prefix(max(0, count)), as: UTF8.self)
     }
 
     deinit {

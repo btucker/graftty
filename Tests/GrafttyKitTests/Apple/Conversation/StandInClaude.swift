@@ -161,6 +161,16 @@ final class StandInApp: @unchecked Sendable {
     }
 }
 
+/// What Claude saves about a command that it watches in the background, without its end.
+func watchedCommand(after parent: String) -> [[String: Any]] {
+    [["type": "assistant", "uuid": "row-w", "parentUuid": parent,
+      "message": ["id": "w", "role": "assistant", "content": [["type": "tool_use", "id": "c9", "name": "Monitor", "input": ["description": "Watch the log"]]]]],
+     ["type": "user", "uuid": "result-w", "parentUuid": "row-w",
+      "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "c9", "content": "Started"]]]],
+     ["type": "user", "uuid": "news-w", "parentUuid": "result-w", "origin": ["kind": "task-notification"],
+      "message": ["role": "user", "content": "<task-notification><task-id>log</task-id><tool-use-id>c9</tool-use-id><event>A line</event></task-notification>"]]]
+}
+
 struct NeverHappened: Error {}
 
 func eventually(within limit: Duration = .seconds(20), _ condition: () -> Bool) async throws {
