@@ -2,7 +2,9 @@
 import Foundation
 import GrafttyProtocol
 import LocalAuthentication
+import SwiftUI
 import Testing
+import UIKit
 @testable import GrafttyMobileKit
 
 @Suite(.timeLimit(.minutes(1)))
@@ -299,6 +301,50 @@ struct HostApprovalsModelTests {
             // The resumed main-actor work is queued ahead of these turns.
             for _ in 0..<20 { await Task.yield() }
         }
+    }
+}
+
+@MainActor
+struct HostApprovalTextTests {
+    @Test("@spec IOS-13.63: The approval card shall draw the whole text of a request, including one of the longest size a host sends.")
+    func longestTextIsDrawnToItsEnd() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        window.overrideUserInterfaceStyle = .light
+        let text = String(repeating: "delete the build folder ", count: 256 * 1_024 / 24)
+        window.rootViewController = UIHostingController(
+            rootView: ScrollView { LongText(text).fixedSize(horizontal: false, vertical: true) })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let scroll = try #require(Self.scrollView(in: window))
+        let end = scroll.contentSize.height - scroll.bounds.height
+        #expect(end > 80_000)
+        for offset in [0, end / 2, end] {
+            scroll.contentOffset.y = offset
+            window.layoutIfNeeded()
+            #expect(try Self.darkPixels(in: window) > 1_000, "Nothing is drawn at \(offset) of \(end)")
+        }
+    }
+
+    private static func scrollView(in view: UIView) -> UIScrollView? {
+        (view as? UIScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
+    }
+
+    private static func darkPixels(in window: UIWindow) throws -> Int {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let middle = window.bounds.insetBy(dx: 0, dy: 150)
+        let image = UIGraphicsImageRenderer(bounds: middle, format: format).image {
+            window.layer.render(in: $0.cgContext)
+        }
+        let drawing = try #require(image.cgImage)
+        var gray = [UInt8](repeating: 255, count: drawing.width * drawing.height)
+        let context = try #require(CGContext(
+            data: &gray, width: drawing.width, height: drawing.height, bitsPerComponent: 8, bytesPerRow: drawing.width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(drawing, in: CGRect(x: 0, y: 0, width: drawing.width, height: drawing.height))
+        return gray.count { $0 < 128 }
     }
 }
 #endif

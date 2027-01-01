@@ -39,6 +39,7 @@ final class RemoteSocketApprovals {
     func remember(_ grant: Grant, generation: Int) {
         guard generation == self.generation else { return }
         grants.insert(grant)
+        requests.close(coveredBy: grant)
     }
 
     func forgetAll() {

@@ -44,10 +44,11 @@ enum MacPushNotifications {
                                         deviceLabel: String(AppServices.localHostDisplayName().prefix(64)), relayDepth: 0)
             let fingerprint = RemoteIdentityFingerprint(of: try .init(rawRepresentation: key.publicKey.rawRepresentation))
             let event = makeEvent(origin, fingerprint)
-            let paired = try mobileKeys()
+            let kind = event.kind
+            let paired = try mobileKeys(for: kind)
             Task {
                 await service.publish(event, signingKey: key, pairedKeys: paired, isCurrent: {
-                    isCurrent() && paired.isSubset(of: (try? mobileKeys()) ?? [])
+                    isCurrent() && paired.isSubset(of: (try? mobileKeys(for: kind)) ?? [])
                 })
             }
         } catch {
@@ -55,7 +56,13 @@ enum MacPushNotifications {
         }
     }
 
-    private static func mobileKeys() throws -> Set<Data> {
-        Set(try peers.list().filter { $0.kind == .iphone || $0.kind == .ipad }.map(\.publicKey.rawRepresentation))
+    private static func mobileKeys(for kind: RemoteNotificationEvent.Kind) throws -> Set<Data> {
+        recipientKeys(in: try peers.list(), for: kind)
+    }
+
+    static func recipientKeys(in peers: [TrustedPeer], for kind: RemoteNotificationEvent.Kind) -> Set<Data> {
+        Set(peers.filter { peer in
+            kind == .hostApproval ? peer.canAnswerApprovals : peer.kind == .iphone || peer.kind == .ipad
+        }.map(\.publicKey.rawRepresentation))
     }
 }

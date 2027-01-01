@@ -34,7 +34,8 @@ struct HostApprovalRequestsTests {
         async let decision = ask(request) { .unanswered }
         while requests.cards.first?.commandIsWaiting != true { await Task.yield() }
         for _ in 0..<50 { await Task.yield() }
-        #expect(requests.answer(try #require(requests.cards.first?.id), with: .remember))
+        let openCard = try #require(requests.cards.first?.id)
+        #expect(requests.answer(openCard, with: .remember))
         #expect(await decision == .remember)
     }
 
@@ -61,7 +62,8 @@ struct HostApprovalRequestsTests {
         let request = requester()
         for waits in [Duration.seconds(60), .seconds(15 * 60)] {
             requests.park(.init(reason: "Launch"), from: request)
-            #expect(requests.answer(try #require(requests.cards.first?.id), with: .once))
+            let openCard = try #require(requests.cards.first?.id)
+            #expect(requests.answer(openCard, with: .once))
             #expect(requests.takeLateApproval(for: requester().key) == nil)
             clock.now += waits
             #expect(requests.takeLateApproval(for: request.key) == (waits < HostApprovalRequests.lifetime ? .once : nil))
@@ -92,6 +94,32 @@ struct HostApprovalRequestsTests {
         #expect(requests.isEmpty)
     }
 
+    @Test func phoneCannotAnswerAfterTheMacDid() async throws {
+        var phoneAccepted: Bool?
+        let decision = await ask(requester()) { [requests] in
+            let id = requests.cards[0].id
+            Task { phoneAccepted = requests.answer(id, with: .once) }
+            return .deny
+        }
+        while phoneAccepted == nil { await Task.yield() }
+        #expect(decision == .deny)
+        #expect(phoneAccepted == false)
+    }
+
+    @Test(arguments: [true, false])
+    func phoneAnswersWhileTheExpiredPromptCloses(isVerified: Bool) async throws {
+        var accepted: Bool?
+        let decision = await ask(isVerified ? requester() : nil, timeout: .milliseconds(10)) { [requests] in
+            let id = requests.cards[0].id
+            try? await Task.sleep(for: .seconds(30))
+            accepted = requests.answer(id, with: .once)
+            return .unanswered
+        }
+        #expect(accepted == isVerified)
+        #expect(decision == (isVerified ? .once : .unanswered))
+        #expect(requests.isEmpty)
+    }
+
     @Test func rememberIsHonoredOnlyWhereItWasOffered() throws {
         #expect(SocketApprovalPrompt.Decision(.remember, offersRemember: false) == .once)
         #expect(SocketApprovalPrompt.Decision(.remember, offersRemember: true) == .remember)
@@ -112,7 +140,8 @@ struct HostApprovalRequestsTests {
         approvals.requests.hasApprovers = { true }
         let approved = requester("approved")
         approvals.requests.park(.init(reason: "Launch"), from: approved)
-        #expect(approvals.requests.answer(try #require(approvals.requests.cards.first?.id), with: .once))
+        let openCard = try #require(approvals.requests.cards.first?.id)
+        #expect(approvals.requests.answer(openCard, with: .once))
         approvals.requests.park(.init(reason: "Launch"), from: requester("open"))
         approvals.forgetAll()
         #expect(approvals.requests.isEmpty)
@@ -126,7 +155,7 @@ struct HostApprovalRequestsTests {
         #expect(requests.isEmpty)
     }
 
-    @Test("@spec ATTN-2.53: The Mac shall show and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.")
+    @Test("@spec ATTN-2.53: The Mac shall show, announce and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.")
     func onlyPairedPhonesMayAnswer() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -151,5 +180,10 @@ struct HostApprovalRequestsTests {
             }
         }
         #expect(!PairedHostRequest.canAnswerApprovals(in: store))
+        let stored = try store.list()
+        let notified = MacPushNotifications.recipientKeys(in: stored, for: .hostApproval)
+        #expect(notified == Set(stored.filter(\.canAnswerApprovals).map(\.publicKey.rawRepresentation)))
+        #expect(notified.count == 2)
+        #expect(MacPushNotifications.recipientKeys(in: stored, for: .agentStop).count == 3)
     }
 }

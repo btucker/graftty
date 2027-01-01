@@ -1638,7 +1638,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.52** When the user forgets approvals, the Mac shall close requests left open to paired phones and discard late approvals.
 
-**ATTN-2.53** The Mac shall show and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.
+**ATTN-2.53** The Mac shall show, announce and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.
+
+**ATTN-2.54** When the user remembers an approval, the Mac shall close the other requests that it covers on paired phones.
+
+**ATTN-2.55** The approval card on a paired phone shall show the whole request, and the prompt on the Mac and the notification shall shorten long text.
 
 ### ATTN-3.x — Error Handling
 
@@ -3835,6 +3839,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.61** When the user taps an approval notification, the application shall connect to the host that sent it and open the card it names, or say the request expired or was already answered, without opening a worktree.
 
 **IOS-13.62** While more than one host is paired, the application shall answer a card only on the host that listed it, and when a host is removed it shall clear only that host's cards.
+
+**IOS-13.63** The approval card shall draw the whole text of a request, including one of the longest size a host sends.
 
 ## IPAD — iPad Layout
 

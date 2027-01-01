@@ -24,7 +24,9 @@ struct SocketApprovalPrompt {
         + "iPhone or iPad. Run the same command again within 15 minutes. It goes through once they approve it."
     static let worktreeHint = " A command run in a Graftty pane needs no approval for that pane's own worktree. Other worktrees need it."
 
+    /// Long text is shortened to fit the Mac's dialogs.
     let reason: String
+    var wholeReason: String?
     var scope: String?
     var rememberByDefault = false
     var computeTitle: String?

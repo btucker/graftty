@@ -40,7 +40,7 @@ struct HostApprovalRows: View {
                     .font(.caption)
                     .foregroundStyle(secondary)
                     .lineLimit(1)
-                Text(entry.card.reason)
+                Text(entry.card.reason.prefix(300))
                     .font(.footnote)
                     .foregroundStyle(secondary)
                     .lineLimit(2)
@@ -117,8 +117,7 @@ private struct HostApprovalSheet: View {
                         Text("From: \(source)").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                Text(card.reason)
-                    .textSelection(.enabled)
+                LongText(card.reason)
                 if !card.commandIsWaiting {
                     Text("The command stopped waiting. If you approve, it can run once when the agent tries again.")
                         .font(.footnote)
@@ -184,6 +183,38 @@ private struct HostApprovalSheet: View {
         case .ready(nil), .authenticating, .closed:
             EmptyView()
         }
+    }
+}
+
+/// Core Animation leaves a single SwiftUI `Text` blank once it is about 80,000 points tall. TextKit 1 draws in tiles.
+struct LongText: UIViewRepresentable {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: fitting.height)
     }
 }
 #endif

@@ -10,6 +10,12 @@ public final class SocketServer: @unchecked Sendable {
         public let pid: Int32?
         public let startTime: Int64?
 
+        /// A peer that the kernel could not identify counts as running.
+        public var isRunning: Bool {
+            guard let pid, let startTime else { return true }
+            return ProcessIdentityReader.startTimeMicroseconds(ofPID: pid) == startTime
+        }
+
         fileprivate static func identify(_ fd: Int32) -> Self {
             let unknown = Self(pid: nil, startTime: nil)
             guard let pid = GrafttyPOSIX.peerProcessID(fd), pid > 1,

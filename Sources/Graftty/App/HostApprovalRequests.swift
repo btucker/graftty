@@ -18,16 +18,13 @@ final class HostApprovalRequests {
     struct Requester {
         let key: Key
         let source: String
-    }
-
-    private struct Answer {
-        let decision: Decision
-        let fromPhone: Bool
+        /// What remembering the approval would allow.
+        var grant: RemoteSocketApprovals.Grant?
     }
 
     private enum Phase {
-        case waiting(AsyncStream<Answer>.Continuation)
-        case answered
+        case waiting(AsyncStream<Void>.Continuation)
+        case answered(Decision)
         case unattended
         case approvedLate(Decision)
     }
@@ -36,6 +33,7 @@ final class HostApprovalRequests {
         let id = UUID()
         var key: Key?
         let source: String?
+        let grant: RemoteSocketApprovals.Grant?
         let prompt: SocketApprovalPrompt
         let expires: ContinuousClock.Instant
         var phase: Phase
@@ -46,10 +44,19 @@ final class HostApprovalRequests {
             case .answered, .approvedLate: false
             }
         }
+
+        var hasCommand: Bool {
+            switch phase {
+            case .waiting, .answered: true
+            case .unattended, .approvedLate: false
+            }
+        }
     }
 
     static let lifetime = Duration.seconds(15 * 60)
     static let limit = 10
+    /// Keeps a full list within the channel's 8 MiB reply limit.
+    static let maximumReasonBytes = 256 * 1_024
 
     private var entries: [Entry] = []
     /// Nil while no card is open.
@@ -78,21 +85,21 @@ final class HostApprovalRequests {
                   isActive: @escaping () -> Bool,
                   askHere: @escaping @MainActor () async -> Decision) async -> Decision {
         guard hasApprovers(), let id = open(prompt, from: requester) else { return await askHere() }
-        let (answers, continuation) = AsyncStream.makeStream(of: Answer.self, bufferingPolicy: .bufferingOldest(1))
-        setPhase(.waiting(continuation), of: id)
-        let here = Task { @MainActor in
+        let (untilSettled, wait) = AsyncStream.makeStream(of: Void.self)
+        setPhase(.waiting(wait), of: id)
+        let here = Task {
             let decision = await askHere()
-            if decision != .unanswered { continuation.yield(.init(decision: decision, fromPhone: false)) }
+            if decision != .unanswered { _ = answer(id, with: decision) }
         }
         let expiry = Task {
             try await Task.sleep(for: timeout)
-            continuation.finish()
+            stopWaiting(id)
         }
-        let answer = await answers.first { _ in true }
+        for await _ in untilSettled {}
         expiry.cancel()
         here.cancel()
         await here.value
-        return settle(id, answer: answer, commandIsWaiting: isActive())
+        return settle(id, commandIsWaiting: isActive())
     }
 
     /// Gives a request that cannot be asked about on this Mac right now a card of its own.
@@ -119,9 +126,9 @@ final class HostApprovalRequests {
         removeExpired()
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
         switch entries[index].phase {
-        case .waiting(let continuation):
-            guard case .enqueued = continuation.yield(.init(decision: decision, fromPhone: true)) else { return false }
-            entries[index].phase = .answered
+        case .waiting(let wait):
+            entries[index].phase = .answered(decision)
+            wait.finish()
         case .unattended:
             if decision.isApproval { entries[index].phase = .approvedLate(decision) } else { entries.remove(at: index) }
         case .answered, .approvedLate:
@@ -133,14 +140,12 @@ final class HostApprovalRequests {
 
     /// A command still waiting can be answered, but leaves nothing behind for a retry.
     func forget() {
-        entries.removeAll {
-            switch $0.phase {
-            case .unattended, .approvedLate: true
-            case .waiting, .answered: false
-            }
-        }
+        removeLeftovers { _ in true }
         for index in entries.indices { entries[index].key = nil }
-        cardsChanged()
+    }
+
+    func close(coveredBy grant: RemoteSocketApprovals.Grant) {
+        removeLeftovers { $0.grant == grant }
     }
 
     func respond(to request: HostApprovalRequest) -> WorktreeManagementResponse {
@@ -162,11 +167,11 @@ final class HostApprovalRequests {
             return existing.id
         }
         guard entries.count < Self.limit else { return nil }
-        let entry = Entry(key: requester?.key, source: requester?.source, prompt: prompt,
+        let entry = Entry(key: requester?.key, source: requester?.source, grant: requester?.grant, prompt: prompt,
                           expires: now() + Self.lifetime, phase: .unattended)
         entries.append(entry)
         cardsChanged()
-        announce(card(entry))
+        announce(card(entry, reason: prompt.reason))
         Task { [weak self] in
             try? await Task.sleep(for: Self.lifetime)
             self?.removeExpired()
@@ -174,26 +179,35 @@ final class HostApprovalRequests {
         return entry.id
     }
 
-    private func settle(_ id: UUID, answer: Answer?, commandIsWaiting: Bool) -> Decision {
+    private func stopWaiting(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), case .waiting(let wait) = entries[index].phase else { return }
+        keepForRetry(index, as: .unattended)
+        cardsChanged()
+        wait.finish()
+    }
+
+    private func settle(_ id: UUID, commandIsWaiting: Bool) -> Decision {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return .unanswered }
         defer {
             removeExpired()
             cardsChanged()
         }
-        if let answer, !answer.decision.isApproval || commandIsWaiting {
-            entries.remove(at: index)
-            return answer.decision
-        }
-        guard entries[index].key != nil else {
-            entries.remove(at: index)
-            return .unanswered
-        }
-        if let answer, answer.fromPhone {
-            entries[index].phase = .approvedLate(answer.decision)
-        } else {
-            entries[index].phase = .unattended
+        switch entries[index].phase {
+        case .answered(let decision), .approvedLate(let decision):
+            guard decision.isApproval, !commandIsWaiting else {
+                entries.remove(at: index)
+                return decision
+            }
+            keepForRetry(index, as: .approvedLate(decision))
+        case .waiting, .unattended:
+            keepForRetry(index, as: .unattended)
         }
         return .unanswered
+    }
+
+    /// Without a key, no later command can be recognized as the same request.
+    private func keepForRetry(_ index: Int, as phase: Phase) {
+        if entries[index].key == nil { entries.remove(at: index) } else { entries[index].phase = phase }
     }
 
     private func setPhase(_ phase: Phase, of id: UUID) {
@@ -203,13 +217,12 @@ final class HostApprovalRequests {
     }
 
     private func removeExpired() {
+        removeLeftovers { $0.expires <= now() }
+    }
+
+    private func removeLeftovers(where isDone: (Entry) -> Bool) {
         let count = entries.count
-        entries.removeAll {
-            switch $0.phase {
-            case .unattended, .approvedLate: $0.expires <= now()
-            case .waiting, .answered: false
-            }
-        }
+        entries.removeAll { !$0.hasCommand && isDone($0) }
         if entries.count != count { cardsChanged() }
     }
 
@@ -218,8 +231,13 @@ final class HostApprovalRequests {
     }
 
     private func card(_ entry: Entry) -> HostApprovalCard {
+        let whole = entry.prompt.wholeReason.flatMap { $0.utf8.count <= Self.maximumReasonBytes ? $0 : nil }
+        return card(entry, reason: whole ?? entry.prompt.reason)
+    }
+
+    private func card(_ entry: Entry, reason: String) -> HostApprovalCard {
         let isWaiting = if case .waiting = entry.phase { true } else { false }
-        return HostApprovalCard(id: entry.id, title: entry.prompt.computeTitle ?? entry.prompt.title, reason: entry.prompt.reason,
+        return HostApprovalCard(id: entry.id, title: entry.prompt.computeTitle ?? entry.prompt.title, reason: reason,
                                 scope: entry.prompt.scope, offersRemember: entry.prompt.offersRemember,
                                 rememberByDefault: entry.prompt.rememberByDefault, source: entry.source,
                                 commandIsWaiting: isWaiting)
