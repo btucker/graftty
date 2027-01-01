@@ -454,9 +454,9 @@ only rows near the screen, and finished requests are not laid out again. Followi
 latest message is an explicit state that only the reader's own scrolling ends, and it
 resumes only at the very end.
 
-The list is `NSTableView` and `UICollectionView` with shared SwiftUI rows, or a tuned
-SwiftUI list, whichever wins a short trial at the sizes below. Both hide behind one
-interface so that other work doesn't wait for the result.
+Graftty places the rows itself, in the system's scroll view, with shared SwiftUI rows. A
+trial found that it is the only one of four ways that never moves the page by itself. It
+sits behind one interface.
 
 It must stay smooth with:
 
