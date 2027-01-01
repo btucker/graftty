@@ -11,28 +11,38 @@ final class WebServerController: ObservableObject {
     @Published private(set) var status: WebServer.Status = .stopped
     @Published private(set) var serverHostname: String? = nil
 
-    struct Gateway {
-        let server: WebServer
-        let approval: WebBrowserApproval
-        let externalPort: Int
-        let localPort: Int
-    }
-
     enum Activity: Equatable {
-        case privateWeb, temporary, both
+        case privateWeb, lan, both
 
-        init?(enabled: Bool, privateWeb: Bool, temporary: Bool) {
-            guard enabled, privateWeb || temporary else { return nil }
-            self = privateWeb ? (temporary ? .both : .privateWeb) : .temporary
+        init?(enabled: Bool, privateWeb: Bool, lan: Bool) {
+            guard enabled, privateWeb || lan else { return nil }
+            self = privateWeb ? (lan ? .both : .privateWeb) : .lan
         }
     }
 
-    @Published private(set) var gateway: Gateway?
-    @Published private(set) var startingGateway = false
-    @Published private(set) var gatewayFailed = false
+    struct Endpoint: Identifiable {
+        let host: String
+        let port: Int
+        let approval: WebBrowserApproval
+        let rootDER: Data?
+        let expiry: Date?
+        var id: String { WebURLComposer.baseURL(host: host, port: port) }
+
+        func invitationLink() -> String { id + "#pair=" + approval.invite() }
+    }
+
     @Published private(set) var activity: Activity?
-    private var gatewayTask: Task<Void, Never>?
-    var localApproval: WebBrowserApproval? { server?.browserApproval }
+    @Published private(set) var endpoints: [Endpoint] = []
+    @Published private(set) var localErrors: [String: String] = [:]
+    private var localServers: [WebServer] = []
+    private(set) var localTask: Task<Void, Never>?
+    private var localCleanup: Task<Void, Never>?
+    private let identityDirectory: URL
+    private(set) lazy var browserRegistry = WebBrowserRegistry(store: settings.defaults) { [weak self] in
+        Task { @MainActor in self?.objectWillChange.send() }
+    }
+    let visibility = PairingVisibility()
+    lazy var requests = PairingRequestQueue(visibility: visibility)
 
     private func browserConnections() -> WebBrowserConnections {
         WebBrowserConnections { [weak self] in
@@ -41,54 +51,91 @@ final class WebServerController: ObservableObject {
     }
 
     private func updateActivity() {
-        let current = Activity(enabled: settings.isEnabled && server != nil,
+        let current = Activity(enabled: settings.isEnabled,
                                privateWeb: server?.browsers.isConnected == true,
-                               temporary: gateway?.server.browsers.isConnected == true)
+                               lan: localServers.contains { $0.browsers.isConnected })
         if activity != current { activity = current }
     }
 
-    func startGateway(port: Int) async {
-        guard settings.isEnabled, let server, !startingGateway, gateway == nil,
-              let listener = server.temporaryGateway(externalPort: port, browsers: browserConnections()),
-              let approval = listener.browserApproval else { return }
-        startingGateway = true
-        gatewayFailed = false
-        let task = Task {
-            defer { startingGateway = false }
-            do {
-                try await listener.startAsync()
-                guard !Task.isCancelled, self.server === server, settings.isEnabled,
-                      case let .listening(_, localPort) = listener.status else {
-                    await listener.stopAsync()
-                    return
-                }
-                approval.issue()
-                gateway = Gateway(server: listener, approval: approval, externalPort: port, localPort: localPort)
-            } catch {
-                if !Task.isCancelled { gatewayFailed = true }
+    private func approval() -> WebBrowserApproval {
+        WebBrowserApproval(registry: browserRegistry) { [weak self] request in
+            guard let queue = await self?.requests else { return false }
+            let id = UUID()
+            return await withTaskCancellationHandler {
+                let pairing = PairingRequest(id: id, deviceID: .generate(), displayName: request.name,
+                                             kind: .mac, publicKey: request.key, origin: .browser, code: request.code)
+                return await queue.submit(pairing) == .accepted
+            } onCancel: {
+                Task { @MainActor in queue.withdraw(id) }
             }
         }
-        gatewayTask = task
-        await task.value
     }
 
-    /// Keep the loopback port reserved after revocation until the user
-    /// has stopped their foreground forwarder and releases the listener.
-    func releaseGateway() {
-        gatewayTask?.cancel()
-        let oldTask = gatewayTask
-        gatewayTask = nil
-        let old = gateway
-        old?.approval.revoke()
-        gateway = nil
-        gatewayFailed = false
+    func forget(_ browser: WebBrowserRegistry.Browser) {
+        if let endpoint = endpoints.first(where: { $0.approval.origin == browser.origin }) {
+            endpoint.approval.forget(browser.key)
+        } else {
+            browserRegistry.forget(browser.key, origin: browser.origin)
+        }
+    }
+
+    func refreshAddresses() {
+        guard settings.isEnabled else { return }
+        lastApplied = nil
+        reconcile()
+    }
+
+    private func stopLocal() {
+        let previous = localCleanup
+        let old = localTask
+        old?.cancel()
+        localTask = nil
+        let retiring = localServers
+        retiring.forEach { $0.browserApproval?.revoke() }
+        localServers = []
+        endpoints.removeAll { $0.rootDER != nil }
+        localErrors = [:]
         updateActivity()
-        guard oldTask != nil || old != nil else { return }
-        let previous = cleanupTask
-        cleanupTask = Task {
+        let stop = stopServer
+        localCleanup = Task {
             await previous?.value
-            await oldTask?.value
-            await old?.server.stopAsync()
+            await old?.value
+            for server in retiring { await stop(server) }
+        }
+    }
+
+    private func startLocal(_ addresses: [String], port: Int) {
+        guard !addresses.isEmpty else { return }
+        let cleanup = localCleanup
+        localTask = Task { [weak self, identityDirectory] in
+            await cleanup?.value
+            guard let self else { return }
+            for address in addresses {
+                guard !Task.isCancelled else { return }
+                do {
+                    let identity = try await OffMainIO.run {
+                        try WebLocalIdentity.load(address: address, directory: identityDirectory)
+                    }
+                    try Task.checkCancellation()
+                    let gate = self.approval()
+                    let listener = self.makeServer(port: port, host: address, addresses: [address],
+                        provider: try identity.provider(), approval: gate,
+                        auth: .init { WebAddress.network($0) == .local })
+                    try await self.startServer(listener)
+                    guard !Task.isCancelled, case let .listening(_, actual) = listener.status else {
+                        await self.stopServer(listener)
+                        return
+                    }
+                    self.localServers.append(listener)
+                    let endpoint = Endpoint(host: address, port: actual, approval: gate, rootDER: identity.rootDER, expiry: identity.expiry)
+                    self.endpoints.append(endpoint)
+                    gate.activate(origin: endpoint.id)
+                    self.updateActivity()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.localErrors[address] = WebServer.isAddressInUse(error) ? "Port in use" : error.localizedDescription
+                }
+            }
         }
     }
 
@@ -180,16 +227,17 @@ final class WebServerController: ObservableObject {
     /// early construction fall back to a controller-owned store.
     private var displayOwnershipStore: SessionDisplayOwnershipStore
 
-    /// Last `(isEnabled, port)` tuple we reconciled against. Used to suppress
+    /// Last `(isEnabled, port, selection)` tuple we reconciled against. Used to suppress
     /// no-op reconciles — `objectWillChange` on `@AppStorage` fires on every
     /// property write, including ones that don't affect our server.
-    private var lastApplied: (enabled: Bool, port: Int)?
+    private var lastApplied: (enabled: Bool, port: Int, selection: Set<String>?)?
 
     init(
         settings: WebAccessSettings,
         zmxExecutable: URL,
         zmxDir: URL,
         displayOwnershipStore: SessionDisplayOwnershipStore = SessionDisplayOwnershipStore(),
+        identityDirectory: URL = AppState.defaultDirectory.appendingPathComponent("WebTLS"),
         fetchTailscaleStatus: @escaping TailscaleStatusFetch = { try await WebServerController.autoDetectedTailscaleStatus() },
         retrySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         fetchCertificate: @escaping @Sendable (TailscaleLocalAPI, String) async throws -> (cert: Data, key: Data) = { try await $0.certPair(for: $1) },
@@ -197,6 +245,7 @@ final class WebServerController: ObservableObject {
         stopServer: @escaping @MainActor (WebServer) async -> Void = { await $0.stopAsync() }
     ) {
         self.settings = settings
+        self.identityDirectory = identityDirectory
         self.fetchTailscaleStatus = fetchTailscaleStatus
         self.startServer = startServer
         self.stopServer = stopServer
@@ -214,6 +263,7 @@ final class WebServerController: ObservableObject {
     }
 
     func stop() {
+        stopLocal()
         retireCurrentAttempt()
         retryAttempt = 0
         status = .stopped
@@ -228,6 +278,7 @@ final class WebServerController: ObservableObject {
         shuttingDown = true
         stop()
         await cleanupTask?.value
+        await localCleanup?.value
     }
 
     /// Cancel immediately, but keep ownership of obsolete attempts/listeners
@@ -244,9 +295,10 @@ final class WebServerController: ObservableObject {
         renewer?.stop()
         renewer = nil
         let oldServer = server
-        localApproval?.revoke()
+        server?.browserApproval?.revoke()
         server = nil
-        releaseGateway()
+        endpoints.removeAll { $0.rootDER == nil }
+        updateActivity()
         let previousCleanup = cleanupTask
         let stopServer = self.stopServer
         let cleanup = Task {
@@ -431,7 +483,7 @@ final class WebServerController: ObservableObject {
     /// and certificate fetches still read the latest providers at build time,
     /// so provider injection need not restart those in-flight operations.
     private func rebuildIfRunning() {
-        guard server != nil || bindingServer else { return }
+        guard server != nil || bindingServer || localTask != nil else { return }
         lastApplied = nil
         reconcile()
     }
@@ -508,6 +560,8 @@ final class WebServerController: ObservableObject {
         }
         retryAttempt += 1
         let retrySleep = self.retrySleep
+        let port = settings.port
+        let selection = settings.selection
         retryTask = Task { [weak self] in
             do { try await retrySleep(delay) } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -518,14 +572,15 @@ final class WebServerController: ObservableObject {
             // attempt, so clear `lastApplied` too or reconcile()'s no-op guard
             // would early-return and the retry would do nothing.
             self.lastApplied = nil
-            self.reconcile()
+            self.reconcile(retry: self.settings.isEnabled && self.settings.port == port && self.settings.selection == selection)
         }
     }
 
-    private func reconcile() {
+    private func reconcile(retry: Bool = false) {
         guard !shuttingDown else { return }
-        let desired = (enabled: settings.isEnabled, port: settings.port)
+        let desired = (enabled: settings.isEnabled, port: settings.port, selection: settings.selection)
         if let last = lastApplied, last == desired { return }
+        if !retry { stopLocal() }
         lastApplied = desired
         let previousStatus = status
 
@@ -552,6 +607,12 @@ final class WebServerController: ObservableObject {
             status = .error("Port must be 0–65535 (got \(desired.port))")
             retryAttempt = 0  // terminal status ends the retry campaign. WEB-1.14
             return
+        }
+        if let selection = desired.selection {
+            if !retry {
+                startLocal(selection.filter { WebAddress.network($0) == .local }.sorted(), port: desired.port)
+            }
+            guard selection.contains(where: { WebAddress.network($0) == .tailscale }) else { return }
         }
         // Keep showing the last transient failure while this attempt
         // re-queries Tailscale, rather than flashing "Stopped" on every
@@ -603,7 +664,11 @@ final class WebServerController: ObservableObject {
         }
 
         status = .provisioningCert
-        let bindAddresses = tailscaleStatus.tailscaleIPs
+        let bindAddresses = tailscaleStatus.tailscaleIPs.filter { settings.selection?.contains($0) ?? true }
+        guard !bindAddresses.isEmpty else {
+            failReconcile(.tailscaleUnavailable, generation: generation, port: port)
+            return
+        }
         let ownerLogin = tailscaleStatus.loginName
         let pair: (cert: Data, key: Data)
         do {
@@ -635,6 +700,61 @@ final class WebServerController: ObservableObject {
             guard let whois = try? await api.whois(peerIP: peerIP) else { return false }
             return whois.loginName == ownerLogin
         }
+        let gate = approval()
+        let s = makeServer(port: port, host: fqdn, addresses: bindAddresses, provider: provider,
+                           approval: gate, auth: auth)
+        bindingServer = true
+        defer { bindingServer = false }
+        do {
+            try await startServer(s)
+        } catch {
+            // `WEB-1.11`: classify via the shared helper so the
+            // Settings pane renders "Port in use" instead of the raw
+            // NIO bind error.
+            failReconcile(WebServer.isAddressInUse(error) ? .portUnavailable : .error("\(error)"), generation: generation, port: port)
+            return
+        }
+        guard isCurrent(generation: generation, port: port) else {
+            await stopServer(s)
+            return
+        }
+        server = s
+        updateActivity()
+        status = s.status
+        serverHostname = fqdn
+        if case let .listening(_, actual) = status {
+            let endpoint = Endpoint(host: fqdn, port: actual, approval: gate, rootDER: nil, expiry: nil)
+            endpoints.insert(endpoint, at: 0)
+            gate.activate(origin: endpoint.id)
+        }
+        // Bring-up succeeded — clear any armed cold-boot retry and reset the
+        // backoff so a future transient failure starts fresh. WEB-1.14.
+        retryTask?.cancel()
+        retryTask = nil
+        retryAttempt = 0
+
+        // Kick off the 24h renewal loop. Fresh bytes were just fetched
+        // above — no need for an immediate renewNow here. Re-auto-detect
+        // the LocalAPI transport inside the closure so a Tailscale
+        // restart that rotates the socket path / TCP port doesn't
+        // silently freeze renewal against a stale endpoint.
+        let r = WebCertRenewer(
+            provider: provider,
+            interval: 24 * 60 * 60,
+            fetch: {
+                let api = try await OffMainIO.run { try TailscaleLocalAPI.autoDetected() }
+                let pair = try await api.certPair(for: fqdn)
+                return try WebTLSCertFetcher.buildContext(
+                    certPEM: pair.cert, keyPEM: pair.key
+                )
+            }
+        )
+        r.start()
+        renewer = r
+    }
+
+    private func makeServer(port: Int, host: String, addresses: [String], provider: WebTLSContextProvider,
+                            approval: WebBrowserApproval, auth: WebServer.AuthPolicy) -> WebServer {
         let sessionsProvider = self.sessionsProvider ?? { [] }
         let repos = reposProvider ?? { [] }
         let relayedRepos = relayedReposProvider ?? { [] }
@@ -646,10 +766,10 @@ final class WebServerController: ObservableObject {
         // answers 503 so clients keep their bundled fallback instead of
         // caching {} as host-resolved (WEB-9.10).
         let ghosttyKeybindingsProvider = self.ghosttyKeybindingsProvider
-        let s = WebServer(
+        return WebServer(
             config: .init(
                 port: port,
-                expectedHost: fqdn,
+                expectedHost: host,
                 zmxExecutable: zmxExecutable,
                 zmxDir: zmxDir,
                 sessionsProvider: sessionsProvider,
@@ -677,52 +797,9 @@ final class WebServerController: ObservableObject {
                 displayOwnershipStore: displayOwnershipStore
             ),
             auth: auth,
-            bindAddresses: bindAddresses,
+            bindAddresses: addresses,
             tlsProvider: provider,
-            localApproval: WebBrowserApproval(), browsers: browserConnections()
+            localApproval: approval, browsers: browserConnections()
         )
-        bindingServer = true
-        defer { bindingServer = false }
-        do {
-            try await startServer(s)
-        } catch {
-            // `WEB-1.11`: classify via the shared helper so the
-            // Settings pane renders "Port in use" instead of the raw
-            // NIO bind error.
-            failReconcile(WebServer.isAddressInUse(error) ? .portUnavailable : .error("\(error)"), generation: generation, port: port)
-            return
-        }
-        guard isCurrent(generation: generation, port: port) else {
-            await stopServer(s)
-            return
-        }
-        server = s
-        updateActivity()
-        status = s.status
-        serverHostname = fqdn
-        // Bring-up succeeded — clear any armed cold-boot retry and reset the
-        // backoff so a future transient failure starts fresh. WEB-1.14.
-        retryTask?.cancel()
-        retryTask = nil
-        retryAttempt = 0
-
-        // Kick off the 24h renewal loop. Fresh bytes were just fetched
-        // above — no need for an immediate renewNow here. Re-auto-detect
-        // the LocalAPI transport inside the closure so a Tailscale
-        // restart that rotates the socket path / TCP port doesn't
-        // silently freeze renewal against a stale endpoint.
-        let r = WebCertRenewer(
-            provider: provider,
-            interval: 24 * 60 * 60,
-            fetch: {
-                let api = try await OffMainIO.run { try TailscaleLocalAPI.autoDetected() }
-                let pair = try await api.certPair(for: fqdn)
-                return try WebTLSCertFetcher.buildContext(
-                    certPEM: pair.cert, keyPEM: pair.key
-                )
-            }
-        )
-        r.start()
-        renewer = r
     }
 }

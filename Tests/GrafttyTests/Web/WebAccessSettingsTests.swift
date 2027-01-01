@@ -9,10 +9,11 @@ struct WebAccessSettingsTests {
     @Test("""
     @spec WEB-1.4: The feature shall be off by default.
     """)
-    func webAccessIsDisabledByDefault() {
-        UserDefaults.standard.removeObject(forKey: "WebAccessEnabled")
-
-        let settings = WebAccessSettings()
+    func webAccessIsDisabledByDefault() throws {
+        let suite = "WebAccessSettings-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = WebAccessSettings(store: store)
 
         #expect(settings.isEnabled == false)
     }

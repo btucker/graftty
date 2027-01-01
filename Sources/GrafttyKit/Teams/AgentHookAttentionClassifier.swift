@@ -137,6 +137,17 @@ public enum AgentHookAttentionIdentity {
 
     static func isSubagentKey(_ key: String) -> Bool { key.contains(subagentMarker) }
 
+    static func isCodexKey(_ key: String) -> Bool { key.hasPrefix(TeamHookRuntime.codex.rawValue + ":") }
+
+    /// The Codex conversation that shows a prompt, or nil when its key names only an agent.
+    static func codexThreadID(of key: String) -> String? {
+        if let marker = key.range(of: subagentMarker) {
+            return String(key[marker.upperBound...].prefix { $0 != ":" })
+        }
+        let prefix = "\(TeamHookRuntime.codex.rawValue):session:"
+        return key.hasPrefix(prefix) ? String(key.dropFirst(prefix.count)) : nil
+    }
+
     /// Whether a prompt belongs to the session itself or to one of its subagents.
     static func isOwned(_ key: String, bySession sessionKey: String) -> Bool {
         key == sessionKey || key.hasPrefix(subagentPrefix(parent: sessionKey))

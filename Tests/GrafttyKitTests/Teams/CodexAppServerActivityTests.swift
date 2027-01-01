@@ -165,6 +165,57 @@ struct CodexAppServerActivityTests {
         #expect(counter.value == 3)
     }
 
+    private func prompts(loaded: [String], statuses: [String: String], listError: Bool = false) async -> CodexPromptReading {
+        let rpc = RecordingRPC { _, _ in #"{"result":{}}"# }
+        var client = CodexAppServerClient(timeout: 1)
+        client.sleepRPC = .init(request: { method, params in
+            switch method {
+            case "thread/loaded/list" where listError:
+                throw CodexAppServerClientError.jsonRPCError(method: method, message: "unsupported")
+            case "thread/loaded/list":
+                let data = try JSONEncoder().encode(loaded)
+                return Data(#"{"result":{"data":\#(String(decoding: data, as: UTF8.self)),"nextCursor":null}}"#.utf8)
+            case "thread/read":
+                let id = try #require((JSONSerialization.jsonObject(with: params) as? [String: Any])?["threadId"] as? String)
+                guard let status = statuses[id] else {
+                    throw CodexAppServerClientError.jsonRPCError(method: method, message: "thread not loaded")
+                }
+                return Data(#"{"result":{"thread":{"id":"\#(id)","cwd":"/any","status":\#(status)}}}"#.utf8)
+            default:
+                return try rpc.request(method, params)
+            }
+        }, notify: { rpc.notify($0) })
+        return await client.prompts(socketPath: "/unused")
+    }
+
+    @Test func promptsNameEveryLoadedConversationThatWaits() async {
+        let reading = await prompts(loaded: ["main", "child", "asks", "busy", "title"], statuses: [
+            "main": #"{"type":"idle"}"#,
+            "child": #"{"type":"active","activeFlags":["waitingOnApproval"]}"#,
+            "asks": #"{"type":"active","activeFlags":["waitingOnUserInput"]}"#,
+            "busy": #"{"type":"active","activeFlags":[]}"#,
+            "title": #"{"type":"notLoaded"}"#,
+        ])
+        #expect(reading == CodexPromptReading(waiting: [
+            .init(threadID: "child", reason: .permission), .init(threadID: "asks", reason: .question),
+        ], isComplete: true))
+    }
+
+    @Test(arguments: [
+        #"{"type":"active"}"#, #"{"type":"active","activeFlags":["waitingOnSomethingNew"]}"#, #"{"type":"paused"}"#, "{}", nil,
+    ])
+    func unknownStateMakesTheReadingIncomplete(status: String?) async {
+        let reading = await prompts(loaded: ["odd", "main"], statuses: [
+            "odd": status, "main": #"{"type":"active","activeFlags":["waitingOnApproval"]}"#,
+        ].compactMapValues { $0 })
+        #expect(reading == CodexPromptReading(waiting: [.init(threadID: "main", reason: .permission)], isComplete: false))
+    }
+
+    @Test func unsupportedListingIsIncomplete() async {
+        #expect(await prompts(loaded: [], statuses: [:], listError: true) == CodexPromptReading())
+        #expect(await prompts(loaded: [], statuses: [:]) == CodexPromptReading(isComplete: true))
+    }
+
     private struct RecordedCall: Sendable {
         let method: String
         let includeTurns: Bool?

@@ -30,6 +30,11 @@ public struct Attention: Codable, Sendable, Equatable {
     }
     /// The agent's own tool calls that wait for an answer, oldest first. Nil for one unknown call.
     private var promptCalls: [PromptCall]?
+    /// Stands for the calls that Codex's app server reports without naming them.
+    static let codexServerCall = "codex-app-server"
+
+    func waits(forCall toolCall: String) -> Bool { openCalls.contains { $0.toolCall == toolCall } }
+
     private var openCalls: [PromptCall] {
         promptCalls ?? [PromptCall(toolCall: nil, text: text, askedAt: timestamp)]
     }
