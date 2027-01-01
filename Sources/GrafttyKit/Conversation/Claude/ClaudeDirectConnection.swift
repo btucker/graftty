@@ -48,7 +48,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
         let (stream, continuation) = AsyncStream<ConversationEvent>.makeStream()
         events = continuation
         do {
-            let link = try await open()
+            let link = try await connect()
             if case .stopped = phase {
                 link.close()
                 throw CancellationError()
@@ -94,7 +94,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
             try? await Task.sleep(for: wait)
             guard case .connecting = phase else { return nil }
             do {
-                return try await open()
+                return try await connect()
             } catch HelperSocketError.refusedByHelper {
                 await refuse()
                 return nil
@@ -107,6 +107,14 @@ public actor ClaudeDirectConnection: ConversationConnection {
         return nil
     }
 
+    /// A helper that ends closes a new connection like one that refuses it, but only one that refuses answers again.
+    private func connect() async throws -> HelperLink {
+        do { return try await open() } catch HelperSocketError.refusedByHelper {
+            try? await Task.sleep(for: .milliseconds(100))
+            return try await open()
+        }
+    }
+
     private func refuse() async {
         if case .stopped = phase { return }
         phase = .refused
@@ -117,7 +125,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
     private func hear(_ line: Data) async {
         guard case .connected(let link) = phase, let reply = try? JSONDecoder().decode(ChatHelperReply.self, from: line) else { return }
         if let following = reply.following {
-            if place != nil, !following.isResumed {
+            if let place, !following.isResumed, place.number != nil || place.log != following.log {
                 // The devices hold the history of another helper, so they have to open the conversation again.
                 finish()
                 return link.close()
@@ -140,10 +148,20 @@ public actor ClaudeDirectConnection: ConversationConnection {
         history = nil
         let transcript = transcript
         let saved = await Task.detached { transcript().flatMap { try? ClaudeTranscriptImport.events(at: $0) } ?? [] }.value
-        let known = Set(logged.compactMap(\.recordID))
-        for event in saved.prefix(while: { $0.recordID.map { !known.contains($0) } ?? true }) { events?.yield(event) }
-        for event in logged { events?.yield(event) }
+        for event in Self.older(saved, than: logged) + logged { events?.yield(event) }
         events?.yield(.historyLoaded)
+    }
+
+    /// What Claude saved and the log no longer has.
+    private static func older(_ saved: [ConversationEvent], than logged: [ConversationEvent]) -> [ConversationEvent] {
+        let latest = logged.reduce(into: [String: ConversationRecord]()) { if case .record(let record) = $1 { $0[record.id] = record } }
+        func inLog(_ event: ConversationEvent) -> ConversationRecord? { event.recordID.flatMap { latest[$0] } }
+        let end = saved.firstIndex { inLog($0)?.marksPlace == true } ?? saved.firstIndex { inLog($0) != nil } ?? saved.endIndex
+        let older = saved[..<end], ids = Set(older.compactMap(\.recordID)).subtracting(latest.keys)
+        // The end of a task can be saved much later.
+        return older + saved[end...].filter { event in
+            if case .record(let record) = event, case .task = record.body { ids.contains(record.id) } else { false }
+        }
     }
 
     // MARK: Commands
@@ -189,7 +207,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
     }
 }
 
-private extension ConversationEvent {
+extension ConversationEvent {
     var recordID: String? {
         switch self {
         case .record(let record): record.id

@@ -16,6 +16,7 @@ final class ChatHelperPage: @unchecked Sendable {
     private let screen: FileHandle?
     private var original: termios?
     private var typing: DispatchSourceRead?
+    private let typingQueue = DispatchQueue(label: "com.graftty.chat-helper.typing")
     private var isOpen = false
 
     init(input: Int32, output: Int32) {
@@ -33,7 +34,7 @@ final class ChatHelperPage: @unchecked Sendable {
         settings = original ?? settings
         settings.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG | IEXTEN)
         tcsetattr(input, TCSANOW, &settings)
-        let typing = DispatchSource.makeReadSource(fileDescriptor: input)
+        let typing = DispatchSource.makeReadSource(fileDescriptor: input, queue: typingQueue)
         typing.setEventHandler { [input] in
             var typed = [UInt8](repeating: 0, count: 4096)
             _ = Darwin.read(input, &typed, typed.count)
@@ -47,6 +48,8 @@ final class ChatHelperPage: @unchecked Sendable {
     func close() {
         typing?.cancel()
         typing = nil
+        // A read that finds nothing after the flush below would take what is typed for Claude.
+        typingQueue.sync {}
         guard isOpen, var settings = original else { return }
         isOpen = false
         show(Self.clear + Self.showCursor)

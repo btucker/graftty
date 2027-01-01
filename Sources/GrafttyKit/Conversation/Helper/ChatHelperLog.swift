@@ -175,8 +175,8 @@ struct ChatHelperLog {
     }
 }
 
-private extension ConversationRecord {
-    var isWaitingMessage: Bool {
+extension ConversationRecord {
+    fileprivate var isWaitingMessage: Bool {
         guard case .message(let message) = body else { return false }
         return switch message.delivery {
         case .sending, .queued, .held: true
@@ -192,6 +192,16 @@ private extension ConversationRecord {
         case .task(let task): task.isRunning
         case .turn(let turn): turn == .started
         case .result, .notice, .unknown: false
+        }
+    }
+
+    /// Whether the log and a transcript have it at the same place. The log keeps what is open while it drops what came
+    /// after it, and a transcript can lack the end of a turn or task, which its import then makes up.
+    var marksPlace: Bool {
+        switch body {
+        case .turn, .task: false
+        case .step, .ask: !isOpen
+        case .message, .result, .notice, .unknown: true
         }
     }
 }

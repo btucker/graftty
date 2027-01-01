@@ -19,6 +19,7 @@ struct StandInClaude {
     echo $$ > "pid.new" && mv pid.new "pid.$n"
     if [ -e lingers ]; then trap '' TERM; fi
     if [ -e exits ]; then exit "$(cat exits)"; fi
+    if [ -e leaves ]; then sleep 1000 & echo $! > child.new && mv child.new "child.$n"; exit 0; fi
     if [ -e fails ]; then echo "No such conversation" >&2; exit 1; fi
     tail -n +1 -f "say.$n" &
     echo $! > child.new && mv child.new "child.$n"

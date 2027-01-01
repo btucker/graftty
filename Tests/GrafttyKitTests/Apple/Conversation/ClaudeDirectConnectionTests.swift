@@ -96,6 +96,37 @@ struct ClaudeDirectConnectionTests {
         }
     }
 
+    private func message(_ id: String) -> ConversationEvent { .record(.init(id: id, turnID: id, actor: .user, body: .message(.init(text: "Hi", delivery: .seen)))) }
+
+    private func reply(_ events: [ConversationEvent], _ links: Links) {
+        links.reply(.init(following: .init(log: "one", isResumed: false)))
+        for (index, event) in events.enumerated() { links.reply(.init(event: .init(number: index + 1, event: event))) }
+        links.reply(.init(isCaughtUp: true))
+    }
+
+    @Test func whatRanBeforeTheLogNoLongerRuns() async throws {
+        try save([asked("old", "Watch the log")] + watchedCommand(after: "old") + [asked(a, "Hello", after: "news-w")])
+        let links = Links(nil), connection = connect(links), seen = try await follow(connection)
+        reply([message(a)], links)
+        try await eventually { seen.isLoaded }
+        #expect(seen.records.last { $0.id == "task-log" }?.body == .task(.init(name: "Watch the log", isRunning: false)))
+        #expect(seen.ids.last == a)
+        await connection.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func whatTheLogDroppedWhileATaskRanIsShown(isRunning: Bool) async throws {
+        try save([asked("old", "Watch the log")] + watchedCommand(after: "old")
+            + [asked("dropped", "Something else", after: "news-w"), wrote("m1", ["type": "text", "text": "One"], after: "dropped"), asked(a, "Hello", after: "row-m1")])
+        let links = Links(nil), connection = connect(links), seen = try await follow(connection)
+        let task = ConversationBody.task(.init(name: "Watch the log", isRunning: isRunning, canStop: isRunning))
+        reply([.record(.init(id: "task-log", turnID: "old", actor: .agent, body: task)), message(a)], links)
+        try await eventually { seen.isLoaded }
+        #expect(seen.ids.filter { ["dropped", "m1:0", a].contains($0) } == ["dropped", "m1:0", a])
+        #expect(seen.records.last { $0.id == "task-log" }?.body == task)
+        await connection.stop()
+    }
+
     @Test func aNewConversationIsAlsoLoaded() async throws {
         try await withHelper { _, links in
             let seen = try await follow(connect(links))
@@ -146,6 +177,25 @@ struct ClaudeDirectConnectionTests {
         links.reply(.init(following: .init(log: "two", isResumed: false)))
         try await eventually { seen.isFinished }
         #expect(seen.ids == ["n"])
+    }
+
+    @Test func aConnectionThatBreaksBeforeTheFirstEventContinues() async throws {
+        let links = Links(nil), connection = connect(links), seen = try await follow(connection)
+        reply([], links)
+        try await eventually { seen.isLoaded }
+        links.breakAll()
+        try await eventually { links.count == 2 }
+        reply([message(a)], links)
+        try await eventually { seen.ids == [a] || seen.isFinished }
+        #expect(seen.ids == [a] && !seen.isFinished)
+        await connection.stop()
+    }
+
+    @Test func aHelperThatEndsIsNotAReplacedGraftty() async throws {
+        let links = Links(nil)
+        links.failure = POSIXError(.ENOENT)
+        links.firstFailure = HelperSocketError.refusedByHelper
+        await #expect(throws: POSIXError.self) { _ = try await connect(links).start() }
     }
 
     @Test func aHelperThatEndedEndsTheConversation() async throws {
@@ -204,6 +254,22 @@ struct ClaudeDirectConnectionTests {
         #expect(await connection.detail("m1:0", offset: 10_000) == Data())
         let diff = await connection.detail("m2:0", offset: 0).map { String(decoding: $0, as: UTF8.self) }
         #expect(diff?.contains("-one") == true && diff?.contains("+two") == true)
+        #expect(await connection.detail("nothing", offset: 0) == nil)
+    }
+
+    @Test func theOutputOfASubagentComesFromItsOwnFile() async throws {
+        try save([asked(a, "Hello")])
+        let main = try String(contentsOf: transcript, encoding: .utf8)
+        try save([["type": "user", "uuid": "s1", "parentUuid": NSNull(), "isSidechain": true, "agentId": "x", "message": ["role": "user", "content": "Look"]],
+                  wrote("s2", ["type": "tool_use", "id": "c1", "name": "Bash", "input": ["command": "ls"]], after: "s1").merging(["isSidechain": true]) { $1 },
+                  ["type": "user", "uuid": "s3", "parentUuid": "row-s2", "isSidechain": true,
+                   "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "c1", "content": "a file"]]]]])
+        let subagents = transcript.deletingPathExtension().appendingPathComponent("subagents")
+        try FileManager.default.createDirectory(at: subagents, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: transcript, to: subagents.appendingPathComponent("agent-x.jsonl"))
+        try main.write(to: transcript, atomically: true, encoding: .utf8)
+        let connection = connect(Links(nil))
+        #expect(await connection.detail("s2:0", offset: 0) == Data("a file".utf8))
         #expect(await connection.detail("nothing", offset: 0) == nil)
     }
 
@@ -330,10 +396,16 @@ private final class Links: @unchecked Sendable {
         get { lock.withLock { error } }
         set { lock.withLock { error = newValue } }
     }
+    /// Comes once, before `failure`.
+    var firstFailure: (any Error)?
     var count: Int { lock.withLock { ends.count } }
     var sent: [ChatHelperRequest] { lock.withLock { requests }.compactMap { try? JSONDecoder().decode(ChatHelperRequest.self, from: $0) } }
 
     func open() throws -> HelperLink {
+        if let firstFailure {
+            self.firstFailure = nil
+            throw firstFailure
+        }
         if let failure { throw failure }
         let (requests, input) = AsyncStream<Data>.makeStream(), (lines, output) = AsyncStream<Data>.makeStream()
         lock.withLock { ends.append((input, output)) }

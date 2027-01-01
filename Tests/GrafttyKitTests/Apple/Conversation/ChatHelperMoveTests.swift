@@ -153,9 +153,108 @@ struct ChatHelperMoveTests {
         try save([asked(a, "Hello"), wrote("m1", "One", after: a), asked(b, "Also this", after: "row-m1"), wrote("m2", "Two", after: b)])
         try await withPane { _, app, _ in
             #expect(app.deliveries(b).last == .seen)
-            #expect(app.latest("m2:0") != nil)
+            #expect(app.latest("m1:0") != nil && app.latest("m2:0") != nil)
             let again = try await app.send("Also this", id: b)
             #expect(again == .accepted && claude.messages(2) == [])
+        }
+    }
+
+    @Test func claudeAnswersItsLastBackgroundTaskBeforeItMoves() async throws {
+        func state(_ state: String) -> [String: Any] { ["type": "system", "subtype": "session_state_changed", "state": state] }
+        try await withPane { _, app, _ in
+            try await startTurn(app)
+            try claude.say(state("running"), ["type": "system", "subtype": "background_tasks_changed", "tasks": [["task_id": "t"]]],
+                           ["type": "system", "subtype": "task_started", "task_id": "t", "description": "Run the tests"])
+            try await eventually { app.latest("task-t") != nil }
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            try claude.finish()
+            try claude.say(["type": "system", "subtype": "task_notification", "task_id": "t", "status": "completed", "summary": "Done"])
+            try await eventually { app.latest("task-t") == .task(.init(name: "Run the tests", isRunning: false)) }
+            #expect(try await placement(app) == "chat")
+            try claude.write("m9", "The tests pass")
+            try claude.finish()
+            try claude.say(state("idle"))
+            try await eventually { claude.wasStarted(2) }
+            #expect(app.latest("m9-ended") == .turn(.ended(.completed)))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aClaudeThatFailsStillMoves(isWorking: Bool) async throws {
+        if !isWorking { try claude.set("mute") }
+        try await withPane { _, app, _ in
+            let first = try await claude.processes().claude
+            if isWorking { try await startTurn(app) } else { #expect(try await app.send("Hello", id: a) == .accepted) }
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            kill(first, SIGKILL)
+            try await eventually { claude.wasStarted(2) }
+            #expect(!claude.arguments(2).contains("-p"))
+        }
+    }
+
+    @Test func whatHappenedInTheTerminalIsInChatWhenChatWasEmpty() async throws {
+        try save([asked("old", "Before"), wrote("m0", "Old answer", after: "old")])
+        try await withPane { _, app, _ in
+            _ = try await claude.processes()
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            _ = try await claude.processes(2)
+            try save([asked("old", "Before"), wrote("m0", "Old answer", after: "old"),
+                      asked(b, "In the terminal", after: "row-m0"), wrote("m2", "Two", after: b)])
+            #expect(try await app.perform(.runInChat) == .accepted)
+            #expect(app.records.map(\.id).filter { ["old", "m0:0", b, "m2:0"].contains($0) } == [b, "m2:0"])
+        }
+    }
+
+    @Test func whatClaudeTookBackInTheTerminalIsNotInChat() async throws {
+        try await withPane { _, app, _ in
+            _ = try await claude.processes()
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            _ = try await claude.processes(2)
+            try save([asked(a, "Hello"), wrote("m1", "Broken", after: a),
+                      wrote("m2", "Whole", after: "row-m1").merging(["supersedesUuids": ["row-m1"]]) { $1 }])
+            #expect(try await app.perform(.runInChat) == .accepted)
+            #expect(app.events.contains(.removed(id: "m1:0")) && app.latest("m2:0") != nil)
+        }
+    }
+
+    @Test func claudeKeepsTheModeThatTheUserChoseInTheTerminal() async throws {
+        try await withPane { _, app, _ in
+            _ = try await claude.processes()
+            #expect(try await app.perform(.setMode("acceptEdits")) == .accepted)
+            #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
+            _ = try await claude.processes(2)
+            #expect(claude.arguments(2).contains("acceptEdits"))
+            try save([asked(a, "Hello").merging(["permissionMode": "acceptEdits"]) { $1 }, wrote("m1", "One", after: a),
+                      ["type": "permission-mode", "permissionMode": "default"]])
+            #expect(try await app.perform(.runInChat) == .accepted)
+            try await eventually { claude.wasStarted(3) }
+            #expect(claude.arguments(3).contains("default") && !claude.arguments(3).contains("acceptEdits"))
+        }
+    }
+
+    @Test func whatClaudeFinishedWhileTheHelperWasGoneIsWhole() async throws {
+        let files = folder.appendingPathComponent("chat/\(configuration.sessionID)")
+        try PrivateFile.ensureDirectory(at: files)
+        var log = ChatHelperLog(file: files.appendingPathComponent("log.jsonl"))
+        let step = ConversationStep(tool: "Bash", command: "ls", state: .running)
+        for event: ConversationEvent in [
+            .record(.init(id: a, turnID: a, actor: .user, body: .message(.init(text: "Hello", submissionID: a, delivery: .seen)))),
+            .record(.init(id: a + "-started", turnID: a, causeID: a, actor: .user, body: .turn(.started))),
+            .record(.init(id: "m1:0", turnID: a, actor: .agent, body: .step(step))),
+            .record(.init(id: "m2:0", turnID: a, actor: .agent, body: .message(.init(text: "", isComplete: false)))),
+            .textDelta(id: "m2:0", delta: "The fold"),
+        ] { _ = log.append(event) }
+        try save([asked(a, "Hello"),
+                  ["type": "assistant", "uuid": "row-m1", "parentUuid": a, "message": ["id": "m1", "role": "assistant", "content": [
+                      ["type": "tool_use", "id": "c1", "name": "Bash", "input": ["command": "ls"]]]]],
+                  ["type": "user", "uuid": "result-c1", "parentUuid": "row-m1", "message": ["role": "user", "content": [
+                      ["type": "tool_result", "tool_use_id": "c1", "content": "a"]]]],
+                  wrote("m2", "The folder holds a.", after: "result-c1")])
+        try await withPane { _, app, _ in
+            guard case .step(let step) = app.latest("m1:0"), case .message(let message) = app.latest("m2:0") else { return #expect(Bool(false)) }
+            #expect(step.state == .finished)
+            #expect(message.text == "The folder holds a." && message.isComplete)
+            #expect(app.records.filter { $0.id == a + "-started" }.count == 1)
         }
     }
 
@@ -171,7 +270,12 @@ struct ChatHelperMoveTests {
             #expect(app.latest("task-log") == .task(.init(name: "Watch the log", isRunning: false)))
             _ = try await claude.processes(3)
             #expect(try await app.perform(.openInTerminal(.whenIdle)) == .accepted)
-            try await eventually { claude.wasStarted(4) }
+            _ = try await claude.processes(4)
+            try save([asked(a, "Hello"), asked(b, "Watch the log", after: a)] + watchedCommand(after: b)
+                + [asked("again", "In the terminal again", after: "news-w"), wrote("m3", "Three", after: "again")])
+            #expect(try await app.perform(.runInChat) == .accepted)
+            #expect(app.records.map(\.id).filter { ["again", "m3:0"].contains($0) } == ["again", "m3:0"])
+            #expect(app.records.filter { $0.id == "task-log" && $0.body == .task(.init(name: "Watch the log", isRunning: false)) }.count == 1)
         }
     }
 
@@ -212,6 +316,32 @@ struct ChatHelperMoveTests {
             _ = pane.shown()
             await helper.shutDown()
             // Claude's last words stay.
+            #expect(pane.shown() == "")
+        }
+    }
+
+    @Test func whatClaudeLeftRunningInItsTerminalEndsWithTheHelper() async throws {
+        try await withPane { helper, app, _ in
+            _ = try await claude.processes()
+            try claude.set("leaves")
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            let left = try await claude.processes(2).child
+            for _ in 0..<500 where await helper.exitStatus == nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(await helper.exitStatus == 0)
+            await helper.shutDown()
+            #expect(!isRunning(left))
+            if isRunning(left) { kill(left, SIGKILL) }
+        }
+    }
+
+    @Test func aHelperThatEndedDoesNotMoveClaude() async throws {
+        try await withPane { helper, app, pane in
+            _ = try await claude.processes()
+            #expect(try await app.perform(.openInTerminal(.stopNow)) == .accepted)
+            _ = try await claude.processes(2)
+            await helper.shutDown()
+            _ = pane.shown()
+            #expect(try await app.perform(.runInChat) == .refused("Claude is closing."))
             #expect(pane.shown() == "")
         }
     }

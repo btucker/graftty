@@ -68,9 +68,13 @@ public actor ChatHelper {
         /// It goes to its terminal once it is idle.
         case leavingChat
         case moving(Task<Void, Never>)
-        case terminal(ChatHelperTerminal)
+        case terminal(ChatHelperTerminal, before: Saved)
     }
 
+    /// What Claude's transcript held when Claude went to its terminal.
+    private struct Saved: Sendable { let recordIDs: Set<String>, modes: Int }
+
+    private static let isClosing = ConversationOutcome.refused("Claude is closing.")
     private static let isInTerminal = ConversationOutcome.refused("Claude runs in its terminal. Run it in Chat to do this here.")
 
     private struct OpenAsk {
@@ -89,6 +93,8 @@ public actor ChatHelper {
     private var page: ChatHelperPage?
     private var isShuttingDown = false
     private var claudeVersion: String?
+    /// What Claude last said about its session. Nil until it says something.
+    private var sessionState: String?
     private var model: String?
     private var effort: String?
     private var mode: String?
@@ -183,7 +189,7 @@ public actor ChatHelper {
     func shutDown() async {
         isShuttingDown = true
         if case .moving(let move) = placement { await move.value }
-        if case .terminal(let terminal) = placement {
+        if case .terminal(let terminal, _) = placement {
             let isRunning = terminal.identity.isRunning
             await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
             page?.give(to: getpgrp())
@@ -260,6 +266,7 @@ public actor ChatHelper {
         try? FileManager.default.removeItem(at: claudeRecord)
         for event in log.endingOpenWork(ended.ending ?? .cutOff) { emit(event) }
         decoder = ClaudeStreamDecoder()
+        sessionState = nil
         asks = [:]
         taskIDs = []
         for message in queue.messages where message.state == .given { move(message.id, to: .uncertain) }
@@ -273,6 +280,7 @@ public actor ChatHelper {
         } else if !isShuttingDown {
             for message in queue.messages where message.state == .waiting { move(message.id, to: .held) }
         }
+        moveIfIdle()
     }
 
     // MARK: Moving
@@ -285,6 +293,7 @@ public actor ChatHelper {
     }
 
     private func move(_ move: AgentMove, then reply: @escaping Reply) {
+        guard !isShuttingDown else { return reply(Self.isClosing) }
         switch placement {
         case .terminal: return reply(.accepted)
         case .moving: return reply(.refused("Claude is moving. Try again in a moment."))
@@ -305,7 +314,11 @@ public actor ChatHelper {
     private func openTerminal() async -> ConversationOutcome {
         for message in queue.messages where message.state == .waiting { move(message.id, to: .held) }
         await endClaude(as: .stopped)
-        guard !isShuttingDown, let page else { return .refused("Claude is closing.") }
+        let before = await Task.detached { [transcript] in
+            let saved = transcript.flatMap { try? ClaudeTranscriptImport.session(at: $0) }
+            return Saved(recordIDs: Set(saved?.events.compactMap(\.recordID) ?? []), modes: saved?.modes.count ?? 0)
+        }.value
+        guard !isShuttingDown, let page else { return Self.isClosing }
         page.close()
         do {
             var environment = configuration.environment
@@ -316,10 +329,10 @@ public actor ChatHelper {
                     sessionID: configuration.sessionID, resume: transcript != nil, model: model, effort: effort, mode: mode),
                 environment: environment, directory: configuration.directory, pane: page)
             try? PrivateFile.write(JSONEncoder().encode(terminal.identity), to: claudeRecord)
-            placement = .terminal(terminal)
+            placement = .terminal(terminal, before: before)
             Task {
                 let status = await terminal.exit.value
-                if case .terminal(let current) = placement, current === terminal, !isShuttingDown { stop(with: status) }
+                if case .terminal(let current, _) = placement, current === terminal, !isShuttingDown { stop(with: status) }
             }
             return .accepted
         } catch {
@@ -331,37 +344,54 @@ public actor ChatHelper {
     }
 
     private func moveToChat(then reply: @escaping Reply) {
+        guard !isShuttingDown else { return reply(Self.isClosing) }
         switch placement {
         case .moving: return reply(.refused("Claude is moving. Try again in a moment."))
         case .chat, .leavingChat:
             placement = .chat
             return reply(.accepted)
-        case .terminal(let terminal):
+        case .terminal(let terminal, let before):
             placement = .moving(Task {
                 await ChatHelperClaude.end(terminal.identity, patience: configuration.patience.toEnd)
                 _ = await terminal.exit.value
                 try? FileManager.default.removeItem(at: claudeRecord)
                 page?.give(to: getpgrp())
                 page?.open()
-                catchUp()
+                catchUp(since: before)
                 for event in log.endingOpenWork(.cutOff) { emit(event) }
                 placement = .chat
                 startClaude()
-                reply(isShuttingDown ? .refused("Claude is closing.") : .accepted)
+                reply(isShuttingDown ? Self.isClosing : .accepted)
             })
         }
     }
 
     /// Reports what Claude did while nobody followed it.
-    private func catchUp() {
-        guard let saved = transcript.flatMap({ try? ClaudeTranscriptImport.events(at: $0) }) else { return }
-        let known = Set(log.history().compactMap { if case .record(let record) = $0.event { record.id } else { nil } })
-        // Graftty reads what is older than the log by itself.
-        let last = saved.lastIndex { if case .record(let record) = $0 { known.contains(record.id) } else { false } } ?? saved.endIndex
-        for (index, event) in saved.enumerated() {
-            guard case .record(let record) = event, index > last || queue[record.id]?.state == .uncertain else { continue }
-            emit(.record(settle(record)))
+    private func catchUp(since before: Saved? = nil) {
+        guard let session = transcript.flatMap({ try? ClaudeTranscriptImport.session(at: $0) }) else { return }
+        let saved = session.events
+        let uncertain = Set(queue.messages.filter { $0.state == .uncertain }.map(\.id)), unfinished = Set(log.open.map(\.id))
+        let known = (before?.recordIDs ?? []).union(log.history().compactMap(\.event.recordID))
+        let lastKnown = saved.lastIndex { event in
+            guard let id = event.recordID, known.contains(id), !uncertain.contains(id) else { return false }
+            return if case .record(let record) = event { record.marksPlace } else { true }
         }
+        let firstUncertain = saved.firstIndex { $0.recordID.map(uncertain.contains) ?? false }
+        // Graftty reads what is older than the log by itself.
+        let news = lastKnown.map { $0 + 1 } ?? firstUncertain ?? (before == nil ? saved.endIndex : saved.startIndex)
+        func isNews(_ record: ConversationRecord, at index: Int) -> Bool {
+            if uncertain.contains(record.id) { return true }
+            if unfinished.contains(record.id) { return !record.isOpen }
+            return index >= news && (record.marksPlace || !known.contains(record.id))
+        }
+        for (index, event) in saved.enumerated() {
+            switch event {
+            case .record(let record) where isNews(record, at: index): emit(.record(settle(record)))
+            case .removed where index >= news: emit(event)
+            case .record, .removed, .textDelta, .settings, .ended, .historyLoaded, .unknown: break
+            }
+        }
+        if let before, session.modes.count > before.modes { mode = session.modes.last }
     }
 
     private func endClaude(as reason: ConversationTurn.Reason) async {
@@ -454,9 +484,10 @@ public actor ChatHelper {
                      background: background, openAsks: openAsks, placement: isInChat ? "chat" : "terminal")
     }
 
-    /// Nothing runs or waits, also not in the background.
+    /// Nothing runs or waits, also not in the background. After a background command ends, only `sessionState` tells that
+    /// Claude still has to answer it.
     private var isIdle: Bool {
-        !queue.messages.contains { $0.state == .waiting || $0.state == .given } && !log.open.contains { record in
+        [nil, "idle"].contains(sessionState) && !queue.messages.contains { $0.state == .waiting || $0.state == .given } && !log.open.contains { record in
             switch record.body {
             case .turn, .ask, .task: true
             case .message, .step, .result, .notice, .unknown: false
@@ -773,6 +804,7 @@ public actor ChatHelper {
         claudeVersion = message?["claude_code_version"] as? String ?? claudeVersion
         // Approving a plan changes it too.
         if type == "system" { mode = message?["permissionMode"] as? String ?? mode }
+        if message?["subtype"] as? String == "session_state_changed" { sessionState = message?["state"] as? String }
         for var event in decoder.decode(line) {
             if case .record(let record) = event {
                 event = .record(settle(record))

@@ -20,14 +20,17 @@ final class ChatHelperTerminal: Sendable {
             return 1
         }
         Thread.detachNewThread {
-            var status: Int32 = 0
+            var info = siginfo_t(), status: Int32 = 0
             while true {
-                let result = waitpid(pid, &status, WUNTRACED)
+                let result = waitid(P_PID, id_t(pid), &info, WEXITED | WSTOPPED | WNOWAIT)
                 if result == -1, errno == EINTR { continue }
+                guard result == 0, info.si_code == CLD_STOPPED else { break }
                 // No shell is in front of it that could continue it.
-                if result == pid, status & 0x7F == 0x7F { killpg(pid, SIGCONT); continue }
-                break
+                killpg(pid, SIGCONT)
             }
+            // Until it is waited for, no other group can get its number.
+            killpg(pid, SIGKILL)
+            while waitpid(pid, &status, 0) == -1, errno == EINTR {}
             let signal = status & 0x7F
             continuation.yield(signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
             continuation.finish()
