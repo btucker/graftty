@@ -1,5 +1,5 @@
 import Foundation
-import GrafttyProtocol
+@testable import GrafttyProtocol
 import Testing
 
 @Suite(.timeLimit(.minutes(1)))
@@ -101,8 +101,8 @@ struct SampleConversationTests {
         let ask = try #require(page.view.requests.last?.rows.compactMap { if case .ask(let record) = $0.content { record } else { nil } }.last)
         guard case .ask(let content) = ask.body, let question = content.questions.first, let option = question.options.first else { throw CancellationError() }
         let decision = AgentChatDecision.answers([question.id: [option.label]])
-        #expect(await client.perform(.answer(askID: ask.id, answerID: "1", decision: decision, note: nil)) == .accepted)
-        #expect(await client.perform(.answer(askID: ask.id, answerID: "2", decision: decision, note: nil)) == .alreadyAnswered(summary: option.label))
+        #expect(await client.perform(.answer(askID: ask.id, answerID: "1", decision: decision, mode: nil, note: nil)) == .accepted)
+        #expect(await client.perform(.answer(askID: ask.id, answerID: "2", decision: decision, mode: nil, note: nil)) == .alreadyAnswered(summary: option.label))
         var iterator = updates.makeAsyncIterator()
         let update = try #require(await iterator.next())
         #expect(update.sequence == page.cursor.sequence + 1)
@@ -146,5 +146,19 @@ struct SampleConversationTests {
         let (page, _) = try await Self.attach(client)
         #expect(page.view.requests.last?.rows.count == 1)
         #expect(page.view.requests.last?.id == "mine")
+    }
+
+    @Test(arguments: [nil, "It had a screenshot."])
+    func sendingAMessageThatWaitsReleasesItUnlessItIsBlocked(reason: String?) async throws {
+        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: .held(blocked: reason))
+        let client = SampleConversation.client(events: [.record(.init(id: "mine", actor: .user, body: .message(waiting)))])
+        let outcome = await client.perform(.send(id: "mine", text: "Thanks", files: [], images: [], afterThisTurn: false))
+        #expect(outcome == (reason.map { .refused($0) } ?? .accepted))
+        let (page, _) = try await Self.attach(client)
+        guard case .message(let record)? = page.view.requests.last?.rows.first?.content, case .message(let message) = record.body else {
+            Issue.record("the message is gone")
+            return
+        }
+        #expect(message.delivery == (reason == nil ? .seen : .held(blocked: reason)))
     }
 }

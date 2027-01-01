@@ -49,6 +49,11 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
 
     public enum Delivery: Codable, Sendable, Equatable {
         case sending, queued, sent, seen
+        /// It waits until the user sends it again, and has no `turnID`. When
+        /// that can't be done, `blocked` tells the user why. A connection
+        /// reports that it was sent before the turn that takes it starts.
+        /// Its history has only the latest state of a message that waits.
+        case held(blocked: String?)
         case failed(retrySafe: Bool)
         case uncertain
         case unknown(String)
@@ -98,10 +103,12 @@ public struct ConversationStep: Codable, Sendable, Equatable {
     public var outputBytes: Int
     public var outputTail: String
     public var state: State
+    /// The agent's own reviewer that approved it without the user.
+    public var approvedBy: String?
 
     public init(tool: String, summary: String? = nil, command: String? = nil, folder: String? = nil,
                 paths: [String] = [], added: Int? = nil, removed: Int? = nil, exitStatus: Int? = nil,
-                outputBytes: Int = 0, outputTail: String = "", state: State) {
+                outputBytes: Int = 0, outputTail: String = "", state: State, approvedBy: String? = nil) {
         self.tool = tool
         self.summary = summary
         self.command = command
@@ -113,6 +120,7 @@ public struct ConversationStep: Codable, Sendable, Equatable {
         self.outputBytes = outputBytes
         self.outputTail = Self.tail(of: outputTail)
         self.state = state
+        self.approvedBy = approvedBy
     }
 
     private static func tail(of output: String) -> String {

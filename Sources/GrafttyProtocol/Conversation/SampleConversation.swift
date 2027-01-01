@@ -89,6 +89,10 @@ public enum SampleConversation: String, CaseIterable, Sendable {
     /// A client that serves this sample. With a pace, the newest turn arrives
     /// piece by piece after the page, and then waits for commands.
     public func client(pace: Duration = .zero) -> ConversationClient {
+        Self.client(events: events, pace: pace)
+    }
+
+    static func client(events: [ConversationEvent], pace: Duration = .zero) -> ConversationClient {
         let host = SampleHost(events: events, pace: pace)
         return ConversationClient(
             open: { await host.open(after: $0) },
@@ -274,7 +278,7 @@ private actor SampleHost {
             switch event {
             case .record(let record): records[record.id] = record
             case .removed(let id): records[id] = nil
-            case .textDelta, .settings, .ended, .unknown: break
+            case .textDelta, .settings, .ended, .historyLoaded, .unknown: break
             }
         }
         let change = deriver.apply(events)
@@ -282,6 +286,10 @@ private actor SampleHost {
         let update = ConversationUpdate(sequence: history.count + 1, change: change)
         history.append(update)
         for viewer in viewers.values { viewer.yield(update) }
+    }
+
+    private static func delivery(of record: ConversationRecord) -> ConversationMessage.Delivery? {
+        if case .message(let message) = record.body { message.delivery } else { nil }
     }
 
     private func publish(_ record: ConversationRecord, _ body: ConversationBody) {
@@ -293,7 +301,9 @@ private actor SampleHost {
     func perform(_ command: ConversationCommand) -> ConversationOutcome {
         switch command {
         case .send(let id, let text, _, _, let afterThisTurn):
-            if records[id] == nil {
+            let delivery = records[id].flatMap(Self.delivery(of:))
+            if case .held(let blocked?) = delivery { return .refused(blocked) }
+            if records[id] == nil || delivery == .held(blocked: nil) {
                 let message = ConversationMessage(text: text, submissionID: id, delivery: afterThisTurn ? .queued : .seen, startsNextTurn: afterThisTurn)
                 publish([.record(.init(id: id, actor: .user, at: Date(), body: .message(message)))])
             }
@@ -304,7 +314,7 @@ private actor SampleHost {
         case .takeBack(let id):
             guard case .message(let message)? = records[id]?.body, message.startsNextTurn else { return Self.alreadySeen }
             publish([.removed(id: id)])
-        case .answer(let askID, _, let decision, let note):
+        case .answer(let askID, _, let decision, _, let note):
             guard let record = records[askID], case .ask(var ask) = record.body else { return .refused("This question is gone.") }
             if case .answered(let summary) = ask.state { return .alreadyAnswered(summary: summary) }
             ask.state = .answered(summary: Self.summary(decision, note: note))

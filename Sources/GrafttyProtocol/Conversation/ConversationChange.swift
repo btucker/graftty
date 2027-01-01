@@ -8,14 +8,17 @@ public struct ConversationChange: Codable, Sendable, Equatable {
     public var moments: [ConversationMoment]?
     public var results: [ConversationResult]?
     public var settings: ConversationSettings?
+    /// For the page's `readRowID`. It is not part of the view.
+    public var readRowID: String?
 
     public init(requests: [ConversationRequestChange] = [], removed: [String] = [], moments: [ConversationMoment]? = nil,
-                results: [ConversationResult]? = nil, settings: ConversationSettings? = nil) {
+                results: [ConversationResult]? = nil, settings: ConversationSettings? = nil, readRowID: String? = nil) {
         self.requests = requests
         self.removed = removed
         self.moments = moments
         self.results = results
         self.settings = settings
+        self.readRowID = readRowID
     }
 }
 
