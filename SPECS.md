@@ -3712,7 +3712,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.25** While the iPhone picker displays pinned agents, the application shall use wider tiles with four across at typical phone widths and at most five across on wider layouts.
 
-**IOS-13.26** When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control when the terminal connects.
+**IOS-13.26** When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control once its terminal is shown and connected.
 
 **IOS-13.27** When a question-card drag ends with more vertical than horizontal displacement or its projected endpoint crosses the origin, the application shall leave the card in place and preserve terminal control.
 
@@ -3800,7 +3800,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.17** When an authenticated panes-state snapshot still contains the selected worktree but its layout no longer includes `MobileAppModel.focusedPaneId`'s session name, the application shall reset `focusedPaneId` to the first leaf of the worktree's current layout (or nil if the worktree has no panes).
 
-**IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column.
+**IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column while it shows the terminal.
 
 **IPAD-1.19** While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 
@@ -7106,7 +7106,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.204** While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.
 
-**AGENT-6.205** When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.
+**AGENT-6.205** When an authenticated viewer sends a message, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.
 
 **AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
@@ -7623,6 +7623,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.531** When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall only scroll it.
 
 **AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
+
+**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor a notice that control of its terminal changed, and while the agent shows its terminal and this device does not control it, the application shall show Take Control.
+
+**AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.
+
+**AGENT-6.535** When an agent opens in Chat on iPhone or iPad, the application shall leave its terminal with the device that controls it, or with none, by reporting the terminal hidden from its first message to the host and sending no input, no resize and no request for control.
+
+**AGENT-6.536** While an agent shows Chat on iPhone or iPad, when control of its terminal changes, the application shall keep the unsent message, the keyboard, the focus and the scroll position of Chat.
+
+**AGENT-6.537** While an agent shows Chat on Mac and another device controls its terminal, the application shall not show Take Control, and when the user sends a message, the application shall deliver it and leave control and the terminal's size as they were.
 
 ## CLI — CLI
 

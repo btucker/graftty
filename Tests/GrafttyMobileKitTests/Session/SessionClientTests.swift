@@ -989,6 +989,12 @@ struct SessionClientTests {
 
         func close() { closed = true }
 
+        func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async {
+            try? await send(.text(WebControlEnvelope.takeControl(
+                clientID: clientID, kind: kind, cols: UInt16(cols), rows: UInt16(rows)
+            ).encoded()))
+        }
+
         func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
             try? await send(.text(WebControlEnvelope.ownerResize(
                 clientID: clientID, epoch: epoch, cols: UInt16(cols), rows: UInt16(rows)
@@ -2941,7 +2947,7 @@ struct SessionClientTests {
         #expect(takeovers.first?.3 == 40)
     }
 
-    @Test("@spec IOS-13.26: When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control when the terminal connects.", .timeLimit(.minutes(1)))
+    @Test("@spec IOS-13.26: When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control once its terminal is shown and connected.", .timeLimit(.minutes(1)))
     func terminalOpenedBySwipeClaimsControlAfterOwnershipArrives() async throws {
         let ws = FakeWS()
         let client = SessionClient(sessionName: "swipe-open", webSocketFactory: { ws })
@@ -2964,6 +2970,34 @@ struct SessionClientTests {
         try confirmFollower(client, cols: 120, rows: 40)
         try await waitUntil("takeover after the ownership snapshot") { envelopes(ws).contains(takeover) }
         #expect(envelopes(ws).filter { $0 == takeover }.count == 1)
+    }
+
+    @Test("A request for control waits until the host knows that the terminal is visible", .timeLimit(.minutes(1)))
+    func controlFollowsAPendingVisibilityReport() async throws {
+        let ws = DelayedReceiveWS(holdVisibility: true)
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { ws.releaseVisibility(); client.stop(); ws.fail(CancellationError()) }
+        try await waitUntil("a connection") { ws.receiveCalls == 1 }
+        try confirmFollower(client)
+
+        func controls() -> [WebControlEnvelope] {
+            ws.sent.compactMap { frame in
+                guard case .text(let text) = frame, let envelope = try? WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
+                switch envelope {
+                case .visibility, .takeControl: return envelope
+                default: return nil
+                }
+            }
+        }
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        client.takeControl()
+        try await waitUntil("the held report") { ws.visibilityPending }
+        try await expectNever("a request before the report", for: .milliseconds(200)) { !controls().isEmpty }
+        ws.releaseVisibility()
+        try await waitUntil("both") { controls().count == 2 }
+        #expect(controls().first == .visibility(.visible))
     }
 
     @Test("@spec IOS-4.40: When a follower presenting an authoritative canvas requests display control, the application shall claim at the canvas's authoritative grid rather than a memoized pre-canvas viewport, so the claim itself never resizes the PTY; the confirmed physical viewport that follows carries the owner's real grid.")

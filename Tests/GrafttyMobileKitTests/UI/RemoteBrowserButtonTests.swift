@@ -1569,7 +1569,7 @@ struct RemoteBrowserButtonTests {
 
     /// The iPad's detail column over a live agent and shell, with Chat supplied.
     @MainActor
-    private final class AgentPage: AgentPageViews {
+    private final class AgentPage: AgentTerminalPage {
         let panes: LinkPanes
         let state: MobileAppModel
         let chats = MobileChatTab.makeStore()
@@ -1578,10 +1578,13 @@ struct RemoteBrowserButtonTests {
         let agentClient: SessionClient
         /// Whether Chat reaches the agent. Without it Chat has no message field.
         private let connects: Bool
+        private let items: [AgentChatItem]
         private var isAsking = false
 
-        init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false) throws {
+        init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false,
+             items: [AgentChatItem] = []) throws {
             self.connects = connects
+            self.items = items
             panes = try LinkPanes()
             state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
             state.agentViews.setMode(mode, focusedAgentHasChat: true)
@@ -1621,7 +1624,7 @@ struct RemoteBrowserButtonTests {
             }
             .modifier(AgentStage(window: state, tabs: { [state] in state.tabsOnStage }, sizeClass: .regular))
             .environment(\.mobileChatModels, chats)
-            .environment(\.mobileAgentChatConnection, connects ? suppliedChat(asking: isAsking) : nil), iPad: true, width: 1000)
+            .environment(\.mobileAgentChatConnection, connects ? suppliedChat(asking: isAsking, items: items) : nil), iPad: true, width: 1000)
         }
     }
 
@@ -1753,13 +1756,8 @@ struct RemoteBrowserButtonTests {
     func aChangeOfModeKeepsTerminalControl(isOwner: Bool) async throws {
         let page = try AgentPage(mode: .terminal, reportsControl: true)
         defer { page.panes.close() }
-        let client = page.agentClient, socket = page.panes.sockets[0]
-        try await waitUntil("a live terminal") { client.connectionState == .live && socket.clientID != nil }
-        let device = try #require(socket.clientID)
-        client.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
-            sessionName: "agent", ownerClientID: isOwner ? device : .init("desktop"), ownerKind: isOwner ? .ios : .mac,
-            grid: .init(cols: 80, rows: 24), epoch: 1)).encoded())
-        try #require(client.isOwner == isOwner)
+        let client = page.agentClient, socket = page.agentSocket
+        try await reportOwner(isOwner ? .thisDevice : .anotherDevice, in: page)
         try page.mount()
         try await waitUntil("the terminal") { !page.terminals.isEmpty }
         try await Task.sleep(for: .milliseconds(300))
@@ -1938,25 +1936,28 @@ struct RemoteBrowserButtonTests {
 
     /// The iPhone's session screen in its navigation stack.
     @MainActor @Observable
-    fileprivate final class PhonePage: AgentPageViews {
+    fileprivate final class PhonePage: AgentTerminalPage {
         static let path = "/agents"
         @ObservationIgnored fileprivate let panes: LinkPanes
         @ObservationIgnored let chats = MobileChatTab.makeStore()
         @ObservationIgnored let state: MobileAppModel
         var agentViews: AgentViewStore { state.agentViews }
         @ObservationIgnored private(set) var clients: [String: SessionClient] = [:]
+        var agentClient: SessionClient { clients["agent"]! }
         /// How often the page listed the worktree's previews.
         @ObservationIgnored private(set) var lists = 0
         /// Whether Chat reaches the agent. Without it Chat has no message field.
         @ObservationIgnored private let connects: Bool
+        @ObservationIgnored private let items: [AgentChatItem]
         private var isAsking = false
         var navigation = NavigationPath()
         var offers: [RemoteOpenOffer] = []
         var scenePhase = ScenePhase.active
         var rows: [WorktreePanes] { state.latestWorktrees }
 
-        init(mode: AgentViewMode = .terminal, connects: Bool = true, reportsControl: Bool = false) throws {
+        init(mode: AgentViewMode = .terminal, connects: Bool = true, reportsControl: Bool = false, items: [AgentChatItem] = []) throws {
             self.connects = connects
+            self.items = items
             panes = try LinkPanes()
             state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
             state.agentViews.setMode(mode, focusedAgentHasChat: true)
@@ -1988,10 +1989,12 @@ struct RemoteBrowserButtonTests {
         }
 
         /// Replaces the screen, as choosing an agent does. Nil goes back to the list.
-        func open(_ session: String?) {
+        /// `takesControl` opens it as a swipe on its card does.
+        func open(_ session: String?, takesControl: Bool = false) {
             state.select(hostID: panes.host.id, worktreePath: session.map { _ in Self.path }, paneID: session)
             navigation = NavigationPath(session.map {
-                [SessionStep(host: panes.host, worktreePath: Self.path, sessionName: $0, title: $0, continuesWorktreeVisit: true)]
+                [SessionStep(host: panes.host, worktreePath: Self.path, sessionName: $0, title: $0, takesControl: takesControl,
+                             continuesWorktreeVisit: true)]
             } ?? [])
         }
 
@@ -2016,7 +2019,7 @@ struct RemoteBrowserButtonTests {
                     }
                 }
                 .environment(\.mobileChatModels, page.chats)
-                .environment(\.mobileAgentChatConnection, page.connects ? suppliedChat(asking: page.isAsking) : nil)
+                .environment(\.mobileAgentChatConnection, page.connects ? suppliedChat(asking: page.isAsking, items: page.items) : nil)
                 .environment(\.scenePhase, page.scenePhase)
             }
         }
@@ -2028,6 +2031,23 @@ struct RemoteBrowserButtonTests {
         try await change()
         try await Task.sleep(for: .milliseconds(400))
         return Array(socket.sent.dropFirst(before))
+    }
+
+    enum TerminalOwner: CaseIterable { case thisDevice, anotherDevice, nobody }
+
+    /// Says who controls the agent's terminal, as its host does. Each change needs a later `epoch`.
+    private func reportOwner(_ owner: TerminalOwner, in page: some AgentTerminalPage, epoch: UInt64 = 1) async throws {
+        let client = page.agentClient, socket = page.agentSocket
+        try await waitUntil("a live terminal") { client.connectionState == .live && socket.clientID != nil }
+        let id: DisplayClientID? = switch owner {
+        case .thisDevice: try #require(socket.clientID)
+        case .anotherDevice: .init("desktop")
+        case .nobody: nil
+        }
+        client.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "agent", ownerClientID: id, ownerKind: id.map { _ in owner == .thisDevice ? .ios : .mac },
+            grid: .init(cols: 80, rows: 24), epoch: epoch)).encoded())
+        try #require(client.isOwner == (owner == .thisDevice) && client.canTakeControl == (owner != .thisDevice))
     }
 
     private func agentViewSwitch(in page: some AgentPageViews) -> NSObject? { button("Agent view", in: page) }
@@ -2220,13 +2240,8 @@ struct RemoteBrowserButtonTests {
         defer { page.panes.close() }
         var requests = 0
         page.panes.feed.providerForTesting = { _ in { await MainActor.run { requests += 1 }; return nil } }
-        let client = try #require(page.clients["agent"]), socket = page.panes.sockets[0]
-        try await waitUntil("a live terminal") { client.connectionState == .live && socket.clientID != nil }
-        let device = try #require(socket.clientID)
-        client.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
-            sessionName: "agent", ownerClientID: isOwner ? device : .init("desktop"), ownerKind: isOwner ? .ios : .mac,
-            grid: .init(cols: 80, rows: 24), epoch: 1)).encoded())
-        try #require(client.isOwner == isOwner)
+        let client = page.agentClient, socket = page.agentSocket
+        try await reportOwner(isOwner ? .thisDevice : .anotherDevice, in: page)
         page.open("agent")
         try page.mount()
         try await waitUntil("the terminal") { !page.terminals.isEmpty && agentViewSwitch(in: page) != nil }
@@ -2569,6 +2584,117 @@ struct RemoteBrowserButtonTests {
         #expect(!hints().contains { $0.localizedCaseInsensitiveContains("terminal") }, "\(hints())")
     }
 
+    /// Opens the agent in Chat while `owner` controls its terminal.
+    private func chatPage(iPad: Bool, owner: TerminalOwner, items: [AgentChatItem] = []) async throws -> any AgentTerminalPage {
+        let page: any AgentTerminalPage
+        if iPad {
+            let pad = try AgentPage(mode: .chat, reportsControl: true, items: items)
+            try await reportOwner(owner, in: pad)
+            try pad.mount()
+            page = pad
+        } else {
+            let phone = try PhonePage(mode: .chat, reportsControl: true, items: items)
+            try await reportOwner(owner, in: phone)
+            phone.open("agent")
+            try phone.mount()
+            page = phone
+        }
+        try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+        try await Task.sleep(for: .milliseconds(400))
+        return page
+    }
+
+    @Test("@spec AGENT-6.533: While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor a notice that control of its terminal changed, and while the agent shows its terminal and this device does not control it, the application shall show Take Control.",
+          .timeLimit(.minutes(1)), arguments: [false, true], [TerminalOwner.anotherDevice, .nobody])
+    func chatNeverOffersControl(iPad: Bool, owner: TerminalOwner) async throws {
+        let page = try await chatPage(iPad: iPad, owner: owner)
+        defer { page.panes.close() }
+        let interrupted = "Image paste was interrupted because pane control changed."
+        page.agentClient.imagePasteError = interrupted
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(button("Take Control", in: page) == nil)
+        #expect(button(interrupted, in: page) == nil)
+
+        page.state.flipAgentView()
+        try await waitUntil("the terminal's controls") {
+            !page.terminals.isEmpty && button("Take Control", in: page) != nil && button(interrupted, in: page) != nil
+        }
+        page.state.flipAgentView()
+        try await waitUntil("Chat without them") {
+            page.terminals.isEmpty && button("Take Control", in: page) == nil && button(interrupted, in: page) == nil
+        }
+    }
+
+    @Test("@spec AGENT-6.534: When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once.",
+          .timeLimit(.minutes(1)), arguments: [TerminalOwner.anotherDevice, .nobody])
+    func chatHoldsARequestForControl(owner: TerminalOwner) async throws {
+        let page = try PhonePage(mode: .chat, connects: false, reportsControl: true)
+        defer { page.panes.close() }
+        let socket = page.agentSocket
+        func requests() -> Int { socket.sent.filter { $0 == .control }.count }
+        try await reportOwner(owner, in: page)
+        page.open("agent", takesControl: true)
+        try page.mount()
+        try await waitUntil("Chat without a connection") { button("Show Terminal", in: page) != nil }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(requests() == 0)
+
+        _ = button("Show Terminal", in: page)?.accessibilityActivate()
+        try await waitUntil("the request for control") { requests() > 0 && !page.terminals.isEmpty }
+        // The host refuses control to a device that it thinks shows no terminal.
+        let before = socket.sent.prefix { $0 != .control }
+        #expect(before.last { if case .visibility = $0 { true } else { false } } == .visibility(.visible))
+
+        try await reportOwner(.thisDevice, in: page, epoch: 2)
+        try await reportOwner(.anotherDevice, in: page, epoch: 3)
+        _ = backToChat(in: page)?.accessibilityActivate()
+        try await waitUntil("Chat again") { page.terminals.isEmpty && button("Show Terminal", in: page) != nil }
+        _ = button("Show Terminal", in: page)?.accessibilityActivate()
+        try await waitUntil("the terminal again") { !page.terminals.isEmpty }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(requests() == 1)
+    }
+
+    @Test("@spec AGENT-6.535: When an agent opens in Chat on iPhone or iPad, the application shall leave its terminal with the device that controls it, or with none, by reporting the terminal hidden from its first message to the host and sending no input, no resize and no request for control.",
+          .timeLimit(.minutes(1)), arguments: [false, true], TerminalOwner.allCases)
+    func openingChatLeavesControlAlone(iPad: Bool, owner: TerminalOwner) async throws {
+        let page = try await chatPage(iPad: iPad, owner: owner)
+        defer { page.panes.close() }
+        // The host gives a terminal to the next device that reports it visible.
+        #expect(page.agentSocket.sent.contains(.hello(visible: false)))
+        #expect(page.agentSocket.sent.allSatisfy { [.hello(visible: false), .visibility(.hidden)].contains($0) }, "\(page.agentSocket.sent)")
+        #expect(page.agentClient.isOwner == (owner == .thisDevice) && page.agentClient.isOwnerless == (owner == .nobody))
+    }
+
+    @Test("@spec AGENT-6.536: While an agent shows Chat on iPhone or iPad, when control of its terminal changes, the application shall keep the unsent message, the keyboard, the focus and the scroll position of Chat.",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func aChangeOfControlLeavesChatAlone(iPad: Bool) async throws {
+        let items = (0..<60).map { AgentChatItem(id: "\($0)", turnID: nil, kind: $0 % 2 == 0 ? .user : .agent, text: "Message \($0)", isComplete: true) }
+        let page = try await chatPage(iPad: iPad, owner: .thisDevice, items: items)
+        defer { page.panes.close() }
+        page.agentChat.draft = "Half a thought"
+        let composer = try #require(page.find(UITextView.self) { $0.isEditable }.first)
+        try #require(composer.becomeFirstResponder())
+        func conversation() -> UIScrollView? {
+            page.find(UIScrollView.self) { !($0 is UITextView) }.max { $0.contentSize.height < $1.contentSize.height }
+        }
+        let list = try #require(conversation())
+        try #require(list.contentSize.height > list.bounds.height * 1.5)
+        try await Task.sleep(for: .milliseconds(600))
+        list.setContentOffset(.init(x: 0, y: list.contentSize.height / 3), animated: false)
+        try await Task.sleep(for: .milliseconds(600))
+        let offset = list.contentOffset, sent = page.agentSocket.sent.count
+
+        for (epoch, owner) in zip(UInt64(2)..., [TerminalOwner.anotherDevice, .nobody, .thisDevice, .anotherDevice]) {
+            try await reportOwner(owner, in: page, epoch: epoch)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(page.focusedComposer === composer, "\(owner)")
+            #expect(composer.text == "Half a thought" && page.agentChat.draft == "Half a thought", "\(owner)")
+            #expect(conversation() === list && abs(list.contentOffset.y - offset.y) < 1, "\(owner)")
+        }
+        #expect(page.agentSocket.sent.count == sent)
+    }
+
     private func terminalContainer(in root: UIView) async throws -> TerminalInputContainerView {
         var container: TerminalInputContainerView?
         func find(_ view: UIView) -> TerminalInputContainerView? {
@@ -2591,6 +2717,19 @@ private protocol AgentPageViews {
     var panes: RemoteBrowserButtonTests.LinkPanes { get }
 }
 
+/// A page whose worktree has an agent called "agent", on iPhone or iPad.
+@MainActor
+private protocol AgentTerminalPage: AgentPageViews {
+    var state: MobileAppModel { get }
+    var chats: AgentChatModelStore<MobileChatTab> { get }
+    var agentClient: SessionClient { get }
+}
+
+private extension AgentTerminalPage {
+    var agentSocket: PreviewLifecycleSocket { panes.sockets[0] }
+    var agentChat: AgentChatModel { chats.model(for: .init(hostID: panes.host.id, worktreePath: "/agents", sessionName: "agent")) }
+}
+
 private extension AgentPageViews {
     /// Views on screen, looking through every subview.
     func find<T: UIView>(_ type: T.Type, where matches: (T) -> Bool = { _ in true }) -> [T] {
@@ -2604,10 +2743,10 @@ private extension AgentPageViews {
 }
 
 /// Chat that attaches at once, with a prompt it cannot answer while `asking`.
-private func suppliedChat(asking: Bool) -> (AgentSessionInfo) -> AgentChatConnection {
+private func suppliedChat(asking: Bool, items: [AgentChatItem] = []) -> (AgentSessionInfo) -> AgentChatConnection {
     { agent in
         let request = AgentChatPendingRequest(id: "1", kind: .other, summary: "Pick a color?", canAnswerInChat: false)
-        let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"),
+        let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: items,
                                          requests: asking ? [request] : [])
         let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
         return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
@@ -2616,7 +2755,7 @@ private func suppliedChat(asking: Bool) -> (AgentSessionInfo) -> AgentChatConnec
 
 private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable {
     /// One thing this device told the host about the terminal.
-    enum Sent: Equatable { case input, resize, control, hello, pause, resume, credit, visibility(TerminalVisibility) }
+    enum Sent: Equatable { case input, resize, control, hello(visible: Bool), pause, resume, credit, visibility(TerminalVisibility) }
 
     private let lock = NSLock()
     private var closes = 0
@@ -2638,7 +2777,7 @@ private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable
     }
     func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
         lock.withLock { client = clientID }
-        record(.hello)
+        record(.hello(visible: visible))
     }
     func resize(cols: Int, rows: Int) async { record(.resize) }
     func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async { record(.resize) }

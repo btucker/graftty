@@ -8,9 +8,17 @@ import SwiftUI
 /// tests can call them directly.
 extension SingleSessionView {
     /// IPAD-1.18: fullscreen controls navigation chrome, not display
-    /// ownership, so Take Control depends only on the client.
-    static func shouldShowTakeControl(clientCanTakeControl: Bool) -> Bool {
-        clientCanTakeControl
+    /// ownership, so Take Control depends only on the client. AGENT-6.533:
+    /// Chat works whoever controls the terminal, so it never offers control.
+    static func shouldShowTakeControl(clientCanTakeControl: Bool, showsChat: Bool) -> Bool {
+        clientCanTakeControl && !showsChat
+    }
+
+    /// AGENT-6.534: a request for control waits, unhandled, while Chat shows.
+    static func shouldTakeControlOnOpen(
+        requested: Bool, handled: Bool, isPaneFocused: Bool, isLive: Bool, isEligible: Bool, showsChat: Bool
+    ) -> Bool {
+        requested && !handled && isPaneFocused && isLive && isEligible && !showsChat
     }
 
     /// IOS-6.13: keyboard chrome appears only for the display owner.

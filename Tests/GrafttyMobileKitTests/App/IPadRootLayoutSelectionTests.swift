@@ -1215,10 +1215,11 @@ final class IPadRootLayoutTakeControlXCTests: XCTestCase {
     /// `isFullScreen == false` to preserve the split-view sidebar toggle,
     /// ownership controls shall remain independent of that visual mode. A
     /// fullscreen-role mobile client that is currently a follower or ownerless
-    /// shall still expose Take Control in the detail column.
+    /// shall still expose Take Control in the detail column while it shows the
+    /// terminal.
     func testTakeControlVisibilityIsNotTiedToFullscreenChrome() {
-        XCTAssertTrue(SingleSessionView.shouldShowTakeControl(clientCanTakeControl: true))
-        XCTAssertFalse(SingleSessionView.shouldShowTakeControl(clientCanTakeControl: false))
+        XCTAssertTrue(SingleSessionView.shouldShowTakeControl(clientCanTakeControl: true, showsChat: false))
+        XCTAssertFalse(SingleSessionView.shouldShowTakeControl(clientCanTakeControl: false, showsChat: false))
     }
 
     /// @spec IOS-6.13: GrafttyMobile shall expose software-keyboard chrome and

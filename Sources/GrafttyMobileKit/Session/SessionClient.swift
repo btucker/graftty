@@ -1747,9 +1747,13 @@ public final class SessionClient {
         }
         pendingInput.takeover = .requested(baseEpoch: epoch)
         let ready = wsReadyTask
+        let visibility = visibilitySendTask
         let clientID = displayClientID
         Task { @MainActor [weak self] in
-            guard let ws = await ready?.value, ws.supportsWebControlTextFrames,
+            let ws = await ready?.value
+            // AGENT-6.534: the host refuses control to a device that it thinks shows no terminal.
+            await visibility?.value
+            guard let ws, ws.supportsWebControlTextFrames,
                   self?.isCurrentWrite(transport: generation, writeGeneration: writeGeneration) == true,
                   self?.isOwner == false, case .requested(let currentEpoch) = self?.pendingInput.takeover,
                   currentEpoch == epoch else { return }

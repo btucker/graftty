@@ -156,9 +156,12 @@ struct SingleSessionView: View {
     @State private var recordedRecentVisit = false
     @State private var handledControlOnOpen = false
     private var canHandleControlOnOpen: Bool {
-        guard step.takesControl, !handledControlOnOpen, isPaneFocused, let client,
-              client.connectionState == .live else { return false }
-        return client.isOwner || client.canTakeControl
+        guard let client else { return false }
+        return Self.shouldTakeControlOnOpen(
+            requested: step.takesControl, handled: handledControlOnOpen, isPaneFocused: isPaneFocused,
+            isLive: client.connectionState == .live, isEligible: client.isOwner || client.canTakeControl,
+            showsChat: showsChat
+        )
     }
     private let retainedPanes: RetainedPaneClientPool<RetainedMobilePane>?
     nonisolated private let remoteConnectionProvider: RemoteConnectionProvider?
@@ -831,7 +834,8 @@ struct SingleSessionView: View {
                         .frame(maxWidth: 260)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                         .padding(.top, topOverlayInset)
-                    } else if let error = client.imagePasteError {
+                    } else if !showsChat, let error = client.imagePasteError {
+                        // AGENT-6.533: it can say that control of the terminal changed.
                         HStack {
                             Text(error).font(.callout)
                             Button { client.imagePasteError = nil } label: {
@@ -1007,6 +1011,8 @@ struct SingleSessionView: View {
             .onChange(of: canHandleControlOnOpen, initial: true) { _, ready in
                 guard ready, canHandleControlOnOpen, let client else { return }
                 handledControlOnOpen = true
+                // This can run before the change from Chat reports the terminal visible.
+                updateTerminalVisibility()
                 client.takeControl()
             }
             .onChange(of: isPaneFocused) { _, isFocused in
@@ -1523,7 +1529,7 @@ struct SingleSessionView: View {
     @ViewBuilder
     private var terminalChrome: some View {
         let shouldShowTakeControl = client.map {
-            Self.shouldShowTakeControl(clientCanTakeControl: $0.canTakeControl)
+            Self.shouldShowTakeControl(clientCanTakeControl: $0.canTakeControl, showsChat: showsChat)
         } ?? false
         let shouldExposeKeyboard = client.map {
             Self.shouldExposeKeyboard(clientIsOwner: $0.isOwner)

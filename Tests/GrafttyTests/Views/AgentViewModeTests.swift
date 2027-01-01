@@ -1,5 +1,5 @@
 import Testing
-import GrafttyKit
+@testable import GrafttyKit
 import GrafttyProtocol
 @testable import GrafttyCommandUI
 import SwiftUI
@@ -353,6 +353,70 @@ struct AgentViewModeTests {
         }
     }
 
+    /// A Mac terminal that shares its session with other devices.
+    private func surface(_ slot: PaneSlotID, backend: FakeSurfaceHandleZmxBackend, terminal: SurfaceHandleTestHarness,
+                         ownership: SessionDisplayOwnershipStore) -> SurfaceHandle? {
+        SurfaceHandle(
+            terminalID: slot, app: fakeApp(), worktreePath: "/repo/chat", socketPath: "/tmp/graftty.sock",
+            zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(), displayOwnershipStore: ownership,
+            displayClientID: .init("mac"), surfaceFactory: terminal.factory, zmxBackendFactory: { _, _, _, _ in backend })
+    }
+
+    @Test("@spec AGENT-6.537: While an agent shows Chat on Mac and another device controls its terminal, the application shall not show Take Control, and when the user sends a message, the application shall deliver it and leave control and the terminal's size as they were.")
+    func sendingFromChatLeavesControlWithThePhone() async throws {
+        let (entry, slot) = worktree()
+        let agent = entry.agents[0], session = ZmxLauncher.sessionName(for: try #require(entry.paneSessions[slot]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-chat-control-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = CodexAppServerSessionStorage(rootDirectory: directory), pid = ProcessInfo.processInfo.processIdentifier
+        try storage.write(CodexAppServerSessionRecord(
+            teamID: "/repo", worktree: entry.path, paneSessionName: session, socketPath: "/tmp/a.sock",
+            realBinaryPath: "/usr/bin/codex", appServerPID: pid,
+            appServerProcessStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(timeIntervalSince1970: 0), threadID: "thread-1"))
+        let binding = AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString, conversationID: "thread-1")
+        let provider = AcceptingChat(binding: binding)
+        let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [entry])])
+        let service = AgentChatService(host: AgentChatHost(makeBackend: { _ in provider }), storage: storage, state: { state })
+
+        let model = PromptModel(entry), views = scratchAgentViews(.chat), page = PromptPage(model: model, views: views)
+        let ownership = SessionDisplayOwnershipStore(), backend = FakeSurfaceHandleZmxBackend()
+        let terminal = SurfaceHandleTestHarness(surface: fakeSurface())
+        let handle = try #require(surface(slot, backend: backend, terminal: terminal, ownership: ownership))
+        page.manager.displayOwnershipStore = ownership
+        page.manager.insertSurfaceForTesting(handle, for: slot)
+        let name = try #require(handle.zmxSessionName), phone = DisplayClientID("phone"), grid = try DisplayGrid(cols: 73, rows: 29)
+        _ = ownership.attachClient(sessionName: name, clientID: phone, kind: .ios, role: .interactive, visible: true, grid: grid)
+        try #require(ownership.claimOwner(sessionName: name, clientID: phone, kind: .ios, grid: grid).accepted)
+        try #require(handle.canTakeDisplayControl())
+        let before = ownership.snapshot(sessionName: name)
+
+        let chats = WorkspaceChatTab.makeStore()
+        let chat = chats.model(for: .init(host: nil, worktreePath: entry.path, agentID: agent.id))
+        let window = hosted(page.environment(\.agentChatService, service).environment(\.workspaceChatModels, chats)
+            .environment(\.accessibilityEnabled, true))
+        defer { window.contentView = nil; window.close() }
+        for _ in 0..<100 where chat.snapshot == nil { try await Task.sleep(for: .milliseconds(30)) }
+        try #require(chat.snapshot != nil)
+        chat.draft = "Carry on"
+        try await settle(window)
+        let content = try #require(window.contentView)
+        func offersControl() -> Bool {
+            var found = false
+            _ = press(content) { if $0.contains("Take Control") { found = true }; return false }
+            return found
+        }
+        #expect(!offersControl())
+        try #require(press(content) { $0 == "Send" })
+        for _ in 0..<100 where await provider.received.isEmpty { try await Task.sleep(for: .milliseconds(30)) }
+        try await settle(window)
+
+        #expect(await provider.received == ["Carry on"])
+        #expect(!offersControl())
+        #expect(ownership.snapshot(sessionName: name) == before)
+        #expect(backend.takeControlCount == 0 && backend.writes.isEmpty)
+    }
+
     enum HistoryControl: CaseIterable { case line, button }
 
     @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall only scroll it.",
@@ -549,6 +613,26 @@ private final class FakeScrollback: TerminalScrollback {
     func scrollbackState() -> ScrollbackState? { nil }
     func firstRowText() -> String? { "Working" }
     func scroll(toRow row: Int) { scrolledTo = row }
+}
+
+/// A provider that accepts every message.
+private actor AcceptingChat: AgentChatBackend {
+    private var feed: AgentChatBroadcaster
+    private(set) var received: [String] = []
+    init(binding: AgentChatBinding) { feed = AgentChatBroadcaster(binding: binding) }
+    var snapshot: AgentChatSnapshot { feed.snapshot }
+    func start() async throws {}
+    func subscribe(features: AgentChatFeatures) -> (AgentChatSnapshot, AsyncStream<AgentChatUpdate>) { feed.subscribe(features: features) }
+    func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
+        received.append(submission.text)
+        return .accepted
+    }
+    func cancelQueued(submissionID: String) async -> Bool { false }
+    func promoteQueued(submissionID: String, features: AgentChatFeatures) async -> Bool { false }
+    func editQueued(submissionID: String, text: String) async -> Bool { false }
+    func interrupt() async -> Bool { false }
+    func answer(requestID: String, decision: AgentChatDecision) async -> Bool { false }
+    func stop(reason: String) async { feed.finish(reason: reason) }
 }
 
 @MainActor @Observable

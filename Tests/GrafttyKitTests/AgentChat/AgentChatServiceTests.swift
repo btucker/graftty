@@ -207,8 +207,197 @@ struct AgentChatServiceTests {
         #expect(fixture.servers.all.first?.sent("turn/start").isEmpty == true)
     }
 
-    @Test("@spec AGENT-6.205: When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.")
-    func authenticatedViewersActWithoutTerminalDisplayOwnership() async throws {
+    /// A running agent whose real Chat session talks to a stand-in for its provider.
+    @MainActor
+    private final class ControlledAgent {
+        let path = "/repo/wt", conversation = "thread-1"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-chat-control-\(UUID().uuidString)")
+        let agent: ManagedAgent
+        let sessionName: String
+        private(set) var connection: AgentChatConnection!
+        private var service: AgentChatService!
+        private let codex = FakeCodexServer()
+        private let antigravity = FakeAntigravityRPC(history: Data(#"{"steps":[]}"#.utf8))
+        private let claude = FakeClaudeTerminal()
+        private let permissions = ClaudeChatPermissionRegistry(isAlive: { _ in true })
+
+        var binding: AgentChatBinding {
+            AgentChatBinding(agentID: agent.id, assignmentID: agent.assignmentID.uuidString, conversationID: conversation)
+        }
+
+        init(_ provider: TeamHookRuntime) throws {
+            let slot = PaneSlotID(), pane = PaneSessionID()
+            sessionName = ZmxLauncher.sessionName(for: pane)
+            var agent = ManagedAgent(name: "Agent", provider: provider, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = conversation
+            self.agent = agent
+            var worktree = WorktreeEntry(path: path, branch: "wt", state: .running)
+            worktree.paneSessions[slot] = pane
+            worktree.agents = [agent]
+            let state = AppState(repos: [RepoEntry(path: "/repo", displayName: "Repo", worktrees: [worktree])])
+
+            let projects = directory.appendingPathComponent("projects/\(ClaudeTranscriptLocator.slug(path))")
+            let sessions = directory.appendingPathComponent("sessions")
+            for folder in [projects, sessions] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            let storage = CodexAppServerSessionStorage(rootDirectory: directory), presence = TeamPresenceStorage(rootDirectory: directory)
+            let pid = ProcessInfo.processInfo.processIdentifier, start = ProcessIdentityReader.startTimeMicroseconds(ofPID: pid)
+            switch provider {
+            case .antigravity:
+                try presence.write(TeamPresenceRecord(
+                    teamID: "/repo", worktree: path, runtime: .antigravity, paneSessionName: sessionName, pid: pid,
+                    processStartTimeMicroseconds: start, registeredAt: Date(), runtimeSessionID: conversation,
+                    transport: .antigravity(port: 6100, conversationID: conversation, tokenPath: "/t/1.token")))
+            case .claude:
+                try Data().write(to: projects.appendingPathComponent("\(conversation).jsonl"))
+                try Data(#"{"pid":\#(pid),"sessionId":"\#(conversation)","status":"idle"}"#.utf8)
+                    .write(to: sessions.appendingPathComponent("\(pid).json"))
+            default:
+                try storage.write(CodexAppServerSessionRecord(
+                    teamID: "/repo", worktree: path, paneSessionName: sessionName, socketPath: "/tmp/a.sock",
+                    realBinaryPath: "/usr/bin/codex", appServerPID: pid, appServerProcessStartTimeMicroseconds: start,
+                    registeredAt: Date(timeIntervalSince1970: 0), threadID: conversation))
+            }
+            let host = AgentChatHost(makeBackend: { [codex, antigravity, claude, permissions, conversation] endpoint in
+                switch endpoint.target {
+                case .codex: return CodexChatSession(binding: endpoint.binding, transport: codex)
+                case .antigravity: return AntigravityChatSession(binding: endpoint.binding, conversationID: conversation, rpc: antigravity)
+                case .claude(let target):
+                    return ClaudeChatSession(binding: endpoint.binding, target: target, pane: claude.io, registry: permissions,
+                        tickInterval: .milliseconds(20), sleep: { _ in },
+                        readStatus: { ClaudeSessionStatus(pid: target.pid, sessionID: conversation, status: claude.status) },
+                        isAlive: { _ in true })
+                }
+            })
+            service = AgentChatService(host: host, storage: storage, presence: presence, claudeDirectory: directory, state: { state })
+            connection = service.connection(worktreePath: path, agentID: agent.id, features: .fullChat)
+        }
+
+        func message(_ id: String, _ text: String, mode: AgentChatSubmissionMode? = nil) -> AgentChatSubmission {
+            AgentChatSubmission(binding: binding, submissionID: id, text: text, mode: mode)
+        }
+
+        /// The agent asks for something that Chat can answer.
+        func ask() async {
+            switch agent.provider {
+            case .antigravity:
+                antigravity.push(Data("""
+                {"update":{"trajectoryId":"story","status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{
+                  "stepsUpdate":{"indices":[3],"steps":[{"type":"CORTEX_STEP_TYPE_ASK_QUESTION",
+                    "status":"CORTEX_STEP_STATUS_WAITING","requestedInteraction":{"askQuestion":{"questions":[
+                      {"question":"Where?","options":[{"id":"a","text":"Mac"}]}]}}}]}}}}
+                """.utf8))
+            case .claude:
+                _ = await permissions.register(ChatPermissionRequest(
+                    requestID: "req-1", secret: "s", sessionID: conversation, paneSessionName: sessionName,
+                    toolName: "Bash", toolInput: ["command": "swift test"], hookPID: 9))
+                claude.status = .waiting
+            default:
+                codex.push(#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-new","itemId":"i","command":"swift test"}}"#)
+            }
+        }
+
+        /// What reached the provider: messages, stops and answers, in that order.
+        func delivered() async -> [Int] {
+            switch agent.provider {
+            case .antigravity:
+                return ["SendUserCascadeMessage", "CancelCascadeInvocation", "HandleCascadeUserInteraction"].map { antigravity.calls($0).count }
+            case .claude:
+                let answered = await permissions.poll(requestID: "req-1", secret: "s") == .allow
+                return [claude.messages.count, claude.stops, answered ? 1 : 0]
+            default:
+                return [codex.sent("turn/start").count + codex.sent("turn/steer").count, codex.sent("turn/interrupt").count,
+                        codex.sent.filter { $0["method"] == nil && $0["result"] != nil }.count]
+            }
+        }
+    }
+
+    /// Claude Code's input box, as far as Chat reads and types in it.
+    private final class FakeClaudeTerminal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var box = "", leftInsertMode = false, stopped = 0
+        private var submitted: [String] = []
+        private var current = ClaudeSessionStatus.Status.idle
+
+        var messages: [String] { lock.withLock { submitted } }
+        var stops: Int { lock.withLock { stopped } }
+        var status: ClaudeSessionStatus.Status {
+            get { lock.withLock { current } }
+            set { lock.withLock { current = newValue } }
+        }
+
+        private static func screen(_ name: String) throws -> String {
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("ChatFixtures/claude/screens/\(name).vt")
+            return String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        }
+
+        var io: ClaudePaneIO {
+            ClaudePaneIO(readScreen: { [self] in
+                let (text, normal) = lock.withLock { (box, leftInsertMode) }
+                if !text.isEmpty { return try Self.screen("single-line").replacingOccurrences(of: "fix the login bug", with: text) }
+                return try Self.screen(normal ? "vim-normal" : "empty-placeholder")
+            }, send: { [self] keys in
+                lock.withLock {
+                    switch keys {
+                    case "\r":
+                        submitted.append(box)
+                        (box, current) = ("", .busy)
+                    case "\u{1B}":
+                        if leftInsertMode { stopped += 1 } else { leftInsertMode = true }
+                    default:
+                        box = keys.replacingOccurrences(of: "\u{1B}[200~", with: "").replacingOccurrences(of: "\u{1B}[201~", with: "")
+                    }
+                }
+            })
+        }
+    }
+
+    @Test("@spec AGENT-6.205: When an authenticated viewer sends a message, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.",
+          arguments: [TeamHookRuntime.codex, .claude, .antigravity])
+    func chatActsWhileAnotherDisplayControlsTheTerminal(provider: TeamHookRuntime) async throws {
+        let tab = try ControlledAgent(provider)
+        defer { try? FileManager.default.removeItem(at: tab.directory) }
+        let ownership = SessionDisplayOwnershipStore(), phone = DisplayClientID("phone")
+        let grid = try DisplayGrid(cols: 73, rows: 29)
+        _ = ownership.attachClient(sessionName: tab.sessionName, clientID: phone, kind: .ios, role: .interactive, visible: true, grid: grid)
+        try #require(ownership.claimOwner(sessionName: tab.sessionName, clientID: phone, kind: .ios, grid: grid).accepted)
+        let before = ownership.snapshot(sessionName: tab.sessionName)
+
+        #expect(attached(await tab.connection.open()) != nil)
+        #expect(await tab.connection.submit(tab.message("s1", "Start")) == .accepted)
+        #expect(await tab.connection.submit(tab.message("s2", "Redirect", mode: .steer)) == .accepted)
+        #expect(await tab.connection.interrupt(tab.binding))
+        await tab.ask()
+        var request: AgentChatPendingRequest?
+        for _ in 0..<400 {
+            request = attached(await tab.connection.open())?.requests.first { $0.canAnswerInChat }
+            if request != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let asked = try #require(request)
+        let decision = asked.questions.map { AgentChatDecision.answers([$0[0].id: ["Mac"]]) } ?? .accept
+        #expect(await tab.connection.answer(tab.binding, asked.id, decision))
+
+        #expect(await tab.delivered() == [2, 1, 1])
+        #expect(ownership.snapshot(sessionName: tab.sessionName) == before)
+    }
+
+    @Test("Chat reads and types in a Claude terminal without attaching to it or sizing it")
+    func claudeChatOnlyReadsAndTypes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-chat-zmx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let zmx = directory.appendingPathComponent("zmx"), log = directory.appendingPathComponent("log")
+        try "#!/bin/sh\necho \"$*\" >> '\(log.path)'\n".write(to: zmx, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: zmx.path)
+        let pane = ClaudePaneIO.zmx(launcher: ZmxLauncher(executable: zmx, zmxDir: directory), sessionName: "graftty-abc")
+        _ = try await pane.readScreen()
+        try await pane.send("hello")
+        #expect(try String(contentsOf: log, encoding: .utf8) == "history graftty-abc --vt --screen\nsend graftty-abc hello\n")
+    }
+
+    @Test func viewersOfOneAgentShareItsTurnsAndApprovals() async throws {
         let fixture = try Fixture()
         let first = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
         let second = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)
