@@ -83,11 +83,23 @@ func accessibilityContainsText(_ text: String, in root: NSView) -> Bool {
 /// has that identifier.
 @MainActor
 func accessibilityPress(_ identifier: String, in root: NSView) -> Bool {
+    accessibilityPress(in: root) { hasAccessibilityIdentifier($0, identifier) }
+}
+
+/// As above, for the first control whose label is `label`.
+@MainActor
+func accessibilityPress(label: String, in root: NSView) -> Bool {
+    let selector = NSSelectorFromString("accessibilityLabel")
+    return accessibilityPress(in: root) { $0.responds(to: selector) && $0.perform(selector)?.takeUnretainedValue() as? String == label }
+}
+
+@MainActor
+private func accessibilityPress(in root: NSView, where matches: (NSObject) -> Bool) -> Bool {
     typealias BoolGetter = @convention(c) (AnyObject, Selector) -> Bool
     let pressSelector = NSSelectorFromString("accessibilityPerformPress")
     var pressed = false
     visitAccessibilityElements(in: root) { object in
-        guard hasAccessibilityIdentifier(object, identifier) else { return false }
+        guard matches(object) else { return false }
         if object.responds(to: pressSelector),
            unsafeBitCast(object.method(for: pressSelector), to: BoolGetter.self)(object, pressSelector) {
             pressed = true
