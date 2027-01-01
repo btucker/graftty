@@ -13,6 +13,8 @@ public struct ConversationDeriver: Sendable {
     private var reportedTurns = 0
     private var settings = ConversationSettings()
     private var changed: Set<Int> = []
+    /// Requests the agent works on in a turn, also those that do not show.
+    private var atWork: Set<Int> = []
     /// Requests that no longer hold anything for a reader.
     private var hidden: [String] = []
     private var usedIDs: Set<String> = []
@@ -41,6 +43,17 @@ public struct ConversationDeriver: Sendable {
             }
         }
         return publish()
+    }
+
+    public func record(_ id: String) -> ConversationRecord? {
+        places[id].map { requests[$0.request].entries[$0.entry].record }
+    }
+
+    /// The records of the changed files that a results row shows, oldest first.
+    public func filesRecordIDs(ofResultsRow rowID: String) -> [String] {
+        guard let request = requests.last(where: { $0.shown != nil && $0.resultsRowID == rowID }) else { return [] }
+        let files = Set(request.latestResults().filter { $0.result.kind == .files }.map(\.record.id))
+        return request.entries.map(\.record.id).filter(files.contains)
     }
 
     // MARK: Turns
@@ -126,7 +139,8 @@ public struct ConversationDeriver: Sendable {
         if let place = places[record.id] {
             let old = requests[place.request].entries[place.entry]
             guard old.record != record, old.isAbandoned || !old.record.body.isSettled(against: record.body) else { return }
-            if old.record.awaitsSend != record.awaitsSend {
+            let isSentAgain = reachedNoTurn(old.record) && !record.failedToSend
+            if isSentAgain || old.record.awaitsSend != record.awaitsSend {
                 // It takes its place among the messages as if it just arrived.
                 remove(record.id)
                 requests[place.request].nameOriginAgain()
@@ -139,7 +153,9 @@ public struct ConversationDeriver: Sendable {
                 if wasHeld || turns[turn]?.request == nil { assign(turn, to: place.request) }
                 turns[turn]?.requests.insert(place.request)
             }
-            return show(place)
+            show(place)
+            if record.canBeSentAgain { removeOtherSenders(of: record.id) }
+            return
         }
         let turn = record.takenBy ?? (record.startsNextTurn || record.awaitsSend ? nil : openTurn)
         let isFirst = requests.isEmpty
@@ -163,13 +179,17 @@ public struct ConversationDeriver: Sendable {
         }
         changed.insert(place.request)
         hideIfEmpty(place.request)
+        removeOtherSenders(of: id)
+    }
+
+    private mutating func removeOtherSenders(of id: String) {
         Self.otherSenders(of: id).prefix { places[$0] != nil }.forEach { remove($0) }
     }
 
     private mutating func show(_ place: Place) {
         changed.insert(place.request)
         guard requests[place.request].entries[place.entry].isVisible else { return hideIfEmpty(place.request) }
-        if requests[place.request].shown == nil, !requests[place.request].isWhy {
+        if requests[place.request].shown == nil, !requests[place.request].isHiddenWhy {
             requests[place.request].shown = shownCount
             shownCount += 1
         }
@@ -195,7 +215,7 @@ public struct ConversationDeriver: Sendable {
             }
             if let current, !requests[current].isAutomatic { return current }
             if let cause { return cause }
-            if current != nil, let turn {
+            if current != nil, let turn, !reachedNoTurn(record) {
                 // The user joined work that had no request. What follows is for them.
                 let request = begin(record)
                 assign(turn, to: request)
@@ -211,6 +231,10 @@ public struct ConversationDeriver: Sendable {
             if turn == nil, !record.isFromGraftty, let last = requests.indices.last(where: { !requests[$0].isHeld && !requests[$0].isVacant }) { return last }
             return begin(record)
         }
+    }
+
+    private func reachedNoTurn(_ record: ConversationRecord) -> Bool {
+        record.failedToSend && record.turnID == nil && !causes.contains(record.id)
     }
 
     private mutating func begin(_ record: ConversationRecord) -> Int {
@@ -247,16 +271,14 @@ public struct ConversationDeriver: Sendable {
         return (2...).lazy.map { "\(id)-\($0)-ended" }.first { places[$0] == nil }!
     }
 
-    /// History and live events overlap, so the news that a message was held can
+    /// History and live events overlap, so the news that a message waits or failed can
     /// arrive after its delivery. Sending it again would then deliver it twice.
     private mutating func receive(_ record: ConversationRecord) {
         var record = record
-        if record.isBeforeDelivery, let place = places[record.id], requests[place.request].entries[place.entry].record.wasDelivered { return }
-        if record.awaitsSend {
-            if causes.contains(record.id), case .message(var message) = record.body {
-                message.delivery = .sent
-                record.body = .message(message)
-            }
+        if let place = places[record.id], record.isOutdated(by: requests[place.request].entries[place.entry].record) { return }
+        if causes.contains(record.id), record.canBeSentAgain, case .message(var message) = record.body {
+            message.delivery = .sent
+            record.body = .message(message)
         }
         Self.attributed(record).forEach { upsert($0) }
     }
@@ -264,7 +286,7 @@ public struct ConversationDeriver: Sendable {
     private static func otherSenders(of id: String) -> some Sequence<String> { (2...).lazy.map { "\(id)-sender-\($0)" } }
 
     /// Separates the user's words from what Graftty or another agent put in the same input.
-    /// Before the user sends a held message, they have to see all of it.
+    /// Before the user sends a message that waits or failed, they have to see all of it.
     private static func attributed(_ record: ConversationRecord) -> [ConversationRecord] {
         guard record.actor == .user, case .message(var message) = record.body else { return [record] }
         let text = ManagedAgentPrompt.userText(message.text)
@@ -286,7 +308,7 @@ public struct ConversationDeriver: Sendable {
         if senders.isEmpty {
             senders = [(.graftty, parts.isEmpty ? [text] : parts.map { [$0.text, $0.notice?.detail].compactMap { $0 }.joined(separator: "\n") })]
         }
-        if record.awaitsSend {
+        if record.canBeSentAgain {
             return [.init(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: senders[0].actor, at: record.at, body: record.body)]
         }
         message.text = senders[0].texts.joined(separator: "\n\n")
@@ -309,6 +331,14 @@ public struct ConversationDeriver: Sendable {
         }
         var momentsChanged = !hidden.isEmpty, resultsChanged = !hidden.isEmpty
         hidden = []
+        for index in changed {
+            if requests[index].isAtWork(turns) { atWork.insert(index) } else { atWork.remove(index) }
+        }
+        let isTurnRunning = openTurn != nil || !atWork.isEmpty
+        if view.isTurnRunning != isTurnRunning {
+            view.isTurnRunning = isTurnRunning
+            change.isTurnRunning = isTurnRunning
+        }
         let shown = changed.filter { requests[$0].shown != nil }.sorted { requests[$0].shown! < requests[$1].shown! }
         changed = []
         for index in shown {
@@ -372,6 +402,8 @@ private struct DerivedTurn {
         case .unreported, .open: false
         }
     }
+
+    var wasCutOff: Bool { if case .ended(.cutOff) = phase { true } else { false } }
 
     /// An ask cannot be answered once its turn broke off.
     var brokeOff: Bool {
@@ -448,8 +480,8 @@ private struct DerivedEntry {
 private struct DerivedRequest {
     let id: String
     private(set) var origin: ConversationActor
-    /// Its answer shows where the user asked Why, and not in the conversation.
-    let isWhy: Bool
+    private let isWhy: Bool
+    var resultsRowID: String { id + "-results" }
     var entries: [DerivedEntry] = []
     /// In the order they began to work on this request.
     var turns: [String] = []
@@ -470,6 +502,11 @@ private struct DerivedRequest {
         case .user, .peer: false
         case .agent, .subagent, .graftty, .unknown: true
         }
+    }
+
+    /// Its answer shows where the user asked Why, and not in the conversation. Only here can the user answer what it asks.
+    var isHiddenWhy: Bool {
+        isWhy && !entries.contains { if case .ask = $0.record.body { true } else { false } }
     }
 
     /// The agent has not begun to work on it.
@@ -529,6 +566,14 @@ private extension ConversationRecord {
         if case .message(let message) = body, case .held = message.delivery { true } else { false }
     }
 
+    var canBeSentAgain: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .held, .failed(retrySafe: true): true
+        case .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown, nil: false
+        }
+    }
+
     var failedToSend: Bool {
         if case .message(let message) = body, case .failed? = message.delivery { true } else { false }
     }
@@ -543,12 +588,25 @@ private extension ConversationRecord {
 
     var takenBy: String? { awaitsSend ? nil : turnID }
 
-    var wasDelivered: Bool {
+    func isOutdated(by known: ConversationRecord) -> Bool {
+        isBeforeDelivery && known.mayBeDelivered || failedToSend && known.hasFinalDelivery
+    }
+
+    var mayBeDelivered: Bool {
         guard case .message(let message) = body else { return false }
         return switch message.delivery {
-        case .sent, .seen, .uncertain: true
+        case .sent, .seen, .uncertain, .failed(retrySafe: false): true
         case .sending, .queued, .held, .failed, .unknown: false
         case nil: turnID != nil || !message.startsNextTurn
+        }
+    }
+
+    /// A message that was only sent, or is uncertain, can still turn out to have failed.
+    var hasFinalDelivery: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .seen, .failed(retrySafe: false): true
+        case .sending, .queued, .held, .sent, .failed, .uncertain, .unknown, nil: false
         }
     }
 
@@ -617,7 +675,7 @@ private extension DerivedRequest {
             request.rows[request.rows.count - 1].content = .steps(group)
         }
         let results = latestResults()
-        let resultsRow = id + "-results"
+        let resultsRow = resultsRowID
         if !results.isEmpty { request.rows.append(.init(id: resultsRow, content: .results(results.map(\.result)))) }
         return Drawn(request: request, moments: moments(state, results, rows: request.rows, resultsRow: resultsRow),
                      results: results.map(\.result))
@@ -646,8 +704,23 @@ private extension DerivedRequest {
         return names.isEmpty ? .done : .replied(running: names)
     }
 
+    /// Graftty can connect after a turn began. Then only its records say that it runs.
+    func isAtWork(_ turns: [String: DerivedTurn]) -> Bool {
+        let phases = self.turns.compactMap { turns[$0]?.phase }
+        if phases.contains(where: { if case .open = $0 { true } else { false } }) { return true }
+        guard phases.allSatisfy({ if case .unreported = $0 { true } else { false } }) else { return false }
+        return entries.contains { entry in
+            if case .ask(let ask) = entry.record.body { return ask.state == .open }
+            return !entry.record.isInput && entry.record.body.isUnfinished && !entry.isAbandoned
+        }
+    }
+
+    /// A subagent can outlive the turn that started it, and then still waits for its answer.
+    /// It does not outlive the agent's process, whose end cuts the turn off.
     private func brokeOff(_ entry: DerivedEntry, _ turns: [String: DerivedTurn]) -> Bool {
-        entry.turn.flatMap { turns[$0]?.brokeOff } ?? false
+        guard let turn = entry.turn.flatMap({ turns[$0] }) else { return false }
+        if case .subagent = entry.record.actor { return turn.wasCutOff }
+        return turn.brokeOff
     }
 
     /// Names what started work that nobody is known to have asked for.
@@ -764,9 +837,9 @@ private extension DerivedRequest {
         return unchanged
     }
 
-    private struct DatedResult { var result: ConversationResult; var record: ConversationRecord }
+    struct DatedResult { var result: ConversationResult; var record: ConversationRecord }
 
-    private func latestResults() -> [DatedResult] {
+    func latestResults() -> [DatedResult] {
         var results: [DatedResult] = []
         for entry in entries where entry.isVisible {
             guard case .result(let result) = entry.record.body else { continue }
