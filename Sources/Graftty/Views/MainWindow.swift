@@ -871,7 +871,6 @@ struct MainWindow: View {
             isHomeCheckout: remote?.isMainCheckout ?? (local.map { $0.worktree.path == $0.repo.path } ?? false),
             prInfo: remote == nil ? worktree.flatMap { prStatusStore.infos[$0.path] } : nil,
             theme: terminalManager.theme,
-            sidebarHidden: columnVisibility == .detailOnly,
             canGoBack: worktreeHistory.target(forward: false, isAvailable: available) != nil,
             canGoForward: worktreeHistory.target(forward: true, isAvailable: available) != nil,
             historyItems: historyItems,

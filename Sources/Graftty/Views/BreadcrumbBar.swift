@@ -14,7 +14,6 @@ struct BreadcrumbBar: View {
     let isHomeCheckout: Bool
     let prInfo: PRInfo?
     let theme: GhosttyTheme
-    let sidebarHidden: Bool
     let canGoBack: Bool
     let canGoForward: Bool
     let historyItems: [BreadcrumbHistoryItem]
@@ -47,16 +46,6 @@ struct BreadcrumbBar: View {
     /// Which of `forms` the header has room for, as `HeaderFormLayout` found.
     @State private var formIndex = 0
 
-    /// Leading inset wide enough to clear the three traffic-light buttons
-    /// plus the sidebar-toggle button macOS parks to their right when the
-    /// sidebar is collapsed, plus a hair of breathing room. Used when the
-    /// breadcrumb sits at the window's left edge.
-    private static let collapsedInset: CGFloat = 156
-
-    /// Standard leading padding when the sidebar is visible — the detail
-    /// column already starts past the traffic lights.
-    private static let expandedInset: CGFloat = 12
-
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 2) {
@@ -86,10 +75,6 @@ struct BreadcrumbBar: View {
                 .transaction { $0.disablesAnimations = true }
                 .hidden()
             }
-            // While the sidebar slides, this moves as one piece and changes form at once;
-            // otherwise the new names would fly in over the controls beside them.
-            .transaction(value: sidebarHidden) { $0.animation = nil }
-            .geometryGroup()
             // The names and chips take their room first. What is left decides whether Web activity has words.
             Spacer(minLength: 4).layoutPriority(-2)
             if let webActivity {
@@ -135,13 +120,11 @@ struct BreadcrumbBar: View {
             }
         }
         .font(.system(size: 12))
-        .padding(.leading, sidebarHidden ? Self.collapsedInset : Self.expandedInset)
+        .modifier(HeaderLeadingInset())
         .padding(.trailing, 12)
         .padding(.vertical, 6)
         .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: { isNarrow = $0 }
         .background { theme.background.worktreeHeaderWash() }
-        // Follow NavigationSplitView's column slide.
-        .animation(.easeInOut(duration: 0.25), value: sidebarHidden)
     }
 
     private var forms: [HeaderForm] { HeaderForm.all(hasPullRequest: prInfo != nil, portCount: portChips.all.count) }
@@ -343,6 +326,22 @@ struct BreadcrumbBar: View {
 
     var currentLocationHelp: String {
         [worktreePath, branchName.map { "Branch \($0)" }].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+/// Keeps the header's first control clear of the window buttons and the sidebar button, wherever the sidebar's edge is.
+/// The room comes from the header's own place in the window. An animation beside the sidebar's slide would run on
+/// another clock, and when drawing is slow it would take the controls under the window buttons.
+private struct HeaderLeadingInset: ViewModifier {
+    /// Where the three window buttons and the sidebar button end, and a little room.
+    private static let windowButtons: CGFloat = 156
+    private static let standard: CGFloat = 12
+    @State private var inset = Self.standard
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, inset)
+            .onGeometryChange(for: CGFloat.self) { max(Self.standard, Self.windowButtons - $0.frame(in: .global).minX) } action: { inset = $0 }
     }
 }
 

@@ -54,13 +54,13 @@ struct BreadcrumbHistoryPresentationTests {
     func accessibilityIncludesCurrentLocation() {
         let bar = BreadcrumbBar(repoName: "Graftty", worktreeDisplayName: "header-nav", worktreeEmoji: nil,
             worktreePath: "/repo/header-nav", branchName: "feature/header", isHomeCheckout: false,
-            prInfo: nil, theme: .fallback, sidebarHidden: false,
+            prInfo: nil, theme: .fallback,
             canGoBack: false, canGoForward: false, historyItems: [], currentTarget: .local("/repo/header-nav"),
             onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
         #expect(bar.currentLocationAccessibilityValue == "Graftty, header-nav, Branch feature/header")
         let empty = BreadcrumbBar(repoName: nil, worktreeDisplayName: nil, worktreeEmoji: nil,
             worktreePath: nil, branchName: nil, isHomeCheckout: false,
-            prInfo: nil, theme: .fallback, sidebarHidden: false,
+            prInfo: nil, theme: .fallback,
             canGoBack: false, canGoForward: false, historyItems: [], currentTarget: nil,
             onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
         #expect(empty.currentLocationAccessibilityValue.isEmpty)
@@ -87,11 +87,16 @@ struct BreadcrumbHistoryPresentationTests {
                 branchName: String(repeating: "long-branch-", count: 8), remoteMacName: nil)
             let bar = BreadcrumbBar(repoName: item.repoName, worktreeDisplayName: item.worktreeName, worktreeEmoji: nil,
                 worktreePath: item.path, branchName: item.branchName, isHomeCheckout: false,
-                prInfo: nil, theme: .fallback, sidebarHidden: sidebarHidden,
+                prInfo: nil, theme: .fallback,
                 canGoBack: true, canGoForward: false, historyItems: [item], currentTarget: item.target,
                 onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
-            let size = NSHostingController(rootView: bar).sizeThatFits(in: CGSize(width: 400, height: 1000))
-            #expect(size.width <= 400.5)
+            // The header finds its place beside the sidebar when it is laid out.
+            let sidebar: CGFloat = sidebarHidden ? 0 : 200
+            let controller = NSHostingController(rootView: bar.padding(.leading, sidebar))
+            controller.view.frame.size = CGSize(width: sidebar + 400, height: 44)
+            controller.view.layoutSubtreeIfNeeded()
+            let size = controller.sizeThatFits(in: CGSize(width: sidebar + 400, height: 1000))
+            #expect(size.width <= sidebar + 400.5)
             #expect(size.height <= 44)
         }
     }

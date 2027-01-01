@@ -19,11 +19,6 @@ struct LayoutTodo {
     func layout_1_2() async throws { }
 
     @Test("""
-@spec LAYOUT-1.4: While the sidebar is hidden (`NavigationSplitViewVisibility.detailOnly`), the breadcrumb bar shall apply a leading inset wide enough to clear the window's traffic-light buttons and the sidebar-toggle button so its text remains legible at the window's left edge. While the sidebar is visible, the breadcrumb shall use its standard 12pt leading padding because the sidebar column already offsets the detail content past the traffic lights.
-""", .disabled("not yet implemented"))
-    func layout_1_4() async throws { }
-
-    @Test("""
 @spec LAYOUT-2.1: While project navigation is visible, the application shall display an ordered project rail beside the selected project's worktrees and offer a global attention queue.
 """, .disabled("not yet implemented"))
     func layout_2_1() async throws { }

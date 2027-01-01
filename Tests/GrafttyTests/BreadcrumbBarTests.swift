@@ -24,7 +24,7 @@ struct BreadcrumbBarTests {
         func bar(_ branch: String) -> BreadcrumbBar {
             BreadcrumbBar(repoName: "Project", worktreeDisplayName: "analytics-dashboard", worktreeEmoji: nil,
                 worktreePath: "/repo/.worktrees/analytics-dashboard", branchName: branch, isHomeCheckout: false,
-                prInfo: nil, theme: .fallback, sidebarHidden: false, canGoBack: true, canGoForward: false,
+                prInfo: nil, theme: .fallback, canGoBack: true, canGoForward: false,
                 historyItems: [], currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
         }
         func render(_ bar: BreadcrumbBar) throws -> Data {
@@ -66,7 +66,7 @@ struct BreadcrumbBarTests {
         func bar(home: Bool, emoji: String?, initials: String) -> BreadcrumbBar {
             BreadcrumbBar(repoName: "Project", worktreeDisplayName: "root", worktreeEmoji: emoji,
                 worktreePath: "/repo", branchName: "release", isHomeCheckout: home, prInfo: nil,
-                theme: .fallback, sidebarHidden: false, canGoBack: false, canGoForward: false,
+                theme: .fallback, canGoBack: false, canGoForward: false,
                 historyItems: [], currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in },
                 onRefreshPR: {}, project: SidebarProject(id: "project", repositoryID: "/repo", name: "Project", initials: initials))
         }
@@ -107,7 +107,7 @@ struct BreadcrumbBarTests {
     }()
 
     /// A header with everything it can hold: a long name, a pull request and two ports.
-    private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat, sidebarHidden: Bool = false,
+    private func fullBar(theme: GhosttyTheme = .fallback, mode: AgentViewMode = .chat,
                          isCloudAgent: Bool = false, project: String? = "graftty", identity: Identity = .none,
                          name: String = "parser-error-messages-and-recovery-after-a-bad-token", ports: [UInt16] = [5173, 8080], showsPR: Bool = true, worktreePath: String = "/repo/.worktrees/parser",
                          webActivity: WebServerController.Activity? = nil, onOpenPort: ((HeaderPortChips.Entry) -> Void)? = nil, flip: @escaping () -> Void = {}) -> BreadcrumbBar {
@@ -116,7 +116,7 @@ struct BreadcrumbBarTests {
             worktreePath: "/repo/.worktrees/parser", branchName: "parser", isHomeCheckout: identity == .project,
             prInfo: showsPR ? PRInfo(number: 1250, title: "Better parser errors", url: URL(string: "https://example.com/pull/1250")!,
                                      state: .open, checks: .success, fetchedAt: Date()) : nil,
-            theme: theme, sidebarHidden: sidebarHidden, canGoBack: true, canGoForward: false,
+            theme: theme, canGoBack: true, canGoForward: false,
             historyItems: [BreadcrumbHistoryItem(target: .local("/repo"), repoName: "graftty", worktreeName: "main", branchName: "main", remoteMacName: nil)],
             currentTarget: nil, onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {},
             projectIconData: isDrawing ? Self.wideDrawing : nil, worktreeIdentity: isDrawing ? .drawing(revision: "1", emoji: nil) : nil,
@@ -138,8 +138,13 @@ struct BreadcrumbBarTests {
         return path
     }
 
-    private func hosted(_ bar: BreadcrumbBar, width: CGFloat) async throws -> NSWindow {
-        try await hosted(bar.background(bar.theme.background), theme: bar.theme, width: width, height: 44)
+    /// An open sidebar's width, past the window buttons. A header at the window's left edge leaves room for those.
+    private static let sidebarWidth: CGFloat = 200
+
+    /// The header is `width` wide, after the sidebar if that is open.
+    private func hosted(_ bar: BreadcrumbBar, sidebarHidden: Bool = false, width: CGFloat) async throws -> NSWindow {
+        let sidebar = sidebarHidden ? 0 : Self.sidebarWidth
+        return try await hosted(bar.background(bar.theme.background).padding(.leading, sidebar), theme: bar.theme, width: sidebar + width, height: 44)
     }
 
     private func hosted(_ view: some View, theme: GhosttyTheme, width: CGFloat, height: CGFloat) async throws -> NSWindow {
@@ -182,6 +187,7 @@ struct BreadcrumbBarTests {
         let window: NSWindow
         private let tests: BreadcrumbBarTests
         private let host: NSHostingView<AnyView>
+        private var sidebarWidth: CGFloat = 0
 
         init(_ tests: BreadcrumbBarTests) {
             self.tests = tests
@@ -197,21 +203,22 @@ struct BreadcrumbBarTests {
 
         /// Shows this header, or only changes the width, and reads it once it has stopped changing. A header is always
         /// built new: SwiftUI can keep an element's old accessibility size when its content changes.
-        func show(_ bar: BreadcrumbBar? = nil, width: CGFloat) async throws -> Shown {
-            if let bar { place(bar, width: width) } else { resize(to: width) }
+        func show(_ bar: BreadcrumbBar? = nil, sidebarHidden: Bool = false, width: CGFloat) async throws -> Shown {
+            if let bar { place(bar, sidebarHidden: sidebarHidden, width: width) } else { resize(to: width) }
             return try await tests.settled { self.read() } isSame: { !$1.frames.isEmpty && $0 == $1 }
         }
 
         /// Builds this header in one layout pass.
-        @discardableResult func place(_ bar: BreadcrumbBar, width: CGFloat) -> Shown {
-            host.rootView = AnyView(bar.background(bar.theme.background).frame(maxWidth: .infinity).id(UUID())
+        @discardableResult func place(_ bar: BreadcrumbBar, sidebarHidden: Bool = false, width: CGFloat) -> Shown {
+            sidebarWidth = sidebarHidden ? 0 : BreadcrumbBarTests.sidebarWidth
+            host.rootView = AnyView(bar.background(bar.theme.background).frame(maxWidth: .infinity).padding(.leading, sidebarWidth).id(UUID())
                 .environment(\.accessibilityEnabled, true).environment(\.colorScheme, bar.theme.isDark ? .dark : .light))
             return resize(to: width)
         }
 
-        /// Changes the width as a live resize does, in one layout pass.
+        /// Changes the header's width as a live resize does, in one layout pass.
         @discardableResult func resize(to width: CGFloat) -> Shown {
-            window.setContentSize(NSSize(width: width, height: 44))
+            window.setContentSize(NSSize(width: sidebarWidth + width, height: 44))
             return read()
         }
 
@@ -269,7 +276,7 @@ struct BreadcrumbBarTests {
             for (isCloudAgent, path) in [(false, "/repo/.worktrees/parser"), (false, withPreview), (true, "")] {
                 let state = "\(width) cloud \(isCloudAgent) preview \(path == withPreview)"
                 var flips = 0
-                let shown = try await stage.show(fullBar(sidebarHidden: sidebarHidden, isCloudAgent: isCloudAgent, worktreePath: path, flip: { flips += 1 }), width: width)
+                let shown = try await stage.show(fullBar(isCloudAgent: isCloudAgent, worktreePath: path, flip: { flips += 1 }), sidebarHidden: sidebarHidden, width: width)
                 let toggle = try #require(shown["workspace.agentView.switch"])
                 // The frame includes the capsule's 2-point rim.
                 #expect(abs(toggle.width - 64) < 1 && abs(toggle.height - 32) < 1, "\(state) \(toggle)")
@@ -291,13 +298,13 @@ struct BreadcrumbBarTests {
         let stage = Stage(self), window = stage.window
         defer { stage.close() }
         for path in ["/repo/.worktrees/parser", withPreview] {
-            let roomy = try await stage.show(fullBar(sidebarHidden: true, identity: identity, worktreePath: path), width: 1400)
+            let roomy = try await stage.show(fullBar(identity: identity, worktreePath: path), sidebarHidden: true, width: 1400)
             let whole = try (controls + ["header.pr"]).map { try #require(roomy[$0]).width }
             let holdings: [(showsPR: Bool, ports: [UInt16])] = [(true, [5173, 8080]), (true, [5173]), (true, []), (false, [5173, 8080]), (false, [5173])]
             for (holding, web) in holdings.flatMap({ [($0, nil), ($0, .temporary)] }) as [((showsPR: Bool, ports: [UInt16]), WebServerController.Activity?)] {
                 let (showsPR, ports) = holding
                 let state = "\(identity) PR \(showsPR) ports \(ports) preview \(path == withPreview) web \(web != nil)"
-                let shown = try await stage.show(fullBar(sidebarHidden: true, identity: identity, ports: ports, showsPR: showsPR, worktreePath: path, webActivity: web), width: web == nil ? 480 : 520)
+                let shown = try await stage.show(fullBar(identity: identity, ports: ports, showsPR: showsPR, worktreePath: path, webActivity: web), sidebarHidden: true, width: web == nil ? 480 : 520)
                 let summary = shown.folded ?? ""
                 let pr = shown["header.pr"]
                 #expect(!showsPR || pr != nil || summary.contains("Pull request 1250"), "\(state)")
@@ -317,7 +324,7 @@ struct BreadcrumbBarTests {
         // With Preview and two ports there is no room for an icon, so it is gone, not squeezed.
         guard [.emoji, .drawing].contains(identity) else { return }
         func drawn(_ identity: Identity) async throws -> Data {
-            let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, worktreePath: withPreview), width: 480)
+            let window = try await hosted(fullBar(identity: identity, worktreePath: withPreview), sidebarHidden: true, width: 480)
             defer { window.contentView = nil; window.close() }
             #expect(try showsPreview(in: #require(window.contentView)))
             return try #require(try snapshot(window).tiffRepresentation)
@@ -372,12 +379,12 @@ struct BreadcrumbBarTests {
         let withPreview = try worktreeWithPreview()
         let stage = Stage(self), window = stage.window
         defer { stage.close() }
-        let wholePR = try #require(try await stage.show(fullBar(sidebarHidden: sidebarHidden), width: 1200)["header.pr"])
+        let wholePR = try #require(try await stage.show(fullBar(), sidebarHidden: sidebarHidden, width: 1200)["header.pr"])
         for width in [330.0, 400, 480, 560, 620, 700] {
             for path in ["/repo/.worktrees/parser", withPreview] {
                 for ports in [[5173, 8080], [5173], []] as [[UInt16]] {
                     let state = "\(width) ports \(ports) preview \(path == withPreview)"
-                    let shown = try await stage.show(fullBar(sidebarHidden: sidebarHidden, ports: ports, worktreePath: path), width: width)
+                    let shown = try await stage.show(fullBar(ports: ports, worktreePath: path), sidebarHidden: sidebarHidden, width: width)
                     let toggle = try #require(shown["workspace.agentView.switch"])
                     let name = try #require(shown["Recent worktrees"])
                     let pr = shown["header.pr"]
@@ -395,8 +402,8 @@ struct BreadcrumbBarTests {
 
             // With one port and no pull request, only the chip itself opens the port.
             var opens = 0
-            let shown = try await stage.show(fullBar(sidebarHidden: sidebarHidden, ports: [5173], showsPR: false, worktreePath: withPreview,
-                                                     onOpenPort: { _ in opens += 1 }), width: width)
+            let shown = try await stage.show(fullBar(ports: [5173], showsPR: false, worktreePath: withPreview,
+                                                     onOpenPort: { _ in opens += 1 }), sidebarHidden: sidebarHidden, width: width)
             let end = try #require(shown["workspace.agentView.switch"]).minX, chip = shown[Self.portLabels[0]]
             let start = try #require(shown["Recent worktrees"]).maxX
             // Clicking the folded chip would open its menu and block the test.
@@ -419,7 +426,7 @@ struct BreadcrumbBarTests {
         let stage = Stage(self)
         defer { stage.close() }
         func label(project: String?) async throws -> CGFloat {
-            try #require(try await stage.show(fullBar(sidebarHidden: sidebarHidden, project: project, identity: identity, name: name), width: 1400)["Recent worktrees"]).width
+            try #require(try await stage.show(fullBar(project: project, identity: identity, name: name), sidebarHidden: sidebarHidden, width: 1400)["Recent worktrees"]).width
         }
         let alone = try await label(project: nil), whole = try await label(project: "graftty")
         #expect(whole > alone + 20)
@@ -449,11 +456,11 @@ struct BreadcrumbBarTests {
     func webActivityLeavesTheHeaderItsRoom(sidebarHidden: Bool) async throws {
         let stage = Stage(self), window = stage.window
         defer { stage.close() }
-        let wholeName = try #require(try await stage.show(fullBar(sidebarHidden: sidebarHidden, webActivity: .temporary), width: 1400)["Recent worktrees"]).width
+        let wholeName = try #require(try await stage.show(fullBar(webActivity: .temporary), sidebarHidden: sidebarHidden, width: 1400)["Recent worktrees"]).width
         for width in [480.0, 560, 900, 1200] {
             for path in ["/repo/.worktrees/parser", try worktreeWithPreview()] {
                 var flips = 0
-                let shown = try await stage.show(fullBar(sidebarHidden: sidebarHidden, worktreePath: path, webActivity: .temporary, flip: { flips += 1 }), width: width)
+                let shown = try await stage.show(fullBar(worktreePath: path, webActivity: .temporary, flip: { flips += 1 }), sidebarHidden: sidebarHidden, width: width)
                 let web = try #require(shown["header.web"]), toggle = try #require(shown["workspace.agentView.switch"])
                 let sidebar = try #require(shown["worktree.context.open"]), name = try #require(shown["Recent worktrees"])
                 let chips = (["header.pr", "header.chips.folded"] + Self.portLabels).compactMap { shown[$0] }
@@ -507,6 +514,99 @@ struct BreadcrumbBarTests {
                 #expect(resized[name] == built[name], "\(name) at \(next)")
             }
         }
+    }
+
+    @Test("@spec LAYOUT-1.4: While the Mac window header is shown, the application shall start its controls 12 points after the sidebar's edge, or 156 points from the window's left edge where that is farther right, so that they stay clear of the window buttons and the sidebar button wherever the sidebar's edge is.")
+    func theControlsStayClearOfTheWindowButtons() async throws {
+        let sidebar = Sidebar(), window = makeWindow(width: 1200, height: 200, isDark: true)
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: BesideSidebar(sidebar: sidebar) { fullBar() }.environment(\.accessibilityEnabled, true))
+        window.contentView = host
+        window.orderFront(nil)
+        _ = try await settled { host.layoutSubtreeIfNeeded(); return Shown(host) } isSame: { !$1.frames.isEmpty && $0 == $1 }
+        for edge in [0.0, 1, 40, 100, 143, 144, 145, 200, 288, 600, 288, 60, 0] {
+            sidebar.edge = edge
+            // One layout pass, so the controls are never drawn elsewhere first.
+            host.layoutSubtreeIfNeeded()
+            let shown = Shown(host)
+            // The button is inside the capsule's 2-point rim.
+            #expect(abs(try #require(shown["Back"]).minX - window.frame.minX - 2 - max(156, edge + 12)) < 1, "sidebar's edge at \(edge)")
+        }
+    }
+
+    @Test("@spec LAYOUT-1.29: While the Mac sidebar slides open or closed, the application shall place the window header's controls and names by where the sidebar's edge is, in the same layout pass and without an animation of their own, and shall change the header's form at most once.")
+    func theHeaderFollowsTheSidebar() async throws {
+        let edge = NSView(), window = makeWindow(width: 820, height: 300, isDark: true)
+        defer { window.contentView = nil; window.close() }
+        let path = try worktreeWithPreview()
+        let host = NSHostingView(rootView: WindowColumns(edge: edge) { fullBar(name: "parser", worktreePath: path) }.environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        _ = try await settled { window.layoutIfNeeded(); return Shown(host) } isSame: { !$1.frames.isEmpty && $0 == $1 }
+        let split = try #require(splitView(in: host))
+
+        // The test moves the edge itself. AppKit's own slide stands still while the display is off.
+        let slide = Array(stride(from: 288.0, through: 0, by: -12))
+        for edges in [slide, slide.reversed()] {
+            var forms: [[CGFloat]] = []
+            for position in edges {
+                split.setPosition(position, ofDividerAt: 0)
+                window.layoutIfNeeded()
+                let shown = Shown(host), edge = edge.convert(edge.bounds, to: nil).minX
+                try #require(abs(edge - position) < 2, "the sidebar's edge is at \(edge), not \(position)")
+                let row = try ["Back", "Forward", "Recent worktrees", "workspace.agentView.switch", "worktree.context.open"].map { try #require(shown[$0]) }
+                let state = "with the sidebar's edge at \(edge)"
+                #expect(abs(row[0].minX - window.frame.minX - 2 - max(156, edge + 12)) < 1, "Back at \(row[0].minX - window.frame.minX) \(state)")
+                #expect(abs(row[2].minX - row[1].maxX - 10) < 1, "names \(row[2].minX - row[1].maxX) after Forward \(state)")
+                #expect(abs(window.frame.maxX - 14 - row[4].maxX) < 1, "sidebar button ends at \(row[4].maxX - window.frame.minX) \(state)")
+                let chips = (["header.pr", "header.chips.folded"] + Self.portLabels).map { shown[$0] }
+                let names = [row[2]] + chips.compactMap { $0 }
+                #expect(zip(names, names.dropFirst()).allSatisfy { 0...16 ~= $1.minX - $0.maxX } && names.last!.maxX <= row[3].minX, "\(names) \(state)")
+                let form = [row[2].width] + chips.map { $0?.width ?? 0 }
+                if forms.last.map({ zip($0, form).contains { abs($0 - $1) > 1 } }) ?? true { forms.append(form) }
+            }
+            // This window has room for the project name and both ports only while the sidebar is hidden.
+            #expect(forms.count == 2, "\(forms)")
+        }
+    }
+
+    @Observable final class Sidebar { var edge: CGFloat = 0 }
+
+    /// A header beside a sidebar that is as wide as the test says.
+    private struct BesideSidebar: View {
+        let sidebar: Sidebar
+        let header: () -> BreadcrumbBar
+        var body: some View {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: sidebar.edge)
+                header().frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    /// The window's own columns. The sidebar has no minimum, so that the test can put its edge anywhere.
+    private struct WindowColumns: View {
+        let edge: NSView
+        let header: () -> BreadcrumbBar
+        var body: some View {
+            NavigationSplitView {
+                Text("Worktrees").navigationSplitViewColumnWidth(min: 0, ideal: 288, max: 676)
+            } detail: {
+                MainWindowDetailLayout { header().background(Existing(view: edge)) } content: { Color.clear }
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
+    }
+
+    private struct Existing: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+
+    private func splitView(in view: NSView) -> NSSplitView? {
+        view as? NSSplitView ?? view.subviews.lazy.compactMap { self.splitView(in: $0) }.first
     }
 
     private func visibleChips(in shown: Shown) -> Set<HeaderForm.Chip> {
@@ -578,8 +678,8 @@ struct BreadcrumbBarTests {
         let dark = GhosttyTheme(backgroundRGB: .init(r: 0.157, g: 0.173, b: 0.204), foregroundRGB: .init(r: 0.91, g: 0.92, b: 0.94))
         for (name, theme) in [("light", light), ("dark", dark)] {
             for mode in [AgentViewMode.chat, .terminal] {
-                func save(_ bar: BreadcrumbBar, _ file: String, width: CGFloat) async throws {
-                    let window = try await hosted(bar, width: width)
+                func save(_ bar: BreadcrumbBar, sidebarHidden: Bool = false, _ file: String, width: CGFloat) async throws {
+                    let window = try await hosted(bar, sidebarHidden: sidebarHidden, width: width)
                     defer { window.contentView = nil; window.close() }
                     try #require(snapshot(window).representation(using: .png, properties: [:]))
                         .write(to: URL(fileURLWithPath: directory).appendingPathComponent("header-\(name)-\(mode.rawValue)-\(file).png"))
@@ -587,20 +687,20 @@ struct BreadcrumbBarTests {
                 for width in [480, 560, 700, 900] {
                     for hidden in [false, true] {
                         for (suffix, path) in [("", "/repo/.worktrees/parser"), ("-preview", withPreview)] {
-                            try await save(fullBar(theme: theme, mode: mode, sidebarHidden: hidden, worktreePath: path),
+                            try await save(fullBar(theme: theme, mode: mode, worktreePath: path), sidebarHidden: hidden,
                                            "\(width)\(hidden ? "-list-hidden" : "")\(suffix)", width: CGFloat(width))
                         }
                     }
                 }
                 for identity in Identity.allCases where identity != .none {
                     for (file, ports) in [("two-ports", [5173, 8080]), ("no-ports", [])] as [(String, [UInt16])] {
-                        try await save(fullBar(theme: theme, mode: mode, sidebarHidden: true, identity: identity, ports: ports, worktreePath: withPreview),
+                        try await save(fullBar(theme: theme, mode: mode, identity: identity, ports: ports, worktreePath: withPreview), sidebarHidden: true,
                                        "480-list-hidden-\(identity.rawValue)-\(file)-preview", width: 480)
                     }
                 }
                 for (suffix, path) in [("", "/repo/.worktrees/parser"), ("-preview", withPreview)] {
                     for (file, ports) in [("no-ports", []), ("one-port", [5173])] as [(String, [UInt16])] {
-                        try await save(fullBar(theme: theme, mode: mode, sidebarHidden: true, ports: ports, worktreePath: path),
+                        try await save(fullBar(theme: theme, mode: mode, ports: ports, worktreePath: path), sidebarHidden: true,
                                        "480-list-hidden-\(file)\(suffix)", width: 480)
                     }
                 }

@@ -14,7 +14,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.3** While a worktree is selected, the application shall show its repository and worktree as a breadcrumb above the agent tabs, keeping the full branch name and filesystem path in hover help instead of the navigation label.
 
-**LAYOUT-1.4** While the sidebar is hidden (`NavigationSplitViewVisibility.detailOnly`), the breadcrumb bar shall apply a leading inset wide enough to clear the window's traffic-light buttons and the sidebar-toggle button so its text remains legible at the window's left edge. While the sidebar is visible, the breadcrumb shall use its standard 12pt leading padding because the sidebar column already offsets the detail content past the traffic lights.
+**LAYOUT-1.4** While the Mac window header is shown, the application shall start its controls 12 points after the sidebar's edge, or 156 points from the window's left edge where that is farther right, so that they stay clear of the window buttons and the sidebar button wherever the sidebar's edge is.
 
 **LAYOUT-1.5** When the user drags to select text in a terminal pane beneath the titlebar, the application shall deliver the drag to the terminal instead of moving the window.
 
@@ -63,6 +63,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-1.27** While connected browsers show as Web activity in the Mac window header, the application shall keep the Web activity button whole, before the Agent view switch and clear of the names and chips, and shall show its words only where the names and chips are whole.
 
 **LAYOUT-1.28** While the user resizes the Mac window, the application shall lay out its header again without building any of its names and chips again, shall build only the newly shown ones when the header changes form, and shall show the form for the new width in the same pass.
+
+**LAYOUT-1.29** While the Mac sidebar slides open or closed, the application shall place the window header's controls and names by where the sidebar's edge is, in the same layout pass and without an animation of their own, and shall change the header's form at most once.
 
 ### LAYOUT-2.x — Sidebar — Repository List
 
