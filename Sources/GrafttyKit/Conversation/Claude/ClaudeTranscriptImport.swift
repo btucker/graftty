@@ -99,7 +99,7 @@ enum ClaudeTranscriptImport {
             let origin = ClaudeStreamDecoder.origin(of: text, row["origin"])
             guard row["isMeta"] as? Bool != true || ClaudeStreamDecoder.bringsNews(origin), row["rowSource"] as? String != "harness" else { return }
             if isTurnOver || ClaudeTranscriptDecoder.terminalCommand(text) == nil { endTurn() }
-            take(row, id: row["uuid"], text, origin: origin)
+            take(row, id: row["uuid"], text, content: content, origin: origin)
         }
 
         private mutating func toolResult(_ row: JSON, _ blocks: [JSON]) {
@@ -117,16 +117,16 @@ enum ClaudeTranscriptImport {
             let prompt = attachment["prompt"]
             let text = prompt as? String ?? (prompt as? [JSON] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
             let isTask = attachment["commandMode"] as? String == "task-notification"
-            guard isTask || attachment["commandMode"] as? String == "prompt", !text.isEmpty else { return }
+            guard isTask || attachment["commandMode"] as? String == "prompt", !text.isEmpty || prompt is [JSON] else { return }
             let origin = isTask ? (attachment["origin"] as? JSON ?? [:]).merging(["kind": "task-notification"]) { $1 } : ClaudeStreamDecoder.origin(of: text, attachment["origin"])
             let isMeta = [row, attachment].contains { $0["isMeta"] as? Bool == true }
             guard !isMeta || ClaudeStreamDecoder.bringsNews(origin) else { return }
-            take(row, id: attachment["source_uuid"] ?? row["uuid"], text, origin: origin)
+            take(row, id: attachment["source_uuid"] ?? row["uuid"], text, content: prompt, origin: origin)
         }
 
-        private mutating func take(_ row: JSON, id: Any?, _ text: String, origin: JSON?) {
+        private mutating func take(_ row: JSON, id: Any?, _ text: String, content: Any?, origin: JSON?) {
             if origin?["kind"] as? String == "task-notification" { taskEnded(row, text, run: origin?["runId"]) }
-            var message: JSON = ["type": "user", "isReplay": true, "message": ["content": text]]
+            var message: JSON = ["type": "user", "isReplay": true, "message": ["content": content ?? text]]
             message["uuid"] = id
             message["timestamp"] = row["timestamp"]
             message["origin"] = origin

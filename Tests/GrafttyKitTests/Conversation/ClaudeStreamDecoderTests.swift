@@ -699,6 +699,29 @@ struct ClaudeStreamDecoderTests {
             == [.started, .ended(.stopped), .started, .ended(.cutOff)])
     }
 
+    @Test func aMessageNamesItsFilesAndImages() throws {
+        let image: [String: Any] = ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": ""]]
+        let files: [[String: Any]] = [["type": "text", "text": "Look"], image, ["type": "document", "title": "plan.pdf"], ["type": "document"]]
+        func sent(_ id: String, _ content: Any) -> Data { json(["type": "user", "isReplay": true, "uuid": id, "message": ["content": content]]) }
+        func attachments(_ events: [ConversationEvent]) -> [String: [String]] {
+            Dictionary(records(events).compactMap { record in
+                if case .message(let message) = record.body, record.actor == .user { (record.id, message.attachments) } else { nil }
+            }) { $1 }
+        }
+        let names = ["p1": ["Image", "plan.pdf", "File"], "p2": ["Image"]]
+        #expect(attachments(decode([sent("p1", files), sent("p2", [image])])) == names)
+        let queued = json(["type": "attachment", "uuid": "a1", "attachment": [
+            "type": "queued_command", "commandMode": "prompt", "source_uuid": "p2", "prompt": [image],
+        ]])
+        #expect(attachments(try imported([sent("p1", files), queued])) == names)
+
+        // The last message of a group repeats the earlier ones.
+        let text = { (words: String) -> [String: Any] in ["type": "text", "text": words] }
+        let group = decode([announced, prompt("p0", "Hello"), finished, sent("c", [text("First"), image]), announced,
+                            sent("d", [text("First\nSecond"), image, ["type": "document", "title": "b.pdf"]])])
+        #expect(attachments(group) == ["p0": [], "c": ["Image"], "d": ["b.pdf"]])
+    }
+
     @Test func importNamesSendersAsTheStreamDoes() throws {
         let peer = json(["type": "user", "uuid": "p1", "isMeta": true, "origin": ["kind": "peer", "name": "builder"], "message": [
             "content": "<cross-session-message from=\"x\" from-name=\"builder\">\nThe build is green.\n</cross-session-message>",

@@ -34,6 +34,7 @@ struct ClaudeStreamDecoder {
     private struct ReturnedMessage {
         let id: String
         let text: String
+        let attachments: [String]
         let origin: JSON?
         let at: Date?
     }
@@ -215,7 +216,7 @@ struct ClaudeStreamDecoder {
         let text = content as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
         let origin = Self.origin(of: text, message["origin"])
         guard message["isSynthetic"] as? Bool != true || Self.bringsNews(origin) else { return [] }
-        let returned = ReturnedMessage(id: id, text: text, origin: origin, at: at)
+        let returned = ReturnedMessage(id: id, text: text, attachments: blocks.compactMap(Self.attachment), origin: origin, at: at)
         let canBeginTurn = ClaudeTranscriptDecoder.terminalCommand(text) == nil && origin?["kind"] as? String != "task-notification"
         guard canBeginTurn else { return taken(returned, in: turnID) }
         if turnID == nil, isTurnAnnounced == false {
@@ -225,13 +226,23 @@ struct ClaudeStreamDecoder {
         return takeGroup(returned)
     }
 
-    /// Claude puts the text of the whole group into its last message.
+    private static func attachment(_ block: JSON) -> String? {
+        switch block["type"] as? String {
+        case "image": "Image"
+        case "document": block["title"] as? String ?? "File"
+        default: nil
+        }
+    }
+
+    /// Claude puts the content of the whole group into its last message.
     private mutating func takeGroup(_ last: ReturnedMessage) -> [ConversationEvent] {
         let earlier = earlyMessages, words = earlier.map { $0.text + "\n" }.joined()
         earlyMessages = []
         let own = last.text.hasPrefix(words) ? String(last.text.dropFirst(words.count)) : last.text
+        let names = earlier.flatMap(\.attachments)
+        let ownNames = last.attachments.starts(with: names) ? Array(last.attachments.dropFirst(names.count)) : last.attachments
         return earlier.flatMap { taken($0, in: turnID ?? last.id) }
-            + taken(.init(id: last.id, text: own, origin: last.origin, at: last.at), in: turnID)
+            + taken(.init(id: last.id, text: own, attachments: ownNames, origin: last.origin, at: last.at), in: turnID)
     }
 
     /// Claude names another session in the text when it doesn't name it as the origin.
@@ -265,6 +276,7 @@ struct ClaudeStreamDecoder {
             actor = .unknown(kind)
             body = .init(text: text, delivery: .seen)
         }
+        body.attachments = message.attachments
         let record = ConversationEvent.record(.init(id: id, turnID: turn ?? id, actor: actor, at: at, body: .message(body)))
         return [record] + (turn == nil ? begin(id, causeID: id, actor: actor, at: at) : [])
     }
