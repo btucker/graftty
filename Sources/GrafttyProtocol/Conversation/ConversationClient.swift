@@ -79,6 +79,8 @@ public struct ConversationClient: Sendable {
     public var perform: @Sendable (ConversationCommand) async -> ConversationOutcome
     public var earlier: @Sendable (String) async -> ConversationPage?
     /// The full output, diff or image of a record, from a byte offset.
+    /// It can come in parts. Empty at the end, and nil when there is none. An image in
+    /// the results is asked for by its `target`.
     public var detail: @Sendable (_ recordID: String, _ offset: Int) async -> Data?
 
     public init(

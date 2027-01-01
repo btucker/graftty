@@ -6432,6 +6432,50 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
+## CHAT — Chat
+
+### CHAT-1.x — Conversation Model
+
+**CHAT-1.1** If a conversation record has a kind this version does not know, then the application shall decode it as unknown and keep the records around it.
+
+**CHAT-1.2** When the user sends a message during the agent's turn, the application shall add it to the request of that turn.
+
+**CHAT-1.3** When the user sends a message after the agent's turn ended, the application shall start a new request, also while a background task still runs.
+
+**CHAT-1.4** When an automatic turn names the task, tool or message that caused it, the application shall add it to the request of that cause.
+
+**CHAT-1.5** If an automatic turn has no known cause, then the application shall show it under a line of its own and leave the state of every request unchanged.
+
+**CHAT-1.6** When the agent follows a text of at most 200 characters in one plain paragraph with another step, the application shall treat the text as a note that folds with the steps.
+
+**CHAT-1.7** While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.
+
+**CHAT-1.8** While the agent waits for an answer, the application shall call its request one that needs the user.
+
+**CHAT-1.9** If a turn is cut off, then the application shall call its request stopped and never working.
+
+**CHAT-1.10** The application shall never show launch text as the user's words, or a command that only reports to Graftty as a step.
+
+**CHAT-1.11** The application shall say that steps changed nothing only when the worktree was compared and no file had changed.
+
+**CHAT-1.12** The application shall derive the same conversation from the same events however they are grouped.
+
+**CHAT-1.13** When something changes in a long conversation, the application shall send only the request it belongs to.
+
+**CHAT-1.14** While a request has thousands of steps, the application shall send only the text or the step that changed.
+
+**CHAT-1.15** If a change does not fit the conversation a device holds, then the application shall load the conversation again.
+
+**CHAT-1.20** When a device asks for the new conversation and the host is older, the application shall show today's Chat.
+
+**CHAT-1.21** While a viewer has not asked for the new conversation, the host shall never send it one.
+
+**CHAT-1.22** The application shall read and answer a running helper of any earlier version through a message format that never changes.
+
+**CHAT-1.30** While the theme's own colors have too little contrast, the application shall adjust conversation text to at least 4.5 to 1.
+
+**CHAT-1.31** While the window has no room for a 380 point conversation beside a 480 point panel, the application shall use the iPhone arrangement.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
