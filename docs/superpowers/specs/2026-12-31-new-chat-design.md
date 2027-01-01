@@ -272,7 +272,21 @@ the case for Codex's "implement this plan?" today.
 - Drafts, attachments and unsent messages survive switching agents, modes and devices
   going offline. Nothing is resent automatically when its fate is unknown.
 
-### Controls by the message box
+### The message box and its controls
+
+The message box is one quiet surface, not a box inside a box, and nothing in it has a
+text button.
+
+- **Inside it:** "+" for files, images, commands and skills, then the text, then one round
+  button. That button is Send. While the agent works it is Stop, and Send appears beside
+  Stop once there is something to send. Stop is never hidden by a draft. "Force stop" is
+  spelled out above the box when it is needed.
+- **Beneath it, without a frame:** permission mode on the left, because it decides what the
+  agent may do alone. Model and effort share one control on the right, next to a small
+  ring for context used. The ring shows its number on hover, and always from 80%.
+- Typing "/" opens commands and skills. The box grows with the text, and its buttons stay
+  at the bottom.
+- iPhone has the same parts. The row beneath hides while typing.
 
 Model, effort, permission mode, context used, and the agent's commands and skills. Names
 are the agent's own, because Codex, Claude and Antigravity modes mean different things.
