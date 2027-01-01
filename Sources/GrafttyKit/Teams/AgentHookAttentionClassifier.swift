@@ -42,6 +42,11 @@ public enum AgentHookAttentionClassifier {
         return nil
     }
 
+    public static func finishesQuestion(runtime: TeamHookRuntime, event: TeamHookEvent, stdinJSON: [String: Any]) -> Bool {
+        (event == .postToolUse || event == .postToolUseFailure)
+            && reason(runtime: runtime, event: .preToolUse, stdinJSON: stdinJSON) != nil
+    }
+
     private static func normalizedToolName(_ value: String) -> String {
         value.components(separatedBy: CharacterSet.alphanumerics.inverted)
             .joined()
@@ -56,9 +61,28 @@ public enum AgentHookAttentionAction: Sendable, Equatable {
     case none
 }
 
+/// Which of an agent's own open prompts a hook proves are over.
+public enum AgentPromptEnd: Sendable, Equatable {
+    /// Nil matches only a prompt whose tool call is unknown.
+    case toolCall(String?)
+    case all
+}
+
 /// Converts provider hook semantics into one small, testable attention state
 /// transition. Completed turns are tracked separately from blocking prompts.
 public enum AgentHookAttentionTransition {
+    public static func endedPrompts(event: TeamHookEvent?, toolCall: String?) -> AgentPromptEnd {
+        switch event {
+        case .sessionStart, .userPromptSubmit, .stop: .all
+        case .preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest, nil: .toolCall(toolCall)
+        }
+    }
+
+    /// Antigravity also reports a Stop while the conversation's own steps can still wait.
+    static func stopEndsOwnPrompts(runtime: TeamHookRuntime, subagentsRunning: Bool) -> Bool {
+        !(runtime == .antigravity && subagentsRunning)
+    }
+
     public static func action(
         event: TeamHookEvent,
         reason: AgentHookAttentionReason?
@@ -105,6 +129,10 @@ public enum AgentHookAttentionIdentity {
     /// Starts the key of every prompt of one subagent, or of every subagent in the session.
     static func subagentPrefix(parent: String, subagentID: String? = nil) -> String {
         parent + subagentMarker + (subagentID.map { $0 + ":" } ?? "")
+    }
+
+    static func sessionKey(of key: String) -> String {
+        key.range(of: subagentMarker).map { String(key[..<$0.lowerBound]) } ?? key
     }
 
     static func isSubagentKey(_ key: String) -> Bool { key.contains(subagentMarker) }

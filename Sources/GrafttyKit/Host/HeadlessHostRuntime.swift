@@ -56,6 +56,7 @@ public final class HeadlessHostRuntime {
     /// Provider hook busy/idle state per pane session, fed by the shared
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
+    private(set) lazy var openPrompts = OpenPromptMonitor(presence: presence)
     var installedAgents = InstalledAgents.shared
     private let teamEventRoutingPreferencesProvider: @Sendable () -> TeamEventRoutingPreferences
     lazy var controlPlatform = HeadlessControlPlatform(

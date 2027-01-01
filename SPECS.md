@@ -6590,7 +6590,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.3** When the user activates an agent-stop desktop notification, the application shall focus the pane whose session produced it, falling back to the worktree's first pane when the session no longer resolves.
 
-**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
+**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn attention and the prompts that AGENT-3.68 says are over, and older unowned legacy attention, while preserving other identified sessions, user notifications, and command-finished markers.
 
 **AGENT-3.5** When a top-level provider hook reports a bare turn Stop, the application shall record an unseen stopped turn for the worktree without creating a needs-input prompt or a waiting-for-you notification.
 
@@ -6711,6 +6711,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.64** When the host is unavailable during a subagent permission hook, the host shall recover requests and completions in event order without updating parent activity.
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
+
+**AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
+
+**AGENT-3.69** When Claude reports that an agent's batch of tool calls is over, the application shall end that agent's own open prompts, including one the user declined, and keep its subagents' prompts and its stopped-turn card.
+
+**AGENT-3.70** When an agent's hooks report a worktree other than the one that owns its pane, the application shall record the agent's prompt on its pane and end it there.
+
+**AGENT-3.71** When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.
+
+**AGENT-3.72** While a Claude prompt is open, when the readable session status of the same Claude process changed after the prompt was asked and has shown no open dialog for one second, the application shall end that agent's own prompts and keep its subagents' prompts.
+
+**AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
+
+**AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
 
 ### AGENT-4.x
 

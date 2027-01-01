@@ -18,6 +18,12 @@ public enum OpenResourceRouting {
         }
     }
 
+    /// A prompt belongs to the pane that shows it; other activity counts only in the worktree its hook names.
+    static func hasPane(_ paneSessionName: String, path: String, isPrompt: Bool, state: AppState) -> Bool {
+        let owner = isPrompt ? worktree(path: path, paneSessionName: paneSessionName, state: state) : state.worktree(forPath: path)
+        return owner?.paneSlot(forSessionName: paneSessionName) != nil
+    }
+
     public static func destination(
         paneSessionName: String?,
         belongsToWorktree: Bool,

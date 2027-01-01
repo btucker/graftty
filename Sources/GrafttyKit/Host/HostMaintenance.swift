@@ -8,6 +8,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     let monitor = WorktreeMonitor(watchContents: true)
     var task: Task<Void, Never>?
     var portTask: Task<Void, Never>?
+    var promptTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
     /// Repositories with a reported change.
     var dirty: Set<String> = []
@@ -44,6 +45,13 @@ final class HostMaintenance: WorktreeMonitorDelegate {
                 guard let runtime = self?.runtime else { return }
                 await runtime.refreshPortBindings()
                 try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        promptTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let runtime = self?.runtime else { return }
+                await runtime.endFinishedPrompts()
+                try? await Task.sleep(for: .seconds(1))
             }
         }
         task = Task { [weak self] in
@@ -97,7 +105,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     }
     func repositoryChanged(_ path: String) { dirty.insert(path) }
     func worktreeContentChanged(_ path: String) { dirtyWorktrees.insert(path) }
-    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; monitor.stopAll() }
+    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; promptTask?.cancel(); promptTask = nil; monitor.stopAll() }
     nonisolated func worktreeMonitorDidDetectChange(_ monitor: WorktreeMonitor, repoPath: String) {
         Task { @MainActor [weak self] in self?.repositoryChanged(repoPath) }
     }
@@ -125,6 +133,15 @@ public extension HeadlessHostRuntime {
         maintenance = coordinator
         coordinator.start()
         _ = InstalledAgents.shared.current()
+    }
+
+    internal func endFinishedPrompts() async {
+        let observed = await openPrompts.observations(in: state)
+        // Mutating `state` in place would republish every pane, even when no prompt ends.
+        var updated = state
+        guard updated.endPrompts(observed: observed) else { return }
+        state = updated
+        try? save()
     }
 
     func refreshRepository(_ path: String) async throws {
@@ -305,9 +322,9 @@ public extension HeadlessHostRuntime {
         try handoff.consumeActivities(drainAll: drainAll, acceptingWorktree: { state.worktree(forPath: $0) != nil }) { event in
             agentLiveness.recordFileActivity(event, in: state)
             switch event {
-            case .subagent(let child):
+            case .prompt(let child):
                 let before = state
-                state.applySubagentHook(child.request, at: child.occurredAt)
+                state.applyPromptHook(child.request, at: child.occurredAt)
                 guard state.persistenceRevision != before.persistenceRevision else { return }
                 // A retry must still observe a mutation before it can acknowledge the file.
                 do { try save() } catch {
@@ -325,10 +342,9 @@ public extension HeadlessHostRuntime {
             case .stop(let stop):
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
-                if stop.subagentsRunning != true, stop.agentsInFlight == false {
-                    state.clearSubagentAttention(callerAgentID: stop.agentID, runtime: stop.runtime,
-                        sessionID: stop.sessionID, progressedAt: stop.stoppedAt)
-                }
+                state.endStoppedTurnPrompts(callerAgentID: stop.agentID, runtime: stop.runtime, sessionID: stop.sessionID,
+                    paneSessionName: stop.paneSessionName, subagentsRunning: stop.subagentsRunning == true,
+                    agentsInFlight: stop.agentsInFlight, at: stop.stoppedAt)
                 ControlRequestCore.recordStoppedTurn(callerPath: stop.worktree, runtime: stop.runtime,
                     callerAgentID: stop.agentID, sessionID: stop.sessionID, paneSessionName: stop.paneSessionName,
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID,
@@ -341,7 +357,9 @@ public extension HeadlessHostRuntime {
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,
-                        userPrompted: userPrompted, progressedAt: progress.progressedAt)
+                        userPrompted: userPrompted, ended: progress.endedPrompts, progressedAt: progress.progressedAt)
+                    state.observePromptWaiting(callerAgentID: progress.agentID, runtime: progress.runtime,
+                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName)
                 }
                 // The socket hook does the same, but it is lost while the host restarts or is busy.
                 if progress.hookEvent == .sessionStart, progress.runtime == .claude {

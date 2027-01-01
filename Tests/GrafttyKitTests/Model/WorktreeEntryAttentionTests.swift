@@ -115,7 +115,7 @@ struct WorktreeEntryAttentionTests {
     }
 
     @Test("""
-    @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
+    @spec AGENT-3.4: When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn attention and the prompts that AGENT-3.68 says are over, and older unowned legacy attention, while preserving other identified sessions, user notifications, and command-finished markers.
     """)
     func providerProgressClearsOnlyMatchingSessionAttention() {
         var e = WorktreeEntry(path: "/wt", branch: "f")
@@ -164,6 +164,13 @@ struct WorktreeEntryAttentionTests {
         #expect(restored.paneAttention[newerPane] != nil)
         #expect(restored.paneAttention[notificationPane] != nil)
         #expect(restored.paneAttention[commandPane] != nil)
+    }
+
+    @Test func finishedToolCallClearsLegacyAttention() {
+        var e = WorktreeEntry(path: "/wt", branch: "f")
+        e.attention = att("needs input", .agentStop)
+        e.clearAgentStopAttention(providerSessionKey: "claude:session:one", ended: .toolCall("call"))
+        #expect(e.attention == nil)
     }
 
     @Test func missingProviderIdentityDoesNotClearPersistedAttention() {

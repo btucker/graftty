@@ -107,6 +107,7 @@ final class AppServices {
     /// path; this is the SIGKILL / hard-crash fallback. Retained here so
     /// the ticker outlives `startup()`. TEAM-PRESENCE-1.4.
     var presenceCleanupTicker: PollingTicker?
+    var openPromptTicker: PollingTicker?
     /// Sweeps worktrees that have remained stale for the full one-hour
     /// grace period. Retained here so the timer survives `startup()`.
     var staleWorktreeAutoDismissTicker: PollingTicker?

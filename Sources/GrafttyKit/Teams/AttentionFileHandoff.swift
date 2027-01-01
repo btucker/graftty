@@ -53,6 +53,11 @@ public struct AttentionFileProgressEvent: Codable, Sendable {
     public var attentionReason: AgentHookAttentionReason? = nil
     /// Prompt attribution for Mac direct shells, which have no zmx session.
     public var inputPaneSessionName: String? = nil
+    public var toolCall: String? = nil
+
+    public var endedPrompts: AgentPromptEnd {
+        AgentHookAttentionTransition.endedPrompts(event: hookEvent, toolCall: toolCall)
+    }
 
     public var clearsAttention: Bool {
         guard let hookEvent else { return true }
@@ -65,14 +70,22 @@ public struct AttentionFileResponseEvent: Codable, Sendable {
     public let response: WorktreeHistory.AgentResponse
 }
 
-/// A child hook must never update the parent’s liveness, turn or inbox.
-public struct AttentionFileSubagentEvent: Codable, Sendable {
+/// Raises or ends prompts and nothing else. A child hook must never update the parent’s liveness, turn or inbox.
+public struct AttentionFilePromptEvent: Codable, Sendable {
     public let request: TeamHookRequest
     public let occurredAt: Date
+
+    var isValid: Bool {
+        guard !request.callerWorktree.isEmpty else { return false }
+        guard let subagentID = request.subagentID else {
+            return request.attentionReason != nil || request.endsPrompts == true
+        }
+        return request.runtime == .claude && !subagentID.isEmpty
+    }
 }
 
 public enum AttentionFileActivityEvent: Sendable {
-    case subagent(AttentionFileSubagentEvent)
+    case prompt(AttentionFilePromptEvent)
     case recap(AttentionFileRecapEvent)
     case stop(AttentionFileStopEvent)
     case progress(AttentionFileProgressEvent)
@@ -80,7 +93,7 @@ public enum AttentionFileActivityEvent: Sendable {
 
     public var worktreePath: String {
         switch self {
-        case .subagent(let event): event.request.callerWorktree
+        case .prompt(let event): event.request.callerWorktree
         case .recap(let event): event.worktree
         case .stop(let event): event.worktree
         case .progress(let event): event.worktree
@@ -91,14 +104,14 @@ public enum AttentionFileActivityEvent: Sendable {
     public var publishesContextSnapshot: Bool {
         switch self {
         case .recap, .stop: true
-        case .subagent, .response: false
+        case .prompt, .response: false
         case .progress(let event): event.hookEvent == .sessionStart || event.hookEvent == .userPromptSubmit
         }
     }
 
     var occurredAt: Date {
         switch self {
-        case .subagent(let event): event.occurredAt
+        case .prompt(let event): event.occurredAt
         case .recap(let event): event.reportedAt
         case .stop(let event): event.stoppedAt
         case .progress(let event): event.progressedAt
@@ -447,14 +460,16 @@ public struct AttentionFileHandoff: Sendable {
 
     /// Queue both raises and clears alongside Stop so a restart cannot
     /// reorder an offline permission with its online completion.
-    public func subagent(_ request: TeamHookRequest, at date: Date = Date()) throws {
-        guard request.runtime == .claude, request.subagentID?.isEmpty == false,
-              !request.callerWorktree.isEmpty else { throw AttentionFileHandoffError.invalidRecap }
+    @discardableResult
+    public func prompt(_ request: TeamHookRequest, at date: Date = Date()) throws -> URL {
+        let event = AttentionFilePromptEvent(request: request, occurredAt: date)
+        guard event.isValid else { throw AttentionFileHandoffError.invalidRecap }
         try ensureDirectory()
-        let event = AttentionFileSubagentEvent(request: request, occurredAt: date)
         let data = try JSONEncoder().encode(event)
         guard data.count <= 65_536 else { throw AttentionFileHandoffError.invalidRecap }
-        try data.write(to: rootDirectory.appendingPathComponent("subagent-\(UUID().uuidString).json"), options: .atomic)
+        let file = rootDirectory.appendingPathComponent("subagent-\(UUID().uuidString).json")
+        try data.write(to: file, options: .atomic)
+        return file
     }
 
     /// Turn-start hooks use this path because a sandboxed agent may be
@@ -470,7 +485,8 @@ public struct AttentionFileHandoff: Sendable {
         paneSessionName: String? = nil,
         hookEvent: TeamHookEvent? = nil,
         attentionReason: AgentHookAttentionReason? = nil,
-        inputPaneSessionName: String? = nil
+        inputPaneSessionName: String? = nil,
+        toolCall: String? = nil
     ) throws {
         guard !worktree.isEmpty else { throw AttentionFileHandoffError.invalidRecap }
         try ensureDirectory()
@@ -486,13 +502,14 @@ public struct AttentionFileHandoff: Sendable {
                 try FileManager.default.removeItem(at: url)
             }
         }
-        let event = AttentionFileProgressEvent(
+        var event = AttentionFileProgressEvent(
             worktree: worktree, agentID: agentID, runtime: runtime,
             sessionID: sessionID, progressedAt: progressedAt,
             userInput: userPrompt.map { .init(text: $0, at: progressedAt, runtime: runtime.rawValue) },
             paneSessionName: paneSessionName, hookEvent: hookEvent, attentionReason: attentionReason,
             inputPaneSessionName: inputPaneSessionName
         )
+        event.toolCall = toolCall
         let micros = Int64(progressedAt.timeIntervalSince1970 * 1_000_000)
         let name = "progress-\(micros)-\(UUID().uuidString).json"
         try JSONEncoder().encode(event).write(
@@ -561,7 +578,7 @@ public struct AttentionFileHandoff: Sendable {
     public func remove(_ files: [URL]) throws {
         var firstFailure: (any Error)?
         for file in files {
-            do { try FileManager.default.removeItem(at: file) } catch { firstFailure = firstFailure ?? error }
+            do { try removeIfPresent(file) } catch { firstFailure = firstFailure ?? error }
         }
         if let firstFailure { throw firstFailure }
     }
@@ -620,8 +637,8 @@ public struct AttentionFileHandoff: Sendable {
                 event = (try? decoder.decode(AttentionFileStopEvent.self, from: data))
                     .map { AttentionFileActivityEvent.stop($0) }
             } else if name.hasPrefix("subagent-") {
-                event = (try? decoder.decode(AttentionFileSubagentEvent.self, from: data))
-                    .map { AttentionFileActivityEvent.subagent($0) }
+                event = (try? decoder.decode(AttentionFilePromptEvent.self, from: data))
+                    .map { AttentionFileActivityEvent.prompt($0) }
             } else if name.hasPrefix("recap-") {
                 event = (try? decoder.decode(AttentionFileRecapEvent.self, from: data))
                     .map { AttentionFileActivityEvent.recap($0) }
@@ -645,9 +662,8 @@ public struct AttentionFileHandoff: Sendable {
         for (file, event) in events.prefix(drainAll ? events.count : 100) {
             let isValid: Bool
             switch event {
-            case .subagent(let child):
-                isValid = child.request.runtime == .claude && child.request.subagentID?.isEmpty == false
-                    && !child.request.callerWorktree.isEmpty
+            case .prompt(let child):
+                isValid = child.isValid
             case .recap(let report): isValid = !report.worktree.isEmpty && !report.agentID.isEmpty && report.recap.isValid
             case .stop(let stop): isValid = !stop.worktree.isEmpty && stop.recap?.isValid != false
             case .progress(let progress): isValid = !progress.worktree.isEmpty
@@ -658,10 +674,15 @@ public struct AttentionFileHandoff: Sendable {
                 continue
             }
             try handle(event)
-            if removeHandled { try FileManager.default.removeItem(at: file) }
+            if removeHandled { try removeIfPresent(file) }
             handled.append(file)
         }
         return handled
+    }
+
+    /// A hook deletes its queued prompt once the socket confirms it, even while a drain holds that prompt.
+    private func removeIfPresent(_ file: URL) throws {
+        do { try FileManager.default.removeItem(at: file) } catch CocoaError.fileNoSuchFile {}
     }
 
     private func reportURL(worktree: String, agentID: String) -> URL {
