@@ -256,6 +256,28 @@ struct AttentionHandoffDrainTests {
         #expect(try handoff.takeActivities { _ in }.isEmpty)
     }
 
+    /// The prompt can end before the retry, and no event says so.
+    @Test func aRetryAfterAFailedSaveDoesNotReopenAPrompt() async throws {
+        let (handoff, root) = try makeHandoff()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try handoff.prompt(TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+            sessionID: "s", paneSessionName: "pane", attentionReason: .permission))
+        struct DiskFull: Error {}
+        var prompts = 0
+        var diskIsFull = true
+        let drain = AttentionHandoffDrain(
+            handoff: handoff,
+            apply: { if case .prompt = $0 { prompts += 1 } },
+            persist: { if diskIsFull { throw DiskFull() } })
+
+        #expect(await drain.drainAndWait() == .saveFailed)
+        diskIsFull = false
+        #expect(await drain.drainAndWait() == .saved)
+
+        #expect(prompts == 1)
+        #expect(try handoff.takeActivities { _ in }.isEmpty)
+    }
+
     /// CONTEXT-107: drainAndWait resumes as soon as its pass finishes without
     /// starving behind new observer drain requests arriving during that pass.
     @Test func drainAndWaitResumesAfterItsPassWithoutStarvingBehindLaterDrains() async throws {

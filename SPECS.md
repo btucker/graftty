@@ -6922,6 +6922,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.82** If the application read and applied every waiting agent event but could not save its state, then it shall still check a pane send against the recorded prompts, and shall type the text when none is open.
 
+**AGENT-3.83** When a pane send targets a pane with a running Codex app server, the application shall first read that server's prompts, and shall type nothing while the reading is incomplete.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.

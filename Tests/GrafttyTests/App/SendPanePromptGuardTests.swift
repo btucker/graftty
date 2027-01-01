@@ -97,6 +97,49 @@ struct SendPanePromptGuardTests {
         #expect(await fixture.launchSeesCurrentTurn { outcome } == false)
     }
 
+    @Test func refusesWhenTheProviderCannotBeRead() async throws {
+        let fixture = try Fixture(prompt: nil)
+        fixture.onRefresh = { _ in false }
+
+        #expect(await fixture.send("1")
+            == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test func refusesAPromptThatTheProviderReports() async throws {
+        let fixture = try Fixture(prompt: nil)
+        fixture.onRefresh = { [unowned fixture] pane in
+            if pane == fixture.sessionName { fixture.openPrompt() }
+            return true
+        }
+
+        #expect(await fixture.send("1") == .error(Self.refusal))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test func readsTheProviderAfterTheWaitingEvents() async throws {
+        let fixture = try Fixture(prompt: nil)
+        var asks = false
+        fixture.onRefresh = { [unowned fixture] _ in
+            if asks { fixture.openPrompt() }
+            return true
+        }
+
+        let response = await fixture.route("1") { asks = true; return .saved }
+
+        #expect(response == .error(Self.refusal))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test(arguments: Prompt.allCases)
+    func sendsOnceTheProviderReportsThatThePromptEnded(prompt: Prompt) async throws {
+        let fixture = try Fixture(prompt: prompt)
+        fixture.onRefresh = { [unowned fixture] _ in fixture.endPrompt(); return true }
+
+        #expect(await fixture.send("pnpm test") == .ok)
+        #expect(fixture.zmxCalls == "send \(fixture.sessionName) pnpm test\r")
+    }
+
     enum PromptEnd: CaseIterable {
         case approvedAndStillRunning, declined, agentExited
     }
@@ -140,7 +183,12 @@ struct SendPanePromptGuardTests {
     @Test func anAnswerIsTypedBeforeItsCheckedQuestionCanChange() async throws {
         let fixture = try Fixture(prompt: nil)
         let question = fixture.askQuestion()
-        var drains = 0
+        var drains = 0, refreshes = 0
+        fixture.onRefresh = { [unowned fixture] _ in
+            refreshes += 1
+            if refreshes > 1 { fixture.clearQuestion() }
+            return true
+        }
 
         let response = await fixture.answer("Hold", to: question) {
             drains += 1
@@ -167,6 +215,8 @@ struct SendPanePromptGuardTests {
         private let monitor: OpenPromptMonitor
         private var state: AppState
         let sessionName: String
+        /// Stands in for reading the prompts of the provider that runs in the named pane.
+        var onRefresh: @MainActor (String) async -> Bool = { _ in true }
 
         init(prompt: Prompt?) throws {
             directory = FileManager.default.temporaryDirectory
@@ -202,6 +252,10 @@ struct SendPanePromptGuardTests {
             state.repos[0].worktrees[0].setAttention(
                 Attention(text: "Claude needs permission", timestamp: Date(), source: .agentStop,
                           providerSessionKey: "claude:session:session"), pane: pane)
+        }
+
+        func endPrompt() {
+            state.repos[0].worktrees[0].clearAgentStopAttention(providerSessionKey: "claude:session:session")
         }
 
         /// Applies what Claude's session status and process show some time after the prompt.
@@ -289,6 +343,7 @@ struct SendPanePromptGuardTests {
                     socketApprovals: .init(defaults: nil)),
                 remoteTeamRouter: RemoteTeamRouter())
             router.drainPendingAttention = drain
+            router.refreshCodexPrompts = onRefresh
             router.contextHandoff = AttentionFileHandoff(rootDirectory: directory.appendingPathComponent("attention"))
             return router
         }

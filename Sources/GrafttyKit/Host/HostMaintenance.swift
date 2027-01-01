@@ -336,22 +336,23 @@ public extension HeadlessHostRuntime {
     ) -> (outcome: AttentionDrainOutcome, error: (any Error)?) {
         var outcome = AttentionDrainOutcome.readFailed
         do {
-            var applied: [AttentionFileActivityEvent] = []
+            var events: [AttentionFileActivityEvent] = []
             let files = try handoff.takeActivities(
                 drainAll: drainAll, acceptingWorktree: { state.worktree(forPath: $0) != nil }
-            ) { event in
+            ) { events.append($0) }
+            for event in appliedPromptFiles.unapplied(events, from: files) {
                 if applyAttentionActivity(event) { hasUnsavedAttention = true }
-                applied.append(event)
             }
             outcome = .saveFailed
             if hasUnsavedAttention {
                 try save()
                 hasUnsavedAttention = false
             }
-            for event in applied where event.publishesContextSnapshot {
+            for event in events where event.publishesContextSnapshot {
                 try? state.publishContextSnapshot(worktree: event.worktreePath, handoff: handoff)
             }
             try handoff.remove(files)
+            appliedPromptFiles.forget(files)
             return (.saved, nil)
         } catch {
             return (outcome, error)

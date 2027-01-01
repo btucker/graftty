@@ -1,12 +1,16 @@
 public enum PaneSendPromptGuard {
-    /// Set by a caller that checked the agent's question after applying the waiting events. Applying
+    /// Set by a caller that checked the agent's question after reading the prompts. Reading
     /// them again suspends the main actor, and the question can change before the text is typed.
-    @TaskLocal public static var eventsAreApplied = false
+    @TaskLocal public static var promptsAreRead = false
+
+    private static let problem = "Could not check whether the agent in this pane is waiting for an answer"
+
+    /// The response when the agent's provider could not be asked for its prompts.
+    public static let unreadProvider = ResponseMessage.error("\(problem). Try again.")
 
     /// The response when the waiting agent events could not be applied.
     public static func drainFailure(in handoff: AttentionFileHandoff) async -> ResponseMessage {
-        let problem = "Could not check whether the agent in this pane is waiting for an answer"
-        return await OffMainIO.run { () -> ResponseMessage in
+        await OffMainIO.run { () -> ResponseMessage in
             guard handoff.hasUsableFolder else {
                 return .error("\(problem), because Graftty cannot use the folder \(handoff.rootDirectory.path). Make it a folder that only you can open, then try again.")
             }

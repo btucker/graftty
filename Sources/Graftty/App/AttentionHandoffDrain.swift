@@ -23,6 +23,7 @@ final class AttentionHandoffDrain {
     private var isDraining = false
     private var drainAgain = false
     private var needsPersist = false
+    private var appliedPromptFiles = AppliedPromptFiles()
     private var nextPassWaiters: [CheckedContinuation<AttentionDrainOutcome, Never>] = []
 
     convenience init(
@@ -102,7 +103,7 @@ final class AttentionHandoffDrain {
                 }
                 outcome = .saveFailed
                 if !handled.isEmpty {
-                    let batch = applyBatch(events)
+                    let batch = applyBatch(appliedPromptFiles.unapplied(events, from: handled))
                     if batch.didMutateState { needsPersist = true }
                     if needsPersist {
                         try await persist(urgent)
@@ -112,6 +113,7 @@ final class AttentionHandoffDrain {
                         await finishContextWrites()
                     }
                     try await OffMainIO.run { [handoff] in try handoff.remove(handled) }
+                    appliedPromptFiles.forget(handled)
                 } else if needsPersist {
                     try await persist(urgent)
                     needsPersist = false

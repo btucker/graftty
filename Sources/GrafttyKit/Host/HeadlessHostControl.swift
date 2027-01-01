@@ -409,14 +409,22 @@ public extension HeadlessHostRuntime {
                 return .ok
             case .closePane(let path, let index): try await closePane(target: paneSession(path, index: index))
             case .sendPane(let path, let index, let text, let enter):
-                guard controlPlatform.drainWaitingEvents() != .readFailed else {
-                    return await PaneSendPromptGuard.drainFailure(in: maintenance?.handoff ?? AttentionFileHandoff())
+                let target = try paneSession(path, index: index)
+                if !PaneSendPromptGuard.promptsAreRead {
+                    guard await controlPlatform.refreshPrompts(paneSessionName: target) else {
+                        return PaneSendPromptGuard.unreadProvider
+                    }
+                    guard controlPlatform.drainWaitingEvents() != .readFailed else {
+                        return await PaneSendPromptGuard.drainFailure(in: maintenance?.handoff ?? AttentionFileHandoff())
+                    }
                 }
                 guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
                 let worktree = try requireWorktree(path)
-                if let pane = worktree.splitTree.leaf(atPaneID: index),
-                   let refusal = PaneSendPromptGuard.refusal(in: worktree, pane: pane) { return refusal }
-                try await terminals.send(text + (enter ? "\r" : ""), to: paneSession(path, index: index))
+                guard let pane = worktree.paneSlot(forSessionName: target) else {
+                    return .error("The target pane changed. Retry the request.")
+                }
+                if let refusal = PaneSendPromptGuard.refusal(in: worktree, pane: pane) { return refusal }
+                try await terminals.send(text + (enter ? "\r" : ""), to: target)
             case .showPane(let path, let index, let lines):
                 return .paneShow(try await terminals.show(paneSession(path, index: index), lines: lines))
             case .renameWorktree(let target, let name, let remote):

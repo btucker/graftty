@@ -129,6 +129,23 @@ public enum AttentionDrainOutcome: Sendable, Equatable {
     case saved
 }
 
+/// Prompts applied from files that stay for a retry of the save. Nothing may report
+/// that a prompt ended, so applying its file again would reopen it.
+public struct AppliedPromptFiles {
+    private var files: Set<URL> = []
+
+    public init() {}
+
+    public mutating func unapplied(_ events: [AttentionFileActivityEvent], from sources: [URL]) -> [AttentionFileActivityEvent] {
+        zip(events, sources).compactMap { event, file in
+            guard case .prompt = event else { return event }
+            return files.insert(file).inserted ? event : nil
+        }
+    }
+
+    public mutating func forget(_ removed: [URL]) { files.subtract(removed) }
+}
+
 public enum AttentionFileHandoffError: Error {
     case unsafeDirectory
     case invalidRecap

@@ -495,8 +495,14 @@ final class SocketRequestRouter {
             }
         }
         if case .sendPane = message {
-            if !PaneSendPromptGuard.eventsAreApplied {
+            if !PaneSendPromptGuard.promptsAreRead {
                 guard await drainPendingAttention() != .readFailed else { return await PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+                // The decision uses the provider's newest prompts.
+                if let session = targetBinding?.session {
+                    guard await refreshPrompts(paneSessionName: ZmxLauncher.sessionName(for: session)) else {
+                        return PaneSendPromptGuard.unreadProvider
+                    }
+                }
             }
             guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
         }

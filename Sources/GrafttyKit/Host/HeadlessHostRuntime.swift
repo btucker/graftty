@@ -75,8 +75,9 @@ public final class HeadlessHostRuntime {
     package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
     var maintenance: HostMaintenance?
-    /// An applied agent event whose save failed. Applying it again changes nothing, but it still needs a save.
+    /// An applied agent event whose save failed. A retry may change nothing, but the event still needs a save.
     var hasUnsavedAttention = false
+    var appliedPromptFiles = AppliedPromptFiles()
     let remoteBranchStore = RemoteBranchStore()
     lazy var prStatusStore = PRStatusStore(remoteBranchStore: remoteBranchStore)
     let commitStatsCache: GitCommitStatsCache

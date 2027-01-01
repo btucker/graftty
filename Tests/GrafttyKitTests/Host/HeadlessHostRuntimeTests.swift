@@ -861,6 +861,71 @@ struct HeadlessHostRuntimeTests {
         #expect(try AppState.load(from: root).worktree(forPath: root.path)?.promptOwnsInput(in: slot) == hasPrompt)
     }
 
+    /// Its file waits for a retry of the save, and no event says that the prompt ended.
+    @Test func sendPaneContinuesOnceAnUnsavedPromptEnds() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        let session = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        runtime.maintenance?.stop()
+        try handoff.prompt(TeamHookRequest(
+            callerWorktree: root.path, runtime: .claude, event: .permissionRequest, sessionID: "session",
+            paneSessionName: session, attentionReason: .permission, toolCall: "asked"))
+        let file = root.appendingPathComponent("state.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+
+        #expect(await send() == .error("The agent in this pane is waiting for an answer. Answer it in Graftty."))
+        let exits = runtime.state.openPromptSessionKeys.map { ($0, AgentPromptObservation.processEnded(at: Date())) }
+        let ended = runtime.state.endPrompts(observed: Dictionary(uniqueKeysWithValues: exits))
+        #expect(ended)
+
+        #expect(await send() == .ok)
+        #expect(terminals.sent.map(\.text) == ["ls\r"])
+        try FileManager.default.removeItem(at: file)
+        #expect(await runtime.controlPlatform.drainAttentionHandoff())
+        #expect(!handoff.hasPendingEventFiles())
+    }
+
+    @Test("@spec AGENT-3.83: When a pane send targets a pane with a running Codex app server, the application shall first read that server's prompts, and shall type nothing while the reading is incomplete.")
+    func sendPaneNeedsACompleteCodexReading() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        let session = try await runtime.openWorktree(root.path)
+        let servers = CodexAppServerSessionStorage(rootDirectory: runtime.presence.rootDirectory)
+        func registerServer(pane: String) throws {
+            try servers.write(CodexAppServerSessionRecord(
+                teamID: root.path, worktree: root.path, paneSessionName: pane,
+                socketPath: root.appendingPathComponent("absent.sock").path, realBinaryPath: "/codex", appServerPID: getpid(),
+                appServerProcessStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()),
+                registeredAt: Date(), agentID: "agent", threadID: "main"))
+        }
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+
+        try registerServer(pane: "another-pane")
+        #expect(await send() == .ok)
+        #expect(terminals.sent.count == 1)
+
+        try registerServer(pane: session)
+        #expect(await send()
+            == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
+        #expect(terminals.sent.count == 1)
+
+        // A caller that already read the prompts must not wait for another reading.
+        #expect(await PaneSendPromptGuard.$promptsAreRead.withValue(true) { await send() } == .ok)
+        #expect(terminals.sent.count == 2)
+    }
+
     @Test func sendPaneTypesNothingOnceTheRequestExpired() async throws {
         let (root, configuration, initialState) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
