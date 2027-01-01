@@ -80,11 +80,11 @@ extension MessageBoxMenu {
         }
     }
 
-    static func context(_ settings: ConversationSettings, agentName: String) -> Self {
+    static func context(_ settings: ConversationSettings, agentName: String, isPhone: Bool = false) -> Self {
         let used = settings.contextUsed ?? 0, shorten = settings.commands.first { $0.name == "compact" }
-        return .init(title: "Context used", sections: [.init(title: "Context", rows: [])], meter: used, text: "\(ContextRing.percent(used))% used",
+        return .init(title: "Context used", sections: [.init(title: "Context", rows: [])], meter: used, text: "\(ContextRing.percent(used))% \(isPhone ? "of what \(agentName) can keep in mind" : "used")",
                      note: shorten.map { _ in "\(agentName) shortens the conversation by itself when it gets full." },
-                     button: shorten.map { .init(title: "Shorten it now", action: .send($0)) })
+                     button: shorten.map { .init(title: isPhone ? "Shorten the conversation" : "Shorten it now", action: .send($0)) })
     }
 }
 

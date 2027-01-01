@@ -39,6 +39,7 @@ struct MessageBoxNoticeTests {
 
     @Test func aStoppedRequestSaysHowToGoOnAndOthersSayNothing() {
         #expect(notice(.stopped)?.text == "Send a message to start it again.")
+        #expect(notice(.stopped, .notResponding)?.action == .restart)
         for state in [ConversationRequestState.done, .working, .waitingToStart, .needsYou, .replied(running: ["server"]), .unknown("x")] { #expect(notice(state) == nil) }
         #expect(notice() == nil)
     }

@@ -75,7 +75,7 @@ struct MessageBoxMenuContent: View {
             if let text = menu.text { small(text).foregroundStyle(style.palette.text) }
             if let note = menu.note { small(note).foregroundStyle(style.palette.quiet) }
             if let button = menu.button {
-                MessageBoxOutlinedButton(title: button.title, style: style, isQuiet: true) { pick(button.action) }
+                MessageBoxOutlinedButton(title: button.title, style: style, isQuiet: !style.isPhone) { pick(button.action) }
                     .frame(maxWidth: .infinity, alignment: style.isPhone ? .leading : .trailing).padding(.top, style.choiceGap)
                     .accessibilityIdentifier("conversation.box.menu.button")
             }
@@ -156,19 +156,15 @@ struct MessageBoxMenuCard: View {
     let style: MessageBoxStyle
     let maximumHeight: CGFloat
     let pick: (MessageBoxMenu.Action) -> Void
-    @State private var height: CGFloat = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: style.menuRadius, style: .circular)
         ScrollViewReader { scroll in
-            ScrollView {
+            FittingScroll(maximumHeight: maximumHeight) {
                 MessageBoxMenuContent(menu: menu, highlighted: highlighted, style: style, pick: pick)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
-            .scrollBounceBehavior(.basedOnSize)
             .onChange(of: highlighted) { if let highlighted { scroll.scrollTo(highlighted) } }
         }
-        .frame(height: min(height, maximumHeight))
         .background(style.palette.raised, in: shape)
         .clipShape(shape)
         .overlay { shape.strokeBorder(style.palette.text.opacity(0.25), lineWidth: style.border).allowsHitTesting(false) }

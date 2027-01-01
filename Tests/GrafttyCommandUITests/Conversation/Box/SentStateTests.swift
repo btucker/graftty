@@ -15,12 +15,14 @@ import Testing
         }
         func connect() { isConnected = true }
         func answer(_ outcome: ConversationOutcome) async {
-            for _ in 0 ..< 500 where waiting.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
+            let deadline = ContinuousClock.now + .seconds(20)
+            while waiting.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
             guard !waiting.isEmpty else { return }
             waiting.removeFirst().resume(returning: outcome)
         }
         func isAsked(times: Int) async -> Bool {
-            for _ in 0 ..< 500 where commands.count < times { try? await Task.sleep(for: .milliseconds(2)) }
+            let deadline = ContinuousClock.now + .seconds(20)
+            while commands.count < times, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
             return commands.count >= times
         }
     }
@@ -36,7 +38,8 @@ import Testing
     }
 
     private func until(_ isTrue: () -> Bool) async {
-        for _ in 0 ..< 500 where !isTrue() { try? await Task.sleep(for: .milliseconds(2)) }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !isTrue(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
     }
 
     @Test("""

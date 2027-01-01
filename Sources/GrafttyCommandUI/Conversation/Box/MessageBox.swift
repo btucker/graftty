@@ -75,7 +75,7 @@ public struct MessageBox: View {
         case .commands: CommandMenu.all(settings, hasTerminal: openTerminal != nil)
         case .mode: .settings(.mode, settings, choices: sent.choices, agentName: agentName)
         case .model: .settings(.model, settings, choices: sent.choices, agentName: agentName)
-        case .context: .context(settings, agentName: agentName)
+        case .context: .context(settings, agentName: agentName, isPhone: style.isPhone)
         }
     }
 
@@ -104,6 +104,7 @@ public struct MessageBox: View {
         .padding(style.outerInsets)
         .frame(maxWidth: ConversationMetrics.maximumBoxWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.colorScheme, style.theme.isDark ? .dark : .light)
         .onChange(of: isWorking, initial: true) { if !isWorking { sent.workEnded() } }
         .onChange(of: [settings.model, settings.effort, settings.mode]) { sent.settingsChanged() }
         .onChange(of: model.draft.text) {
@@ -388,7 +389,7 @@ private struct MessageBoxEditor: View {
                 AgentChatPasteTextView(text: $text, focus: $isFocused, foreground: style.palette.text, editorLabel: "Message \(agentName)",
                                        textSize: style.metrics.body, handleKey: handleKey)
                     .padding(.vertical, -style.editorInset)
-                    .offset(y: style.isPhone ? 0 : max(0, style.metrics.body.line - style.metrics.body.size * 1.2) / 2)
+                    .offset(y: style.editorTop)
             }
             .padding(.leading, style.textInsets.leading - style.lineFragmentPadding).padding(.trailing, style.textInsets.trailing - style.lineFragmentPadding)
             .padding(.top, style.textInsets.top).padding(.bottom, style.textInsets.bottom)

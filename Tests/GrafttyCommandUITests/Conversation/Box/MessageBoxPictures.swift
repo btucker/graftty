@@ -84,6 +84,7 @@ import Testing
                 Spacer(minLength: 0)
                 if let sheet { sheet } else { box }
             }.background(GhosttyThemeColors.fallback.background))
+            host.sizingOptions = []
             window.contentView = host
             window.orderFront(nil)
             for _ in 0 ..< 40 {

@@ -10,12 +10,7 @@ struct PendingMessages: View {
     let dismiss: (String) -> Void
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            list
-            ScrollView { list }.defaultScrollAnchor(.bottom)
-        }
-        .frame(maxHeight: style.pendingMaximumHeight)
-        .fixedSize(horizontal: false, vertical: true)
+        FittingScroll(maximumHeight: style.pendingMaximumHeight, anchor: .bottom) { list }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.box.pending")
     }

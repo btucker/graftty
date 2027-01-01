@@ -30,7 +30,7 @@ struct MessageBoxNotice: Equatable {
           newest: ConversationRequest?, failure: MessageBoxFailure?, agentName: String, canOpenTerminal: Bool, canRestart: Bool) {
         switch connection {
         case .lost:
-            self.init(title: "Connection lost", text: "You can read what was loaded. \(agentName) may still be working.", isBad: true, action: .connect)
+            self.init(title: "Connection lost", text: "Messages you send wait here until it’s back. \(agentName) may still be working.", isBad: true, action: .connect)
             return
         case .unavailable(let reason):
             self.init(title: "Chat can’t connect", text: reason, isBad: true, action: .connect)
@@ -44,11 +44,19 @@ struct MessageBoxNotice: Equatable {
         } else if let refusal {
             self.init(title: "That didn’t work", text: refusal, isBad: true, staysWhileTyping: true)
         } else {
+            let cause: MessageBoxFailure
             switch newest?.state {
-            case .stopped: self.init(title: "\(agentName) is stopped", text: "Send a message to start it again.")
-            case .failed(let reason): self.init(failure ?? .unknown(reason), agentName: agentName, canOpenTerminal: canOpenTerminal, canRestart: canRestart)
+            case .failed(let reason): cause = failure ?? .unknown(reason)
+            case .stopped:
+                // A turn that the agent's silence cut off is stopped, and has a cause.
+                guard let failure else {
+                    self.init(title: "\(agentName) is stopped", text: "Send a message to start it again.")
+                    return
+                }
+                cause = failure
             default: return nil
             }
+            self.init(cause, agentName: agentName, canOpenTerminal: canOpenTerminal, canRestart: canRestart)
         }
     }
 
@@ -75,7 +83,7 @@ struct MessageBoxNotice: Equatable {
     }
 }
 
-/// Why the newest request failed, when that has a next step of its own.
+/// Why the newest request failed or broke off, when that has a next step of its own.
 public enum MessageBoxFailure: Equatable, Sendable {
     case usageLimit(resetsAt: Date?)
     case signedOut, notResponding

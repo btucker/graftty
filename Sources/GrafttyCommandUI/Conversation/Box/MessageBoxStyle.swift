@@ -52,8 +52,15 @@ struct MessageBoxStyle {
 
     /// The Mac's editor and iPhone's keep this much beside each line.
     let lineFragmentPadding: CGFloat = 5
+    #if os(macOS)
+    /// The Mac's editor starts at its first letter, which a line of text does not.
+    var editorTop: CGFloat { max(0, metrics.body.line - metrics.body.size * 1.2) / 2 }
+    let editorInset: CGFloat = 0
+    #else
+    let editorTop: CGFloat = 0
     /// What iPhone's editor keeps above and below its text.
-    var editorInset: CGFloat { value(0, 8) }
+    let editorInset: CGFloat = 8
+    #endif
     /// The hidden copy that sets the height needs no more than fills the box.
     let measuredCharacters = 4_000
 

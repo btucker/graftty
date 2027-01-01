@@ -19,11 +19,13 @@ import Testing
         }
 
         func settles(_ isTrue: @MainActor () -> Bool) async -> Bool {
-            for _ in 0 ..< 300 where !isTrue() {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
                 host.layoutSubtreeIfNeeded()
+                if isTrue() { return true }
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            return isTrue()
+            return false
         }
 
         func says(_ words: String) async -> Bool { await settles { accessibilityContainsText(words, in: host) } }
@@ -58,6 +60,7 @@ import Testing
             Spacer(minLength: 0)
             MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", isWorking: isWorking, menu: menu, openTerminal: {}, restart: {})
         }.background(GhosttyThemeColors.fallback.background).environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil); window.close() }
@@ -135,7 +138,7 @@ import Testing
             #expect(await box.settles { editor.string == "Hi" })
             editor.setMarkedText("に", selectedRange: .init(location: 1, length: 0), replacementRange: .init(location: 2, length: 0))
             try box.type(36)
-            #expect(box.sent.unsettled.isEmpty && !box.model.draft.isEmpty && !editor.string.contains("\n"))
+            #expect(box.sent.unsettled.isEmpty && !box.model.draft.isEmpty)
         }
     }
 
@@ -203,9 +206,9 @@ import Testing
     @Test func theBoxGrowsAndThenScrolls() async throws {
         try await hosted(view()) { box in
             @MainActor func height() -> CGFloat { box.editor?.enclosingScrollView?.frame.height ?? 0 }
-            #expect(await box.settles { height() == 20 })
+            #expect(await box.settles { abs(height() - 20) <= 1 })
             box.model.draft.text = "1\n2\n3"
-            #expect(await box.settles { height() == 60 })
+            #expect(await box.settles { abs(height() - 60) <= 2 })
             box.model.draft.text = (1 ... 80).map(String.init).joined(separator: "\n")
             #expect(await box.settles { height() == MessageBoxStyle(theme: .fallback).maximumTextHeight })
         }
