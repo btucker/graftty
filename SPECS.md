@@ -6798,6 +6798,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
 
+**AGENT-3.75** When a Codex app server reports that a conversation waits for approval or input, the application shall show the prompt once in Needs Attention and treat its pane as waiting until a later complete reading reports that the conversation no longer waits.
+
+**AGENT-3.76** If an app server cannot be read or reports a state that the application does not know, then the application shall keep that pane's open Codex prompts.
+
+**AGENT-3.77** While a Codex subagent's conversation waits for the user, the application shall keep its prompt on the pane through the main conversation's own prompts and the end of its turn, and shall end each conversation's prompt on its own.
+
+**AGENT-3.78** When a Codex question that a hook reported is no longer waiting five seconds after it was asked, the application shall end it, including one the user declined.
+
+**AGENT-3.79** When a pane's Codex app server is no longer running, the application shall end the prompts that the server reported.
+
+**AGENT-3.80** When text is about to be typed for the user into a pane with a running Codex app server, the application shall first read that server's prompts again, and shall not type while the reading is incomplete.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.

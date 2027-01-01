@@ -10,7 +10,7 @@ public enum AttentionExplainDelivery {
     @MainActor
     public static func deliver(worktreeID: String, paneID: String,
                                platform: any ControlPlatform) async -> WorktreeManagementResponse {
-        guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
+        guard await AttentionPaneInput.readPrompts(paneID: paneID, platform: platform) else { return AttentionPaneInput.unreadPrompts }
         return await AttentionPaneInput.submit(AttentionExplainPrompt.text, worktreeID: worktreeID, paneID: paneID, platform: platform)
     }
 }
@@ -118,7 +118,7 @@ public enum AttentionAnswerDelivery {
         allowIdempotentRepeat: Bool = false,
         platform: any ControlPlatform
     ) async -> WorktreeManagementResponse {
-        guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
+        guard await AttentionPaneInput.readPrompts(paneID: paneID, platform: platform) else { return AttentionPaneInput.unreadPrompts }
         let worktree = platform.state.worktree(forPath: worktreeID)
         guard let stop = worktree?.unseenAgentStop, stop.question != nil, stop.occurrence == occurrence else {
             return .error(code: "occurrence-changed", message: "This request has changed or already cleared.", forceAllowed: false, shortStatus: nil)
@@ -172,7 +172,7 @@ public enum AttentionAnswerDelivery {
                         break
                     }
                     // Re-verify live state after the async native-channel probe before falling back to PTY.
-                    guard await platform.drainAttentionHandoff() else { return AttentionPaneInput.drainFailure }
+                    guard await AttentionPaneInput.readPrompts(paneID: paneID, platform: platform) else { return AttentionPaneInput.unreadPrompts }
                     guard let liveWorktree = platform.state.worktree(forPath: worktreeID),
                           let liveStop = liveWorktree.unseenAgentStop,
                           liveStop.question != nil,
@@ -285,9 +285,15 @@ public enum AttentionAnswerDelivery {
 
 /// Typing into a stopped agent goes through the same send-pane request as `graftty pane send`.
 enum AttentionPaneInput {
-    static var drainFailure: WorktreeManagementResponse {
+    static var unreadPrompts: WorktreeManagementResponse {
         .error(code: "agent-prompting", message: "Could not check pending prompts. Open the terminal to answer.",
                forceAllowed: false, shortStatus: nil)
+    }
+
+    @MainActor
+    static func readPrompts(paneID: String, platform: any ControlPlatform) async -> Bool {
+        guard await platform.refreshPrompts(paneSessionName: paneID) else { return false }
+        return await platform.drainAttentionHandoff()
     }
 
     @MainActor

@@ -50,6 +50,8 @@ public protocol CodexAppServerClienting: Sendable {
     func turnLiveness(socketPath: String, expectedCWD: String,
                       target: CodexAppServerTarget) async -> AgentLiveness?
 
+    func prompts(socketPath: String) async -> CodexPromptReading
+
     func sleepActivity(
         socketPath: String,
         expectedCWD: String,
@@ -73,6 +75,8 @@ public protocol CodexAppServerClienting: Sendable {
 public extension CodexAppServerClienting {
     func turnLiveness(socketPath: String, expectedCWD: String,
                       target: CodexAppServerTarget) async -> AgentLiveness? { nil }
+
+    func prompts(socketPath: String) async -> CodexPromptReading { CodexPromptReading() }
 
     func sleepActivity(
         socketPath: String,
@@ -102,14 +106,12 @@ struct CodexActivityKey: Hashable, Sendable {
 }
 
 /// Coalesces concurrent in-flight activity queries per `(socketPath, expectedCWD, threadID, currentTurnOnly)`
-/// and, on macOS, manages a bounded idle pool of verified, initialized Unix WebSocket sessions.
+/// and manages a bounded idle pool of verified, initialized Unix WebSocket sessions.
 final class CodexActivityCoordinator: @unchecked Sendable {
     static let shared = CodexActivityCoordinator()
 
     private let coalescer = ActivityCoalescer()
-    #if os(macOS)
     private let connectionPool = CodexActivityConnectionPool()
-    #endif
 
     init() {}
 
@@ -120,7 +122,6 @@ final class CodexActivityCoordinator: @unchecked Sendable {
         await coalescer.run(key: key, operation: operation)
     }
 
-    #if os(macOS)
     func checkoutSession(for socketPath: String) -> PooledActivitySession? {
         connectionPool.checkout(for: socketPath)
     }
@@ -128,7 +129,6 @@ final class CodexActivityCoordinator: @unchecked Sendable {
     func returnSession(_ session: PooledActivitySession, for socketPath: String) {
         connectionPool.store(session, for: socketPath)
     }
-    #endif
 }
 
 private actor ActivityCoalescer {
@@ -165,7 +165,6 @@ private actor ActivityCoalescer {
     }
 }
 
-#if os(macOS)
 final class PooledActivitySession: @unchecked Sendable {
     let connection: CodexAppServerWebSocketConnection
     var nextRequestID: Int
@@ -268,7 +267,6 @@ private final class CodexActivityConnectionPool: @unchecked Sendable {
         return expired
     }
 }
-#endif
 
 public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     private let timeout: TimeInterval
@@ -388,32 +386,68 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                 }
             }
         }
-        #if os(macOS)
         return await activityCoordinator.coalesce(key: key) {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
-                    let activity = try? readActivityOnMacOS(
-                        socketPath: socketPath,
-                        expectedCWD: expectedCWD,
-                        target: target,
-                        currentTurnOnly: currentTurnOnly
-                    )
+                    let activity = try? exchange(socketPath: socketPath) {
+                        try readActivityAfterInitialize(expectedCWD: expectedCWD, target: target,
+                                                        currentTurnOnly: currentTurnOnly, transport: $0)
+                    }
                     continuation.resume(returning: activity ?? .unknown)
                 }
             }
         }
-        #else
-        return .unknown
-        #endif
     }
 
-    #if os(macOS)
-    private func readActivityOnMacOS(
-        socketPath: String,
-        expectedCWD: String,
-        target: CodexAppServerTarget,
-        currentTurnOnly: Bool
-    ) throws -> ProviderSleepActivity {
+    /// Reads which loaded conversations wait for the user. Codex's terminal shows
+    /// a subagent's prompt too, so every conversation counts.
+    public func prompts(socketPath: String) async -> CodexPromptReading {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let reading: CodexPromptReading?
+                if let sleepRPC {
+                    let transport = TestSleepRPCTransport(rpc: sleepRPC)
+                    reading = try? { try initialize(transport); return try readPrompts(transport: transport) }()
+                } else {
+                    reading = try? exchange(socketPath: socketPath) { try readPrompts(transport: $0) }
+                }
+                continuation.resume(returning: reading ?? CodexPromptReading())
+            }
+        }
+    }
+
+    private func readPrompts<Transport: ActivityRPCTransport>(transport: Transport) throws -> CodexPromptReading {
+        var reading = CodexPromptReading(isComplete: true)
+        for threadID in try listLoadedThreadIDs(transport: transport) {
+            let thread = try optionalRPCResult {
+                try transport.request("thread/read", params: ThreadReadParams(threadId: threadID, includeTurns: false),
+                                      as: ThreadSummaryResult.self)
+            }?.thread
+            guard let thread, thread.id == threadID else {
+                reading.isComplete = false
+                continue
+            }
+            switch thread.status?.type {
+            case "idle", "notLoaded", "systemError":
+                continue
+            case "active":
+                let flags = thread.status?.activeFlags
+                if flags?.contains("waitingOnApproval") == true {
+                    reading.waiting.append(.init(threadID: threadID, reason: .permission))
+                } else if flags?.contains("waitingOnUserInput") == true {
+                    reading.waiting.append(.init(threadID: threadID, reason: .question))
+                } else if flags?.isEmpty != true {
+                    reading.isComplete = false
+                }
+            default:
+                reading.isComplete = false
+            }
+        }
+        return reading
+    }
+
+    /// Runs read-only requests on a pooled connection, or on a new one that it then pools.
+    private func exchange<Value>(socketPath: String, _ body: (WebSocketActivityTransport) throws -> Value) throws -> Value {
         let deadline = Date().addingTimeInterval(timeout)
         if let pooled = activityCoordinator.checkoutSession(for: socketPath) {
             if pooled.connection.isReusable(for: socketPath) {
@@ -422,22 +456,19 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
                     deadline: deadline,
                     nextRequestID: pooled.nextRequestID
                 )
-                do {
-                    let result = try readActivityAfterInitialize(
-                        expectedCWD: expectedCWD,
-                        target: target,
-                        currentTurnOnly: currentTurnOnly,
-                        transport: transport
-                    )
+                func returnToPool() {
                     pooled.nextRequestID = transport.nextRequestID
                     activityCoordinator.returnSession(pooled, for: socketPath)
-                    return result
-                } catch CodexAppServerClientError.jsonRPCError {
+                }
+                do {
+                    let value = try body(transport)
+                    returnToPool()
+                    return value
+                } catch CodexAppServerClientError.jsonRPCError(let method, let message) {
                     // The server answered our exact request ID cleanly; keep the
                     // synchronized connection pooled and fail closed.
-                    pooled.nextRequestID = transport.nextRequestID
-                    activityCoordinator.returnSession(pooled, for: socketPath)
-                    return .unknown
+                    returnToPool()
+                    throw CodexAppServerClientError.jsonRPCError(method: method, message: message)
                 } catch {
                     // Pooled connection closed, timed out, or desynchronized.
                     // Drop it and retry once on a fresh connection within the
@@ -457,12 +488,8 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             deadline: deadline,
             nextRequestID: 1
         )
-        let result = try readActivity(
-            expectedCWD: expectedCWD,
-            target: target,
-            currentTurnOnly: currentTurnOnly,
-            transport: transport
-        )
+        try initialize(transport)
+        let value = try body(transport)
         activityCoordinator.returnSession(
             PooledActivitySession(
                 connection: connection,
@@ -471,18 +498,10 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             ),
             for: socketPath
         )
-        return result
+        return value
     }
-    #endif
 
-    /// Runs the read-only activity exchange independently of process startup
-    /// and WebSocket I/O. Tests supply synchronous, recorded RPC replies.
-    private func readActivity<Transport: ActivityRPCTransport>(
-        expectedCWD: String,
-        target: CodexAppServerTarget,
-        currentTurnOnly: Bool,
-        transport: Transport
-    ) throws -> ProviderSleepActivity {
+    private func initialize<Transport: ActivityRPCTransport>(_ transport: Transport) throws {
         _ = try transport.request(
             "initialize",
             params: InitializeParams(
@@ -492,6 +511,17 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             as: EmptyObjectResult.self
         )
         try transport.notify("initialized")
+    }
+
+    /// Runs the read-only activity exchange independently of process startup
+    /// and WebSocket I/O. Tests supply synchronous, recorded RPC replies.
+    private func readActivity<Transport: ActivityRPCTransport>(
+        expectedCWD: String,
+        target: CodexAppServerTarget,
+        currentTurnOnly: Bool,
+        transport: Transport
+    ) throws -> ProviderSleepActivity {
+        try initialize(transport)
         return try readActivityAfterInitialize(
             expectedCWD: expectedCWD,
             target: target,
@@ -591,6 +621,21 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
             }
         }
         return .unknown
+    }
+
+    private func listLoadedThreadIDs<Transport: ActivityRPCTransport>(transport: Transport) throws -> [String] {
+        var cursor: String?
+        var threadIDs: [String] = []
+        repeat {
+            let result = try transport.request(
+                "thread/loaded/list",
+                params: LoadedListParams(limit: 100, cursor: cursor),
+                as: LoadedListResult.self
+            )
+            threadIDs.append(contentsOf: result.data)
+            cursor = result.nextCursor
+        } while cursor != nil
+        return threadIDs
     }
 
     private func optionalRPCResult<T>(_ body: () throws -> T) throws -> T? {
@@ -696,18 +741,7 @@ public struct CodexAppServerClient: CodexAppServerClienting, Sendable {
     }
 
     private func loadedThreadIDs(transport: WebSocketActivityTransport) throws -> [String] {
-        var cursor: String?
-        var threadIDs: [String] = []
-        repeat {
-            let result = try transport.request(
-                "thread/loaded/list",
-                params: LoadedListParams(limit: 100, cursor: cursor),
-                as: LoadedListResult.self
-            )
-            threadIDs.append(contentsOf: result.data)
-            cursor = result.nextCursor
-        } while cursor != nil
-
+        let threadIDs = try listLoadedThreadIDs(transport: transport)
         guard !threadIDs.isEmpty else {
             throw CodexAppServerClientError.loadedThreadCount(0)
         }
@@ -851,7 +885,6 @@ private final class TestSleepRPCTransport: ActivityRPCTransport {
     }
 }
 
-#if os(macOS)
 private final class WebSocketActivityTransport: ActivityRPCTransport {
     private static let maxSkippedNotifications = 64
 
@@ -996,7 +1029,6 @@ private struct RPCResponseEnvelope<Result: Decodable>: Decodable {
         outcome = .result(try RPCResultEnvelope<Result>(from: decoder).outcome)
     }
 }
-#endif
 
 private func decodeRPCResult<Result: Decodable>(
     from data: Data,
@@ -1269,7 +1301,6 @@ private struct ThreadTurnsResult: Decodable {
     }
 }
 
-#if os(macOS)
 private struct LoadedListParams: Encodable {
     let limit: Int
     let cursor: String?
@@ -1315,6 +1346,7 @@ private struct LoadedListResult: Decodable {
     }
 }
 
+#if os(macOS)
 private struct ThreadSourcePayload: Decodable {
     let hasSubagent: Bool
 
