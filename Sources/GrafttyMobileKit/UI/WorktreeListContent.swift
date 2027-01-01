@@ -38,6 +38,7 @@ public struct WorktreeListContent: View {
     @Bindable private var navigation: SidebarNavigationState
     @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.retainedMobilePanes) private var retainedPanes
     /// The project Add worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
@@ -157,10 +158,7 @@ public struct WorktreeListContent: View {
     private let onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)?
     /// Opens an agent in its terminal, whatever the mode.
     public typealias ShowTerminal = (Host, WorktreePanes, PaneLayoutNode.Leaf, AgentTerminalVisit.Reason) -> Void
-    /// Whether a session, host and worktree show a terminal rather than Chat.
-    public typealias ShowsTerminal = (String?, UUID?, WorktreePanes) -> Bool
     private let onShowTerminal: ShowTerminal?
-    private let showsTerminal: ShowsTerminal
 
     public init(
         feed: MultiHostFeed,
@@ -176,7 +174,6 @@ public struct WorktreeListContent: View {
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
         onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
         onShowTerminal: ShowTerminal? = nil,
-        showsTerminal: @escaping ShowsTerminal = { _, _, _ in true },
         onShowHosts: (() -> Void)? = nil,
         session: MobileWorktreeListSession? = nil
     ) {
@@ -193,7 +190,6 @@ public struct WorktreeListContent: View {
         self.onSelectWorktreeDetail = onSelectWorktreeDetail
         self.onSelectPaneTakingControl = onSelectPaneTakingControl
         self.onShowTerminal = onShowTerminal
-        self.showsTerminal = showsTerminal
         self.navigation = navigation ?? SidebarNavigationState(prefix: "sidebar.mobile", collapsed: true)
         self.navigationWindowWidth = navigationWindowWidth
     }
@@ -1738,20 +1734,22 @@ public struct WorktreeListContent: View {
         ))
     }
 
-    /// Shows a message in its agent's terminal. An agent in Chat opens in its
-    /// terminal first, and its rows take a moment to arrive.
+    /// Shows a message in its agent's terminal, and only scrolls one that is
+    /// already on screen. Otherwise the agent opens in its terminal first, and
+    /// its rows take a moment to arrive.
     private func revealInTerminal(_ request: TerminalRevealRequest,
                                   onScreen reveal: (TerminalRevealRequest) async -> Bool) async -> Bool {
-        guard let onShowTerminal, let host = feed.host(for: request.worktree),
-              !showsTerminal(request.paneID, host.id, request.worktree),
+        // This window's own terminal: another window can show the same agent.
+        func onScreen(_ host: Host) -> TerminalInputContainerView? {
+            let terminal = retainedPanes?.cached(.init(hostID: host.id, sessionName: request.paneID))?.container
+            return terminal?.window == nil ? nil : terminal
+        }
+        guard let onShowTerminal, let host = feed.host(for: request.worktree), onScreen(host) == nil,
               let leaf = request.worktree.layout?.leaves.first(where: { $0.sessionName == request.paneID })
         else { return await reveal(request) }
         closeReport()
         onShowTerminal(host, request.worktree, leaf, .chosen)
-        return await StagedMessageReveal.reveal(request) {
-            let pane = MobileTerminalRegistry.shared.container(hostID: host.id, sessionName: request.paneID)
-            return pane?.window == nil ? nil : pane
-        }
+        return await StagedMessageReveal.reveal(request) { onScreen(host) }
     }
 
     private func reportPopover(_ wt: WorktreePanes, context: SidebarWorktreeContext, fromTile: Bool = false) -> ReportPopover {

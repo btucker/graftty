@@ -89,17 +89,20 @@ enum MacGalleryJump {
     }
 }
 
-/// Shows a message from the Context in its agent's terminal. An agent in Chat
-/// opens in its terminal first, as a visit that leaves the mode alone.
+/// Shows a message from the Context in its agent's terminal. An agent whose
+/// terminal is not on screen opens first. In Chat mode it opens as a visit,
+/// which leaves the mode alone.
 @MainActor
 enum MacMessageReveal {
-    /// `chatTab` is the agent's tab while it shows Chat, and `openAgent` puts it on `window`'s stage.
+    /// `chatTab` is the agent's tab while it shows Chat, and `openAgent` puts
+    /// it on `window`'s stage. Nil when no agent is left to open.
     static func reveal(_ request: TerminalRevealRequest, chatTab: AgentTabKey?, views: AgentViewStore, window: UUID,
-                       openAgent: () -> Void, terminal: () -> (scrollback: any TerminalScrollback, isOnScreen: Bool)?) async -> Bool {
-        guard let chatTab else {
-            return await terminal()?.scrollback.reveal(eventID: request.eventID, messages: request.messages) ?? false
+                       openAgent: (() -> Void)?, terminal: () -> (scrollback: any TerminalScrollback, isOnScreen: Bool)?) async -> Bool {
+        let current = terminal()
+        guard let openAgent, chatTab != nil || current?.isOnScreen != true else {
+            return await current?.scrollback.reveal(eventID: request.eventID, messages: request.messages) ?? false
         }
-        views.visit(chatTab, reason: .chosen, needsInput: false, opening: window)
+        if let chatTab { views.visit(chatTab, reason: .chosen, needsInput: false, opening: window) }
         openAgent()
         return await StagedMessageReveal.reveal(request) {
             guard let terminal = terminal(), terminal.isOnScreen else { return nil }

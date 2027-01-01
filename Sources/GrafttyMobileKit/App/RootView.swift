@@ -668,7 +668,6 @@ public struct RootView: View {
                 iPadAppState.visitTerminal(leaf.sessionName, hostID: host.id, worktree: worktree, reason: reason)
                 selectPane(host, worktree, leaf, takesControl: false)
             },
-            showsTerminal: iPadAppState.showsTerminal,
             session: iPadAppState.worktreeList
         )
         .task {

@@ -17,7 +17,6 @@ public struct WorktreePickerView: View {
     private let onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)?
     private let onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)?
     private let onShowTerminal: WorktreeListContent.ShowTerminal?
-    private let showsTerminal: WorktreeListContent.ShowsTerminal
     private let session: MobileWorktreeListSession?
 
     public init(
@@ -30,7 +29,6 @@ public struct WorktreePickerView: View {
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
         onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
         onShowTerminal: WorktreeListContent.ShowTerminal? = nil,
-        showsTerminal: @escaping WorktreeListContent.ShowsTerminal = { _, _, _ in true },
         session: MobileWorktreeListSession? = nil
     ) {
         self.session = session
@@ -43,7 +41,6 @@ public struct WorktreePickerView: View {
         self.onSelectWorktreeDetail = onSelectWorktreeDetail
         self.onSelectPaneTakingControl = onSelectPaneTakingControl
         self.onShowTerminal = onShowTerminal
-        self.showsTerminal = showsTerminal
     }
 
     public var body: some View {
@@ -57,7 +54,6 @@ public struct WorktreePickerView: View {
             onSelectWorktreeDetail: onSelectWorktreeDetail,
             onSelectPaneTakingControl: onSelectPaneTakingControl,
             onShowTerminal: onShowTerminal,
-            showsTerminal: showsTerminal,
             session: session
         )
         .navigationTitle(project?.name ?? (UIDevice.current.userInterfaceIdiom == .phone ? "Home" : "Projects"))

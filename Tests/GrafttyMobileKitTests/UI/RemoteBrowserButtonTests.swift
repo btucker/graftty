@@ -2054,7 +2054,10 @@ struct RemoteBrowserButtonTests {
 
     /// Says who controls the agent's terminal, as its host does. Each change needs a later `epoch`.
     private func reportOwner(_ owner: TerminalOwner, in page: some AgentTerminalPage, epoch: UInt64 = 1) async throws {
-        let client = page.agentClient, socket = page.agentSocket
+        try await reportOwner(owner, of: page.agentClient, over: page.agentSocket, epoch: epoch)
+    }
+
+    private func reportOwner(_ owner: TerminalOwner, of client: SessionClient, over socket: PreviewLifecycleSocket, epoch: UInt64 = 1) async throws {
         try await waitUntil("a live terminal") { client.connectionState == .live && socket.clientID != nil }
         let id: DisplayClientID? = switch owner {
         case .thisDevice: try #require(socket.clientID)
@@ -2062,7 +2065,7 @@ struct RemoteBrowserButtonTests {
         case .nobody: nil
         }
         client.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
-            sessionName: "agent", ownerClientID: id, ownerKind: id.map { _ in owner == .thisDevice ? .ios : .mac },
+            sessionName: client.sessionName, ownerClientID: id, ownerKind: id.map { _ in owner == .thisDevice ? .ios : .mac },
             grid: .init(cols: 80, rows: 24), epoch: epoch)).encoded())
         try #require(client.isOwner == (owner == .thisDevice) && client.canTakeControl == (owner != .thisDevice))
     }
@@ -2308,7 +2311,7 @@ struct RemoteBrowserButtonTests {
 
         /// `asking` is the agent with a question, and `knowsPane` whether the host says which pane it is in.
         init(mode: AgentViewMode, sizeClass: UserInterfaceSizeClass, asking: AttentionRecap? = nil, knowsPane: Bool = true,
-             history: WorktreeHistory? = nil, host: Host? = nil) throws {
+             history: WorktreeHistory? = nil, host: Host? = nil, reportsControl: Bool = false) throws {
             self.sizeClass = sizeClass
             row = Self.row(asking: asking, knowsPane: knowsPane, history: history)
             // A host with a device ID would ask for permission to notify.
@@ -2319,7 +2322,7 @@ struct RemoteBrowserButtonTests {
             state = MobileAppModel(defaults: panes.defaults, agentViews: views)
             hosts = HostStore(storeURL: folder.appendingPathComponent("hosts.json"))
             try hosts.add(panes.host)
-            for session in ["agent", "other"] { clients[session] = panes.startClient(session) }
+            for session in ["agent", "other"] { clients[session] = panes.startClient(session, reportsControl: reportsControl) }
             state.selectedHostId = panes.host.id
             state.latestWorktrees = [row]
         }
@@ -2405,10 +2408,10 @@ struct RemoteBrowserButtonTests {
         return button("Agents and context", in: page) == nil ? .regular : .compact
     }
 
-    /// The open agent's terminal, if the window really shows it.
-    private func shownTerminal(in page: WindowPage) -> TerminalInputContainerView? {
+    /// The agent's terminal, if the window really shows it.
+    private func shownTerminal(_ session: String = "agent", in page: WindowPage) -> TerminalInputContainerView? {
         page.terminals.first { terminal in
-            terminal === page.panes.pool.cached(.init(hostID: page.panes.host.id, sessionName: "agent"))?.container
+            terminal === page.panes.pool.cached(.init(hostID: page.panes.host.id, sessionName: session))?.container
                 && sequence(first: terminal as UIView, next: \.superview).allSatisfy { !$0.isHidden && $0.alpha > 0.01 }
                 && terminal.bounds.width > 100 && terminal.bounds.height > 100
                 && page.panes.controller.view.bounds.contains(terminal.convert(terminal.bounds, to: page.panes.controller.view))
@@ -2545,20 +2548,24 @@ struct RemoteBrowserButtonTests {
 
     enum HistoryControl: CaseIterable { case line, button }
 
-    @Test("@spec AGENT-6.528: When the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone while its agent shows Chat, the application shall open that agent's terminal as a visit, close the report and scroll the terminal to the message once it is there, and keep the mode.", .timeLimit(.minutes(1)),
-          arguments: [UserInterfaceSizeClass.compact, .regular], HistoryControl.allCases)
-    func theReportShowsAMessageInTheTerminal(sizeClass: UserInterfaceSizeClass, control: HistoryControl) async throws {
+    private static let sentMessage = "Restore the scrollback after reconnecting"
+
+    /// A page whose agent "other" holds the message far up its terminal, and its worktree's report.
+    private func messagePage(_ mode: AgentViewMode, sizeClass: UserInterfaceSizeClass, control: HistoryControl,
+                             reportsControl: Bool = false) throws -> WindowPage {
         var history = WorktreeHistory()
-        let message = "Restore the scrollback after reconnecting"
-        history.record(.init(text: control == .line ? message
-            : "<graftty-peer-message agent=\"/repo/layout#claude\">\(message)</graftty-peer-message>", at: Date()))
+        history.record(.init(text: control == .line ? Self.sentMessage
+            : "<graftty-peer-message agent=\"/repo/layout#claude\">\(Self.sentMessage)</graftty-peer-message>", at: Date()))
         // The phone's Home lists only worktrees with a question.
-        let page = try WindowPage(mode: .chat, sizeClass: sizeClass, asking: sizeClass == .regular ? nil
-            : .init(title: "Agents", completed: "Ready", next: "Review", need: "Which color?"), history: history)
-        defer { page.close() }
+        let page = try WindowPage(mode: mode, sizeClass: sizeClass, asking: sizeClass == .regular ? nil
+            : .init(title: "Agents", completed: "Ready", next: "Review", need: "Which color?"), history: history, reportsControl: reportsControl)
         let filler = String(repeating: "Working on the next step\r\n", count: 120)
-        page.clients["other"]?.session.receive(Data((filler + "> \(message)\r\n" + filler).utf8))
-        try await page.mount(opening: sizeClass == .regular ? "agent" : nil, opensSheets: true)
+        page.clients["other"]?.session.receive(Data((filler + "> \(Self.sentMessage)\r\n" + filler).utf8))
+        return page
+    }
+
+    /// Opens the worktree's report and chooses the message in it.
+    private func chooseMessage(with control: HistoryControl, in page: WindowPage) async throws {
         func report() -> UIAccessibilityCustomAction? {
             controls(in: page).lazy.compactMap { $0.accessibilityCustomActions?.first { $0.name == "Show report" } }.first
         }
@@ -2567,21 +2574,75 @@ struct RemoteBrowserButtonTests {
         if let handler = action.actionHandler { _ = handler(action) }
         else { _ = (action.target as? NSObject)?.perform(action.selector, with: action) }
         if control == .line {
-            try await press(message, in: page)
+            try await press(Self.sentMessage, in: page)
         } else {
-            func peer() -> NSObject? { controls(in: page).first { $0.accessibilityLabel?.contains(message) == true } }
+            func peer() -> NSObject? { controls(in: page).first { $0.accessibilityLabel?.contains(Self.sentMessage) == true } }
             try await waitUntil("the message") { peer() != nil }
             _ = peer()?.accessibilityActivate()
             try await press("Show in terminal", in: page, last: true)
         }
-        try await waitUntil("the agent's terminal") { !page.terminals.isEmpty && page.state.focusedPaneId == "other" }
-        #expect(page.state.agentViews.state.visits[page.tab("other")]?.reason == .chosen)
+    }
+
+    private func waitForMessageAtTop(in page: WindowPage) async throws {
         try await waitUntil("the message at the top of the terminal") {
-            guard let scrollbar = page.terminals.first?.snapshotScrollView.scrollbar else { return false }
+            guard let scrollbar = shownTerminal("other", in: page)?.snapshotScrollView.scrollbar else { return false }
             return scrollbar.offset > 0 && scrollbar.offset + scrollbar.len < scrollbar.total
         }
+    }
+
+    @Test("@spec AGENT-6.528: When the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone while its agent shows Chat, the application shall open that agent's terminal as a visit, close the report and scroll the terminal to the message once it is there, and keep the mode.", .timeLimit(.minutes(1)),
+          arguments: [UserInterfaceSizeClass.compact, .regular], HistoryControl.allCases)
+    func theReportShowsAMessageInTheTerminal(sizeClass: UserInterfaceSizeClass, control: HistoryControl) async throws {
+        let page = try messagePage(.chat, sizeClass: sizeClass, control: control)
+        defer { page.close() }
+        try await page.mount(opening: sizeClass == .regular ? "agent" : nil, opensSheets: true)
+        try await chooseMessage(with: control, in: page)
+        try await waitUntil("the agent's terminal") { !page.terminals.isEmpty && page.state.focusedPaneId == "other" }
+        #expect(page.state.agentViews.state.visits[page.tab("other")]?.reason == .chosen)
+        try await waitForMessageAtTop(in: page)
         try await waitUntil("the report closes") { page.panes.controller.presentedViewController == nil }
         #expect(page.state.agentViews.state.mode == .chat && page.state.agentViews.state.visits.count == 1)
+    }
+
+    /// Where the user is before choosing the message of "other" in the report.
+    enum ReportOrigin: CaseIterable { case home, homeAfterAnotherAgent, homeAfterTheAgent, iPad, iPadWithTheAgentOnScreen }
+
+    @Test("@spec AGENT-6.539: While the application is in Terminal mode, when the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone, the application shall open that agent's terminal and close the report unless the terminal is already on screen, scroll it to the message, start no visit and leave control of the terminal where it is.", .timeLimit(.minutes(1)),
+          arguments: ReportOrigin.allCases, HistoryControl.allCases)
+    func theReportOpensItsAgentInTerminalMode(from origin: ReportOrigin, control: HistoryControl) async throws {
+        let isPhone = origin != .iPad && origin != .iPadWithTheAgentOnScreen
+        let page = try messagePage(.terminal, sizeClass: isPhone ? .compact : .regular, control: control, reportsControl: true)
+        defer { page.close() }
+        try await reportOwner(.anotherDevice, of: #require(page.clients["other"]), over: page.panes.sockets[1])
+        try await page.mount(opening: isPhone ? nil : origin == .iPad ? "agent" : "other", opensSheets: true)
+        if origin == .homeAfterAnotherAgent || origin == .homeAfterTheAgent {
+            // A terminal that left the screen stays ready behind Home.
+            let session = origin == .homeAfterTheAgent ? "other" : "agent"
+            page.panes.setWidth(.regular)
+            page.state.select(hostID: page.panes.host.id, worktreePath: "/agents", paneID: session)
+            try await waitUntil("the iPad layout") { shownTerminal(session, in: page) != nil }
+            page.panes.setWidth(.compact)
+            try await waitUntil("the phone's page") { layout(of: page) == .compact && shownTerminal(session, in: page) != nil }
+            func back() -> NSObject? { controls(in: page).first { $0.accessibilityLabel?.hasPrefix("Back to worktrees") == true } }
+            try await waitUntil("the Back button") { back() != nil }
+            _ = back()?.accessibilityActivate()
+        }
+        if isPhone {
+            try await waitUntil("Home") { page.terminals.isEmpty }
+            // Home ignores a press on a row that has only just arrived.
+            try await Task.sleep(for: SidebarPointerGuard.settling + .milliseconds(200))
+        } else {
+            try await waitUntil("the agent on screen") { shownTerminal(origin == .iPad ? "agent" : "other", in: page) != nil }
+        }
+        try await chooseMessage(with: control, in: page)
+        try await waitForMessageAtTop(in: page)
+        #expect(page.state.focusedPaneId == "other" && page.state.agentViews.state.visits.isEmpty)
+        #expect(page.state.agentViews.state.mode == .terminal && !page.panes.sockets[1].sent.contains(.control))
+        if origin == .iPadWithTheAgentOnScreen {
+            #expect(page.panes.controller.presentedViewController != nil)
+        } else {
+            try await waitUntil("the report closes") { page.panes.controller.presentedViewController == nil }
+        }
     }
 
     /// The chord UIKit would find from the page, without the simulator's own key events.

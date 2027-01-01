@@ -110,7 +110,6 @@ public struct IPadRootLayout: View {
                                 selectWorktree(worktree)
                                 selectPane(leaf)
                             },
-                            showsTerminal: appState.showsTerminal,
                             onShowHosts: { showsHosts = true },
                             session: appState.worktreeList
                         )

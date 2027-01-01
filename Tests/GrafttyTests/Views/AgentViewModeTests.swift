@@ -418,10 +418,13 @@ struct AgentViewModeTests {
     }
 
     enum HistoryControl: CaseIterable { case line, button }
+    /// What the window shows for the agent when the user asks for the message.
+    enum HistoryStart: CaseIterable { case chat, terminalBehindAnother, terminalOnScreen }
 
-    @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall only scroll it.",
-          arguments: HistoryControl.allCases, [AgentViewMode.chat, .terminal])
-    func theHistoryShowsAMessageInTheTerminal(control: HistoryControl, mode: AgentViewMode) async throws {
+    @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.",
+          arguments: HistoryControl.allCases, HistoryStart.allCases)
+    func theHistoryShowsAMessageInTheTerminal(control: HistoryControl, start: HistoryStart) async throws {
+        let mode: AgentViewMode = start == .chat ? .chat : .terminal
         // The asked agent is behind another one, so its visit begins before it is on stage.
         let front = PaneSlotID(), asked = PaneSlotID()
         var entry = WorktreeEntry(path: "/repo/chat", branch: "chat", state: .running,
@@ -451,8 +454,8 @@ struct AgentViewModeTests {
         let actions = WorktreeContextActions(openWorktree: { _, _ in false }, revealInTerminal: { request in
             await MacMessageReveal.reveal(request, chatTab: model.entry.showsChat(in: asked, views: views.state) ? model.entry.agentTab(asked) : nil,
                 views: views, window: window, openAgent: { _ = model.entry.showAgentTab(entry.agents[1].id) },
-                // The terminal is on screen from the third look.
-                terminal: { lookups += 1; return (terminal, lookups > 2) })
+                // An agent that opens has its terminal on screen from the third look.
+                terminal: { lookups += 1; return (terminal, start == .terminalOnScreen || lookups > 2) })
         })
         let page = hosted(VStack {
             WorktreeBriefContent(context: Self.context(path: entry.path, history: history)).frame(height: 300)
@@ -474,10 +477,10 @@ struct AgentViewModeTests {
         try await settle(page)
 
         #expect(terminal.scrolledTo == 2)
-        #expect(lookups == (mode == .chat ? 3 : 1))
+        #expect(lookups == (start == .terminalOnScreen ? 1 : 3))
         #expect(views.state.mode == mode)
         #expect(views.state.visits.mapValues(\.reason) == (mode == .chat ? [model.entry.agentTab(asked): .chosen] : [:]))
-        #expect(model.entry.workspaceLayout?.isOnStage(asked) == (mode == .chat))
+        #expect(model.entry.workspaceLayout?.isOnStage(asked) == (start != .terminalOnScreen))
         #expect(model.entry.showsChat(in: asked, views: views.state) == false)
     }
 
