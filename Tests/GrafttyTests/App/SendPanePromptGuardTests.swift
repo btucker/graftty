@@ -6,7 +6,7 @@ import Testing
 import GrafttyProtocol
 
 @MainActor
-@Suite("@spec AGENT-3.66: When a pane send targets a pane whose agent is waiting on a prompt, the application shall refuse it and type nothing.")
+@Suite("@spec AGENT-3.66: When a pane send targets a pane with a recorded open prompt, the application shall refuse it and type nothing.")
 struct SendPanePromptGuardTests {
     enum Prompt: CaseIterable {
         case shown, dismissed
@@ -51,6 +51,64 @@ struct SendPanePromptGuardTests {
         #expect(fixture.zmxCalls != nil)
     }
 
+    @Test func refusesAPromptThatArrivesWithThePendingHandoff() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        let response = await fixture.route("1") { fixture.openPrompt(); return true }
+
+        #expect(response == .error(Self.refusal))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test func refusesWhenPendingPromptsCannotBeChecked() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        let response = await fixture.route("1") { false }
+
+        #expect(response == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    enum PromptEnd: CaseIterable {
+        case approvedAndStillRunning, declined, agentExited
+    }
+
+    @Test(arguments: PromptEnd.allCases)
+    func sendsAgainOnceThePromptEnds(_ end: PromptEnd) async throws {
+        let fixture = try Fixture(prompt: .shown)
+        try await fixture.followPrompt(status: "waiting", agentRuns: true)
+        #expect(await fixture.send("1") == .error(Self.refusal))
+
+        switch end {
+        case .approvedAndStillRunning: try await fixture.followPrompt(status: "busy", agentRuns: true)
+        case .declined: try await fixture.followPrompt(status: "idle", agentRuns: true)
+        case .agentExited: try await fixture.followPrompt(status: "waiting", agentRuns: false)
+        }
+
+        #expect(await fixture.send("pnpm test") == .ok)
+        #expect(fixture.zmxCalls == "send \(fixture.sessionName) pnpm test\r")
+    }
+
+    @Test func doesNotSendToThePaneThatTookTheIndexDuringTheCheck() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        let response = await fixture.route("pnpm test") { fixture.closeFirstPane(); return true }
+
+        #expect(response == .error("The target pane changed. Retry the request."))
+        #expect(fixture.zmxCalls == nil)
+    }
+
+    @Test func doesNotSendOnceTheRequestExpiredDuringTheCheck() async throws {
+        let fixture = try Fixture(prompt: nil)
+
+        let response = await SocketServer.$requestIsActive.withValue({ false }) {
+            await fixture.route("pnpm test") { true }
+        }
+
+        #expect(response == .error("The socket request expired."))
+        #expect(fixture.zmxCalls == nil)
+    }
+
     private static let refusal = "The agent in this pane is waiting for an answer. Answer it in Graftty."
 
     @MainActor
@@ -61,6 +119,8 @@ struct SendPanePromptGuardTests {
         private let pane = PaneSlotID()
         private let manager = TerminalManager(socketPath: "/tmp/graftty-send-pane-prompt-guard.sock")
         private let harness = SurfaceHandleTestHarness(surface: fakeSurface())
+        private let agentIsRunning = Flag()
+        private let monitor: OpenPromptMonitor
         private var state: AppState
         let sessionName: String
 
@@ -69,6 +129,10 @@ struct SendPanePromptGuardTests {
                 .appendingPathComponent("send-pane-prompt-guard-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             calls = directory.appendingPathComponent("calls")
+            monitor = OpenPromptMonitor(
+                sessionsDirectory: directory.appendingPathComponent("sessions"),
+                presence: TeamPresenceStorage(rootDirectory: directory.appendingPathComponent("teams")),
+                startTime: { [agentIsRunning] _ in agentIsRunning.value ? 1_000_000 : nil })
             let executable = directory.appendingPathComponent("zmx")
             try "#!/bin/sh\nprintf '%s' \"$*\" >> '\(calls.path)'\n"
                 .write(to: executable, atomically: true, encoding: .utf8)
@@ -81,17 +145,38 @@ struct SendPanePromptGuardTests {
             worktree.splitTree = SplitTree(root: .split(.init(
                 direction: .horizontal, ratio: 0.5, left: .leaf(pane), right: .leaf(other))))
             worktree.paneSessions = [pane: session, other: PaneSessionID()]
-            if let prompt {
-                worktree.setAttention(Attention(text: "Claude needs permission", timestamp: Date(), source: .agentStop,
-                                                providerSessionKey: "claude:session"), pane: pane)
-                if prompt == .dismissed { worktree.acknowledgeAttention() }
-            }
             state = AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])])
+            if prompt != nil { openPrompt() }
+            if prompt == .dismissed { state.repos[0].worktrees[0].acknowledgeAttention() }
         }
 
         deinit { try? FileManager.default.removeItem(at: directory) }
 
         var zmxCalls: String? { try? String(contentsOf: calls, encoding: .utf8) }
+
+        func openPrompt() {
+            state.repos[0].worktrees[0].setAttention(
+                Attention(text: "Claude needs permission", timestamp: Date(), source: .agentStop,
+                          providerSessionKey: "claude:session:session"), pane: pane)
+        }
+
+        /// Applies what Claude's session status and process show some time after the prompt.
+        func followPrompt(status: String, agentRuns: Bool) async throws {
+            let sessions = directory.appendingPathComponent("sessions")
+            try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+            let asked = Date()
+            let row: [String: Any] = [
+                "pid": 4242, "sessionId": "session", "status": status,
+                "startedAt": 2000, "statusUpdatedAt": (asked.timeIntervalSince1970 + 5) * 1000]
+            try JSONSerialization.data(withJSONObject: row).write(to: sessions.appendingPathComponent("4242.json"))
+            agentIsRunning.set(agentRuns)
+            state.endPrompts(observed: await monitor.observations(in: state, now: asked + 10))
+        }
+
+        func closeFirstPane() {
+            let tree = state.repos[0].worktrees[0].splitTree
+            state.repos[0].worktrees[0].splitTree = tree.removing(pane)
+        }
 
         func attachSurface() throws -> FakeSurfaceHandleZmxBackend {
             let backend = FakeSurfaceHandleZmxBackend()
@@ -106,17 +191,40 @@ struct SendPanePromptGuardTests {
         }
 
         func send(_ text: String, to index: Int = 1) async -> ResponseMessage? {
-            await SocketRequestRouter.handlePaneRequest(
-                .sendPane(path: Self.path, index: index, text: text, pressEnter: true),
+            await route(text, to: index) { true }
+        }
+
+        /// `drain` stands in for applying the hook files that are waiting when the request arrives.
+        func route(_ text: String, to index: Int = 1, drain: @escaping @MainActor () async -> Bool) async -> ResponseMessage? {
+            let inbox = TeamInbox(rootDirectory: directory.appendingPathComponent("inbox"))
+            let branches = RemoteBranchStore()
+            let router = SocketRequestRouter(
                 appState: Binding(get: { self.state }, set: { self.state = $0 }),
                 terminalManager: manager,
-                teamInbox: TeamInbox(rootDirectory: directory.appendingPathComponent("inbox")),
+                teamInbox: inbox,
+                teamEventDispatcher: TeamEventDispatcher(
+                    inbox: inbox, preferencesProvider: { TeamEventRoutingPreferences() }, templateProvider: { "" }),
+                worktreeMonitor: WorktreeMonitor(),
+                statsStore: WorktreeStatsStore(),
+                prStatusStore: PRStatusStore(remoteBranchStore: branches),
+                worktreeCreations: CLIWorktreeCreationStore(),
+                worktreeRemovals: CLIWorktreeRemovalStore(),
+                remoteBranchStore: branches,
+                agentRegistry: ClaudeSessionRegistry(),
                 remoteMacsModel: RemoteMacsModel(
                     store: RemoteMacStore(storeURL: directory.appendingPathComponent("remotes.json")),
                     socketApprovals: .init(defaults: nil)),
-                remoteTeamRouter: RemoteTeamRouter(),
-                openStore: .shared,
-                resourceOpener: .live)
+                remoteTeamRouter: RemoteTeamRouter())
+            router.drainPendingAttention = drain
+            router.contextHandoff = AttentionFileHandoff(rootDirectory: directory.appendingPathComponent("attention"))
+            return await router.handleRequest(.sendPane(path: Self.path, index: index, text: text, pressEnter: true))
         }
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = true
+        var value: Bool { lock.withLock { stored } }
+        func set(_ value: Bool) { lock.withLock { stored = value } }
     }
 }

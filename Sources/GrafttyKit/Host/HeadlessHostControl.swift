@@ -409,6 +409,9 @@ public extension HeadlessHostRuntime {
                 return .ok
             case .closePane(let path, let index): try await closePane(target: paneSession(path, index: index))
             case .sendPane(let path, let index, let text, let enter):
+                guard await controlPlatform.drainAttentionHandoff() else {
+                    return PaneSendPromptGuard.drainFailure(in: maintenance?.handoff ?? AttentionFileHandoff())
+                }
                 let worktree = try requireWorktree(path)
                 if let pane = worktree.splitTree.leaf(atPaneID: index),
                    let refusal = PaneSendPromptGuard.refusal(in: worktree, pane: pane) { return refusal }

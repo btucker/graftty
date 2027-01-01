@@ -607,26 +607,17 @@ public struct AttentionFileHandoff: Sendable {
         try ensureDirectory()
         let directory = try LocalIPC.openOwnedDirectory(rootDirectory.path)
         defer { close(directory) }
-        let files = try FileManager.default.contentsOfDirectory(
-            at: rootDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ).filter {
-            $0.pathExtension == "json" && ($0.lastPathComponent.hasPrefix("stop-")
-                || (includeProgress && ($0.lastPathComponent.hasPrefix("subagent-") || $0.lastPathComponent.hasPrefix("progress-") || $0.lastPathComponent.hasPrefix("response-") || $0.lastPathComponent.hasPrefix("recap-"))))
-        }
+        let files = try eventFiles(includeProgress: includeProgress)
         var events: [(URL, AttentionFileActivityEvent)] = []
         let decoder = JSONDecoder()
         for file in files {
-            // Sparse receipts also carry their original update, including the drawing.
             let name = file.lastPathComponent
-            let limit = name.hasPrefix("stop-") ? Self.stopLimit : name.hasPrefix("recap-") ? Self.reportLimit : 65_536
             let data: Data
             do {
-                data = try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
+                data = try Self.readEvent(name, in: directory)
             } catch let error as POSIXError where error.code == .ENOENT {
                 continue
-            } catch let error as POSIXError where [.EACCES, .EFBIG, .ELOOP, .ENOTDIR].contains(error.code) {
+            } catch let error as POSIXError where Self.rejectedEventErrors.contains(error.code) {
                 // Leave valid events in place on transient I/O failures. For
                 // rejected entries, unlink without following links or recursing.
                 unlinkat(directory, name, 0)
@@ -678,6 +669,39 @@ public struct AttentionFileHandoff: Sendable {
             handled.append(file)
         }
         return handled
+    }
+
+    private static let rejectedEventErrors: [POSIXErrorCode] = [.EACCES, .EFBIG, .ELOOP, .ENOTDIR]
+
+    private func eventFiles(includeProgress: Bool) throws -> [URL] {
+        let prefixes = ["stop-"] + (includeProgress ? ["subagent-", "progress-", "response-", "recap-"] : [])
+        return try FileManager.default.contentsOfDirectory(
+            at: rootDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ).filter { file in
+            file.pathExtension == "json" && prefixes.contains { file.lastPathComponent.hasPrefix($0) }
+        }
+    }
+
+    private static func readEvent(_ name: String, in directory: Int32) throws -> Data {
+        // Sparse receipts also carry their original update, including the drawing.
+        let limit = name.hasPrefix("stop-") ? stopLimit : name.hasPrefix("recap-") ? reportLimit : 65_536
+        return try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
+    }
+
+    /// The waiting event that makes every drain fail, because a drain neither reads nor deletes it.
+    func unreadableEventFile() -> URL? {
+        guard let directory = try? LocalIPC.openOwnedDirectory(rootDirectory.path) else { return nil }
+        defer { close(directory) }
+        return try? eventFiles(includeProgress: true).first { file in
+            do {
+                _ = try Self.readEvent(file.lastPathComponent, in: directory)
+                return false
+            } catch let error as POSIXError {
+                return error.code != .ENOENT && !Self.rejectedEventErrors.contains(error.code)
+            } catch {
+                return true
+            }
+        }
     }
 
     /// A hook deletes its queued prompt once the socket confirms it, even while a drain holds that prompt.

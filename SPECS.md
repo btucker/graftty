@@ -6712,9 +6712,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
-**AGENT-3.66** When a pane send targets a pane whose agent is waiting on a prompt, the application shall refuse it and type nothing.
+**AGENT-3.66** When a pane send targets a pane with a recorded open prompt, the application shall refuse it and type nothing.
 
-**AGENT-3.67** When a pane send on a headless host targets a pane whose agent is waiting on a prompt, the host shall refuse it and type nothing.
+**AGENT-3.67** When a pane send on a headless host targets a pane with a recorded open prompt, the host shall refuse it and type nothing.
 
 **AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
 
@@ -6729,6 +6729,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
 
 **AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
+
+**AGENT-3.75** If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.
 
 ### AGENT-4.x
 

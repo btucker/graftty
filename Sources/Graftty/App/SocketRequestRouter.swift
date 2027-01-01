@@ -84,6 +84,7 @@ final class SocketRequestRouter {
     }
 
     var parentMCPConnections: MCPConnectionSupervisor?
+    var contextHandoff = AttentionFileHandoff()
     /// Applies pending Attention handoff files before an agent launch reads the caller's turn.
     var drainPendingAttention: @MainActor () async -> Bool = { true }
     private var parentServerPublicKey: () -> String? = { nil }
@@ -537,6 +538,9 @@ final class SocketRequestRouter {
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         var targetBinding: PaneBinding?
+        if case .sendPane(let path, let index, _, _) = message {
+            targetBinding = PaneBinding(tree: state.worktree(forPath: path), index: index)
+        }
         if let peer = SocketServer.requestPeer {
             if case .remoteWorktree(let target, let request) = message {
                 return await remoteTeamRouter.worktree(target: target, request: request, repos: state.repos, authorize: {
@@ -544,11 +548,8 @@ final class SocketRequestRouter {
                     await self.authorizeLaunch(outgoing, device: device, connection: connection, label: label, peer: peer)
                 })
             }
-            if case .sendPane(let path, let index, _, _) = message {
-                guard let target = PaneBinding(tree: state.worktree(forPath: path), index: index) else {
-                    return .error("No such pane in this worktree.")
-                }
-                targetBinding = target
+            if case .sendPane = message, targetBinding == nil {
+                return .error("No such pane in this worktree.")
             }
             guard await authorizeSocketAction(message, peer: peer) else {
                 switch message {
@@ -556,6 +557,10 @@ final class SocketRequestRouter {
                 default: return approvalRefusal()
                 }
             }
+        }
+        if case .sendPane = message {
+            guard await drainAttentionHandoff() else { return PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+            guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
         }
         if case .addProject(let path) = message {
             do {

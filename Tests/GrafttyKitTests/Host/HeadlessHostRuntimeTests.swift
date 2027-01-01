@@ -712,7 +712,7 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
-    @Test("@spec AGENT-3.67: When a pane send on a headless host targets a pane whose agent is waiting on a prompt, the host shall refuse it and type nothing.")
+    @Test("@spec AGENT-3.67: When a pane send on a headless host targets a pane with a recorded open prompt, the host shall refuse it and type nothing.")
     func sendPaneRefusesAPaneWithAnOpenPrompt() async throws {
         let (root, configuration, initialState) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -736,6 +736,63 @@ struct HeadlessHostRuntimeTests {
         runtime.state.repos[0].worktrees[0].clearAgentStopAttention(providerSessionKey: "claude:session")
         #expect(await send() == .ok)
         #expect(terminals.sent.map(\.text) == ["1\r"])
+    }
+
+    @Test func sendPaneRefusesAPaneWhosePromptIsStillInTheHandoff() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        let session = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        // Its periodic pass would apply the file before the send does.
+        runtime.maintenance?.stop()
+        try handoff.prompt(TeamHookRequest(
+            callerWorktree: root.path, runtime: .claude, event: .permissionRequest, sessionID: "session",
+            paneSessionName: session, subagentID: "child", subagentAttentionReason: .permission))
+
+        let response = await runtime.handle(.sendPane(path: root.path, index: 1, text: "1", pressEnter: true))
+
+        #expect(response == .error("The agent in this pane is waiting for an answer. Answer it in Graftty."))
+        #expect(terminals.sent.isEmpty)
+    }
+
+    @Test("@spec AGENT-3.75: If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.",
+          arguments: [true, false])
+    func sendPaneNamesAnUnreadableEventFile(repairs: Bool) async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        runtime.maintenance?.stop()
+        try handoff.ensureDirectory()
+        // Opening a socket as a file fails with an error that leaves it in place.
+        let file = handoff.rootDirectory.appendingPathComponent("subagent-x.json")
+        let socket = try LocalIPC.makeUnixListener(path: file.path, backlog: 1)
+        defer { close(socket) }
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+
+        #expect(await send() == .error("""
+            Could not check whether the agent in this pane is waiting for an answer, because Graftty cannot read \(file.path). \
+            Make that file readable or remove it, then try again.
+            """))
+        #expect(terminals.sent.isEmpty)
+
+        try FileManager.default.removeItem(at: file)
+        if repairs {
+            let readable = try handoff.prompt(TeamHookRequest(
+                callerWorktree: root.path, runtime: .claude, event: .permissionRequest, sessionID: "session",
+                paneSessionName: "another-pane", subagentID: "child"))
+            try FileManager.default.moveItem(at: readable, to: file)
+        }
+        #expect(await send() == .ok)
+        #expect(terminals.sent.map(\.text) == ["ls\r"])
     }
 
     @Test("Headless host supports local worktree list, context show, and attention control while rejecting --remote clearly")
@@ -2178,10 +2235,14 @@ struct HeadlessHostRuntimeTests {
     @Test func agentThatExitsLeavesNoPrompt() async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state)
         let pane = try await runtime.openWorktree(root.path)
         let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
         func isWaiting() -> Bool { runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true }
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
         let agent = Process()
         agent.executableURL = URL(fileURLWithPath: "/bin/sleep")
         agent.arguments = ["60"]
@@ -2195,10 +2256,13 @@ struct HeadlessHostRuntimeTests {
             sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked")))
         await runtime.endFinishedPrompts()
         #expect(isWaiting())
+        #expect(await send() != .ok)
         agent.terminate()
         agent.waitUntilExit()
         await runtime.endFinishedPrompts()
         #expect(!isWaiting())
+        #expect(await send() == .ok)
+        #expect(terminals.sent.map(\.text) == ["ls\r"])
     }
 
     /// Each change republishes every pane to the connected clients.
