@@ -62,6 +62,9 @@ import Observation
         findMoment(in: moments)
     }
 
+    /// The page went on with the newest text.
+    func followedText(in moments: [ConversationMoment]) { if arrival == nil, momentID != nil { placeChanged(in: moments) } }
+
     /// The list came back to where the reader left it.
     func restored(in moments: [ConversationMoment]) {
         guard arrival == nil else { return arrived() }

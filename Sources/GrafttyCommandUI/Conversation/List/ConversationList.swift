@@ -10,8 +10,6 @@ public struct ConversationList: View {
     private let render: Render
     private let look: ConversationListLook?
     private let bottomInset: CGFloat
-    private let loadEarlier: (@MainActor () async -> Void)?
-    private let isRead: @MainActor (String) -> Bool
     private let isUsed: IsUsed
     @State private var ownPlace = ConversationPlace()
     private let place: ConversationPlace?
@@ -19,43 +17,35 @@ public struct ConversationList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `bottomInset` is the height of what lies over the end of the list.
-    public init(model: ConversationModel, bottomInset: CGFloat = 0, loadEarlier: (@MainActor () async -> Void)? = nil,
-                row: @escaping (ConversationRow) -> AnyView) {
-        self.init(model: model, bottomInset: bottomInset, loadEarlier: loadEarlier, look: nil) { part, _ in row(part.row) }
+    public init(model: ConversationModel, bottomInset: CGFloat = 0, row: @escaping (ConversationRow) -> AnyView) {
+        self.init(model: model, bottomInset: bottomInset, look: nil) { part, _ in row(part.row) }
     }
 
     /// The conversation's own rows. Give `place` to the row of key moments too.
-    public init(model: ConversationModel, theme: GhosttyThemeColors, agentName: String, place: ConversationPlace, isRead: @escaping @MainActor (_ rowID: String) -> Bool,
-                bottomInset: CGFloat = 0,
-                loadEarlier: (@MainActor () async -> Void)? = nil,
-                detail: @escaping @MainActor (_ recordID: String, _ offset: Int) async -> Data?,
-                openTerminal: @escaping @MainActor () -> Void) {
+    public init(model: ConversationModel, theme: GhosttyThemeColors, agentName: String, place: ConversationPlace,
+                bottomInset: CGFloat = 0, openTerminal: @escaping @MainActor () -> Void) {
         let palette = ConversationPalette(theme: theme)
-        self.init(model: model, bottomInset: bottomInset, loadEarlier: loadEarlier, look: .init(theme: theme, agentName: agentName), place: place, isRead: isRead) { part, open in
+        self.init(model: model, bottomInset: bottomInset, look: .init(theme: theme, agentName: agentName), place: place) { part, open in
             AnyView(ConversationRowView(part: part, context: .init(model: model, open: open, agentName: agentName, theme: theme,
-                                                                   palette: palette, detail: detail, openTerminal: openTerminal, place: place)))
+                                                                   palette: palette, openTerminal: openTerminal, place: place)))
         }
     }
 
-    init(model: ConversationModel, open: ConversationOpenRows? = nil, bottomInset: CGFloat = 0,
-         loadEarlier: (@MainActor () async -> Void)? = nil, look: ConversationListLook? = nil,
-         place: ConversationPlace? = nil, isRead: @escaping @MainActor (String) -> Bool = { _ in true }, isUsed: @escaping IsUsed = { ConversationDeviceUse.isUsed($0) }, render: @escaping Render) {
+    init(model: ConversationModel, open: ConversationOpenRows? = nil, bottomInset: CGFloat = 0, look: ConversationListLook? = nil,
+         place: ConversationPlace? = nil, isUsed: @escaping IsUsed = { ConversationDeviceUse.isUsed($0) }, render: @escaping Render) {
         self.model = model
         self.render = render
         self.look = look
         self.bottomInset = bottomInset
-        self.loadEarlier = loadEarlier
         self.place = place
-        self.isRead = isRead
         self.isUsed = isUsed
         if let open { _open = State(initialValue: open) }
     }
 
     public var body: some View {
-        let loadEarlier = model.earlier == nil ? nil : self.loadEarlier
-        return ConversationListHost(model: model, requests: model.view.requests, render: render, look: look, open: open,
-                                    openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset,
-                                    loadEarlier: loadEarlier, place: place ?? ownPlace, isRead: isRead, isUsed: isUsed)
+        ConversationListHost(model: model, requests: model.view.requests, render: render, look: look, open: open,
+                             openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset,
+                             hasEarlier: model.earlier != nil, place: place ?? ownPlace, isUsed: isUsed)
             .id(ObjectIdentifier(model))
     }
 }
@@ -144,7 +134,7 @@ struct ConversationListLook: Equatable {
 
 private struct ConversationListHost {
     let model: ConversationModel
-    let requests: [ConversationRequest]
+    private(set) var requests: [ConversationRequest]
     let render: ConversationList.Render
     let look: ConversationListLook?
     let open: ConversationOpenRows
@@ -152,9 +142,8 @@ private struct ConversationListHost {
     let outputs: [String: ConversationStepOutput]
     let reduceMotion: Bool
     let bottomInset: CGFloat
-    let loadEarlier: (@MainActor () async -> Void)?
+    let hasEarlier: Bool
     let place: ConversationPlace
-    let isRead: @MainActor (String) -> Bool
     let isUsed: ConversationList.IsUsed
 
     fileprivate struct Look: Equatable {
@@ -178,7 +167,7 @@ private struct ConversationListHost {
         private var split: [String: Split] = [:]
         private var hold = ConversationFoldHold()
         private var host: ConversationListHost?
-        private var hasOpened = false
+        private var opening = Opening.waiting
         private var newRowID: String?
         private var reading = ConversationReading()
         /// What the host knows from this view, also before it says so.
@@ -186,16 +175,20 @@ private struct ConversationListHost {
         private var isTelling = false
         private var lastUsed: Date?
         private var looking: Task<Void, Never>?
+        private var searching: Task<Void, Never>?
         private static let secondsBetweenLooks = 2.0
         private static let secondsUntilAway = 300.0
 
-        deinit { looking?.cancel() }
+        private enum Opening { case waiting, searching, found, done }
+
+        deinit { looking?.cancel(); searching?.cancel() }
 
         fileprivate func show(_ host: ConversationListHost, in view: ConversationListView) {
             let engine = view.engine!
             self.host = host
-            if !host.requests.isEmpty, !hasOpened {
-                hasOpened = true
+            if case .waiting = opening, !host.requests.isEmpty { findWhatWasRead(host.model, view) }
+            if case .found = opening {
+                opening = .done
                 newRowID = firstNew(host)
                 if host.model.follow == .latest, let newRowID {
                     host.place.wentElsewhere()
@@ -223,6 +216,18 @@ private struct ConversationListHost {
 
         // MARK: What the user has read
 
+        /// The last row the user read can be in a part that is not loaded.
+        private func findWhatWasRead(_ model: ConversationModel, _ view: ConversationListView) {
+            guard !model.hasLoadedWhatWasRead else { return opening = .found }
+            opening = .searching
+            searching = Task { [weak self, weak view] in
+                while !Task.isCancelled, !model.hasLoadedWhatWasRead, await model.addsEarlier() {}
+                guard !Task.isCancelled, let self, let view, let host = self.host else { return }
+                self.opening = .found
+                self.show(host.withRequests(of: model), in: view)
+            }
+        }
+
         func isShownChanged(_ isShown: Bool, _ view: ConversationListView) {
             looking?.cancel()
             guard isShown else { return look(at: view) }
@@ -235,14 +240,14 @@ private struct ConversationListHost {
         }
 
         private func look(at view: ConversationListView) {
-            guard let host, hasOpened else { return }
+            guard let host, case .done = opening else { return }
             let isUsed = host.isUsed(view)
             if isUsed {
                 if let lastUsed, Date.now.timeIntervalSince(lastUsed) > Self.secondsUntilAway { cameBack(view) }
                 lastUsed = .now
             }
             saw(view)
-            let rows = reading.newlyRead(in: host.model.view.requests, neverRead: host.model.readRowID == nil, isRead: isRead)
+            let rows = reading.newlyRead(in: host.model.view.requests, neverRead: host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead, isRead: isRead)
             guard !isTelling, let position = rows.last else { return }
             isTelling = true
             Task { [weak self, model = host.model] in
@@ -253,10 +258,10 @@ private struct ConversationListHost {
             }
         }
 
-        private func isRead(_ rowID: String) -> Bool { readHere.contains(rowID) || host?.isRead(rowID) == true }
+        private func isRead(_ rowID: String) -> Bool { readHere.contains(rowID) || host?.model.isRead(rowID) == true }
 
         private func firstNew(_ host: ConversationListHost) -> String? {
-            host.model.readRowID == nil ? nil : ConversationOpening.firstNew(in: host.model.view.requests, isRead: isRead)
+            host.model.readRowID == nil || !host.model.hasLoadedWhatWasRead ? nil : ConversationOpening.firstNew(in: host.model.view.requests, isRead: isRead)
         }
 
         func saw(_ view: ConversationListView) {
@@ -270,6 +275,7 @@ private struct ConversationListHost {
             show(host, in: view)
         }
 
+        func followedText() { if let host { host.place.followedText(in: host.model.view.moments) } }
         func jumpStopped() { host?.place.wentElsewhere() }
         func restored() { if let host { host.place.restored(in: host.model.view.moments) } }
 
@@ -293,6 +299,12 @@ private struct ConversationListHost {
         }
     }
 
+    @MainActor private func withRequests(of model: ConversationModel) -> Self {
+        var host = self
+        host.requests = model.view.requests
+        return host
+    }
+
     @MainActor func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor private func make(_ coordinator: Coordinator) -> ConversationListView {
@@ -301,6 +313,7 @@ private struct ConversationListHost {
         view.isShownChanged = { [weak coordinator, weak view] isShown in if let view { coordinator?.isShownChanged(isShown, view) } }
         view.engine.rowsShown = { [weak coordinator, weak view] in if let view { coordinator?.saw(view) } }
         view.engine.jumpStopped = { [weak coordinator] in coordinator?.jumpStopped() }
+        view.engine.followedText = { [weak coordinator] in coordinator?.followedText() }
         view.engine.restored = { [weak coordinator] in coordinator?.restored() }
         view.engine.placeChanged = { [weak model, weak coordinator, weak view] in
             guard let model, let view else { return }
@@ -316,7 +329,9 @@ private struct ConversationListHost {
         view.engine.reduceMotion = reduceMotion
         place.list = view.engine
         view.stepMoment = { [model, place] in if MomentsRow.isShown(model.view.moments) { place.step($0, in: model.view.moments) } }
-        view.engine.loadEarlier = loadEarlier.map { load in { Task { await load() } } }
+        view.engine.loadEarlier = !hasEarlier ? nil : { [model, weak engine = view.engine] in
+            Task { if await !model.addsEarlier() { engine?.earlierRowsFailed() } }
+        }
         view.engine.setBottomInset(bottomInset)
         view.engine.spokenText = { [agentName = look?.agentName ?? ""] in ConversationSpokenText.text($0, agentName: agentName) }
         view.engine.render = { [render, open] part in AnyView(render(part, open).environment(\.self, environment)) }
@@ -325,6 +340,17 @@ private struct ConversationListHost {
                         textSize: environment.dynamicTypeSize, weight: environment.legibilityWeight)
         if let known = coordinator.look, known != look { view.engine.redrawAll() }
         coordinator.look = look
+    }
+}
+
+private extension ConversationModel {
+    var hasLoadedWhatWasRead: Bool { readRowID.map { view.place(ofRow: $0) != nil } ?? true }
+
+    /// False when nothing came.
+    func addsEarlier() async -> Bool {
+        guard let before = earlier else { return false }
+        await loadEarlier()
+        return earlier != before
     }
 }
 

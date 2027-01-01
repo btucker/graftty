@@ -43,6 +43,8 @@ struct ConversationListMotion {
     var placeChanged: () -> Void = {}
     /// Called when a jump ends before it arrives.
     var jumpStopped: () -> Void = {}
+    /// Called after new text moved the page that follows it.
+    var followedText: () -> Void = {}
     /// Called once the page is where `restore` wanted it.
     var restored: () -> Void = {}
     /// Called when other rows can be on screen, and the page is where it should be.
@@ -90,6 +92,7 @@ struct ConversationListMotion {
         let new = given.filter { ids.insert($0.id).inserted }
         defer { restoreWhenPossible() }
         let held = rowID.flatMap(anchor(on:)) ?? anchor(among: ids)
+        let followed = isFollowing && glide == nil && rowID == nil ? anchor(evenWhenFollowing: true, among: ids) : nil
         for (old, part) in zip(parts, new) where old.id == part.id && old != part { measured.remove(part.id) }
         if parts.count != new.count || zip(parts, new).contains(where: { $0.id != $1.id }) {
             let known = Dictionary(parts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -100,6 +103,7 @@ struct ConversationListMotion {
         parts = new
         if let rowID { isFollowing = false; touchedID = rowID }
         settle(keeping: held)
+        if let followed, let top = distanceFromTop(of: followed.id), abs(top - followed.top) > 0.5 { followedText() }
         if rowID != nil { noteWhetherAtEnd() }
     }
 
@@ -343,6 +347,14 @@ struct ConversationListMotion {
         guard let first = parts.first?.id, first != askedAbove else { return }
         askedAbove = first
         loadEarlier()
+    }
+
+    /// A jump to a row that did not come has ended. Another one may ask again.
+    func earlierRowsFailed() {
+        guard let place = wanted, find(place.rowID, offset: 0) == nil else { return }
+        wanted = nil
+        askedAbove = nil
+        jumpStopped()
     }
 
     private func setContentSize() {

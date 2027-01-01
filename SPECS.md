@@ -6684,6 +6684,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.46** If it is not known whether a message of the user arrived, then the application shall say that it may arrive twice and offer to send it again as a new message, which arrives once however often and wherever they choose that.
 
+**CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

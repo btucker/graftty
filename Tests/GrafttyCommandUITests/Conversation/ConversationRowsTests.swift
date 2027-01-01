@@ -10,7 +10,7 @@ import Testing
 struct ConversationRowsTests {
     private func context(_ model: ConversationModel, open: ConversationOpenRows? = nil) -> ConversationRowContext {
         .init(model: model, open: open ?? .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback),
-              detail: { _, _ in nil }, openTerminal: {})
+              openTerminal: {})
     }
 
     private func model(_ sample: SampleConversation) async -> ConversationModel {
@@ -59,6 +59,20 @@ struct ConversationRowsTests {
         #expect(commands.joined(separator: "\n") == command)
         open.toggleStep(record, in: "r#1") { _, _ in nil }
         #expect(open.outputs.isEmpty)
+    }
+
+    @Test func anOpenedStepLoadsItsOutputFromTheConversation() async throws {
+        let model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { _ in .accepted }, detail: { id, offset in
+            id == "s" ? Data("All passed".utf8).dropFirst(offset) : nil
+        }))
+        let record = ConversationRecord(id: "s", actor: .agent, body: .step(.init(tool: "Bash", summary: "Run the tests", outputBytes: 10, state: .finished)))
+        let open = ConversationOpenRows(), row = ConversationRow(id: "r", content: .steps(.init(steps: [record])))
+        let line = try #require(ConversationPart.parts(of: row, isOpen: true).dropFirst().first)
+        try await whenItSays("Run the tests", ConversationRowView(part: line, context: context(model, open: open))) { host in
+            #expect(accessibilityPress(label: "Run the tests", in: host))
+            for _ in 0 ..< 200 where open.outputs["s"]?.copyText == nil { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(open.outputs["s"]?.copyText == "All passed")
+        }
     }
 
     @Test func saysWhenOutputIsMissingOrCouldNotLoad() async throws {
