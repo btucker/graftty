@@ -318,7 +318,7 @@ public final class SessionClient {
         enum Takeover: Sendable {
             case awaitingSnapshot
             /// AGENT-6.534: the terminal was hidden before the request could leave.
-            case awaitingTerminal
+            case awaitingTerminal(baseEpoch: UInt64)
             case requested(baseEpoch: UInt64)
         }
 
@@ -1860,7 +1860,7 @@ public final class SessionClient {
                   self?.isOwner == false, case .requested(let currentEpoch) = self?.pendingInput.takeover,
                   currentEpoch == epoch else { return }
             guard self?.currentVisibility == .visible else {
-                self?.pendingInput.takeover = .awaitingTerminal
+                self?.pendingInput.takeover = .awaitingTerminal(baseEpoch: currentEpoch)
                 return
             }
             await ws.takeControl(clientID: clientID, kind: .ios, cols: Int(grid.cols), rows: Int(grid.rows))
@@ -2143,7 +2143,8 @@ public final class SessionClient {
                 case .awaitingSnapshot:
                     pendingInput.takeover = nil
                     requestTakeControl()
-                case .requested(let baseEpoch) where snapshot.epoch > baseEpoch:
+                case .requested(let baseEpoch) where snapshot.epoch > baseEpoch,
+                     .awaitingTerminal(let baseEpoch) where snapshot.epoch > baseEpoch:
                     clearPendingInput()
                 default:
                     break

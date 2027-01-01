@@ -3279,7 +3279,7 @@ struct SessionClientTests {
 
     enum TypingWithoutControl: CaseIterable { case hiddenBeforeTheRequestLeaves, anotherDeviceTakesControl, controlArrivesWhileHidden, neverHidden }
 
-    @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows.",
+    @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands first.",
           .timeLimit(.minutes(1)), arguments: TypingWithoutControl.allCases)
     func aHiddenTerminalDropsUnsentTyping(_ typing: TypingWithoutControl) async throws {
         let ws = FakeWS()
@@ -3314,6 +3314,10 @@ struct SessionClientTests {
             try await expectNever("a request while hidden") { requests() > 0 }
             if typing == .anotherDeviceTakesControl { try confirmFollower(client, epoch: 5) }
             client.setVisibility(.visible)
+            if typing == .anotherDeviceTakesControl {
+                try await expectNever("a request against the other device") { requests() > 0 }
+                client.takeControl()
+            }
             try await waitUntil("the request") { requests() == 1 }
             try grantControl(epoch: 6)
         }
