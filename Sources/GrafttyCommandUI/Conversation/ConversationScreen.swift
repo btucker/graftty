@@ -7,6 +7,9 @@ public struct ConversationScreen: View {
     private let slots: ConversationSlots
     private let theme: GhosttyThemeColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.askHost) private var askHost
+    @State private var readBack = ConversationReadBack()
+    @State private var coveredHeight: CGFloat = 0
 
     public init(model: ConversationModel, slots: ConversationSlots, theme: GhosttyThemeColors) {
         self.model = model
@@ -16,15 +19,18 @@ public struct ConversationScreen: View {
 
     public var body: some View {
         GeometryReader { geometry in
-            let hasRoom = ConversationMetrics.arrangement(width: geometry.size.width) == .sideBySide
+            let arrangement = ConversationMetrics.arrangement(width: geometry.size.width)
+            let hasRoom = arrangement == .sideBySide
+            let hasSheet = !hasRoom && model.openAsk != nil && !askHost.folds(model)
             HStack(spacing: 0) {
-                conversation
+                conversation(height: geometry.size.height, hasSheet: hasSheet)
                     .frame(width: hasRoom && model.panel != nil ? ConversationMetrics.conversationWidth(window: geometry.size.width) : nil)
                 if hasRoom, model.panel != nil {
                     slots.panel(model).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .sheet(isPresented: Binding(get: { !hasRoom && model.panel != nil }, set: { if !$0 { model.panel = nil } })) {
+            .environment(\.conversationArrangement, arrangement)
+            .sheet(isPresented: Binding(get: { !hasRoom && model.panel != nil && !(hasSheet && isPlanOfOpenAsk) }, set: { if !$0 { model.panel = nil } })) {
                 slots.panel(model)
             }
         }
@@ -32,12 +38,26 @@ public struct ConversationScreen: View {
         .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: model.panel)
     }
 
-    private var conversation: some View {
-        VStack(spacing: 0) {
+    /// The question's sheet shows this plan itself.
+    private var isPlanOfOpenAsk: Bool { model.openAsk.map { model.panel == .plan($0.id) } ?? false }
+
+    private func conversation(height: CGFloat, hasSheet: Bool) -> some View {
+        // One layout that changes keeps the question's state while it folds.
+        let layout = hasSheet ? AnyLayout(ZStackLayout(alignment: .bottom)) : AnyLayout(VStackLayout(spacing: 0))
+        return VStack(spacing: 0) {
             slots.moments(model)
-            slots.list(model).frame(maxWidth: .infinity, maxHeight: .infinity)
-            if model.openAsk != nil { slots.question(model) }
-            if model.openAsk == nil || model.isQuestionFolded { slots.box(model) }
+            layout {
+                slots.list(model).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.conversationBottomInset, hasSheet ? coveredHeight : 0)
+                if model.openAsk != nil {
+                    AskFit(limit: height * (1 - ConversationMetrics.minimumConversationHeightFraction), fills: hasSheet) { slots.question(model) }
+                        .onPreferenceChange(ConversationCoveredHeightKey.self) { [$coveredHeight] in $coveredHeight.wrappedValue = $0 }
+                        .layoutPriority(1)
+                }
+            }
+            if model.openAsk == nil { AskOffer(model: model, theme: theme) }
+            if model.openAsk == nil || askHost.folds(model) { slots.box(model) }
         }
+        .environment(readBack)
     }
 }

@@ -25,14 +25,14 @@ struct ConversationMetricsTests {
     func textIsReadable(theme: GhosttyThemeColors) {
         let shades = ConversationPalette.Shades(theme: theme)
         for surface in [theme.backgroundRGB, shades.sunk] {
-            for text in [shades.text, shades.quiet, shades.dim, shades.needsYou, shades.yours, shades.failed, shades.added, shades.removed] {
+            for text in [shades.text, shades.quiet, shades.dim, shades.needsYou, shades.yours, shades.link, shades.failed, shades.added, shades.removed] {
                 #expect(GhosttyThemeColors.contrastRatio(text, surface) >= 4.5)
             }
         }
         for surface in [shades.raised, shades.selected] {
             #expect(GhosttyThemeColors.contrastRatio(shades.text, surface) >= 4.5)
         }
-        for text in [shades.quiet, shades.needsYou] {
+        for text in [shades.quiet, shades.needsYou, shades.link] {
             #expect(GhosttyThemeColors.contrastRatio(text, shades.raised) >= 4.5)
         }
     }
