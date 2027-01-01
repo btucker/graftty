@@ -6562,6 +6562,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-6.12** When the user sends the same answer again after its outcome was unknown, the application shall send it with the same ID, and shall give a changed answer a new one.
 
+**CHAT-6.13** If another device already answered a question, then the application shall show that answer and shall not say that the user's own was sent.
+
+**CHAT-6.14** When the agent asks an answered question again, the application shall let the user answer it again.
+
 **CHAT-6.20** When a plan waits for approval beside a side panel that is free, the application shall open the whole plan there once, and shall not replace what the user opened.
 
 **CHAT-6.21** The application shall offer every mode the agent offers for a plan except bypassPermissions, and shall always offer to ask for changes.

@@ -27,6 +27,8 @@ public indirect enum AskPhase: Sendable, Equatable {
             self = .sent(next: next)
         case (.sending, .failed(let attempts, let retrySafe)):
             self = .failed(attempts: attempts, retrySafe: retrySafe)
+        case (.sent, .reopen(let name)):
+            self = name.map(Self.picked) ?? .choosing
         default:
             break
         }
@@ -45,4 +47,6 @@ public enum AskEvent: Sendable, Equatable {
     case accepted(next: String?)
     case failed(attempts: Int, retrySafe: Bool)
     case fold, unfold
+    /// The agent asks again after an answer, with what is still picked.
+    case reopen(String?)
 }

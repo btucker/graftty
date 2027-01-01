@@ -68,8 +68,9 @@ public struct ConversationCoveredHeightKey: PreferenceKey {
     public static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// The list writes here how far its reader has scrolled back from the latest text. It is an object in the
-/// environment, and not a preference, so that scrolling redraws only the views that read it.
+/// The list writes here how far its reader has scrolled back from the latest text, without the room that a sheet
+/// takes under it. It is an object in the environment, and not a preference, so that scrolling redraws only the
+/// views that read it.
 @MainActor @Observable
 public final class ConversationReadBack {
     public var distance: CGFloat = 0

@@ -46,7 +46,7 @@ struct AskCard: View {
                 AskButton(title: "Open the plan", look: .quiet, style: style) { actions.model.panel = actions.panel }
             }
             switch content.answer {
-            case .choices: AskChoices(content: content, answer: answer, style: style)
+            case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.send)
             case .buttons: EmptyView()
             case .terminal: AskTerminalNote(agentName: actions.host.agentName, style: style)
             }
@@ -125,7 +125,7 @@ struct AskProblem: View {
     let style: AskStyle
 
     var body: some View {
-        if case .failed = answer.phase.open, let problem = answer.problem {
+        if let problem = answer.problem {
             HStack(alignment: .top, spacing: style.metrics.markGap) {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(style.palette.failed).accessibilityHidden(true)
                 Text("\(Text(problem.title).fontWeight(ConversationMetrics.strong)) \(problem.text)")

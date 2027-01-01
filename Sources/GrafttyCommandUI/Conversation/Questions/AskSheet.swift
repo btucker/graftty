@@ -8,6 +8,10 @@ struct AskSheet: View {
     @State private var stop = AskSheetStop.low
     @State private var beforeTyping = AskSheetStop.low
     @State private var drag: CGFloat = 0
+    /// SwiftUI ends a cancelled drag without `onEnded`, and resets only this.
+    @GestureState private var isDragging = false
+    /// Where the reader was when the sheet was raised, or nearer to the latest text since then.
+    @State private var readFrom: CGFloat = 0
     @State private var isNoteFocused = false
     @State private var titleHeight: CGFloat = 0
     @State private var askedHeight: CGFloat = 0
@@ -29,8 +33,15 @@ struct AskSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .preference(key: ConversationCoveredHeightKey.self, value: min(stops.height(stop), stops.height(stop == .typing ? .typing : .low)))
         }
-        .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: stop)
-        .onChange(of: readBack?.distance) { if let distance = readBack?.distance { stop = stop.readingBack(distance) } }
+        .animation(moving, value: stop)
+        .onAppear { readFrom = readBack?.distance ?? 0 }
+        .onChange(of: stop) { if stop == .low { readFrom = readBack?.distance ?? 0 } }
+        .onChange(of: readBack?.distance) {
+            guard let distance = readBack?.distance else { return }
+            readFrom = max(0, min(readFrom, distance))
+            stop = stop.readingBack(distance - readFrom)
+        }
+        .onChange(of: isDragging) { if !isDragging, drag != 0 { withAnimation(moving) { drag = 0 } } }
         .onChange(of: isNoteFocused) {
             if isNoteFocused {
                 beforeTyping = stop == .title ? .low : stop
@@ -42,6 +53,8 @@ struct AskSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.ask")
     }
+
+    private var moving: Animation? { ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion) }
 
     private func sheet(_ stops: AskSheetStops, _ shown: AskSheetStops.Shown) -> some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: metrics.shared.questionRadius, topTrailingRadius: metrics.shared.questionRadius)
@@ -73,7 +86,10 @@ struct AskSheet: View {
             Text("Needs you").askText(metrics.shared.detail).foregroundStyle(style.palette.needsYou)
             Spacer()
             if let lift {
-                Button { stop = lift.to } label: {
+                Button {
+                    stop = lift.to
+                    isNoteFocused = false
+                } label: {
                     HStack(spacing: metrics.textInset) {
                         Text(lift.name).askText(metrics.shared.small)
                         if stop != .title { Image(systemName: stop == .full ? "chevron.down" : "chevron.up").font(.system(size: metrics.shared.detail.size)) }
@@ -104,13 +120,13 @@ struct AskSheet: View {
 
     private func dragging(_ stops: AskSheetStops) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .updating($isDragging) { _, isDragging, _ in isDragging = true }
             .onChanged { drag = -$0.translation.height }
             .onEnded { end in
                 let height = stops.height(stop) - end.translation.height
                 let settled = stops.settle(at: height, velocity: -end.velocity.height)
-                let animation = ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion)
                 if stop == .typing { isNoteFocused = false }
-                withAnimation(animation) {
+                withAnimation(moving) {
                     drag = 0
                     stop = settled
                 }
@@ -127,7 +143,7 @@ struct AskSheet: View {
                 .padding(.bottom, content.hasDetail ? metrics.gap : 0)
             VStack(alignment: .leading, spacing: metrics.gap) {
                 switch content.answer {
-                case .choices: AskChoices(content: content, answer: answer, style: style)
+                case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.send)
                 case .buttons: approval
                 case .terminal: AskTerminalNote(agentName: actions.host.agentName, style: style)
                 }

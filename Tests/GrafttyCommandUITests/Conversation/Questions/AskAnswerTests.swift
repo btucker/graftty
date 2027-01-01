@@ -165,6 +165,20 @@ struct AskAnswerTests {
         #expect(Set(ids).count == 3, "Nothing of a refused answer arrived, so it may start afresh")
     }
 
+    @Test func anotherAnswerThatIsRefusedLeavesTheUncertainOneItsID() async throws {
+        let agent = Agent(.uncertain, .refused("No"), .accepted), model = agent.model
+        let answer = answer(Self.merge)
+        try pick("Merge", answer, Self.merge)
+        let merge = try #require(answer.submission(Self.merge))
+        await answer.send(merge, to: model)
+        try pick("Not yet", answer, Self.merge)
+        await answer.send(try #require(answer.submission(Self.merge)), to: model)
+        await answer.send(merge, to: model)
+        let ids = agent.answerIDs
+        try #require(ids.count == 3)
+        #expect(ids[0] == ids[2] && ids[0] != ids[1])
+    }
+
     @Test("""
     @spec CHAT-6.8: If sending an answer to a question fails twice and the agent can be restarted, then the application shall offer to restart it and send the answer as a message.
     """)

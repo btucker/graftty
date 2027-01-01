@@ -29,6 +29,12 @@ struct AskStateMachineTests {
         #expect(after(.accepted(next: nil), from: .choosing) == .choosing)
     }
 
+    @Test func onlyAnAnswerThatWasSentOpensAgain() {
+        #expect(after(.reopen("Merge"), from: .sent(next: "main")) == .picked("Merge"))
+        #expect(after(.reopen(nil), from: .sent(next: nil)) == .choosing)
+        #expect(after(.reopen("Merge"), from: .sending) == .sending)
+    }
+
     @Test(arguments: [AskPhase.choosing, .picked("Merge"), .sending, .failed(attempts: 2, retrySafe: false)])
     func foldingAndOpeningChangeNothingElse(phase: AskPhase) {
         #expect(after(.fold, from: phase) == .folded(phase))

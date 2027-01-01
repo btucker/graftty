@@ -25,9 +25,12 @@ struct AskViewTests {
         let model: ConversationModel
         let store = WorktreeDecisionStore()
         let window: NSWindow
-        let host: NSView
+        private(set) var host: NSView
+        private let show: (CGSize) -> Void
+        private let mount: (CGSize) -> NSView
         private(set) var inset: CGFloat = 0
         private let sent = Commands()
+        private let list = InsetReader()
         private var deriver = ConversationDeriver()
         private var sequence = 0
         private let feed: AsyncStream<ConversationUpdate>.Continuation
@@ -51,12 +54,19 @@ struct AskViewTests {
             await model.open()
             window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: size), styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            let list = InsetReader()
+            let list = list
             let screen = ConversationScreen(model: model, slots: .init(
                 list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: .fallback)) },
                 box: { AnyView(TestBox(model: $0)) }), theme: .fallback)
-            host = NSHostingView(rootView: screen.environment(store).environment(\.askHost, agent).environment(\.accessibilityEnabled, true)
-                .frame(width: size.width, height: size.height))
+            let store = store
+            func root(_ size: CGSize) -> some View {
+                screen.environment(store).environment(\.askHost, agent).environment(\.accessibilityEnabled, true)
+                    .frame(width: size.width, height: size.height)
+            }
+            var hosting = NSHostingView(rootView: root(size))
+            host = hosting
+            show = { hosting.rootView = root($0) }
+            mount = { hosting = NSHostingView(rootView: root($0)); return hosting }
             window.contentView = host
             window.orderFront(nil)
             list.changed = { [weak self] in self?.inset = $0 }
@@ -91,6 +101,29 @@ struct AskViewTests {
             }
         }
 
+        func resize(to size: CGSize) async {
+            window.setContentSize(size)
+            show(size)
+            await settle()
+        }
+
+        /// As when the user looks at another agent in between.
+        func leaveAndReturn(size: CGSize, meanwhile: () async -> Void = {}) async {
+            window.contentView = nil
+            host = NSView()
+            await settle()
+            await meanwhile()
+            window.setContentSize(size)
+            host = mount(size)
+            window.contentView = host
+            await settle()
+        }
+
+        func readBack(to distance: CGFloat) async {
+            list.reader?.distance = distance
+            await settle()
+        }
+
         func press(_ id: String) async {
             #expect(accessibilityPress("conversation.ask.\(id)", in: host), "No \(id)")
             await settle()
@@ -116,16 +149,23 @@ struct AskViewTests {
     /// Stands in for the list, and reports the height the sheet covers.
     @MainActor private final class InsetReader {
         var changed: (CGFloat) -> Void = { _ in }
-        func view(readBack: CGFloat) -> some View { Reader(changed: { [weak self] in self?.changed($0) }, readBack: readBack) }
+        private(set) weak var reader: ConversationReadBack?
+        func view(readBack: CGFloat) -> some View {
+            Reader(changed: { [weak self] in self?.changed($0) }, found: { [weak self] in self?.reader = $0 }, readBack: readBack)
+        }
 
         private struct Reader: View {
             let changed: (CGFloat) -> Void
+            let found: (ConversationReadBack?) -> Void
             let readBack: CGFloat
             @Environment(\.conversationBottomInset) private var inset
             @Environment(ConversationReadBack.self) private var reader: ConversationReadBack?
             var body: some View {
                 Color.clear.onChange(of: inset, initial: true) { changed(inset) }
-                    .task { if readBack > 0 { reader?.distance = readBack } }
+                    .task {
+                        found(reader)
+                        if readBack > 0 { reader?.distance = readBack }
+                    }
             }
         }
     }
@@ -198,6 +238,72 @@ struct AskViewTests {
         }
     }
 
+    @Test(arguments: [wide, narrow]) func foldingAnAnswerThatWasSentGivesTheMessageBoxBack(size: CGSize) async throws {
+        try await withChat(SampleConversation.question.events, size: size) { chat in
+            await chat.press("choice.0.0")
+            await chat.press("send")
+            await chat.press("fold")
+            #expect(chat.editor("Message") != nil)
+            #expect(chat.shows("open") && !chat.shows("send"))
+        }
+    }
+
+    @Test("""
+    @spec CHAT-6.13: If another device already answered a question, then the application shall show that answer and shall not say that the user's own was sent.
+    """, arguments: [wide, narrow])
+    func anAnswerFromAnotherDeviceIsNotCalledSent(size: CGSize) async throws {
+        try await withChat(SampleConversation.question.events, size: size, outcome: { _ in .alreadyAnswered(summary: "Not yet, says the iPhone") }) { chat in
+            await chat.press("choice.0.0")
+            await chat.press("send")
+            #expect(chat.says("Not yet, says the iPhone"))
+            #expect(!chat.says("Sent"))
+        }
+    }
+
+    @Test("@spec CHAT-6.14: When the agent asks an answered question again, the application shall let the user answer it again.")
+    func aQuestionThatComesBackCanBeAnsweredAgain() async throws {
+        let question = ConversationAsk(kind: .question, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes"), .init(label: "No")])])
+        try await withChat(ask(question)) { chat in
+            await chat.press("choice.0.1")
+            await chat.press("send")
+            var interrupted = question
+            interrupted.state = .interrupted
+            for state in [interrupted, question] {
+                await chat.arrives(.record(.init(id: "ask", turnID: "turn-1", actor: .agent, body: .ask(state))))
+            }
+            #expect(chat.says("Send “No”"))
+            await chat.press("send")
+            #expect(chat.answers.count == 2)
+        }
+    }
+
+    @Test func anAnswerThatWasSentStaysSentWhenTheUserReturns() async throws {
+        try await withChat(SampleConversation.question.events) { chat in
+            await chat.press("choice.0.0")
+            await chat.press("send")
+            await chat.leaveAndReturn(size: Self.wide)
+            #expect(chat.says("Sent") && !chat.says("Send “Merge”"))
+        }
+    }
+
+    @Test func aQuestionThatComesBackAfterARestartCanBeAnsweredAgainWhereverTheUserWas() async throws {
+        let host = AskHost(agentName: "Claude", restart: { _ in .accepted })
+        func question(_ state: ConversationAsk.State) -> ConversationEvent {
+            .record(.init(id: "ask", turnID: "turn-1", actor: .agent, body: .ask(
+                .init(kind: .question, state: state, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes")])]))))
+        }
+        try await withChat(SampleConversation.approval.events.dropLast() + [question(.open)], host: host, outcome: { _ in .refused("No.") }) { chat in
+            await chat.press("choice.0.0")
+            for _ in 0..<3 { await chat.press("send") }
+            #expect(chat.says("Sent"))
+            await chat.leaveAndReturn(size: Self.wide) {
+                await chat.arrives(question(.interrupted))
+                await chat.arrives(question(.open))
+            }
+            #expect(chat.says("Send “Yes”"))
+        }
+    }
+
     @Test("@spec CHAT-6.11: After the user answers, the application shall offer the next agent that needs the user until the user opens it, writes a message or dismisses it.")
     func theNextAgentIsOffered() async throws {
         var opened = 0
@@ -244,6 +350,22 @@ struct AskViewTests {
         }
     }
 
+    @Test func theMessageOfARestartKeepsTheOffer() async throws {
+        let host = AskHost(agentName: "Claude", next: .init(name: "main", question: "Clear the build files?"), openNext: {}, restart: { _ in .accepted })
+        func question(_ state: ConversationAsk.State) -> ConversationAsk {
+            .init(kind: .question, state: state, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes")])])
+        }
+        try await withChat(ask(question(.open)), host: host, outcome: { _ in .refused("Claude isn’t answering.") }) { chat in
+            await chat.press("choice.0.0")
+            for _ in 0..<3 { await chat.press("send") }
+            await chat.arrives(.record(.init(id: "ask", turnID: "turn-1", actor: .agent, body: .ask(question(.interrupted)))))
+            await chat.arrives(.record(.init(id: "restart", actor: .user, body: .message(.init(text: "Yes")))))
+            #expect(chat.shows("next"))
+            await chat.arrives(.record(.init(id: "new", actor: .user, body: .message(.init(text: "And the docs")))))
+            #expect(!chat.shows("next"))
+        }
+    }
+
     @Test("""
     @spec CHAT-6.10: While the limits of a picked choice need more room than the question has, the application shall let them scroll, keep the send \
     button on screen, and leave a third of the height to the conversation.
@@ -286,6 +408,22 @@ struct AskViewTests {
         }
     }
 
+    @Test func aRevisedPlanTakesThePlaceOfTheOneItFollows() async throws {
+        func plan(_ id: String, _ state: ConversationAsk.State = .open) -> ConversationEvent {
+            .record(.init(id: id, turnID: "turn-1", actor: .agent, body: .ask(.init(kind: .plan, state: state, plan: "# \(id)"))))
+        }
+        try await withChat(ask(.init(kind: .plan, plan: "# first"), id: "first")) { chat in
+            #expect(chat.model.panel == .plan("first"))
+            await chat.arrives(plan("first", .answered(summary: "Ask for changes")))
+            await chat.arrives(plan("second"))
+            #expect(chat.model.panel == .plan("second"))
+            chat.model.panel = .plan("first")
+            await chat.arrives(plan("second", .answered(summary: "Ask for changes")))
+            await chat.arrives(plan("third"))
+            #expect(chat.model.panel == .plan("first"), "The user opened this one")
+        }
+    }
+
     @Test("""
     @spec CHAT-6.22: While an approval is open, the application shall show its reason, its command or diff, and its folder, with Approve and Decline.
     """)
@@ -299,6 +437,14 @@ struct AskViewTests {
             #expect(chat.says("old line") && chat.says("new line"))
             await chat.press("approve")
             #expect(chat.answers.map(\.decision) == [.accept])
+        }
+    }
+
+    @Test func aDiffWithWindowsLineEndingsShowsItsLines() async throws {
+        let added = (1...50).map { "+line \($0)\r\n" }.joined()
+        try await withChat(ask(.init(kind: .approval, diff: "@@ -1 +1,50 @@\n-old line\r\n" + added))) { chat in
+            #expect(chat.says("old line") && !chat.says("<U+D>"))
+            #expect(chat.says("Show all 53 lines") && !chat.says("line 50"))
         }
     }
 
@@ -335,6 +481,17 @@ struct AskViewTests {
             try chat.pressReturn()
             await chat.wait { !chat.answers.isEmpty }
             #expect(chat.answers.map(\.note) == ["After lunch"])
+        }
+    }
+
+    @Test(arguments: [wide, narrow]) func returnInTheAnswerToAQuestionWithoutChoicesSendsIt(size: CGSize) async throws {
+        try await withChat(ask(.init(kind: .question, questions: [.init(id: "name", text: "Name?")])), size: size) { chat in
+            let field = try #require(chat.editor("Write your answer"))
+            chat.window.makeFirstResponder(field)
+            field.insertText("Sky", replacementRange: field.selectedRange())
+            try chat.pressReturn()
+            await chat.wait { !chat.answers.isEmpty }
+            #expect(chat.answers.map(\.decision) == [.answers(["name": ["Sky"]])])
         }
     }
 
@@ -387,6 +544,53 @@ struct AskViewTests {
         }
     }
 
+    @Test func aSheetRaisedWhileReadingBackStaysUntilTheUserReadsFurtherBack() async throws {
+        try await withChat(SampleConversation.question.events, size: Self.narrow, readBack: 400) { chat in
+            await chat.wait { !chat.shows("choice.0.0") }
+            await chat.press("lift")
+            await chat.readBack(to: 390)
+            #expect(chat.shows("choice.0.0"))
+            await chat.readBack(to: 450)
+            #expect(chat.shows("choice.0.0"))
+            await chat.readBack(to: 451)
+            #expect(!chat.shows("choice.0.0"))
+        }
+    }
+
+    @Test func aPlanThatArrivedInTheSheetMovesToThePanelWhenThereIsRoom() async throws {
+        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
+            let id = try #require(chat.model.openAsk).id
+            for _ in 0..<2 {
+                await chat.resize(to: Self.wide)
+                #expect(chat.model.panel == .plan(id))
+                await chat.resize(to: Self.narrow)
+                #expect(chat.model.panel == nil)
+            }
+        }
+    }
+
+    @Test func aPlanFromTheSidePanelDoesNotOpenOverTheSheetsConversation() async throws {
+        try await withChat(SampleConversation.plan.events) { chat in
+            let id = try #require(chat.model.openAsk).id
+            #expect(chat.model.panel == .plan(id))
+            await chat.leaveAndReturn(size: Self.narrow)
+            #expect(chat.shows("lift") && chat.model.panel == nil)
+            await chat.leaveAndReturn(size: Self.wide)
+            #expect(chat.model.panel == .plan(id))
+        }
+    }
+
+    @Test func raisingThePlanWhileTypingLeavesTheNote() async throws {
+        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
+            let note = try #require(chat.editor("Add a note"))
+            chat.window.makeFirstResponder(note)
+            await chat.settle()
+            await chat.press("lift")
+            #expect(chat.window.firstResponder !== note)
+            #expect(chat.says("Measure with 1,000 files.") && chat.shows("choice.0.0"))
+        }
+    }
+
     @Test func aPlanInTheSheetShowsItselfAndOpensNoPanel() async throws {
         try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
             #expect(chat.model.panel == nil)
@@ -399,6 +603,8 @@ struct AskViewTests {
     @Test func commandsSpellOutCharactersThatHide() {
         #expect(AskDetail.visible("make\n\ttest é 日本") == "make\n\ttest é 日本")
         #expect(AskDetail.visible("rm \u{202E}txt\u{200B}") == "rm <U+202E>txt<U+200B>")
+        #expect(AskDetail.visible("make\u{3164} a\u{034F}b\u{FE0F}") == "make<U+3164> a<U+34F>b<U+FE0F>")
+        #expect(AskDetail.visible("echo ⚠\u{FE0F}") == "echo ⚠\u{FE0F}")
     }
 }
 #endif

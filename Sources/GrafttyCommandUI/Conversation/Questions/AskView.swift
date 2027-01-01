@@ -44,7 +44,7 @@ struct AskActions {
     var sendTitle: String {
         switch answer.phase.open {
         case .sending: answer.isRestarting ? "Restarting \(host.agentName)…" : "Sending…"
-        case .sent: "Sent"
+        case .sent: answer.answeredElsewhere == nil ? "Sent" : "Already answered"
         default: offersRestart ? "Restart and send as a message" : answer.sendTitle(content)
         }
     }
@@ -97,7 +97,7 @@ private struct AskPresenter: View {
     var body: some View {
         let style = AskStyle(metrics: arrangement == .stacked ? .phone : .mac, theme: theme)
         ZStack(alignment: .bottom) {
-            if answer.phase.isFolded {
+            if model.isQuestionFolded {
                 AskBar(title: actions.content.title, style: style, open: actions.openQuestion)
                     .transition(.opacity.combined(with: .offset(y: -8)))
             } else if arrangement == .stacked {
@@ -107,23 +107,46 @@ private struct AskPresenter: View {
                     .transition(.opacity.combined(with: .offset(y: 24)))
             }
         }
-        .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: answer.phase.isFolded)
+        .animation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion), value: model.isQuestionFolded)
         .onAppear(perform: appear)
+        .onDisappear { if !model.view.isOpen(answer.askID) { answer.hasClosed = true } }
         .onChange(of: model.isQuestionFolded) { answer.fold(model.isQuestionFolded) }
         .onChange(of: answer.picks, initial: true) { model.choice = .init(askID: answer.askID, answers: answer.picks) }
-        .onChange(of: arrangement) { if arrangement == .stacked, model.panel == actions.panel { model.panel = nil } }
+        .onChange(of: arrangement, placePlan)
     }
 
     private func appear() {
+        placePlan()
+        answer.reopen(actions.content)
         guard answer.isNew else {
             model.isQuestionFolded = answer.phase.isFolded
             return
         }
         answer.isNew = false
         model.isQuestionFolded = false
-        // The sheet shows the plan itself.
-        if actions.content.plan != nil, arrangement == .sideBySide, model.panel == nil { model.panel = actions.panel }
         AccessibilityNotification.Announcement("\(actions.host.agentName) needs you. \(actions.content.title)").post()
+    }
+
+    /// The sheet shows the plan itself.
+    private func placePlan() {
+        if arrangement == .stacked, model.panel == actions.panel {
+            model.panel = nil
+            answer.hasOpenedPlan = false
+        }
+        guard actions.content.plan != nil, arrangement == .sideBySide, !answer.hasOpenedPlan else { return }
+        answer.hasOpenedPlan = true
+        guard model.panel == nil || model.panel == actions.asks.panelOpenedByApp else { return }
+        model.panel = actions.panel
+        actions.asks.panelOpenedByApp = actions.panel
+    }
+}
+
+private extension ConversationView {
+    func isOpen(_ askID: String) -> Bool {
+        requests.contains { $0.rows.contains { row in
+            guard case .ask(let record) = row.content, record.id == askID, case .ask(let ask) = record.body else { return false }
+            return ask.state == .open
+        } }
     }
 }
 

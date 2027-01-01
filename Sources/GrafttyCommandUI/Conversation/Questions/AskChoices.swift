@@ -6,6 +6,7 @@ struct AskChoices: View {
     let content: AskContent
     let answer: AskAnswer
     let style: AskStyle
+    let submit: () -> Void
     @FocusState private var focused: Row?
 
     private struct Row: Hashable {
@@ -22,7 +23,7 @@ struct AskChoices: View {
                 if content.questions.count > 1 { heading(question) }
                 if question.multiSelect { quiet("Pick any that apply") }
                 if question.choices.isEmpty {
-                    AskTextAnswer(question: question, answer: answer, style: style)
+                    AskTextAnswer(question: question, answer: answer, style: style, submit: submit)
                 } else {
                     choices(question, at: index)
                 }
@@ -72,11 +73,12 @@ private struct AskTextAnswer: View {
     let question: AskContent.Question
     let answer: AskAnswer
     let style: AskStyle
+    let submit: () -> Void
     @State private var isFocused = false
 
     var body: some View {
         AskNote(text: Binding(get: { answer.texts[question.id] ?? "" }, set: { answer.texts[question.id] = $0 }),
-                isFocused: $isFocused, prompt: "Write your answer", metrics: style.metrics, theme: style.theme, palette: style.palette) {}
+                isFocused: $isFocused, prompt: "Write your answer", metrics: style.metrics, theme: style.theme, palette: style.palette, submit: submit)
     }
 }
 

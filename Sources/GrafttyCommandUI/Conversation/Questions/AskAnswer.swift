@@ -29,9 +29,13 @@ public final class AskAnswer {
     private(set) var isRestarting = false
     /// The question has not been on this device's screen yet.
     @ObservationIgnored var isNew = true
+    @ObservationIgnored var hasOpenedPlan = false
     /// The button pressed last on an approval.
     private(set) var lastDecision: AgentChatDecision?
 
+    @ObservationIgnored fileprivate private(set) var restartMessage: String?
+    /// The agent stopped asking, so the same question later is a new one.
+    @ObservationIgnored var hasClosed = false
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var uncertain: (submission: AskSubmission, answerID: String)?
 
@@ -77,6 +81,17 @@ public final class AskAnswer {
     }
 
     func fold(_ folds: Bool) { phase.handle(folds ? .fold : .unfold) }
+
+    func reopen(_ content: AskContent) {
+        guard case .sent = phase, hasClosed || restartMessage != nil else { return }
+        phase.handle(.reopen(pickedName(content)))
+        hasClosed = false
+        restartMessage = nil
+        attempts = 0
+        uncertain = nil
+        problem = nil
+        answeredElsewhere = nil
+    }
 
     private func pickedName(_ content: AskContent) -> String? {
         let names = content.questions.flatMap { picked(in: $0).map(\.name) }
@@ -160,7 +175,11 @@ public final class AskAnswer {
         await deliver(next: next) {
             let outcome = await model.perform(.answer(askID: self.askID, answerID: answerID, decision: submission.decision,
                                                       mode: submission.mode, note: submission.note))
-            if case .refused = outcome { self.uncertain = nil } else { self.uncertain = (submission, answerID) }
+            if case .refused = outcome {
+                if self.uncertain?.submission == submission { self.uncertain = nil }
+            } else {
+                self.uncertain = (submission, answerID)
+            }
             return outcome
         }
     }
@@ -168,6 +187,7 @@ public final class AskAnswer {
     func restartAndSend(_ content: AskContent, next: String? = nil, using restart: (String) async -> ConversationOutcome) async {
         let message = message(content)
         guard offersRestart(content), !message.isEmpty else { return }
+        restartMessage = message
         isRestarting = true
         defer { isRestarting = false }
         await deliver(next: next) { await restart(message) }
@@ -176,23 +196,20 @@ public final class AskAnswer {
     private func deliver(next: String?, using perform: () async -> ConversationOutcome) async {
         guard canEdit else { return }
         phase.handle(.send)
+        problem = nil
         attempts += 1
         switch await perform() {
         case .accepted:
-            succeeded(next: next)
+            phase.handle(.accepted(next: next))
         case .alreadyAnswered(let summary):
             answeredElsewhere = summary
-            succeeded(next: next)
+            problem = Problem(title: "Already answered.", text: summary)
+            phase.handle(.accepted(next: next))
         case .refused(let reason):
             failed(reason: reason, retrySafe: true)
         case .uncertain, .unknown:
             failed(reason: nil, retrySafe: false)
         }
-    }
-
-    private func succeeded(next: String?) {
-        problem = nil
-        phase.handle(.accepted(next: next))
     }
 
     private func failed(reason: String?, retrySafe: Bool) {
@@ -212,21 +229,25 @@ public final class AskAnswers {
     struct Offer: Equatable {
         let askID: String
         fileprivate let messageID: String?
+        fileprivate let restartMessage: String?
     }
 
     @ObservationIgnored private var answers: [String: AskAnswer] = [:]
     private var lastOffer: Offer?
+    @ObservationIgnored var panelOpenedByApp: ConversationPanelItem?
 
     /// The next agent can be offered until the user writes in this conversation.
     func offer(in model: ConversationModel) -> Offer? {
-        lastOffer.flatMap { $0.messageID == model.view.lastUserMessageID ? $0 : nil }
+        guard let lastOffer else { return nil }
+        let last = model.view.lastUserMessage
+        return last?.id == lastOffer.messageID || lastOffer.restartMessage.map { $0 == last?.text } == true ? lastOffer : nil
     }
 
     func dismissOffer() { lastOffer = nil }
 
     func offerNext(after answer: AskAnswer, in model: ConversationModel) {
         guard case .sent = answer.phase else { return }
-        lastOffer = Offer(askID: answer.askID, messageID: model.view.lastUserMessageID)
+        lastOffer = Offer(askID: answer.askID, messageID: model.view.lastUserMessage?.id, restartMessage: answer.restartMessage)
     }
 
     func answer(to askID: String, _ content: AskContent) -> AskAnswer {
@@ -238,10 +259,12 @@ public final class AskAnswers {
 }
 
 private extension ConversationView {
-    var lastUserMessageID: String? {
+    var lastUserMessage: (id: String, text: String)? {
         for request in requests.reversed() {
             for row in request.rows.reversed() {
-                if case .message(let record) = row.content, record.actor == .user { return record.id }
+                if case .message(let record) = row.content, record.actor == .user, case .message(let message) = record.body {
+                    return (record.id, message.text)
+                }
             }
         }
         return nil

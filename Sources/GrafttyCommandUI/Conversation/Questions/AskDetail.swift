@@ -1,3 +1,4 @@
+import Foundation
 import GrafttyProtocol
 import SwiftUI
 
@@ -25,7 +26,8 @@ struct AskDetail: View {
             if let command = content.command {
                 code { Text(verbatim: AskDetail.visible(command)).foregroundStyle(style.palette.text) }
             }
-            if let diff = content.diff { self.diff(AgentChatDiff.parse(diff)) }
+            // The parser splits at single newlines, and Swift reads a Windows line ending as one other character.
+            if let diff = content.diff { self.diff(AgentChatDiff.parse(diff.replacingOccurrences(of: "\r\n", with: "\n"))) }
             if let folder = content.folder {
                 quiet(Text("In \(Text(verbatim: AskDetail.visible(folder)).font(.system(size: shared.stepCode.size, design: .monospaced)).foregroundStyle(style.palette.text))"))
             }
@@ -78,11 +80,17 @@ struct AskDetail: View {
     /// Spells out characters that would draw the text in another order or hide a part of it.
     static func visible(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isHidden) else { return text }
-        return text.unicodeScalars.map { isHidden($0) ? "<U+\(String($0.value, radix: 16, uppercase: true))>" : String($0) }.joined()
+        var previous: Unicode.Scalar?
+        return text.unicodeScalars.map { scalar in
+            defer { previous = scalar }
+            let isEmojiStyle = scalar == "\u{FE0F}" && previous.map { $0.properties.isEmoji && !$0.isASCII } == true
+            return isHidden(scalar) && !isEmojiStyle ? "<U+\(String(scalar.value, radix: 16, uppercase: true))>" : String(scalar)
+        }.joined()
     }
 
     private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.properties.generalCategory {
+        if scalar.properties.isDefaultIgnorableCodePoint { return true }
+        return switch scalar.properties.generalCategory {
         case .format, .control, .lineSeparator, .paragraphSeparator: scalar != "\n" && scalar != "\t"
         default: false
         }
