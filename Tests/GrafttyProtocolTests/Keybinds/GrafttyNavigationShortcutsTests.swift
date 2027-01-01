@@ -59,4 +59,10 @@ struct GrafttyNavigationShortcutsTests {
         #expect(GrafttyNavigationShortcuts.nextPane == ShortcutChord(key: "tab", modifiers: [.control]))
         #expect(GrafttyNavigationShortcuts.previousPane == ShortcutChord(key: "tab", modifiers: [.control, .shift]))
     }
+
+    @Test func arrowCommandsUseCommandArrows() {
+        #expect(WorktreeArrowCommand.allCases.map(\.label) == ["Back", "Forward", "Previous Worktree", "Next Worktree"])
+        #expect(WorktreeArrowCommand.allCases.map(\.chord) == ["arrowleft", "arrowright", "arrowup", "arrowdown"]
+            .map { ShortcutChord(key: $0, modifiers: [.command]) })
+    }
 }

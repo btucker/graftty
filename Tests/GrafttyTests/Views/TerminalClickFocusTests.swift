@@ -1,6 +1,6 @@
 import AppKit
 import GhosttyKit
-import GrafttyCommandUI
+@testable import GrafttyCommandUI
 import GrafttyKit
 import GrafttyProtocol
 import SwiftUI
@@ -26,6 +26,7 @@ struct TerminalClickFocusTests {
         @ObservedObject var model: Model
         let manager: TerminalManager
         let wash: WorktreeHeaderWash?
+        let steps: SidebarStepController
         var body: some View {
             MainWindowDetailLayout(headerWash: wash) {
                 Color.clear.frame(height: 40).background { Color.black.worktreeHeaderWash() }
@@ -34,6 +35,7 @@ struct TerminalClickFocusTests {
                     onFocusTerminal: { model.entry.focusedPaneSlotID = $0; manager.setFocus($0) },
                     onNewTerminal: {}, onCloseTerminal: { _ in })
             }
+            .environment(steps)
         }
     }
 
@@ -74,7 +76,8 @@ struct TerminalClickFocusTests {
                                backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
-        let host = NSHostingView(rootView: Page(model: model, manager: manager, wash: wash))
+        let steps = try pausedSteps()
+        let host = NSHostingView(rootView: Page(model: model, manager: manager, wash: wash, steps: steps))
         host.frame = NSRect(x: 0, y: 0, width: 1000, height: 560)
         let field = NSTextField(frame: NSRect(x: 0, y: 570, width: 200, height: 22))
         content.addSubview(host); content.addSubview(field)
@@ -107,8 +110,13 @@ struct TerminalClickFocusTests {
                 ?? String(describing: window.firstResponder)
         }
         #expect(holder() == "shell 0")
+        // Opening a worktree focuses its terminal without a click, and the pause goes on.
+        #expect(steps.highlightedID != nil)
+        #expect(steps.hold != nil)
         for index in (shells == 1 ? [0] : [2, 0, 1, 2]) {
             try await click(index)
+            // The first click for a single shell is in the pane that already has focus.
+            #expect(steps.highlightedID == nil, "A click in a terminal gives up the pending row")
             #expect(holder() == "shell \(index)")
             #expect(model.entry.focusedPaneSlotID == slots[index])
         }
@@ -119,5 +127,21 @@ struct TerminalClickFocusTests {
             try await click(index)
             #expect(holder() == "shell \(index)")
         }
+    }
+
+    /// Two presses in: one row opened, the next highlighted, and a pause that outlasts the test.
+    private func pausedSteps() throws -> SidebarStepController {
+        let steps = SidebarStepController(sleep: { _ in try await Task.sleep(for: .seconds(60)) })
+        let rows = MergedWorktreeList.build(rows: ["a", "b", "c"].map {
+            WorktreePanes(path: "/" + $0, displayName: $0, repoDisplayName: "app", displayBranch: $0, state: .running,
+                          isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
+        }, availability: { _ in .reachable }, projectIsOnSeveralHosts: false).temporary
+            .map { WorktreeStepRow(projectID: "p", row: $0) }
+        steps.source = .init(rows: { rows }, selectedID: { rows[0].row.id }, currentHold: { WorktreeActivitySections().hold },
+                             highlight: { _ in }, returnTo: { _ in }, open: { _ in })
+        steps.step(forward: true)
+        steps.step(forward: true)
+        try #require(steps.highlightedID != nil)
+        return steps
     }
 }

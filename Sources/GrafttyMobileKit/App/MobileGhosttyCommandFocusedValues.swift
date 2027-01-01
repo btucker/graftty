@@ -6,7 +6,9 @@ import UIKit
 
 enum MobileGhosttyCommandSemantic: Sendable, Hashable {
     case ghostty(GhosttyAction)
+    /// Moves between worktrees that need attention.
     case navigateWorktree(forward: Bool)
+    case worktreeArrow(WorktreeArrowCommand)
 }
 
 struct MobileGhosttyCommandContext {
@@ -43,6 +45,8 @@ private extension MobileGhosttyCommandSemantic {
             return action.rawValue
         case let .navigateWorktree(forward):
             return forward ? "next_worktree" : "previous_worktree"
+        case let .worktreeArrow(command):
+            return "worktree_" + command.rawValue
         }
     }
 }
@@ -123,16 +127,19 @@ struct MobileGhosttyCommandButtons: View {
     private static func commandCandidates(
         for context: MobileGhosttyCommandContext
     ) -> [MobileGhosttyCommandCandidate] {
-        let fixedCandidates = [
+        let arrowCandidates = WorktreeArrowCommand.allCases.map {
+            commandCandidate(semantic: .worktreeArrow($0), label: $0.label, chord: $0.chord, source: .fixedWorktree)
+        }
+        let fixedCandidates = (arrowCandidates + [
             commandCandidate(
                 semantic: .navigateWorktree(forward: true),
-                label: "Next Worktree",
+                label: "Next Worktree Needing Attention",
                 chord: GrafttyNavigationShortcuts.nextWorktree,
                 source: .fixedWorktree
             ),
             commandCandidate(
                 semantic: .navigateWorktree(forward: false),
-                label: "Previous Worktree",
+                label: "Previous Worktree Needing Attention",
                 chord: GrafttyNavigationShortcuts.previousWorktree,
                 source: .fixedWorktree
             ),
@@ -148,7 +155,7 @@ struct MobileGhosttyCommandButtons: View {
                 chord: GrafttyNavigationShortcuts.previousPane,
                 source: .fixedPane
             ),
-        ].compactMap { $0 }
+        ]).compactMap { $0 }
 
         let hostCandidates: [GrafttyNavigationShortcuts.SourcedCandidate<MobileGhosttyCommandCandidate>]
         if context.keybindingSet.source == .loading {
