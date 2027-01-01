@@ -3355,6 +3355,27 @@ struct SessionClientTests {
         try await expectNever("the typing behind it") { !binaryFrames(ws).isEmpty }
     }
 
+    @Test("A key committed after the terminal is hidden does not join a write that is still being sent", .timeLimit(.minutes(1)), arguments: [false, true])
+    func aHiddenTerminalAddsNothingToAWriteInProgress(showsBeforeTheWriteEnds: Bool) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        try await confirmOwner(client, ws: ws)
+        ws.pauseNextSend()
+        client.sendSoftwareKeyboardText("y")
+        try await waitUntil("a slow key") { ws.hasPausedSend }
+        client.setVisibility(.hidden)
+        client.sendSoftwareKeyboardText("late")
+        if showsBeforeTheWriteEnds { client.setVisibility(.visible) }
+        ws.releaseSend()
+        try await waitUntil("the slow key") { binaryFrames(ws).first == Data("y".utf8) }
+        try await expectNever("the late key") { binaryFrames(ws).count > 1 }
+        client.setVisibility(.visible)
+        client.sendSoftwareKeyboardText("n")
+        try await waitUntil("new typing") { binaryFrames(ws) == [Data("y".utf8), Data("n".utf8)] }
+    }
+
     @Test("A file paste that the host does not have yet stops when the terminal is hidden, and says so", .timeLimit(.minutes(1)))
     func aHiddenTerminalCancelsAnUnfinishedUpload() async throws {
         let ws = FakeWS()

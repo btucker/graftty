@@ -1185,7 +1185,8 @@ public final class SessionClient {
         let mustWait = imagePasteID != nil || ownershipTransportMode == .webControl
             && (!isOwner || awaitingOwnerViewport || ownerTransitionResizePending)
         // IOS-4.85: a keyboard can commit its last word after the terminal is hidden.
-        if currentVisibility == .hidden, mustWait { return false }
+        // Behind a write in progress it would wait too, and leave after the terminal shows again.
+        if currentVisibility == .hidden, mustWait || terminalWriteTask != nil { return false }
         if let id = imagePasteID {
             guard imagePasteInput.queue(data, replacingOverflow: false) else {
                 finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because too much input was queued. Queued input was discarded.")
