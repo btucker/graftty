@@ -1346,6 +1346,10 @@ private struct LoadedListResult: Decodable {
     }
 }
 
+private struct AnyPresentResult: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+
 #if os(macOS)
 private struct ThreadSourcePayload: Decodable {
     let hasSubagent: Bool
@@ -1461,10 +1465,6 @@ private struct TurnSteerParams: Encodable {
     let threadId: String
     let expectedTurnId: String
     let input: [TurnInputItem]
-}
-
-private struct AnyPresentResult: Decodable {
-    init(from decoder: Decoder) throws {}
 }
 #endif
 
