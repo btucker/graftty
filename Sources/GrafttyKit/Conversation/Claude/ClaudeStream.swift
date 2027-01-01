@@ -16,11 +16,13 @@ enum ClaudeStream {
     ]
 
     static let forbiddenMode = "bypassPermissions"
+    /// Without it, Claude starts in the forbidden mode when that is the default in the user's settings.
+    private static let settings = #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#
 
     static func launchArguments(sessionID: String, resume: Bool, model: String?, effort: String?, mode: String?) -> [String] {
         var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
                          "--permission-prompt-tool", "stdio", "--prompt-suggestions", "true", "--replay-user-messages",
-                         resume ? "--resume" : "--session-id", sessionID]
+                         "--settings", settings, resume ? "--resume" : "--session-id", sessionID]
         if let model { arguments += ["--model", model] }
         if let effort { arguments += ["--effort", effort] }
         if let mode, mode != forbiddenMode { arguments += ["--permission-mode", mode] }

@@ -8,12 +8,43 @@ enum ClaudeTranscriptImport {
     static let cutOff = "graftty_cut_off"
 
     static func events(at url: URL) throws -> [ConversationEvent] {
+        let lines = try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n"))
+        let takenBack = linesTakenBack(lines)
         var reader = Reader()
-        for line in try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n")) {
-            if let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? ClaudeStreamDecoder.JSON { reader.read(row) }
+        for (number, line) in lines.enumerated() where !takenBack.contains(number) {
+            if let row = row(line) { reader.read(row) }
         }
         reader.endTurn()
         return reader.events
+    }
+
+    private static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
+        (try? JSONSerialization.jsonObject(with: Data(line))) as? ClaudeStreamDecoder.JSON
+    }
+
+    /// When the user goes back, Claude leaves the later rows in the file and goes on from an earlier one. So only
+    /// the prompts on the way back from the last prompt count. Every other row belongs to the prompt that it follows.
+    private static func linesTakenBack(_ lines: [Data]) -> IndexSet {
+        var promptOfRow: [String: Int] = [:], promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
+        var current: Int?, last: Int?
+        for (number, line) in lines.enumerated() {
+            guard let row = row(line), let id = row["uuid"] as? String, row["isSidechain"] as? Bool != true else { continue }
+            var prompt = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
+            let blocks = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"] as? [ClaudeStreamDecoder.JSON] ?? []
+            if row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
+                promptBefore[number] = prompt
+                prompt = number
+                last = number
+            }
+            promptOfRow[id] = prompt
+            if let prompt { followers[prompt, default: []].insert(number) }
+            current = prompt
+        }
+        while let prompt = last {
+            followers[prompt] = nil
+            last = promptBefore[prompt]
+        }
+        return followers.values.reduce(into: []) { $0.formUnion($1) }
     }
 
     private struct Reader {
@@ -36,7 +67,9 @@ enum ClaudeTranscriptImport {
             case "user": user(row)
             case "assistant": assistant(row)
             case "attachment": attachment(row)
-            case "system" where row["subtype"] as? String == "compact_boundary": feed(row)
+            case "system" where row["subtype"] as? String == "compact_boundary":
+                if isTurnOver { endTurn() }
+                feed(row)
             default: return
             }
             lastTimestamp = row["timestamp"] as? String ?? lastTimestamp
@@ -47,8 +80,11 @@ enum ClaudeTranscriptImport {
             result["type"] = "result"
             result["timestamp"] = lastTimestamp
             feed(result)
+            feed(["type": "system", "subtype": "init"])
             ending = ["terminal_reason": cutOff]
         }
+
+        private var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
 
         private mutating func feed(_ message: JSON) { events += decoder.decode(message) }
 
@@ -60,14 +96,10 @@ enum ClaudeTranscriptImport {
                 ending = ["terminal_reason": "aborted_streaming"]
                 return
             }
-            let isPeer = text.hasPrefix(ClaudeTranscriptDecoder.crossSessionHeader)
-            guard row["isMeta"] as? Bool != true || isPeer, row["rowSource"] as? String != "harness" else { return }
-            if ClaudeTranscriptDecoder.terminalCommand(text) == nil { endTurn() }
-            take(row, id: row["uuid"], text, origin: isPeer ? peer(row["origin"]) : row["origin"] as? JSON)
-        }
-
-        private func peer(_ origin: Any?) -> JSON {
-            (origin as? JSON ?? [:]).merging(["kind": "peer"]) { _, kind in kind }
+            let origin = ClaudeStreamDecoder.origin(of: text, row["origin"])
+            guard row["isMeta"] as? Bool != true || ClaudeStreamDecoder.bringsNews(origin), row["rowSource"] as? String != "harness" else { return }
+            if isTurnOver || ClaudeTranscriptDecoder.terminalCommand(text) == nil { endTurn() }
+            take(row, id: row["uuid"], text, origin: origin)
         }
 
         private mutating func toolResult(_ row: JSON, _ blocks: [JSON]) {
@@ -86,12 +118,14 @@ enum ClaudeTranscriptImport {
             let text = prompt as? String ?? (prompt as? [JSON] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
             let isTask = attachment["commandMode"] as? String == "task-notification"
             guard isTask || attachment["commandMode"] as? String == "prompt", !text.isEmpty else { return }
-            take(row, id: attachment["source_uuid"] ?? row["uuid"], text,
-                 origin: isTask ? ["kind": "task-notification"] : attachment["origin"] as? JSON)
+            let origin = isTask ? (attachment["origin"] as? JSON ?? [:]).merging(["kind": "task-notification"]) { $1 } : ClaudeStreamDecoder.origin(of: text, attachment["origin"])
+            let isMeta = [row, attachment].contains { $0["isMeta"] as? Bool == true }
+            guard !isMeta || ClaudeStreamDecoder.bringsNews(origin) else { return }
+            take(row, id: attachment["source_uuid"] ?? row["uuid"], text, origin: origin)
         }
 
         private mutating func take(_ row: JSON, id: Any?, _ text: String, origin: JSON?) {
-            if origin?["kind"] as? String == "task-notification" { return taskEnded(row, text) }
+            if origin?["kind"] as? String == "task-notification" { taskEnded(row, text, run: origin?["runId"]) }
             var message: JSON = ["type": "user", "isReplay": true, "message": ["content": text]]
             message["uuid"] = id
             message["timestamp"] = row["timestamp"]
@@ -99,12 +133,13 @@ enum ClaudeTranscriptImport {
             feed(message)
         }
 
-        private mutating func taskEnded(_ row: JSON, _ text: String) {
+        private mutating func taskEnded(_ row: JSON, _ text: String, run: Any?) {
             func value(_ tag: String) -> String? {
                 guard let open = text.range(of: "<\(tag)>"), let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex) else { return nil }
                 return String(text[open.upperBound..<close.lowerBound])
             }
             var message: JSON = ["type": "system", "subtype": "task_notification"]
+            message["run_id"] = run
             message["task_id"] = value("task-id")
             message["tool_use_id"] = value("tool-use-id")
             message["status"] = value("status")
@@ -113,6 +148,8 @@ enum ClaudeTranscriptImport {
         }
 
         private mutating func assistant(_ row: JSON) {
+            var row = row
+            row["supersedes"] = row["supersedesUuids"]
             feed(row)
             let message = row["message"] as? JSON
             let last = (message?["content"] as? [JSON])?.last
