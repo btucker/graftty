@@ -16,6 +16,11 @@ enum ConversationSpokenText {
     }
 
     static func text(_ part: ConversationPart, agentName: String) -> String {
+        let text = content(part, agentName: agentName)
+        return part.setting.startsNew && part.place.index == 0 ? NewSinceDivider.words + ". " + text : text
+    }
+
+    private static func content(_ part: ConversationPart, agentName: String) -> String {
         switch part.row.content {
         case .message(let record):
             guard case .message(let message) = record.body else { return "" }

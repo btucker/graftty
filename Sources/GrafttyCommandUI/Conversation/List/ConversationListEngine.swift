@@ -11,9 +11,15 @@ import SwiftUI
     func stopGliding()
 }
 
-protocol ConversationListControl {
-    @MainActor func scroll(to rowID: String, animated: Bool)
-    @MainActor var readingLine: (rowID: String, offset: CGFloat)? { get }
+@MainActor protocol ConversationListControl: AnyObject {
+    func scroll(to rowID: String, animated: Bool)
+    /// The top edge comes to `offset` points below the row's top.
+    func scroll(to rowID: String, offset: CGFloat, animated: Bool)
+    func scrollToEnd(animated: Bool)
+    var readingLine: (rowID: String, offset: CGFloat)? { get }
+    var isFollowing: Bool { get }
+    /// Nil when the row is not loaded.
+    func distanceFromTop(of rowID: String) -> CGFloat?
 }
 
 struct ConversationListMotion {
@@ -28,13 +34,15 @@ struct ConversationListMotion {
 /// then moves by exactly what the row being read moved.
 @MainActor final class ConversationListEngine: ConversationListControl {
     private struct Anchor { let id: String; let top: CGFloat }
-    private struct Glide { let target: String; let distance: CGFloat; let start: Double }
+    private struct Glide { let target: String; let offset: CGFloat; let distance: CGFloat; let start: Double; let isToEnd: Bool }
     private struct Shown { let cell: ConversationListCell; var part: ConversationPart }
 
     var render: (ConversationPart) -> AnyView = { _ in AnyView(EmptyView()) }
     var spokenText: (ConversationPart) -> String = { _ in "" }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
+    /// Called when other rows can be on screen, and the page is where it should be.
+    var rowsShown: () -> Void = {}
     /// Nil when everything is loaded.
     var loadEarlier: (() -> Void)?
     var reduceMotion = false
@@ -51,7 +59,8 @@ struct ConversationListMotion {
     private var spare: [ConversationListCell] = []
     private var size = CGSize.zero
     private var glide: Glide?
-    private var restoring: (rowID: String, offset: CGFloat)?
+    /// Where to go once its row is loaded.
+    private var wanted: (rowID: String, offset: CGFloat, animated: Bool)?
     private var isMoving = false
     private var bottomInset: CGFloat = 0
     /// Room that a smaller inset gave up, kept while the page needs it to stay where it is.
@@ -124,6 +133,8 @@ struct ConversationListMotion {
         guard !isMoving else { return }
         if surface.viewport.size != size { return resized() }
         touchedID = nil
+        // A list without a size or rows also says that it moved.
+        if size.width > 0, !parts.isEmpty { wanted = nil }
         readerTouched()
         trimSlack()
         noteWhetherAtEnd()
@@ -155,13 +166,14 @@ struct ConversationListMotion {
 
     /// Takes the reader back once the row has loaded and the list has a size.
     func restore(rowID: String, offset: CGFloat) {
-        restoring = (rowID, offset)
+        wanted = (rowID, offset, false)
         restoreWhenPossible()
     }
 
     private func restoreWhenPossible() {
-        guard let place = restoring, index[place.rowID] != nil, surface.viewport.width > 0 else { return }
-        restoring = nil
+        guard let place = wanted, index[place.rowID] != nil, surface.viewport.width > 0 else { return }
+        wanted = nil
+        if place.animated { return scroll(to: place.rowID, offset: place.offset, animated: true) }
         isFollowing = false
         settle(keeping: .init(id: place.rowID, top: -place.offset))
         noteWhetherAtEnd()
@@ -169,16 +181,28 @@ struct ConversationListMotion {
 
     var isGliding: Bool { glide != nil }
 
-    func scroll(to rowID: String, animated: Bool) { scroll(to: rowID, animated: animated, now: CACurrentMediaTime()) }
+    func scroll(to rowID: String, animated: Bool) { scroll(to: rowID, offset: 0, animated: animated) }
+    func scroll(to rowID: String, offset: CGFloat, animated: Bool) { scroll(to: rowID, offset: offset, animated: animated, now: CACurrentMediaTime()) }
 
-    func scroll(to rowID: String, animated: Bool, now: Double) {
-        guard let row = index[rowID] else { return }
+    func scrollToEnd(animated: Bool) {
+        guard let last = parts.indices.last, !isFollowing else { return placeChanged() }
+        scroll(to: parts[last].id, offset: endOffset - placement.tops[last], animated: animated, isToEnd: true)
+    }
+
+    func scroll(to rowID: String, offset: CGFloat = 0, animated: Bool, now: Double = CACurrentMediaTime(), isToEnd: Bool = false) {
+        guard let row = index[rowID] else {
+            wanted = (rowID, offset, animated)
+            return askForEarlierRows()
+        }
+        wanted = nil
         isFollowing = false
-        let away = surface.viewport.minY - placement.tops[row]
+        // The ends of the page can keep the row from getting there.
+        let target = min(max(0, placement.tops[row] + offset), endOffset)
+        let away = surface.viewport.minY - target
         let distance = animated && !reduceMotion ? min(max(away, -motion.longJump), motion.longJump) : 0
-        glide = distance != 0 ? .init(target: rowID, distance: distance, start: now) : nil
-        settle(keeping: .init(id: rowID, top: -distance))
-        if glide == nil { surface.stopGliding(); noteWhetherAtEnd(); placeChanged() } else { surface.startGliding() }
+        glide = distance != 0 ? .init(target: rowID, offset: offset, distance: distance, start: now, isToEnd: isToEnd) : nil
+        settle(keeping: .init(id: rowID, top: -offset - distance))
+        if glide == nil { surface.stopGliding(); arrive(isToEnd: isToEnd) } else { surface.startGliding() }
     }
 
     func scrollToStart() { if let first = parts.first { scroll(to: first.id, animated: true) } }
@@ -187,13 +211,23 @@ struct ConversationListMotion {
         guard let glide else { return surface.stopGliding() }
         let progress = min(1, max(0, (now - glide.start) / motion.duration))
         let left = glide.distance * pow(1 - progress, 3)
-        settle(keeping: .init(id: glide.target, top: -left))
+        settle(keeping: .init(id: glide.target, top: -glide.offset - left))
         if progress >= 1 {
             self.glide = nil
             surface.stopGliding()
-            noteWhetherAtEnd()
-            placeChanged()
+            arrive(isToEnd: glide.isToEnd)
         }
+    }
+
+    private func arrive(isToEnd: Bool) {
+        if isToEnd {
+            // Rows measured on the way can have moved the end.
+            isFollowing = true
+            settle(keeping: nil)
+        } else {
+            noteWhetherAtEnd()
+        }
+        placeChanged()
     }
 
     func finishGlide() { if glide != nil { glide(now: .infinity) } }
@@ -257,12 +291,19 @@ struct ConversationListMotion {
         }
         if slack > 0 { trimSlack(); setContentSize() }
         tile()
+        if wanted == nil, glide == nil { rowsShown() }
         askForEarlierRows()
     }
 
     private func askForEarlierRows() {
-        guard surface.viewport.minY < surface.viewport.height else { return askedAbove = nil }
-        guard let loadEarlier, let first = parts.first?.id, first != askedAbove else { return }
+        guard !parts.isEmpty else { return }
+        let isMissingRow = wanted.map { index[$0.rowID] == nil } ?? false
+        guard surface.viewport.minY < surface.viewport.height || isMissingRow else { return askedAbove = nil }
+        guard let loadEarlier else {
+            if isMissingRow { wanted = nil }
+            return
+        }
+        guard let first = parts.first?.id, first != askedAbove else { return }
         askedAbove = first
         loadEarlier()
     }
@@ -336,6 +377,14 @@ struct ConversationListMotion {
         placement.count == parts.count && !isCovered
             && placement.rows(from: surface.viewport.minY, to: surface.viewport.maxY - bottomInset).contains { parts[$0].place.rowID == rowID }
     }
+    /// The rows whose end the reader can see.
+    var seenRowIDs: [String] {
+        guard placement.count == parts.count, !isCovered else { return [] }
+        let end = surface.viewport.maxY - bottomInset
+        return placement.rows(from: surface.viewport.minY, to: end).filter { parts[$0].place.isLast && placement.frame(of: $0, width: size.width).maxY <= end + 1 }
+            .map { parts[$0].place.rowID }
+    }
+    func distanceFromTop(of rowID: String) -> CGFloat? { index[rowID].map { placement.tops[$0] - surface.viewport.minY } }
     private var isCovered: Bool { surface.viewport.height <= bottomInset }
 
     var shownIDs: [String] { shown.keys.sorted { index[$0]! < index[$1]! } }

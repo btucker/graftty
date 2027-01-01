@@ -7,12 +7,22 @@ struct ConversationRowView: View {
     let context: ConversationRowContext
 
     var body: some View {
-        content
+        VStack(alignment: .leading, spacing: 0) {
+            if part.setting.startsNew, part.place.index == 0 { NewSinceDivider(context: context) }
+            content.background { if context.isMarked(part), !isBubble { mark } }
+        }
+            .animation(ConversationMotion.animation(ConversationMotion.markFade, reduceMotion: false), value: context.isMarked(part))
             .frame(maxWidth: ConversationMetrics.maximumTextWidth, alignment: .leading)
             .padding(.leading, context.metrics.leadingPadding)
             .padding(.trailing, context.metrics.trailingPadding)
             .leading()
             .padding(.bottom, space)
+    }
+
+    private var isBubble: Bool { if case .message(let record) = part.row.content { record.actor == .user } else { false } }
+
+    private var mark: some View {
+        RoundedRectangle(cornerRadius: ConversationMetrics.markRadius).fill(context.palette.selected).padding(-ConversationMetrics.markMargin)
     }
 
     @ViewBuilder private var content: some View {

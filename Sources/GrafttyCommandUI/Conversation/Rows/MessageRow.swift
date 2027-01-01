@@ -68,7 +68,7 @@ private struct UserMessage: View {
         let beginning = ConversationOwnText.beginning(of: message.text), isOpen = context.open.ids.contains(part.id)
         VStack(alignment: .trailing, spacing: 0) {
             SenderLine(text: ConversationSpokenText.sender(record, in: part, agentName: context.agentName), part: part, context: context, isTrailing: true)
-            ConversationBubble(context: context) {
+            ConversationBubble(context: context, isMarked: context.isMarked(part)) {
                 let shown = isOpen ? message.text : beginning ?? message.text
                 let text = Text(verbatim: shown).conversationText(context.metrics.body)
                 if shown.utf16.count > ConversationMetrics.longestLine { text } else { text.textSelection(.enabled) }
@@ -90,7 +90,13 @@ private struct UserMessage: View {
 /// The user's own words.
 struct ConversationBubble<Content: View>: View {
     let context: ConversationRowContext
+    var isMarked = false
     @ViewBuilder let content: Content
+
+    private var shape: UnevenRoundedRectangle {
+        .init(topLeadingRadius: context.metrics.bubbleRadius, bottomLeadingRadius: context.metrics.bubbleRadius,
+              bottomTrailingRadius: context.metrics.bubbleTailRadius, topTrailingRadius: context.metrics.bubbleRadius)
+    }
 
     var body: some View {
         TrailingFraction(fraction: ConversationMetrics.bubbleWidthFraction) {
@@ -98,9 +104,8 @@ struct ConversationBubble<Content: View>: View {
                 // The palette keeps this color readable on the background, and so the other way round.
                 .foregroundStyle(context.theme.background)
                 .padding(ConversationMetrics.bubblePadding)
-                .background(context.palette.yours, in: UnevenRoundedRectangle(
-                    topLeadingRadius: context.metrics.bubbleRadius, bottomLeadingRadius: context.metrics.bubbleRadius,
-                    bottomTrailingRadius: context.metrics.bubbleTailRadius, topTrailingRadius: context.metrics.bubbleRadius))
+                .background(context.palette.yours, in: shape)
+                .overlay { if isMarked { shape.stroke(context.palette.text, lineWidth: ConversationMetrics.markOutline) } }
         }
     }
 }

@@ -6582,6 +6582,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.31** When someone copies a message, the application shall copy all of it, also when it is drawn in parts.
 
+**CHAT-4.32** When a conversation opens, the application shall show the first row the user has not seen under the line New since you left, and its end if everything was seen.
+
+**CHAT-4.33** The application shall count a row as read only after it was on screen while the device was in use in the last minute, and the reading position shall move only forward and past no unseen row.
+
+**CHAT-4.34** When someone chooses a key moment, the application shall take the conversation there, and Now shall take it back to where it was.
+
+**CHAT-4.35** If a conversation has fewer than two key moments, then the application shall not show the row of them.
+
+**CHAT-4.40** When an agent reports an entry for the history to Graftty, the application shall add its headline to the conversation's key moments, at the row before it.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

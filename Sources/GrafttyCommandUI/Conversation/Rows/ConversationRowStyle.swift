@@ -10,11 +10,16 @@ import SwiftUI
     let palette: ConversationPalette
     let detail: ConversationOpenRows.Detail
     let openTerminal: @MainActor () -> Void
+    var place: ConversationPlace?
     #if os(macOS)
     let metrics = ConversationMetrics.mac
     #else
     let metrics = ConversationMetrics.phone
     #endif
+}
+
+extension ConversationRowContext {
+    func isMarked(_ part: ConversationPart) -> Bool { place?.markedRowID == part.place.rowID }
 }
 
 /// The mockup's spaces inside the rows.

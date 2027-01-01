@@ -49,7 +49,16 @@ final class ConversationListView: NSScrollView, ConversationListSurface {
 
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)
-        if window == nil { engine.finishGlide(); stopGliding() }
+        if window == nil { engine.finishGlide(); stopGliding(); isShownChanged(false) }
+    }
+
+    /// Whether the list is in a window.
+    var isShownChanged: (Bool) -> Void = { _ in }
+    var stepMoment: (Int) -> Void = { _ in }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { isShownChanged(true) }
     }
 
     // MARK: Keyboard
@@ -65,13 +74,16 @@ final class ConversationListView: NSScrollView, ConversationListSurface {
         case .pageDown: engine.press(.pageDown)
         case .home: engine.press(.home)
         case .end: engine.press(.end)
+        case .leftArrow where isPlain(event): stepMoment(-1)
+        case .rightArrow where isPlain(event): stepMoment(1)
         default:
-            let other = event.modifierFlags.intersection([.command, .control, .option])
-            guard event.charactersIgnoringModifiers == " ", other.isEmpty else { return super.keyDown(with: event) }
+            guard event.charactersIgnoringModifiers == " ", isPlain(event) else { return super.keyDown(with: event) }
             engine.press(event.modifierFlags.contains(.shift) ? .pageUp : .pageDown)
         }
     }
 }
+
+private func isPlain(_ event: NSEvent) -> Bool { event.modifierFlags.isDisjoint(with: [.command, .control, .option]) }
 
 private final class ConversationListDocument: NSView {
     weak var engine: ConversationListEngine?

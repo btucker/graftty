@@ -99,6 +99,8 @@ struct ConversationRowSetting: Equatable {
     /// The message's request is still worked on.
     var isWorking = false
     var wasCutOff = false
+    /// "New since you left" stands above it.
+    var startsNew = false
     /// When the current work began.
     var workingSince: Date?
 

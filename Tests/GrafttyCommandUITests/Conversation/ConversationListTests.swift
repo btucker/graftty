@@ -9,12 +9,16 @@ import Testing
 @MainActor
 struct ConversationListTests {
     private func host(_ model: ConversationModel, open: ConversationOpenRows? = nil) throws -> (window: NSWindow, list: ConversationListView) {
+        try host(ConversationList(model: model, open: open) { part, _ in
+            AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
+        })
+    }
+
+    private func host(_ view: ConversationList) throws -> (window: NSWindow, list: ConversationListView) {
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: 700, height: 800),
                                           styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: ConversationList(model: model, open: open) { part, _ in
-            AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
-        })
+        let host = NSHostingView(rootView: view)
         window.contentView = host
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
@@ -72,6 +76,61 @@ struct ConversationListTests {
         #expect(list.engine.parts.count >= before + 50)
         #expect(list.engine.cellFrame(steps.id)?.minY == list.contentView.bounds.minY)
         #expect(list.engine.keptCells <= 60)
+    }
+
+    // MARK: Coming back
+
+    private func reading(_ text: [String], readRowID: String?) async -> (ConversationModel, Commands) {
+        let rows = text.enumerated().map { index, text in
+            ConversationRow(id: "r\(index)", content: .message(.init(id: "r\(index)", actor: .agent, body: .message(.init(text: text)))))
+        }
+        let view = ConversationView(requests: [.init(id: "q", state: .done, origin: .user, rows: rows)])
+        let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 1, token: "t"), readRowID: readRowID)
+        let commands = Commands()
+        let model = ConversationModel(client: .init(open: { _ in .attached(page, AsyncStream { _ in }) },
+                                                    perform: { await commands.add($0); return .accepted }))
+        await model.open()
+        return (model, commands)
+    }
+
+    private actor Commands {
+        private(set) var all: [ConversationCommand] = []
+        func add(_ command: ConversationCommand) { all.append(command) }
+    }
+
+    private func show(_ model: ConversationModel, isUsed: @escaping () -> Bool) throws -> (window: NSWindow, list: ConversationListView) {
+        try host(ConversationList(model: model, isRead: { Int($0.dropFirst())! <= Int(model.readRowID!.dropFirst())! }, isUsed: { _ in isUsed() }) { part, _ in
+            AnyView(Text(part.setting.startsNew ? "New" : part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
+        })
+    }
+
+    @Test func opensAtTheFirstUnseenRow() async throws {
+        let (model, _) = await reading((0 ..< 100).map { "Row \($0)" }, readRowID: "r39")
+        let (window, list) = try show(model) { false }
+        defer { close(window) }
+        #expect(list.engine.readingLine?.rowID == "r40")
+        #expect(list.engine.readingLine?.offset == 0)
+        #expect(list.engine.parts.filter(\.setting.startsNew).map(\.id) == ["r40"])
+    }
+
+    @Test func opensAtTheEndWhenAllWasSeen() async throws {
+        let (model, _) = await reading((0 ..< 100).map { "Row \($0)" }, readRowID: "r99")
+        let (window, list) = try show(model) { false }
+        defer { close(window) }
+        #expect(list.engine.isFollowing)
+        #expect(!list.engine.parts.contains { $0.setting.startsNew })
+    }
+
+    @Test(arguments: [(true, [ConversationCommand.read(rowID: "r54")]), (false, [])])
+    func tellsTheHostWhatWasRead(isUsed: Bool, expected: [ConversationCommand]) async throws {
+        let (model, commands) = await reading((0 ..< 100).map { "Row \($0)" }, readRowID: "r39")
+        let (window, list) = try show(model) { isUsed }
+        list.contentView.scroll(to: .init(x: 0, y: list.contentView.bounds.minY + 120))
+        close(window)
+        window.contentView = nil
+        for _ in 0 ..< 20 where await commands.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // 800 points show 13 whole rows from r42.
+        #expect(await commands.all == expected)
     }
 }
 #endif

@@ -2,7 +2,7 @@ import Foundation
 import GrafttyProtocol
 
 /// What an open step shows below its line.
-enum ConversationStepOutput: Equatable {
+enum ConversationStepOutput: Equatable, Sendable {
     case loading, missing
     case text([ConversationTerminalText.Line])
     case diff([ConversationDiffLine])
@@ -35,8 +35,8 @@ enum ConversationStepOutput: Equatable {
     }
 }
 
-struct ConversationDiffLine: Equatable {
-    enum Kind: Equatable { case added, removed, same, heading }
+struct ConversationDiffLine: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case added, removed, same, heading }
     let kind: Kind
     let text: String
 

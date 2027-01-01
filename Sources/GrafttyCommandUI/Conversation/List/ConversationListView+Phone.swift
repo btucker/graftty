@@ -52,7 +52,18 @@ final class ConversationListView: UIScrollView, ConversationListSurface, UIScrol
 
     override func willMove(toWindow window: UIWindow?) {
         super.willMove(toWindow: window)
-        if window == nil { engine.finishGlide(); stopGliding() }
+        if window == nil { engine.finishGlide(); stopGliding(); isShownChanged(false) }
+    }
+
+    /// Whether the list is in a window.
+    var isShownChanged: (Bool) -> Void = { _ in }
+    var stepMoment: (Int) -> Void = { _ in }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+        ConversationDeviceUse.watch(window)
+        isShownChanged(true)
     }
 
     // MARK: Keyboard
@@ -62,6 +73,7 @@ final class ConversationListView: UIScrollView, ConversationListSurface, UIScrol
         let keys: [(String, UIKeyModifierFlags)] = [
             (UIKeyCommand.inputPageUp, []), (UIKeyCommand.inputPageDown, []), (UIKeyCommand.inputHome, []),
             (UIKeyCommand.inputEnd, []), (" ", []), (" ", .shift),
+            (UIKeyCommand.inputLeftArrow, []), (UIKeyCommand.inputRightArrow, []),
         ]
         return keys.map { UIKeyCommand(input: $0.0, modifierFlags: $0.1, action: #selector(pressed)) }
     }
@@ -71,6 +83,8 @@ final class ConversationListView: UIScrollView, ConversationListSurface, UIScrol
         case UIKeyCommand.inputPageDown: engine.press(.pageDown)
         case UIKeyCommand.inputHome: engine.press(.home)
         case UIKeyCommand.inputEnd: engine.press(.end)
+        case UIKeyCommand.inputLeftArrow: stepMoment(-1)
+        case UIKeyCommand.inputRightArrow: stepMoment(1)
         default: engine.press(command.modifierFlags.contains(.shift) ? .pageUp : .pageDown)
         }
     }
