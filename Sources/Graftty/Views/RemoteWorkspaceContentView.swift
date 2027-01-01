@@ -105,9 +105,6 @@ struct RemoteWorkspaceContentView: View {
         agentViews.visit(agentTab(session), reason: reason, needsInput: context.needsInput(session: session))
         stage(session, clicked: false)
     }
-    private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        agentViews.state.visitorsNeedingInput(among: layout.groups.map(\.selected), key: agentTab) { context.needsInput(session: $0) }
-    }
     private var tabsOnStage: Set<AgentTabKey> { Set(canvasSessions.filter(layout.isOnStage).map(agentTab)) }
     /// The keyboard follows the focused agent into its new view. It stays put
     /// for a change elsewhere, and while the drawer has it.
@@ -199,9 +196,7 @@ struct RemoteWorkspaceContentView: View {
         }
         .onChange(of: zoomed) { _, _ in publishVisibility() }
         .onChange(of: agentViews.state, moveFocus)
-        .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
-            for (tab, value) in visitors { agentViews.needsInput(value, in: tab) }
-        }
+        .reportsVisitPrompts(to: agentViews, among: layout.groups.map(\.selected), key: agentTab) { context.needsInput(session: $0) }
         .onChange(of: tabsOnStage, initial: true) { _, tabs in onStageChange(tabs) }
         .onChange(of: shownTab.map { offersChat($0.session) } ?? true, initial: true) { _, offers in onFocusedChatChange(offers) }
         // Chat can become available, or stop being, without a change of mode.

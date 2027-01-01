@@ -78,8 +78,8 @@ struct MultiPaneDetailView: View {
             // Chat may not have had a message field to take the keyboard yet.
             if let old { chatModel(old).wantsKeyboard = false }
         }
-        .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
-            for (tab, needsInput) in visitors { agentViews.needsInput(needsInput, in: tab) }
+        .reportsVisitPrompts(to: agentViews, among: currentWorkspace.sessions.filter(currentWorkspace.isOnStage), key: agentTab) {
+            context.needsInput(session: $0)
         }
         .clipped()
         .worktreeDecision(context) { context, hide in
@@ -328,11 +328,6 @@ struct MultiPaneDetailView: View {
         guard let visit = agentViews.state.shownVisit(agentTab(session),
                                                       chatAvailable: worktree.offersChat(session, in: currentWorkspace)) else { return nil }
         return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) })
-    }
-    private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        agentViews.state.visitorsNeedingInput(among: currentWorkspace.sessions.filter(currentWorkspace.isOnStage), key: agentTab) {
-            context.needsInput(session: $0)
-        }
     }
     /// The keyboard follows the focused agent into its new view. It stays put
     /// for a change elsewhere, and while the drawer has it. Every window hears

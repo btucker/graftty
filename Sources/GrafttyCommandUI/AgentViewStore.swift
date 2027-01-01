@@ -2,6 +2,7 @@ import Accessibility
 import Foundation
 import GrafttyProtocol
 import Observation
+import SwiftUI
 
 /// This device's `AgentViewState`, shared by every window. The mode is saved;
 /// terminal visits live only in memory.
@@ -158,6 +159,19 @@ public final class AgentViewStore {
             do { try await sleep(Self.noticeLifetime) } catch { return }
             // A newer notice has its own wait, which this one leaves alone.
             self?.dismissNotice(next.id)
+        }
+    }
+}
+
+extension View {
+    /// Tells the store whenever an agent whose terminal is being visited starts
+    /// or stops waiting for input, so that a visit made for a prompt can end.
+    public func reportsVisitPrompts<Tab>(
+        to views: AgentViewStore, among tabs: [Tab], key: (Tab) -> AgentTabKey, needsInput: (Tab) -> Bool
+    ) -> some View {
+        let waiting = views.state.visitorsNeedingInput(among: tabs, key: key, needsInput: needsInput)
+        return onChange(of: waiting, initial: true) { _, waiting in
+            for (tab, value) in waiting { views.needsInput(value, in: tab) }
         }
     }
 }

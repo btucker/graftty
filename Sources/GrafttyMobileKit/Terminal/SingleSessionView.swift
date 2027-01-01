@@ -579,9 +579,6 @@ struct SingleSessionView: View {
         guard isFullScreen, let agentTab else { return onUserInput }
         return { [agentViews] in agentViews.typed(in: agentTab) }
     }
-    private var visitNeedsInput: [AgentTabKey: Bool] {
-        agentViews.state.visitorsNeedingInput(among: agentTab.map { [$0] } ?? [], key: { $0 }, needsInput: { _ in agentNeedsInput })
-    }
 
     private var agentViewSwitch: some View {
         AgentViewSwitch(mode: agentViews.state.mode, size: AgentViewSwitch.touchSize,
@@ -597,9 +594,7 @@ struct SingleSessionView: View {
                     Color.clear.modifier(AgentStage(window: appState, tabs: { agentTab.map { [$0] } ?? [] }, sizeClass: .compact))
                 }
             }
-            .onChange(of: visitNeedsInput, initial: true) { _, visits in
-                for (tab, needsInput) in visits { agentViews.needsInput(needsInput, in: tab) }
-            }
+            .reportsVisitPrompts(to: agentViews, among: agentTab.map { [$0] } ?? [], key: { $0 }, needsInput: { _ in agentNeedsInput })
             .background { MobileUnlistedCommandShortcuts(context: commandContext) }
     }
 

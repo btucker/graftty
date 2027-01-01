@@ -110,9 +110,7 @@ struct WorkspaceContentView: View {
         .onChange(of: worktree.agents) { _, _ in synchronize() }
         .onChange(of: worktree.focusedPaneSlotID, synchronizeTerminalFocus)
         .onChange(of: agentViews.state, moveFocus)
-        .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
-            for (tab, value) in visitors { agentViews.needsInput(value, in: tab) }
-        }
+        .reportsVisitPrompts(to: agentViews, among: layout.groups.map(\.selected), key: worktree.agentTab, needsInput: needsInput)
         .alert("Agent operation failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: { Text(failure ?? "") }
@@ -531,9 +529,6 @@ struct WorkspaceContentView: View {
     func showTerminal(_ slot: PaneSlotID, reason: AgentTerminalVisit.Reason) {
         agentViews.visit(worktree.agentTab(slot), reason: reason, needsInput: needsInput(slot))
         stageAgent(slot, clicked: false)
-    }
-    private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        agentViews.state.visitorsNeedingInput(among: layout.groups.map(\.selected), key: worktree.agentTab, needsInput: needsInput)
     }
     /// The keyboard follows the focused agent into its new view. It stays put
     /// for a change elsewhere, and while the drawer has it.
