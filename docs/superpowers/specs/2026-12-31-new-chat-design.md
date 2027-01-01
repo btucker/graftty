@@ -159,7 +159,8 @@ In a picture, solid white works today and dashed blue is not built. Words say so
 
 Two weights, regular and semibold. With the panel open the conversation takes 30% of the
 window, from 380 to 540. Without it, text is at most 720 wide and the message box 764, both
-centred, and they slide left when the panel opens.
+at the left edge as in the mockup, so nothing moves sideways when the panel opens. The
+window here includes the sidebar.
 iPhone sizes follow Dynamic Type. Pressed things dim on iPhone, and rows and choices
 shade on hover on the Mac.
 
