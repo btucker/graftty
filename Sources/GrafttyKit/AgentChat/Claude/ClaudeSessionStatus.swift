@@ -14,6 +14,9 @@ struct ClaudeSessionStatus: Equatable, Sendable {
     let pid: Int32
     let sessionID: String
     let status: Status
+    /// When Claude wrote the row for its process, and when `status` last changed. Older versions omit the second.
+    var startedAt: Date?
+    var changedAt: Date?
 
     /// An unknown status counts as a running turn, so Chat does not type
     /// into a terminal it cannot read.
@@ -29,6 +32,8 @@ struct ClaudeSessionStatus: Equatable, Sendable {
         let pid: Int32
         let sessionId: String
         let status: String?
+        let startedAt: Double?
+        let statusUpdatedAt: Double?
     }
 
     static func read(pid: Int32, in directory: URL) -> ClaudeSessionStatus? {
@@ -39,10 +44,12 @@ struct ClaudeSessionStatus: Equatable, Sendable {
     static func find(
         sessionID: String, in directory: URL, isAlive: (Int32) -> Bool
     ) -> ClaudeSessionStatus? {
+        rows(in: directory).first { $0.sessionID == sessionID && isAlive($0.pid) }
+    }
+
+    static func rows(in directory: URL) -> some Sequence<ClaudeSessionStatus> {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return urls.lazy.filter { $0.pathExtension == "json" }
-            .compactMap(decode(at:))
-            .first { $0.sessionID == sessionID && isAlive($0.pid) }
+        return urls.lazy.filter { $0.pathExtension == "json" }.compactMap(decode(at:))
     }
 
     private static func decode(at url: URL) -> ClaudeSessionStatus? {
@@ -61,6 +68,11 @@ struct ClaudeSessionStatus: Equatable, Sendable {
         case "waiting": .waiting
         default: .unknown
         }
-        return ClaudeSessionStatus(pid: row.pid, sessionID: row.sessionId, status: status)
+        return ClaudeSessionStatus(pid: row.pid, sessionID: row.sessionId, status: status,
+                                   startedAt: date(row.startedAt), changedAt: date(row.statusUpdatedAt))
+    }
+
+    private static func date(_ milliseconds: Double?) -> Date? {
+        milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) }
     }
 }

@@ -3,6 +3,18 @@ import Testing
 
 @Suite("Agent hook attention classification")
 struct AgentHookAttentionClassifierTests {
+    @Test(arguments: [
+        (TeamHookRuntime.codex, TeamHookEvent.postToolUse, "request_user_input", true),
+        (.antigravity, .postToolUse, "ask_question", true),
+        (.claude, .postToolUseFailure, "AskUserQuestion", true),
+        (.codex, .postToolUse, "shell", false),
+        (.codex, .preToolUse, "request_user_input", false),
+    ])
+    func recognizesAFinishedQuestion(runtime: TeamHookRuntime, event: TeamHookEvent, tool: String, expected: Bool) {
+        let payload: [String: Any] = runtime == .antigravity ? ["toolCall": ["name": tool]] : ["tool_name": tool]
+        #expect(AgentHookAttentionClassifier.finishesQuestion(runtime: runtime, event: event, stdinJSON: payload) == expected)
+    }
+
     @Test("""
     @spec AGENT-3.5: When a top-level provider hook reports a bare turn Stop, the application shall record an unseen stopped turn for the worktree without creating a needs-input prompt or a waiting-for-you notification.
     """)

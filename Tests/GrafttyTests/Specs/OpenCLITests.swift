@@ -41,7 +41,7 @@ struct OpenCLITests {
         #expect(!disconnected.stderr.isEmpty)
     }
 
-    private func openExecutable() throws -> URL {
+    func openExecutable() throws -> URL {
         // Swift Testing can run inside a separate runner, so Bundle.main is
         // not necessarily the package's test bundle or product directory.
         let locations = [Bundle(for: OpenCLITestBundleAnchor.self).bundleURL,
