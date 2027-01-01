@@ -32,6 +32,38 @@ struct AttentionExplainDeliveryTests {
         #expect(platform.platformRequests.count == 1)
     }
 
+    @Test func readsTheProvidersPromptsBeforeTyping() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        platform.state.repos[0].worktrees[0].unseenAgentStop = SidebarAgentStop(
+            agentName: "Codex", stoppedAt: Date(timeIntervalSinceReferenceDate: 500),
+            recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
+            paneSlotID: slot.id.uuidString, providerSessionKey: "codex:session:main")
+        let occurrence = try #require(platform.state.repos[0].worktrees[0].unseenAgentStop?.occurrence)
+        func deliveries() async -> [WorktreeManagementResponse] {
+            [await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: platform.paneSession, platform: platform),
+             await AttentionAnswerDelivery.deliver(worktreeID: "/repo", paneID: platform.paneSession,
+                                                   occurrence: occurrence, text: "Hold", platform: platform)]
+        }
+
+        platform.onRefreshPrompts = { $0 != platform.paneSession }
+        for response in await deliveries() {
+            guard case .error(let code, _, _, _) = response else { Issue.record("expected a refusal"); continue }
+            #expect(code == "agent-prompting")
+        }
+
+        platform.onRefreshPrompts = { pane in
+            platform.state.repos[0].worktrees[0].paneAttention[slot] = Attention(
+                text: "Codex needs your permission", timestamp: Date(), source: .agentStop)
+            return true
+        }
+        for response in await deliveries() {
+            guard case .error(let code, _, _, _) = response else { Issue.record("expected a refusal"); continue }
+            #expect(code == "agent-prompting")
+        }
+        #expect(platform.platformRequests.isEmpty)
+    }
+
     @Test("@spec AGENT-3.50: When a client answers a stopped agent's question, the host shall type the answer as one line without control characters into that agent's pane and submit it, and shall refuse when the question has changed or cleared, the answer is empty, the pane is gone or belongs to another agent or shell, or the pane is waiting at its harness's own prompt.")
     func typesTheAnswerIntoTheAskingPane() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

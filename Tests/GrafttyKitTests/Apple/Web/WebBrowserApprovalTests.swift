@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GrafttyProtocol
 import Testing
@@ -14,10 +15,22 @@ struct WebBrowserApprovalTests {
         )
     }
 
-    @Test("@spec WEB-2.12: When a private Web Access connection comes from the Mac itself, the application shall require both Tailscale owner authorization and a separate Mac browser approval.")
+    private func makeGate(lifetime: Duration = .seconds(28800)) -> WebBrowserApproval {
+        WebBrowserApproval(registry: .init(store: UserDefaults(suiteName: "web-\(UUID())")!), origin: "localhost",
+                           lifetime: lifetime) { _ in true }
+    }
+
+    private func pair(_ gate: WebBrowserApproval) async throws -> WebBrowserApproval.Session {
+        let key = Curve25519.Signing.PrivateKey()
+        let challenge = try #require(gate.challenge(key: key.publicKey.rawRepresentation, invite: gate.invite()))
+        let proof = try key.signature(for: challenge.message)
+        return try #require(await gate.authenticate(challenge: challenge.message, signature: proof, name: "Test"))
+    }
+
+    @Test("@spec WEB-2.12: When a Tailscale Web Access connection comes from the Mac itself, the application shall require both Tailscale owner authorization and a separate Mac browser approval.")
     func localOwnerRequiresApproval() async throws {
         for allowed in [false, true] {
-            let gate = WebBrowserApproval()
+            let gate = makeGate()
             let host = try server(allowed: allowed, gate: gate)
             try await host.startAsync()
             defer { host.stop() }
@@ -25,57 +38,46 @@ struct WebBrowserApprovalTests {
             var request = URLRequest(url: URL(string: "https://localhost:\(port)/sessions")!)
             let (_, response) = try await trustAllData(for: request)
             #expect((response as? HTTPURLResponse)?.statusCode == (allowed ? 401 : 403))
-            gate.issue()
-            guard case let .waiting(code, _) = gate.status else { Issue.record("expected code"); return }
-            let session = try #require(gate.redeem(code))
+            let session = try await pair(gate)
             request.setValue("Bearer " + session.token, forHTTPHeaderField: "Authorization")
             let (_, approved) = try await trustAllData(for: request)
             #expect((approved as? HTTPURLResponse)?.statusCode == (allowed ? 200 : 403))
         }
     }
 
-    @Test("@spec WEB-2.10: When the Mac preauthorizes a browser, the application shall throttle redemption attempts, accept the code once for eight hours from issue, and expire access at that same deadline or on revocation or stop.")
-    func oneUseAndExpiry() async throws {
-        let gate = WebBrowserApproval(lifetime: .milliseconds(150))
-        gate.issue()
-        guard case let .waiting(old, _) = gate.status else { Issue.record("expected code"); return }
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(gate.redeem(old) == nil)
-        gate.issue()
-        guard case let .waiting(code, _) = gate.status else { Issue.record("expected code"); return }
-        #expect(gate.redeem("wrong") == nil)
-        let first = try #require(gate.redeem(code))
-        #expect(gate.redeem(code) == nil)
-        #expect(gate.accepts(["Bearer " + first.token]))
-        #expect(!gate.accepts(["Bearer " + first.token, "Bearer " + first.token]))
-        gate.revoke()
-        #expect(!gate.accepts(["Bearer " + first.token]))
-        gate.issue()
-        guard case let .waiting(replacement, _) = gate.status else { Issue.record("expected code"); return }
-        #expect(gate.redeem(replacement) != nil)
-        #expect(!gate.accepts(["Bearer " + first.token]))
+    @Test("@spec WEB-2.10: When a browser invitation expires after two minutes or is cancelled, the application shall refuse its pending challenges without prompting.")
+    func inviteExpiry() async throws {
+        let gate = WebBrowserApproval(registry: .init(store: UserDefaults(suiteName: "web-\(UUID())")!), origin: "localhost",
+                                      inviteLifetime: .milliseconds(150)) { _ in
+            Issue.record("expired invite prompted")
+            return true
+        }
+        let key = Curve25519.Signing.PrivateKey()
+        for cancel in [true, false] {
+            let invite = gate.invite()
+            let challenge = try #require(gate.challenge(key: key.publicKey.rawRepresentation, invite: invite))
+            if cancel { gate.cancelInvite() } else { try await Task.sleep(for: .milliseconds(200)) }
+            let signature = try key.signature(for: challenge.message)
+            #expect(await gate.authenticate(challenge: challenge.message, signature: signature, name: "") == nil)
+            #expect(gate.challenge(key: key.publicKey.rawRepresentation, invite: invite) == nil)
+        }
     }
 
-    @Test("@spec WEB-2.11: While a temporary gateway is listening, the application shall bind only loopback TLS, use the selected external HTTPS authority, and require browser approval before any host data, command or socket credential.")
-    func gateway() async throws {
-        let host = try server(allowed: false)
-        #expect(host.temporaryGateway(externalPort: 1234) == nil)
-        let gateway = try #require(host.temporaryGateway(externalPort: 8443))
-        let gate = try #require(gateway.browserApproval)
-        try await gateway.startAsync()
-        defer { gateway.stop() }
-        guard case let .listening(addresses, port) = gateway.status else { Issue.record("listener failed"); return }
-        #expect(addresses == ["127.0.0.1"])
-        gate.issue()
-        guard case let .waiting(code, _) = gate.status else { Issue.record("expected code"); return }
+    @Test("@spec WEB-2.11: While Web Access is listening, the application shall require browser approval before serving host data, commands or socket credentials and validate the HTTPS authority.")
+    func protectedRoutes() async throws {
+        let gate = makeGate()
+        let host = try server(gate: gate)
+        try await host.startAsync()
+        defer { host.stop() }
+        guard case let .listening(_, port) = host.status else { Issue.record("listener failed"); return }
         func request(_ path: String, token: String? = nil, post: Bool = false) -> URLRequest {
             let url = URL(string: "https://localhost:\(port)\(path)")!
             var request = post ? fixtureJSONPost(to: url) : URLRequest(url: url)
-            request.setValue("localhost:8443", forHTTPHeaderField: "Host")
-            request.setValue("https://localhost:8443", forHTTPHeaderField: "Origin")
+            request.setValue("localhost:\(port)", forHTTPHeaderField: "Host")
+            request.setValue("https://localhost:\(port)", forHTTPHeaderField: "Origin")
             request.setValue("1", forHTTPHeaderField: "X-Graftty-Request")
             request.setValue("owner", forHTTPHeaderField: "Tailscale-User-Login")
-            request.setValue("localhost:8443", forHTTPHeaderField: "X-Forwarded-Host")
+            request.setValue("localhost:\(port)", forHTTPHeaderField: "X-Forwarded-Host")
             if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
             return request
         }
@@ -86,7 +88,7 @@ struct WebBrowserApprovalTests {
         let (page, headers) = try await trustAllData(for: request("/"))
         #expect(String(decoding: page, as: UTF8.self).contains("browser-approval"))
         let csp = (headers as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Security-Policy")
-        #expect(csp?.contains("wss://localhost:8443") == true)
+        #expect(csp?.contains("wss://localhost:\(port)") == true)
         for path in ["/sessions", "/projects", "/repos", "/worktrees/panes", "/theme", "/ghostty-config",
                      "/host/previews", "/host/previews/read", "/ws-token", "/ws/chat", "/ws?session=x"] {
             #expect(try await status(request(path)) == 401)
@@ -94,8 +96,15 @@ struct WebBrowserApprovalTests {
         for path in ["/worktrees", "/host/pane-control", "/host/worktree-management", "/host/previews/read"] {
             #expect(try await status(request(path, post: true)) == 401)
         }
-        var redeem = request("/browser/redeem", post: true)
-        redeem.httpBody = try JSONEncoder().encode(code)
+        let key = Curve25519.Signing.PrivateKey()
+        var begin = request("/browser/challenge", post: true)
+        begin.httpBody = try JSONEncoder().encode(["key": key.publicKey.rawRepresentation.base64EncodedString(),
+                                                    "invite": gate.invite()])
+        let (first, _) = try await trustAllData(for: begin)
+        let challenge = try JSONDecoder().decode(WebBrowserApproval.Challenge.self, from: first)
+        var redeem = request("/browser/authenticate", post: true)
+        redeem.httpBody = try JSONEncoder().encode(["message": challenge.message.base64EncodedString(),
+            "signature": key.signature(for: challenge.message).base64EncodedString(), "name": "Safari"])
         for (name, value) in [("Origin", "https://localhost"), ("Host", "localhost"), ("Sec-Fetch-Site", "same-site"),
                               ("X-Graftty-Request", "0")] {
             var wrong = redeem
@@ -121,14 +130,12 @@ struct WebBrowserApprovalTests {
 
     @Test("@spec WEB-2.13: When browser approval expires or is revoked, the application shall close its WebSockets and refuse the old credentials.", arguments: [true, false])
     func closesLiveSockets(manual: Bool) async throws {
-        let gate = WebBrowserApproval(lifetime: manual ? .seconds(120) : .seconds(6))
+        let gate = makeGate(lifetime: manual ? .seconds(120) : .seconds(6))
         let host = try server(gate: gate)
         try await host.startAsync()
         defer { host.stop() }
         guard case let .listening(_, port) = host.status else { Issue.record("listener failed"); return }
-        gate.issue()
-        guard case let .waiting(code, _) = gate.status else { Issue.record("expected code"); return }
-        let token = try #require(gate.redeem(code))
+        let token = try await pair(gate)
         var request = URLRequest(url: URL(string: "https://localhost:\(port)/ws-token")!)
         request.setValue("1", forHTTPHeaderField: "X-Graftty-Request")
         request.setValue("Bearer " + token.token, forHTTPHeaderField: "Authorization")
@@ -150,7 +157,7 @@ struct WebBrowserApprovalTests {
         let unused = try await ticket()
         if manual {
             #expect(await refused(upgrade))
-            gate.revoke()
+            gate.forget(try #require(gate.paired.first).key)
         }
         // Observe actual channel closure, independent of ping scheduling
         // and of URLSession buffering a response on a rejected upgrade.
@@ -159,12 +166,10 @@ struct WebBrowserApprovalTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!host.browsers.isConnected)
-        gate.issue()
-        guard case let .waiting(next, _) = gate.status else { Issue.record("expected code"); return }
-        #expect(gate.redeem(next) != nil)
+        _ = try await pair(gate)
         #expect(await refused(unused))
         await host.stopAsync()
-        guard case .off = gate.status else { Issue.record("approval survived shutdown"); return }
+        #expect(!gate.accepts(["Bearer " + token.token]))
     }
 
     private func refused(_ request: URLRequest) async -> Bool {
@@ -181,24 +186,13 @@ struct WebBrowserApprovalTests {
         return (task.response as? HTTPURLResponse)?.statusCode == 401
     }
 
-    @Test func redemptionNearEightHoursIsThrottledAndDoesNotExtendTheGrant() throws {
-        final class Clock: @unchecked Sendable {
-            let lock = NSLock()
-            var instant = ContinuousClock.now
-            func read() -> ContinuousClock.Instant { lock.withLock { instant } }
-            func advance(_ seconds: Int) { lock.withLock { instant += .seconds(seconds) } }
-        }
-        let clock = Clock()
-        let gate = WebBrowserApproval(now: { clock.read() })
-        gate.issue()
-        guard case let .waiting(code, expires) = gate.status else { Issue.record("expected code"); return }
-        #expect(abs(expires.timeIntervalSinceNow - 28800) < 2)
-        for _ in 0..<8 { #expect(gate.redeem("invalid") == nil) }
-        #expect(gate.redeem(code) == nil)
-        clock.advance(28799)
-        let session = try #require(gate.redeem(code))
-        #expect(session.expires == expires.timeIntervalSince1970)
-        clock.advance(1)
-        #expect(!gate.accepts(["Bearer " + session.token]))
+    @Test func independentRevocation() async throws {
+        let gate = makeGate()
+        let first = try await pair(gate)
+        let other = try await pair(gate)
+        gate.forget(try #require(gate.paired.first).key)
+        #expect(!gate.accepts(["Bearer " + first.token]))
+        #expect(gate.accepts(["Bearer " + other.token]))
+        #expect(!gate.accepts(["Bearer " + other.token, "Bearer " + other.token]))
     }
 }

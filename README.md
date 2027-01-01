@@ -91,54 +91,33 @@ Open `Package.swift` in Xcode to run the app. For GrafttyMobile, run
 libghostty and zmx are built from pinned upstream commits plus the patch
 series in this repository; see [deps/README.md](deps/README.md).
 
-## Temporary Web Access
+## Web Access
 
-**A Web session grants terminal control.** Use a trusted browser in a private
-window. Keep the one-time code separate from the URL. Use a private password
-manager if you need the code later. Never paste it into a shell or a message.
+**Pairing grants terminal control.** Use a browser profile you control. Keep
+the address and port dedicated to Graftty. Never forward them or reuse an
+origin that another app or service worker controls. Stop any public forwards
+you set up in an earlier release before changing Web Access.
 
-In **Settings → Advanced → Web Access**, enable private Web Access. It still
-requires the same Tailscale owner. Browsers on the host Mac also require a
-code from **Browser on this Mac** because a local proxy can look like you.
-Never forward the private Web Access port, including through another device
-signed into your Tailscale account.
-
-To use a browser without Tailscale, prepare access while at your Mac.
-
-1. Reserve a dedicated HTTPS origin on this Mac's MagicDNS name. Use a
-   [Funnel TCP port](https://tailscale.com/docs/reference/tailscale-cli/funnel#use-a-tcp-forwarder)
-   (443, 8443 or 10000) distinct from private Web Access. Check existing
-   Serve and Funnel routes first. Never share the origin with another app
-   or reuse an origin that could have a service worker.
-2. Choose that port under **Temporary Web Access via Funnel**. Click
-   **Prepare temporary access**. Save the temporary Base URL and the code
-   separately. Anyone with both can redeem the code first. If the code
-   becomes used unexpectedly, revoke access immediately.
-3. If Funnel is authorized on your network, run the foreground command shown
-   by Graftty in a separate Terminal window. For example, with public port
-   8443 and a sample local port of 51234, use
-   `tailscale funnel --tcp=8443 tcp://127.0.0.1:51234`. Use the actual
-   loopback port shown. Raw TCP passes TLS through to Graftty. Leave the
-   command running and your Mac awake. Avoid background mode, HTTP proxies
-   and TLS termination. Graftty never changes Tailscale settings.
-4. Visit the exact temporary HTTPS URL, verify the hostname and certificate,
-   and enter the code. Both the unused code and the resulting session end
-   **eight hours after issue**. A reload in the same tab resumes access if
-   tab storage is available. Closing the tab may lose access. A new code
-   requires the Mac. GrafttyMobile pairing grants no browser approval.
-5. While a web client is connected, the Mac breadcrumb shows **Web connected**.
-   Use its menu or Settings to revoke temporary access. Revocation closes
-   sockets immediately. It cannot undo commands or erase data already seen.
-   Close the private window when finished.
-
-**Stop forwarding before releasing the port**, changing Web Access or
-quitting Graftty. Press Control-C in the foreground Terminal, then verify
-with `tailscale funnel status`. If the example route remains, use
-`tailscale funnel --tcp=8443 off` with your chosen port and verify again.
-Avoid resetting unrelated routes. Release the loopback port in Settings.
-Expiry and revocation keep the port reserved until release. A restart clears
-approval and frees the port. A stale route could forward to a different
-process that later uses it.
+1. Open **Settings → Advanced → Web Access**. Enable access and check each
+   address you want to serve. Tailscale requires the same owner account on
+   both devices. Local addresses work without Tailscale.
+2. For LAN only, choose **Certificate…** and transfer the public certificate
+   directly from this Mac to your device over a trusted channel. Install and
+   trust it before opening the link. On iPhone or iPad, install the profile,
+   then enable trust in **Settings → General → About → Certificate Trust
+   Settings**. Never bypass a certificate warning. Each address has its own
+   certificate. After a year, refresh the address list and install the new
+   certificate. Remove old certificates when you stop using them.
+3. Choose **Pair Browser**. Scan the QR code or copy the private link into
+   your browser within two minutes. Keep Web Access visible. On the same
+   Mac, put Settings and the browser side by side. Accept only if you
+   started the request and the numbers match.
+4. Bookmark the ordinary URL. The same browser profile can reconnect with
+   its saved key. Changing the address or port, clearing site data or leaving
+   a private window may require pairing again.
+5. **Web connected** appears while a browser is connected. Choose **Revoke**
+   there or under Web Access to disconnect that browser and remove its
+   approval. Turning off Web Access stops sessions but retains approvals.
 
 ## Developing the web client
 
