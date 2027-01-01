@@ -27,8 +27,7 @@ struct AddWorktreeSheet: View {
     let installedAgents: Set<String>?
     let loadModels: AgentModelPicker.Loader
 
-    @State private var useRunnerProfile = true
-    @State private var overwriteExistingSkills = false
+    @State private var copyingFrom: String?
     @State private var skippedSkills = SkippedSkillsNotice()
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var setupChoice: AddWorktreeHostChoice?
@@ -250,6 +249,9 @@ struct AddWorktreeSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
+            if let copyingFrom {
+                Label("Copying configuration from \(copyingFrom)…", systemImage: "arrow.down.doc")
+            }
             SkippedSkillsNoticeView(skippedSkills)
 
             if let errorMessage {
@@ -470,9 +472,14 @@ struct AddWorktreeSheet: View {
         if controller.agent.launchAgent, let source = hostContext?.runnerConfigurationSource,
            let provider = controller.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider,
            source.supportsPlugins || provider == .claude {
-            Toggle("Use " + provider.displayName + " configuration from " + source.name, isOn: $useRunnerProfile).disabled(isSubmitting)
-            if useRunnerProfile && source.supportsPlugins {
-                Toggle("Overwrite changed skills on runner", isOn: $overwriteExistingSkills).disabled(isSubmitting)
+            let items = provider == .claude ? "configuration" : "skills and plugins"
+            Toggle("Copy " + provider.displayName + " " + items + " from " + source.name, isOn: $controller.copyRunnerConfiguration)
+                .disabled(isSubmitting)
+            if controller.copyRunnerConfiguration && source.supportsPlugins {
+                Text("Also updates the Git author for this repository and its worktrees.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Overwrite changed skills on runner", isOn: $controller.overwriteExistingSkills).disabled(isSubmitting)
             }
         }
     }
@@ -483,20 +490,20 @@ struct AddWorktreeSheet: View {
         errorMessage = nil
         isSubmitting = true
         submissionTask = Task { @MainActor in
-            defer { isSubmitting = false }
+            defer { isSubmitting = false; copyingFrom = nil }
             do {
                 guard let submission = try await controller.submission(
                     repositoryName: namingRepository, branchEntries: branchEntries, reservedWorktreeNames: reservedWorktreeNames
                 ) else { return }
                 try Task.checkCancellation()
-                if let source = hostContext?.runnerConfigurationSource {
-                    let provider = submission.agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? source.defaultProvider
-                    let shouldCopy = useRunnerProfile && submission.agent.launchAgent && (source.supportsPlugins || provider == .claude)
-                    let selectedProvider = shouldCopy ? provider : nil
-                    let overwrite = shouldCopy && source.supportsPlugins && overwriteExistingSkills
+                if let source = hostContext?.runnerConfigurationSource,
+                   let selectedProvider = controller.providerToCopy(defaultProvider: source.defaultProvider, supportsPlugins: source.supportsPlugins) {
+                    let overwrite = source.supportsPlugins && controller.overwriteExistingSkills
+                    copyingFrom = source.name
                     let skipped = try await source.copy(selectedProvider, overwrite)
+                    copyingFrom = nil
                     let onOverwrite: (@MainActor () async throws -> [ClaudeProfileSkippedSkill])?
-                    if overwrite || selectedProvider == nil || !source.supportsPlugins {
+                    if overwrite || !source.supportsPlugins {
                         onOverwrite = nil
                     } else {
                         onOverwrite = { try await source.copy(selectedProvider, true) }

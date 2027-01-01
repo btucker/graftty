@@ -6,6 +6,23 @@ import GrafttyProtocol
 
 @Suite("AddWorktreeFormController")
 struct AddWorktreeFormControllerTests {
+    @Test("@spec REMOTE-13.102: When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.")
+    func configurationCopyRequiresSelection() {
+        let form = AddWorktreeFormController(initialWorktreeName: "feature")
+        form.agent.provider = "codex"
+        #expect(form.providerToCopy(defaultProvider: nil, supportsPlugins: true) == nil)
+        form.copyRunnerConfiguration = true
+        #expect(form.providerToCopy(defaultProvider: nil, supportsPlugins: true) == .codex)
+        #expect(form.providerToCopy(defaultProvider: nil, supportsPlugins: false) == nil)
+        form.overwriteExistingSkills = true
+        form.agent.provider = nil
+        #expect(!form.copyRunnerConfiguration && !form.overwriteExistingSkills)
+        form.copyRunnerConfiguration = true
+        #expect(form.providerToCopy(defaultProvider: .claude, supportsPlugins: false) == .claude)
+        form.agent.launchAgent = false
+        #expect(form.providerToCopy(defaultProvider: .codex, supportsPlugins: true) == nil)
+    }
+
     @Test("Agent choice and multiline task survive branch-mode changes; empty tasks remain optional")
     func agentAndTaskSurviveModeChanges() {
         let form = AddWorktreeFormController(initialWorktreeName: "feature")
