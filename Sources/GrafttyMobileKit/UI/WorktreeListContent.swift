@@ -1841,7 +1841,11 @@ public struct WorktreeListContent: View {
             let terminal = retainedPanes?.cached(.init(hostID: host.id, sessionName: request.paneID))?.container
             return terminal?.window == nil ? nil : terminal
         }
-        guard let onShowTerminal, let host = feed.host(for: request.worktree), onScreen(host) == nil,
+        let host = feed.host(for: request.worktree)
+        if let host, let terminal = onScreen(host) {
+            return await terminal.reveal(eventID: request.eventID, messages: request.messages)
+        }
+        guard let onShowTerminal, let host,
               let leaf = request.worktree.layout?.leaves.first(where: { $0.sessionName == request.paneID })
         else { return await reveal(request) }
         closeReport()

@@ -7832,6 +7832,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.540** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
 
+**AGENT-6.541** While two iPad windows show the same agent's terminal, when the user chooses Show in terminal, or a message you sent, in the report of one window, the application shall scroll the terminal only in that window.
+
 ## CLI — CLI
 
 ### CLI-1.x

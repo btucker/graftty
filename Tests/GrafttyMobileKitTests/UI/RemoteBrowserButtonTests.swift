@@ -2562,13 +2562,13 @@ struct RemoteBrowserButtonTests {
 
     /// A page whose agent "other" holds the message far up its terminal, and its worktree's report.
     private func messagePage(_ mode: AgentViewMode, sizeClass: UserInterfaceSizeClass, control: HistoryControl,
-                             reportsControl: Bool = false) throws -> WindowPage {
+                             host: Host? = nil, reportsControl: Bool = false) throws -> WindowPage {
         var history = WorktreeHistory()
         history.record(.init(text: control == .line ? Self.sentMessage
             : "<graftty-peer-message agent=\"/repo/layout#claude\">\(Self.sentMessage)</graftty-peer-message>", at: Date()))
         // The phone's Home lists only worktrees with a question.
         let page = try WindowPage(mode: mode, sizeClass: sizeClass, asking: sizeClass == .regular ? nil
-            : .init(title: "Agents", completed: "Ready", next: "Review", need: "Which color?"), history: history, reportsControl: reportsControl)
+            : .init(title: "Agents", completed: "Ready", next: "Review", need: "Which color?"), history: history, host: host, reportsControl: reportsControl)
         let filler = String(repeating: "Working on the next step\r\n", count: 120)
         page.clients["other"]?.session.receive(Data((filler + "> \(Self.sentMessage)\r\n" + filler).utf8))
         return page
@@ -2661,6 +2661,24 @@ struct RemoteBrowserButtonTests {
         } else {
             try await waitUntil("the report closes") { page.panes.controller.presentedViewController == nil }
         }
+    }
+
+    @Test("@spec AGENT-6.541: While two iPad windows show the same agent's terminal, when the user chooses Show in terminal, or a message you sent, in the report of one window, the application shall scroll the terminal only in that window.", .timeLimit(.minutes(1)), arguments: HistoryControl.allCases)
+    func onlyTheWindowThatAskedScrolls(control: HistoryControl) async throws {
+        let asking = try messagePage(.terminal, sizeClass: .regular, control: control)
+        defer { asking.close() }
+        try await asking.mount(opening: "other", opensSheets: true)
+        let second = try messagePage(.terminal, sizeClass: .regular, control: control, host: asking.panes.host)
+        defer { second.close() }
+        try await second.mount(opening: "other", opensSheets: true)
+        func isAtBottom(_ page: WindowPage) -> Bool {
+            guard let scrollbar = shownTerminal("other", in: page)?.snapshotScrollView.scrollbar else { return false }
+            return scrollbar.offset > 0 && scrollbar.offset + scrollbar.len == scrollbar.total
+        }
+        try await waitUntil("both terminals") { isAtBottom(asking) && isAtBottom(second) }
+        try await chooseMessage(with: control, in: asking)
+        try await waitForMessageAtTop(in: asking)
+        #expect(isAtBottom(second))
     }
 
     /// The chord UIKit would find from the page, without the simulator's own key events.
