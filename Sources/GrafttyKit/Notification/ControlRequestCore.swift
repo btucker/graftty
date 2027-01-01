@@ -525,8 +525,8 @@ public enum ControlRequestCore {
             }
         }
         let staysWaiting = attentionReason == nil && paneSessionName.map {
-            platform.state.staysWaiting(after: event, toolCall: prompt.toolCall, callerAgentID: callerAgentID, runtime: runtime,
-                                        sessionID: sessionID, paneSessionName: $0)
+            platform.state.staysWaiting(after: event, toolCall: prompt.toolCall, subagentsRunning: subagentsRunning,
+                                        callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, paneSessionName: $0)
         } == true
         if !staysWaiting {
             recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,

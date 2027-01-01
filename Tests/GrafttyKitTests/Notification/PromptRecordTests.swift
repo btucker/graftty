@@ -181,6 +181,41 @@ struct PromptRecordTests {
         #expect(platform.liveness.map(\.0) == [.permissionRequest, .postToolUse])
     }
 
+    /// Antigravity reports this Stop while its own question can still wait.
+    @Test func stopThatKeepsThePromptDoesNotReportItsPaneBusy() async throws {
+        let platform = try Platform()
+        await hook(.permissionRequest, reason: .question, call: "asked", runtime: .antigravity, on: platform)
+        await hook(.stop, runtime: .antigravity, subagentsRunning: true, on: platform)
+        #expect(try isWaiting(platform))
+        #expect(platform.liveness.map(\.0) == [.permissionRequest])
+        await hook(.stop, runtime: .antigravity, on: platform)
+        #expect(try !isWaiting(platform))
+        #expect(platform.liveness.map(\.0) == [.permissionRequest, .stop])
+    }
+
+    /// A busy host can handle a request after a notification that came later.
+    @Test func delayedPromptReplacesOnlyAnOlderOneBehindANotification() async throws {
+        let platform = try Platform()
+        let start = Date().addingTimeInterval(-60)
+        func ask(_ session: String, at date: Date) async {
+            _ = await ControlRequestCore.handleRequest(.teamHook(TeamHookRequest(
+                callerWorktree: "/repo", callerAgentID: session, runtime: .claude, event: .permissionRequest,
+                sessionID: session, paneSessionName: platform.paneSession, attentionReason: .permission,
+                toolCall: "asked", promptID: UUID(), askedAt: date)), platform: platform)
+        }
+        func open() throws -> [String?] {
+            try #require(platform.state.repos[0].worktrees[0].paneAttention[slot(platform)]).openItems.map(\.providerSessionKey)
+        }
+        await ask("first", at: start.addingTimeInterval(10))
+        platform.state.repos[0].worktrees[0].setAttention(
+            Attention(text: "Look", timestamp: start.addingTimeInterval(30), source: .userNotify), pane: try slot(platform))
+        #expect(try open() == [nil, "claude:session:first"])
+        await ask("second", at: start.addingTimeInterval(20))
+        #expect(try open() == [nil, "claude:session:second"])
+        await ask("third", at: start)
+        #expect(try open() == [nil, "claude:session:second"])
+    }
+
     @Test func promptFromAnotherDirectoryReportsItsPaneWaiting() async throws {
         let platform = try Platform()
         platform.state.repos[0].worktrees.append(WorktreeEntry(path: "/repo/entered", branch: "entered", state: .running))

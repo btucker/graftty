@@ -178,7 +178,11 @@ public struct Attention: Codable, Sendable, Equatable {
             // A queued hook can predate a notification or another request.
             var items = existing.openItems
             // One pane or worktree shows only the newest prompt of its top-level agents.
-            if !isSubagentPrompt, items.contains(where: { $0.source == .agentStop && !$0.isSubagentPrompt }) { return existing }
+            if !isSubagentPrompt {
+                let isTopLevelPrompt = { (item: Attention) in item.source == .agentStop && !item.isSubagentPrompt }
+                if items.contains(where: { isTopLevelPrompt($0) && $0.timestamp > timestamp }) { return existing }
+                items.removeAll(where: isTopLevelPrompt)
+            }
             items.insert(self, at: items.firstIndex { $0.timestamp < timestamp } ?? items.endIndex)
             return Self.showing(items) ?? existing
         }

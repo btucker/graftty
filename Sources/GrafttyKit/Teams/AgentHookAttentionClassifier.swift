@@ -78,6 +78,11 @@ public enum AgentHookAttentionTransition {
         }
     }
 
+    /// Antigravity also reports a Stop while the conversation's own steps can still wait.
+    static func stopEndsOwnPrompts(runtime: TeamHookRuntime, subagentsRunning: Bool) -> Bool {
+        !(runtime == .antigravity && subagentsRunning)
+    }
+
     public static func action(
         event: TeamHookEvent,
         reason: AgentHookAttentionReason?

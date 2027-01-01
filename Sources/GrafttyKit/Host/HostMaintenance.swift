@@ -137,7 +137,11 @@ public extension HeadlessHostRuntime {
 
     internal func endFinishedPrompts() async {
         let observed = await openPrompts.observations(in: state)
-        if state.endPrompts(observed: observed) { try? save() }
+        // Mutating `state` in place would republish every pane, even when no prompt ends.
+        var updated = state
+        guard updated.endPrompts(observed: observed) else { return }
+        state = updated
+        try? save()
     }
 
     func refreshRepository(_ path: String) async throws {

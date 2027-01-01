@@ -2175,6 +2175,34 @@ struct HeadlessHostRuntimeTests {
         #expect(!isWaiting())
     }
 
+    /// Each change republishes every pane to the connected clients.
+    @Test func followingPromptsChangesNothingUntilOneEnds() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        var changes = 0
+        runtime.onPanesChanged = { changes += 1 }
+        await runtime.endFinishedPrompts()
+        #expect(changes == 0)
+    }
+
+    @Test func queuedStopThatKeepsThePromptDoesNotReportItsPaneBusy() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        try handoff.prompt(TeamHookRequest(callerWorktree: root.path, runtime: .antigravity, event: .preToolUse,
+            sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked"), at: start)
+        _ = try handoff.stop(worktree: root.path, agentID: nil, runtime: .antigravity, sessionID: "session", paneSessionName: pane,
+                             stopHookActive: true, subagentsRunning: true, stoppedAt: start.addingTimeInterval(1))
+        try runtime.consumeAttentionActivities(handoff: handoff)
+        #expect(runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true)
+        #expect(runtime.agentLiveness.livenessBySession[pane] != .busy)
+    }
+
     @Test func queuedSiblingProgressDoesNotReportTheWaitingPaneBusy() async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -129,24 +129,23 @@ public final class ClaudeSessionRegistry {
         let path: String
         let runtime: TeamHookRuntime
         let event: TeamHookEvent
+        let agentID: String?
         let sessionID: String?
         let pane: String?
         let occurredAt: Date
         let attentionReason: AgentHookAttentionReason?
+        var toolCall: String?
         var subagentsRunning = false
         switch activity {
         case .progress(let progress):
             guard let hook = progress.hookEvent else { return }
             path = progress.worktree; runtime = progress.runtime; event = hook
-            sessionID = progress.sessionID ?? progress.agentID
+            agentID = progress.agentID; sessionID = progress.sessionID
             pane = progress.paneSessionName; occurredAt = progress.progressedAt
-            attentionReason = progress.attentionReason
-            if let pane, attentionReason == nil, appState.staysWaiting(
-                after: hook, toolCall: progress.toolCall, callerAgentID: progress.agentID, runtime: runtime,
-                sessionID: progress.sessionID, paneSessionName: pane, at: occurredAt) { return }
+            attentionReason = progress.attentionReason; toolCall = progress.toolCall
         case .stop(let stop):
             path = stop.worktree; runtime = stop.runtime; event = .stop
-            sessionID = stop.sessionID ?? stop.agentID
+            agentID = stop.agentID; sessionID = stop.sessionID
             pane = stop.paneSessionName; occurredAt = stop.stoppedAt
             attentionReason = nil; subagentsRunning = stop.subagentsRunning == true
         case .recap, .response, .prompt:
@@ -154,7 +153,10 @@ public final class ClaudeSessionRegistry {
         }
         guard let pane, OpenResourceRouting.hasPane(pane, path: path, isPrompt: attentionReason != nil, state: appState)
         else { return }
-        recordHook(runtime: runtime, event: event, sessionID: sessionID, paneSessionName: pane,
+        if attentionReason == nil, appState.staysWaiting(
+            after: event, toolCall: toolCall, subagentsRunning: subagentsRunning, callerAgentID: agentID, runtime: runtime,
+            sessionID: sessionID, paneSessionName: pane, at: occurredAt) { return }
+        recordHook(runtime: runtime, event: event, sessionID: sessionID ?? agentID, paneSessionName: pane,
                    attentionReason: attentionReason, subagentsRunning: subagentsRunning, occurredAt: occurredAt)
     }
 

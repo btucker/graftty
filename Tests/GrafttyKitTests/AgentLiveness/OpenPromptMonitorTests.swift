@@ -4,6 +4,7 @@ import Testing
 @testable import GrafttyKit
 
 private let agentPID: Int32 = 4242
+private let otherPID: Int32 = 4343
 private let agentStart: Int64 = 1_000_000_000_000
 
 @MainActor
@@ -45,15 +46,17 @@ struct OpenPromptMonitorTests {
                 subagentID: subagent, toolCall: "asked", now: date)
         }
 
-        func writeStatus(_ status: String?, changedAt: Date?, session: String = "session") throws {
-            var row: [String: Any] = ["pid": Int(agentPID), "sessionId": session,
+        func writeStatus(_ status: String?, changedAt: Date?, session: String = "session", pid: Int32 = agentPID) throws {
+            var row: [String: Any] = ["pid": Int(pid), "sessionId": session,
                                       "startedAt": Double(agentStart) / 1000 + 3000]
             row["status"] = status
             row["statusUpdatedAt"] = changedAt.map { $0.timeIntervalSince1970 * 1000 }
-            try write(JSONSerialization.data(withJSONObject: row))
+            try write(JSONSerialization.data(withJSONObject: row), pid: pid)
         }
 
-        func write(_ data: Data) throws { try data.write(to: sessions.appendingPathComponent("\(agentPID).json")) }
+        func write(_ data: Data, pid: Int32 = agentPID) throws {
+            try data.write(to: sessions.appendingPathComponent("\(pid).json"))
+        }
 
         func register(_ runtime: TeamHookRuntime) throws {
             try presence.write(TeamPresenceRecord(
@@ -68,7 +71,7 @@ struct OpenPromptMonitorTests {
 
     final class Processes: @unchecked Sendable {
         private let lock = NSLock()
-        private var times: [Int32: Int64] = [agentPID: agentStart]
+        private var times: [Int32: Int64] = [agentPID: agentStart, otherPID: agentStart]
         func startTime(of pid: Int32) -> Int64? { lock.withLock { times[pid] } }
         func set(_ time: Int64?) { lock.withLock { times[agentPID] = time } }
     }
@@ -127,6 +130,22 @@ struct OpenPromptMonitorTests {
         for record in try fixture.presence.listAll() { _ = try fixture.presence.deleteIfMatching(record) }
         fixture.processes.set(laterProcess)
         await fixture.check(at: asked + 20)
+        #expect(!fixture.isWaiting)
+    }
+
+    /// Resuming a conversation that is still open elsewhere gives two processes one session.
+    @Test(arguments: [(agentPID, otherPID), (otherPID, agentPID)], [-5.0, 5.0])
+    func anotherProcessOfTheSessionKeepsThePrompt(pids: (asking: Int32, other: Int32), otherIdleAfter: TimeInterval) async throws {
+        let fixture = try Fixture()
+        fixture.ask(at: asked)
+        try fixture.writeStatus("waiting", changedAt: asked, pid: pids.asking)
+        try fixture.writeStatus("idle", changedAt: asked + otherIdleAfter, pid: pids.other)
+        await fixture.check(at: asked + 10)
+        #expect(fixture.isWaiting)
+        try fixture.writeStatus("busy", changedAt: asked + 20, pid: pids.asking)
+        await fixture.check(at: asked + 20.5)
+        #expect(fixture.isWaiting)
+        await fixture.check(at: asked + 21)
         #expect(!fixture.isWaiting)
     }
 

@@ -62,11 +62,7 @@ public final class OpenPromptMonitor {
     ) -> [String: Sample] {
         let records = (try? presence.listAll(strict: true)) ?? []
         return Dictionary(uniqueKeysWithValues: sessions.map { session in
-            if let status = claudeStatus(session, in: directory, startTime: startTime) {
-                return (session, Sample(process: status.process, observation: status.closedAt.flatMap {
-                    now.timeIntervalSince($0) >= settledAfter ? .dialogClosed(at: $0) : nil
-                }))
-            }
+            if let sample = claudeSample(session, in: directory, startTime: startTime, now: now) { return (session, sample) }
             let registered = records.filter { $0.isSubagent != true && session == key(of: $0) }
             let running = registered.lazy.compactMap { record -> AgentProcess? in
                 guard let current = startTime(record.pid),
@@ -86,18 +82,24 @@ public final class OpenPromptMonitor {
         AgentHookAttentionIdentity.key(runtime: record.runtime, sessionID: record.runtimeSessionID, callerAgentID: record.agentID)
     }
 
-    private nonisolated static func claudeStatus(
-        _ session: String, in directory: URL, startTime: @escaping StartTime
-    ) -> (process: AgentProcess, closedAt: Date?)? {
+    /// Two processes can run one resumed session, and only one of them shows the prompt.
+    private nonisolated static func claudeSample(
+        _ session: String, in directory: URL, startTime: @escaping StartTime, now: Date
+    ) -> Sample? {
         let prefix = "claude:session:"
         guard session.hasPrefix(prefix) else { return nil }
         let sessionID = String(session.dropFirst(prefix.count))
-        return ClaudeSessionStatus.rows(in: directory).lazy.compactMap { row in
+        let live = ClaudeSessionStatus.rows(in: directory).compactMap { row -> (process: AgentProcess, closedAt: Date?)? in
             // A later process that reused the ID started after Claude wrote this row.
             guard row.sessionID == sessionID, let writtenAt = row.startedAt, let current = startTime(row.pid),
                   Double(current) / 1_000_000 <= writtenAt.timeIntervalSince1970 else { return nil }
             let isClosed = row.status == .idle || row.status == .busy
             return (AgentProcess(pid: row.pid, startTime: current), isClosed ? row.changedAt : nil)
-        }.first
+        }
+        guard let first = live.first else { return nil }
+        let closed = live.compactMap(\.closedAt)
+        guard closed.count == live.count, let latest = closed.max(), now.timeIntervalSince(latest) >= settledAfter
+        else { return Sample(process: first.process) }
+        return Sample(process: first.process, observation: .dialogClosed(at: latest))
     }
 }
