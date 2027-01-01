@@ -115,9 +115,11 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout_seconds)
+            # SIGTERM can arrive after Python checks for signals but before
+            # select blocks. Return to the interpreter even if neither pipe moves.
             readable, writable, _ = select.select(
                 [process.stdout] if not pending and not ended else [],
-                [output_fd] if pending else [], [], remaining)
+                [output_fd] if pending else [], [], min(remaining, 0.1))
             if writable:
                 try:
                     pending = pending[os.write(output_fd, pending):]

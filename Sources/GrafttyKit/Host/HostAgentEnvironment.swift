@@ -31,6 +31,15 @@ enum HostAgentEnvironment {
         }
     }
 
+    /// Plugin operations use the same executable search path as CLI calls. A custom
+    /// executor may target a different machine or home and must keep handling its own calls.
+    static func subprocessEnvironment(for executor: any CLIExecutor) -> [String: String]? {
+        guard let executor = executor as? HostAgentPathExecutor, executor.base is CLIRunner else { return nil }
+        var environment = CLIRunner.enrichedEnvironment()
+        environment["PATH"] = executor.path
+        return environment
+    }
+
     static func executor(path: String, base: any CLIExecutor) -> any CLIExecutor {
         HostAgentPathExecutor(path: path, base: base)
     }

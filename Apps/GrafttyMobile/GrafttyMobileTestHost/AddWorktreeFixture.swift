@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct AddWorktreeFixture: View {
     @State private var showingSheet = true
     @State private var setupCount = 0
+    @State private var environmentCopies = 0
     @State private var prompted = false
     @State private var terminalInput = Data()
     @State private var studioLoads = 0
@@ -56,6 +57,7 @@ struct AddWorktreeFixture: View {
             List {
                 Button("Add Worktree") { showingSheet = true }
                 Text("Setups: \(setupCount)")
+                Text("Environment copies: \(environmentCopies)")
                 Text("Requests: \(receipts.count)")
                 if let openedMigration { Text(openedMigration) }
                 if arguments.contains("--live-refresh") { Text("Tick: \(refreshTick)") }
@@ -142,6 +144,7 @@ struct AddWorktreeFixture: View {
                     case .projectSetup(.receiveEnvironment("/runner/fieldnotes", _, _)) where route.host == Self.runner:
                         return .projectSetup(.started(transferID))
                     case .projectSetup(.installEnvironment(transferID)) where route.host == Self.runner:
+                        environmentCopies += 1
                         return .ok
                     case .projectSetup(.claudeProfile(.export("/desk/fieldnotes", _))) where route.host == Self.desk:
                         return .projectSetup(.claudeProfile(transferID, .init(size: fixtureBundle.count, sha256: String(repeating: "1", count: 64))))

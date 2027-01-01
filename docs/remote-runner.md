@@ -140,6 +140,12 @@ invite. On mobile, paste it in **Pair a Host**.
    both ends of the pairing to use history transfer and interactive sign-in.
 3. Choose the branch and agent, or **Shell only**, and create the worktree.
 
+Add Worktree uses the runner's saved settings by default. To refresh Codex skills
+and plugins before creating a worktree, expand **Worktree options** and select
+**Copy Codex skills and plugins** on Mac or choose a **Configuration source**
+on mobile. Copying also updates the Git author for the checkout and its linked
+worktrees. Codex permission defaults come from the runner's own `~/.codex/config.toml`.
+
 When you select **Claude** on a Linux runner, you can also use the source checkout's
 personal Claude preferences, `CLAUDE.md`, and user skills. On a previously
 configured runner, select the configuration source in **Add Worktree**. Graftty

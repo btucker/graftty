@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@Suite("@spec TECH-6.16: When a macOS test launcher receives a termination signal while its helper is silent, the launcher shall kill the helper process group and reap the helper without waiting for the batch deadline.")
 struct CITestPlanningTests {
     @Test("@spec TECH-6.3: When CI partitions Swift tests, the workflow shall select every discovered non-ownership test exactly once, preserve the separate ownership corpus gate, and reject an empty discovery result.")
     func partitionsDiscoveredTestsWithoutSubstringMatches() throws {
