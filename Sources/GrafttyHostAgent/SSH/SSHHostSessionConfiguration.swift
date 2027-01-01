@@ -221,13 +221,20 @@ struct SSHHostSessionConfiguration: Sendable {
                                         let reply = await connection.preview(request)
                                         return allowed() ? reply : .unavailable
                                     },
-                                    openResuming: connection.openResuming,
+                                    openResuming: { cursor in
+                                        guard allowed() else { return .unpaired }
+                                        return await connection.openResuming(cursor).limited(to: allowed)
+                                    },
                                     submit: { allowed() ? await connection.submit($0) : .rejected(.notController) },
                                     answer: { allowed() ? await connection.answer($0, $1, $2) : false },
                                     cancelQueued: { allowed() ? await connection.cancelQueued($0, $1) : false },
                                     promoteQueued: { allowed() ? await connection.promoteQueued($0, $1) : false },
                                     editQueued: { allowed() ? await connection.editQueued($0, $1, $2) : false },
-                                    explain: { allowed() ? await connection.explain($0) : .unavailable },
+                                    explain: { question in
+                                        guard allowed() else { return .unavailable }
+                                        let result = await connection.explain(question)
+                                        return allowed() ? result : .unavailable
+                                    },
                                     interrupt: { allowed() ? await connection.interrupt($0) : false }
                                 )
                             }
@@ -492,6 +499,31 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             host: host,
             hasUserApproval: approvals.isApproved(deviceID: peer.id, host: host, port: port)
         )
+    }
+}
+
+private extension AgentChatFeed {
+    static let unpaired = Self.unavailable("This device may no longer use Chat on the host that runs this agent.")
+
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> Self {
+        guard allowed() else { return .unpaired }
+        switch self {
+        case .attached(let snapshot, let updates):
+            return .attached(snapshot, updates.limited(to: allowed))
+        case .resumed(let binding, let sequence, let missed, let updates, let token):
+            return .resumed(binding, sequence: sequence, missed, updates.limited(to: allowed), sessionToken: token)
+        case .unavailable: return self
+        }
+    }
+}
+
+private extension AsyncStream where Element: Sendable {
+    /// Ends at the first element that arrives when `allowed` is false.
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> Self {
+        AsyncStream {
+            for await element in self { return allowed() ? element : nil }
+            return nil
+        }
     }
 }
 
