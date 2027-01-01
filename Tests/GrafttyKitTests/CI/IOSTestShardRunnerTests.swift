@@ -382,7 +382,8 @@ struct IOSTestShardRunnerTests {
     private static let fakePython = #"""
     #!/bin/bash
     set -euo pipefail
-    python="$(PATH="${PATH#*:}"; command -v python3)"
+    # A version manager's python3 looks itself up in PATH and would find this script again.
+    python="$(PATH="${PATH#*:}" python3 -c 'import sys; print(sys.executable)')"
     if [[ "$*" == *"/run-ios-xcodebuild.py xcodebuild "* ]]; then
       count=1
       if [[ -e "$FAKE_STATE/xcodebuild-count" ]]; then
