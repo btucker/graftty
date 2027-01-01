@@ -2138,6 +2138,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.15** While a macOS test process runs without GRAFTTY_SHOW_TEST_WINDOWS set, the test support shall keep every window transparent and closed to mouse events, so that tests do not cover or interrupt the desktop.
 
+**TECH-6.16** When a macOS test launcher receives a termination signal while its helper is silent, the launcher shall kill the helper process group and reap the helper without waiting for the batch deadline.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
