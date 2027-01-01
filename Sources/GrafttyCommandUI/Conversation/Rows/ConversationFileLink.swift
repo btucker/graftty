@@ -7,9 +7,10 @@ struct ConversationFileLink: Hashable, Sendable {
 
     /// Nil for anything that is not a path or a file URL.
     init?(target: String) {
+        guard !target.hasPrefix("#") else { return nil }
         var rest = target
-        // A folder can be named C#, so what has a slash or a dot after it is no section.
-        if let section = rest.firstMatch(of: #/#[^\/.]*$/#) { rest.removeSubrange(section.range) }
+        // A folder can be named C# and a file C#.md, so only what follows a file's ending is surely a section.
+        rest.replace(#/(\.[^\/.#]+)#[^\/]*$|#[^\/.]+$/#) { $0.1 ?? "" }
         var hasLine = false
         if let line = rest.firstMatch(of: #/:\d+(?:[:\-]\d+)?$/#) {
             hasLine = true

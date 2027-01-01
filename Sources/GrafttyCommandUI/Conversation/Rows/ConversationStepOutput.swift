@@ -57,26 +57,32 @@ struct ConversationDiffLine: Equatable, Sendable {
         return text.split(separator: "\n").contains { $0.hasPrefix("@@") || $0.hasPrefix("+") || $0.hasPrefix("-") }
     }
 
+    private enum Place { case names, changes, wholeFile }
+
     static func lines(_ diff: String) -> [Self] {
         var lines = diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         // Before the first change, +++ and --- name files. After it, they are text.
-        var isInFile = !diff.contains("@@"), before = "", rest = (old: 0, new: 0)
+        var place = diff.contains("@@") ? Place.names : .changes, before = "", rest = (old: 0, new: 0)
         return zip(lines, lines.dropFirst() + [""]).compactMap { line, next in
             // Codex puts the changes of several files together without a line of Git's between them.
             let beginsFile = rest == (0, 0) && line.hasPrefix("--- ") && next.hasPrefix("+++ ")
-            if line.hasPrefix("diff --git ") || beginsFile { isInFile = false }
+            if line.hasPrefix("diff --git ") || beginsFile { place = .names }
             if line.hasPrefix("@@") {
-                isInFile = true
+                place = .changes
                 rest = lineCounts(ofChange: line)
                 return .init(kind: .heading, text: String(line))
             }
-            guard isInFile else {
+            switch place {
+            case .names:
                 if line.hasPrefix("--- ") { before = path(line, side: "a/") }
                 guard line.hasPrefix("+++ ") else { return nil }
-                isInFile = !next.hasPrefix("@@")
+                // Codex gives a new or deleted file as its text, without signs.
+                if !next.hasPrefix("@@") { place = .wholeFile }
                 let after = path(line, side: "b/")
                 return .init(kind: .heading, text: after == "/dev/null" ? before : after)
+            case .wholeFile: return .init(kind: .same, text: String(line))
+            case .changes: break
             }
             if line.first != "+", line.first != "\\" { rest.old = max(0, rest.old - 1) }
             if line.first != "-", line.first != "\\" { rest.new = max(0, rest.new - 1) }
@@ -84,7 +90,8 @@ struct ConversationDiffLine: Equatable, Sendable {
             case "+": return .init(kind: .added, text: String(line.dropFirst()))
             case "-": return .init(kind: .removed, text: String(line.dropFirst()))
             case "\\": return nil
-            default: return .init(kind: .same, text: String(line.dropFirst()))
+            case " ": return .init(kind: .same, text: String(line.dropFirst()))
+            default: return .init(kind: .same, text: String(line))
             }
         }
     }

@@ -3,6 +3,8 @@ import GrafttyProtocol
 
 /// What VoiceOver says for a part that is not drawn, and who and when above a message.
 enum ConversationSpokenText {
+    static let cutOff = "This answer was cut off."
+
     static func sender(_ record: ConversationRecord, in part: ConversationPart, agentName: String) -> String {
         let name = switch record.actor {
         case .user: part.setting.isAdded ? "You added" : "You"
@@ -26,12 +28,12 @@ enum ConversationSpokenText {
             guard case .message(let message) = record.body else { return "" }
             let before = part.place.index == 0 ? [sender(record, in: part, agentName: agentName)] : []
             let delivery = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: part.setting.isWorking)?.text
-            let after = part.place.isLast ? message.attachments + [delivery].compactMap { $0 } : []
+            let after = part.place.isLast ? message.attachments + [part.setting.wasCutOff ? cutOff : nil, delivery].compactMap { $0 } : []
             return (before + [message.text] + after).filter { !$0.isEmpty }.joined(separator: ". ")
         case .ask(let record):
             guard case .ask(let ask) = record.body else { return "" }
             let question = ask.state == .open ? [] : ConversationAskText.questions(ask) + [ask.why, ask.command].compactMap { $0 }
-            return (question + [ConversationAskText.outcome(ask)]).joined(separator: ". ")
+            return (question + [ConversationAskText.outcome(ask)]).filter { !$0.isEmpty }.joined(separator: ". ")
         case .steps(let group):
             if let detail = part.place.detail { return text(detail) }
             if part.place.index > 0 { return group.entries.compactMap(name).joined(separator: ". ") }

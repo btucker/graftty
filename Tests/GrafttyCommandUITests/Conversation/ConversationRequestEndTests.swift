@@ -6,6 +6,18 @@ import SwiftUI
 import Testing
 @testable import GrafttyCommandUI
 
+@MainActor @Observable private final class Shown {
+    var end: ConversationRequestEnd
+    var wasAnswered = false
+    init(_ end: ConversationRequestEnd) { self.end = end }
+}
+
+private struct ShownEnd: View {
+    let shown: Shown
+    let context: ConversationRowContext
+    var body: some View { RequestEndRow(end: shown.end, context: context) }
+}
+
 @MainActor
 struct ConversationRequestEndTests {
     private func message(_ id: String, _ actor: ConversationActor, complete: Bool = true, delivery: ConversationMessage.Delivery? = nil) -> ConversationRow {
@@ -47,10 +59,63 @@ struct ConversationRequestEndTests {
         #expect(text(request(.done, [])) == nil)
     }
 
+    private func derived(_ events: [ConversationEvent]) -> [ConversationRequest] {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(events)
+        return deriver.view.requests
+    }
+
+    private func input(_ text: String, _ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+        .record(.init(id: "m", actor: .user, body: .message(.init(text: text, delivery: delivery))))
+    }
+
+    private func turn(_ id: String, _ turn: ConversationTurn) -> ConversationEvent {
+        .record(.init(id: id, turnID: "t", actor: .agent, body: .turn(turn)))
+    }
+
+    @Test func newsThatNobodyAskedForDoesNotEnd() {
+        let requests = derived([input("Then the docs", .held(blocked: nil)), .ended(reason: "The agent exited.")])
+        #expect(requests.map(\.state) == [.waitingToStart, .done])
+        #expect(requests.map { ConversationRequestEnd(of: $0)?.text } == [nil, nil])
+        let launch = ConversationRequest(id: "q", state: .failed("Limit"), origin: .graftty, rows: [.init(id: "q", content: .notice(.init(text: "Started by Graftty")))])
+        #expect(ConversationRequestEnd(of: launch)?.text == "Failed · Limit")
+    }
+
+    @Test func saysWhyItFailedAlsoWhenNobodyKnowsWhetherTheMessageArrived() {
+        let requests = derived([input("Fix it", .uncertain), turn("start", .started), turn("end", .ended(.failed("Limit")))])
+        #expect(requests.map { ConversationRequestEnd(of: $0)?.text } == ["Failed · Limit"])
+    }
+
+    @Test func aMessageFromSeveralSendersSaysOnceThatItWasNotSent() {
+        let text = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
+        let requests = derived([input(text, .failed(retrySafe: true))])
+        #expect(requests.map(\.rows.count) == [2])
+        #expect(requests.map { ConversationRequestEnd(of: $0)?.text } == [nil])
+    }
+
+    @Test func aQuestionThatSaysItWasStoppedIsEnough() {
+        func asked(_ state: ConversationAsk.State) -> [ConversationRow] {
+            [message("ask", .user), .init(id: "a", content: .ask(.init(id: "a", actor: .agent, body: .ask(.init(kind: .question, state: state)))))]
+        }
+        #expect(ConversationRequestEnd(of: request(.stopped, asked(.interrupted))) == nil)
+        #expect(ConversationRequestEnd(of: request(.stopped, asked(.interrupted) + [message("answer", .agent)]))?.text == "Stopped")
+        #expect(ConversationRequestEnd(of: request(.stopped, asked(.answered(summary: "Yes"))))?.text == "Stopped")
+    }
+
     @Test func offersToStopOnlyWhatCanBeStopped() {
         let end = ConversationRequestEnd(of: request(.replied(running: ["server", "suite"]), tasks: [task("server"), task("suite", canStop: false)]))
-        #expect(end?.tasks == [.init(id: "server", name: "server")])
-        #expect(ConversationRequestEnd(of: request(.done, tasks: [task("server")]))?.tasks == [])
+        #expect(end?.stoppableTasks == [.init(id: "server", name: "server", stopTitle: "Stop server")], "Stop alone could mean either")
+        #expect(ConversationRequestEnd(of: request(.replied(running: ["server"]), tasks: [task("server")]))?.stoppableTasks.map(\.stopTitle) == ["Stop"])
+        #expect(ConversationRequestEnd(of: request(.done, tasks: [task("server")]))?.stoppableTasks == [])
+    }
+
+    @Test func aTaskOfWorkThatNobodyAskedForCanBeStoppedToo() {
+        var request = ConversationRequest(id: "q", state: .replied(running: ["server"]), origin: .agent, tasks: [task("server")],
+                                          rows: [.init(id: "q", content: .automatic("Continued on its own")), message("answer", .agent)])
+        #expect(ConversationRequestEnd(of: request)?.text == "server running")
+        #expect(ConversationRequestEnd(of: request)?.stoppableTasks.map(\.id) == ["server"])
+        request.state = .done
+        #expect(ConversationRequestEnd(of: request) == nil)
     }
 
     private actor Host {
@@ -92,6 +157,55 @@ struct ConversationRequestEndTests {
         #expect(await sent.commands == [.stopTask(id: "dev server")])
     }
 
+    private func context(perform: @escaping @Sendable (ConversationCommand) async -> ConversationOutcome) -> ConversationRowContext {
+        .init(model: .init(client: .init(open: { _ in .olderHost }, perform: perform)), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback),
+              detail: { _, _ in nil }, openTerminal: {})
+    }
+
+    @Test func severalTasksHaveRoomOnIPhone() throws {
+        let names = (1 ... 6).map { "pnpm run dev --port 300\($0)" }
+        let end = try #require(ConversationRequestEnd(of: request(.replied(running: names), tasks: names.map { task($0) })))
+        let host = NSHostingController(rootView: RequestEndRow(end: end, context: context { _ in .accepted }).fixedSize(horizontal: false, vertical: true))
+        let size = host.sizeThatFits(in: .init(width: 339, height: 0))
+        #expect(size.width <= 339)
+        #expect(size.height < 400)
+    }
+
+    @Test func stopsTwoTasksAtOnce() async throws {
+        let sent = Host()
+        let end = try #require(ConversationRequestEnd(of: request(.replied(running: ["server", "suite"]), tasks: [task("server"), task("suite")])))
+        let (window, host) = window(RequestEndRow(end: end, context: context { await sent.take($0) }))
+        defer { window.orderOut(nil); window.close() }
+        try await wait(host) { accessibilityContainsText("server and suite running", in: host) }
+        #expect(accessibilityPress(label: "Stop server", in: host))
+        #expect(accessibilityPress(label: "Stop server", in: host))
+        #expect(accessibilityPress(label: "Stop suite", in: host))
+        try await wait(host) { await sent.commands.count > 1 }
+        #expect(await sent.commands == [.stopTask(id: "server"), .stopTask(id: "suite")])
+    }
+
+    @Test func aTaskThatEndsBeforeItIsStoppedLeavesDone() async throws {
+        let shown = Shown(try #require(ConversationRequestEnd(of: request(.replied(running: ["server"]), tasks: [task("server")]))))
+        let done = try #require(ConversationRequestEnd(of: request(.done)))
+        let context = context { _ in
+            await MainActor.run { shown.end = done }
+            try? await Task.sleep(for: .milliseconds(50))
+            await MainActor.run { shown.wasAnswered = true }
+            return .refused("It already ended.")
+        }
+        let (window, host) = window(ShownEnd(shown: shown, context: context))
+        defer { window.orderOut(nil); window.close() }
+        try await wait(host) { accessibilityContainsText("server running", in: host) }
+        #expect(accessibilityPress(label: "Stop server", in: host))
+        try await wait(host) { shown.wasAnswered }
+        for _ in 0 ..< 20 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(accessibilityContainsText("Done", in: host))
+        #expect(!accessibilityContainsText("It already ended.", in: host))
+    }
+
     @Test func theLineFollowsTheRowsAndIsNeverReadOrAPlaceToReturnTo() async throws {
         let sent = Host()
         let requests = (0 ..< 30).map { request($0 == 29 ? .failed("Limit") : .done, id: "q\($0)") }
@@ -113,8 +227,8 @@ struct ConversationRequestEndTests {
         #expect(engine.readingLine?.rowID == "q6-ask", "The line can be gone by then")
     }
 
-    @Test func aLineThatAppearsAboveTheReaderMovesNothing() async throws {
-        var requests = (0 ..< 30).map { request($0 == 3 ? .working : .done, id: "q\($0)") }
+    @Test(arguments: [false, true]) func aLineThatComesOrGoesMovesNothing(goes: Bool) async throws {
+        var requests = (0 ..< 30).map { request($0 == 3 && !goes ? .working : .done, id: "q\($0)") }
         func parts() -> [ConversationPart] {
             requests.flatMap { request in request.rows.flatMap { ConversationPart.parts(of: $0, isOpen: false) } + (ConversationRequestEnd(of: request).map { [.end($0, of: request.id)] } ?? []) }
         }
@@ -123,12 +237,12 @@ struct ConversationRequestEndTests {
         view.engine.render = { part in AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading)) }
         view.engine.show(parts())
         view.layoutSubtreeIfNeeded()
-        view.engine.scroll(to: "q4-answer", animated: false)
+        view.engine.scroll(to: goes ? "q3-state" : "q4-answer", animated: false)
         let before = view.engine.distanceFromTop(of: "q4-answer")
-        requests[3].state = .done
+        requests[3].state = goes ? .working : .done
         view.engine.show(parts())
         view.layoutSubtreeIfNeeded()
-        #expect(view.engine.parts.contains { $0.id == "q3-state" })
+        #expect(view.engine.parts.contains { $0.id == "q3-state" } == !goes)
         #expect(view.engine.distanceFromTop(of: "q4-answer") == before)
     }
 

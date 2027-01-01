@@ -13,6 +13,7 @@ struct ConversationFileLinkTests {
         ("file://localhost/w/a", "/w/a"), ("docs/My%20notes.md", "docs/My notes.md"), ("../a/b", "../a/b"), ("Makefile", "Makefile"),
         ("Makefile#L12", "Makefile"), ("App.swift#L12C3-L20C5", "App.swift"), ("App.swift:12-20", "App.swift"), ("Sources/App.swift:12-20", "Sources/App.swift"),
         ("docs/testing.md#retries", "docs/testing.md"), ("/w/C#/App.cs", "/w/C#/App.cs"), ("docs/a%23b.md", "docs/a#b.md"),
+        ("CHANGELOG.md#1.2.0", "CHANGELOG.md"), ("docs/C#", "docs/C#"), ("docs/C#.md", "docs/C#.md"), ("../C#/a.b/Makefile#L3", "../C#/a.b/Makefile"),
     ])
     func findsTheFile(target: String, path: String) throws {
         let link = try #require(ConversationFileLink(target: target))
@@ -22,7 +23,7 @@ struct ConversationFileLinkTests {
     }
 
     @Test(arguments: ["https://example.com/a.swift", "http://example.com:80", "javascript:alert(1)", "tel:12345", "localhost:8080", "ssh://host/a", "vscode://file/a:12",
-                      "//example.com/a", "file://server/share/a", "#section", "", "a%00b"])
+                      "//example.com/a", "file://server/share/a", "#section", "#v1.2", "#/route", "", "a%00b"])
     func otherTargetsAreNoFiles(target: String) { #expect(ConversationFileLink(target: target) == nil) }
 
     @Test func todaysChatStillShowsPlainText() {

@@ -1,17 +1,16 @@
 import GrafttyProtocol
 import SwiftUI
 
-/// Sends one command at a time for a row, and keeps why the last one was refused.
+/// Sends one command at a time for each entry of a row, and keeps why the last one was refused.
 @MainActor @Observable final class ConversationRowCommands {
     private(set) var refusal: String?
-    @ObservationIgnored private var isWaiting = false
+    @ObservationIgnored private var waitingIDs: Set<String> = []
 
-    func perform(_ command: ConversationCommand, in model: ConversationModel, then: @escaping @MainActor () -> Void = {}) {
-        guard !isWaiting else { return }
-        isWaiting = true
+    func perform(_ command: ConversationCommand, for id: String, in model: ConversationModel, then: @escaping @MainActor () -> Void = {}) {
+        guard waitingIDs.insert(id).inserted else { return }
         Task {
             let outcome = await model.perform(command)
-            isWaiting = false
+            waitingIDs.remove(id)
             refusal = nil
             switch outcome {
             case .accepted: then()

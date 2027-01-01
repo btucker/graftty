@@ -17,7 +17,7 @@ struct MessageRow: View {
             ConversationMarkdownView(text: message.text, part: part, context: context)
             if part.place.isLast { AttachmentNames(names: message.attachments, context: context).foregroundStyle(context.palette.text) }
             if part.place.isLast, part.setting.wasCutOff {
-                Text("This answer was cut off.").conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
+                Text(ConversationSpokenText.cutOff).conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
                     .padding(.top, ConversationMetrics.spaceBeforeList)
             }
             if part.place.isLast { DeliveryLine(record: record, message: message, isWorking: part.setting.isWorking, context: context) }
@@ -213,11 +213,11 @@ private struct DeliveryLine: View {
     }
 
     private func send() {
-        commands.perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn), in: context.model)
+        commands.perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn), for: record.id, in: context.model)
     }
 
     private func takeBack(toEdit: Bool) {
-        commands.perform(.takeBack(id: record.id), in: context.model) { if toEdit { putInDraft() } }
+        commands.perform(.takeBack(id: record.id), for: record.id, in: context.model) { if toEdit { putInDraft() } }
     }
 
     private func putInDraft() {

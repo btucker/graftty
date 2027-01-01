@@ -1,7 +1,6 @@
 import GrafttyProtocol
 import SwiftUI
 
-/// The working line on iPhone.
 struct PhoneActivityLine: View {
     let group: ConversationStepGroup
     let since: Date?

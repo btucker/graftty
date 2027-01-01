@@ -17,7 +17,7 @@ struct ConversationPart: Identifiable, Equatable {
 
     static func end(_ end: ConversationRequestEnd, of requestID: String) -> Self {
         let id = requestID + "-state"
-        return .init(row: .init(id: id, content: .automatic(end.text)), place: .init(rowID: id, end: end), setting: .init())
+        return .init(row: .init(id: id, content: .automatic(end.text)), place: .init(rowID: id, requestEnd: end), setting: .init())
     }
 
     private struct Piece {
@@ -92,8 +92,7 @@ struct ConversationPartPlace: Equatable {
     var isLast = true
     var join = Join.none
     var detail: ConversationStepPiece?
-    /// For the line below a request.
-    var end: ConversationRequestEnd?
+    var requestEnd: ConversationRequestEnd?
 }
 
 /// What a row needs to know about the rows around it.

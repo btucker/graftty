@@ -89,7 +89,7 @@ struct ConversationListMotion {
         var ids: Set<String> = []
         let new = given.filter { ids.insert($0.id).inserted }
         defer { restoreWhenPossible() }
-        let held = rowID.flatMap(anchor(on:)) ?? anchor()
+        let held = rowID.flatMap(anchor(on:)) ?? anchor(among: ids)
         for (old, part) in zip(parts, new) where old.id == part.id && old != part { measured.remove(part.id) }
         if parts.count != new.count || zip(parts, new).contains(where: { $0.id != $1.id }) {
             let known = Dictionary(parts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -279,17 +279,17 @@ struct ConversationListMotion {
     var readingLine: (rowID: String, offset: CGFloat)? {
         guard let held = anchor(evenWhenFollowing: true), var part = index[held.id] else { return nil }
         // The line below a request can be gone later.
-        if parts[part].place.end != nil { part += part + 1 < parts.count ? 1 : -1 }
+        if parts[part].place.requestEnd != nil { part += part + 1 < parts.count ? 1 : -1 }
         guard parts.indices.contains(part), let row = index[parts[part].place.rowID] else { return nil }
         return (parts[row].id, surface.viewport.minY - placement.tops[row])
     }
 
-    private func anchor(evenWhenFollowing: Bool = false) -> Anchor? {
+    private func anchor(evenWhenFollowing: Bool = false, among remaining: Set<String>? = nil) -> Anchor? {
         guard isPlaced else { return nil }
         if let glide, let row = index[glide.target] { return .init(id: glide.target, top: placement.tops[row] - surface.viewport.minY) }
         guard evenWhenFollowing || !isFollowing else { return nil }
         let top = surface.viewport.minY
-        let visible = placement.rows(from: top, to: surface.viewport.maxY).filter { measured.contains(parts[$0].id) }
+        let visible = placement.rows(from: top, to: surface.viewport.maxY).filter { measured.contains(parts[$0].id) && remaining?.contains(parts[$0].id) != false }
         // A row cut by the top edge can wrap anew above it. The first one whose top shows cannot move unseen.
         guard let row = visible.first(where: { placement.tops[$0] >= top && placement.tops[$0] < top + surface.viewport.height / 2 }) ?? visible.first
         else { return nil }

@@ -132,6 +132,17 @@ struct ConversationRowsTests {
         #expect(ConversationDiffLine.lines(diff).filter { $0.kind == .heading }.map(\.text) == ["a.swift", "@@ -1 +1 @@", "b.swift", "@@ -1 +1 @@"])
     }
 
+    @Test func aNewFileAmongChangesKeepsItsWholeText() {
+        let diff = "--- a/a.swift\n+++ b/a.swift\n@@ -1,2 +1,2 @@\n same\n-x\n+y\n--- a/new.md\n+++ b/new.md\nTitle\n  indented\n- item\n--- a/b.swift\n+++ b/b.swift\n@@ -1 +1 @@\n-x\n+y"
+        let lines = ConversationDiffLine.lines(diff)
+        #expect(lines.filter { $0.kind == .heading }.map(\.text) == ["a.swift", "@@ -1,2 +1,2 @@", "new.md", "b.swift", "@@ -1 +1 @@"])
+        #expect(lines.filter { $0.kind == .same }.map(\.text) == ["same", "Title", "  indented", "- item"])
+    }
+
+    @Test func theMarkOfAShortenedChangeStays() {
+        #expect(ConversationDiffLine.lines(" same\n-old\n…\n+new").map(\.text) == ["same", "old", "…", "new"])
+    }
+
     @Test func aChangedFileIsNamedOnce() {
         let step = ConversationStep(tool: "Edit", paths: ["a.swift"], added: 1, state: .finished)
         let pieces = ConversationStepPiece.pieces(of: step, output: .diff([.init(kind: .heading, text: "a.swift"), .init(kind: .added, text: "new")]))
@@ -325,6 +336,21 @@ struct ConversationRowsTests {
         #expect(ConversationDeliveryText.words(message, isWorking: false)?.actions == [])
         let row = part(.message(.init(id: "r", actor: .user, body: .message(message))))
         #expect(ConversationSpokenText.text(row, agentName: "Claude") == "You. plan.md. Not sent. Attach the files again to send it.")
+    }
+
+    @Test func anEmptyCommandIsNotSpoken() {
+        let row = part(.ask(.init(id: "r", actor: .agent, body: .ask(.init(kind: .approval, state: .answered(summary: "Approved"), why: "", command: "")))))
+        #expect(ConversationSpokenText.text(row, agentName: "Claude") == "Permission request. Approved")
+    }
+
+    @Test func voiceOverSaysThatAnAnswerWasCutOff() {
+        var setting = ConversationRowSetting()
+        setting.wasCutOff = true
+        let text = (0 ..< 30).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }.joined(separator: "\n\n")
+        let record = ConversationRecord(id: "m", actor: .agent, body: .message(.init(text: text, isComplete: false)))
+        let spoken = ConversationPart.parts(of: .init(id: "m", content: .message(record)), setting: setting, isOpen: false).map { ConversationSpokenText.text($0, agentName: "Claude") }
+        #expect(spoken.count > 2)
+        #expect(spoken.map { $0.hasSuffix("This answer was cut off.") } == spoken.indices.map { $0 == spoken.count - 1 })
     }
 
     @Test("""

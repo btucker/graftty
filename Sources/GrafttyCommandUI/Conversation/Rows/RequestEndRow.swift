@@ -13,15 +13,20 @@ struct RequestEndRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: ConversationMetrics.linkSpacing) {
-            if let refusal = commands.refusal { Text(refusal).foregroundStyle(context.palette.quiet) } else { text.textSelection(.enabled) }
-            ForEach(end.tasks, id: \.id) { task in
-                Button(end.tasks.count == 1 ? "Stop" : "Stop \(task.name)") { commands.perform(.stopTask(id: task.id), in: context.model) }
-                    .accessibilityLabel("Stop \(task.name)")
-            }
-            .buttonStyle(ConversationLinkStyle(context: context))
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: ConversationMetrics.linkSpacing) { content }
+            VStack(alignment: .leading, spacing: ConversationMetrics.linkSpacing) { content }
         }
         .conversationText(context.metrics.small)
         .onChange(of: end) { commands.forget() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let refusal = commands.refusal, !end.stoppableTasks.isEmpty { Text(refusal).foregroundStyle(context.palette.quiet) } else { text.textSelection(.enabled) }
+        ForEach(end.stoppableTasks, id: \.id) { task in
+            Button(task.stopTitle) { commands.perform(.stopTask(id: task.id), for: task.id, in: context.model) }
+                .accessibilityLabel("Stop \(task.name)")
+        }
+        .buttonStyle(ConversationLinkStyle(context: context))
     }
 }

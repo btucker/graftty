@@ -26,7 +26,7 @@ struct ConversationRowView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let end = part.place.end { RequestEndRow(end: end, context: context) } else { row }
+        if let end = part.place.requestEnd { RequestEndRow(end: end, context: context) } else { row }
     }
 
     @ViewBuilder private var row: some View {
