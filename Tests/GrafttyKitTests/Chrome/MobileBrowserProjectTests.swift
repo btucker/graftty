@@ -95,6 +95,7 @@ struct MobileBrowserProjectTests {
                 "Apps/GrafttyMobile/GrafttyMobileTestHost/GrafttyMobileTestHost.swift",
                 "Tests/GrafttyMobileKitTests/UI/ChromeTabViewerTests.swift",
                 "Tests/GrafttyMobileKitTests/UI/HostBrowserProxyTests.swift",
+                "Tests/GrafttyMobileKitTests/UI/HostApprovalWindowTests.swift",
                 "Tests/GrafttyMobileKitTests/UI/RemoteBrowserButtonTests.swift",
                 "Tests/GrafttyMobileKitTests/UI/WorktreeRowAlignmentTests.swift",
                 "Tests/GrafttyCommandUITests/PeerMessageColorTests.swift",

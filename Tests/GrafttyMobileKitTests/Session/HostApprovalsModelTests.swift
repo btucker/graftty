@@ -225,59 +225,6 @@ struct HostApprovalsModelTests {
         .frame(.snapshot([], sidebar: SidebarSnapshot(projects: [], approvalRevision: revision)))
     }
 
-    @Test("@spec IOS-13.64: While another sheet or an alert is open, when an approval card opens, the application shall show it above them and below the app lock, and when the card closes it shall leave them open.",
-          arguments: Covering.allCases)
-    func opensAboveWhatIsAlreadyOpen(covering: Covering) async throws {
-        let host = FakeHost()
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: CoveredApp(approvals: host.model, covering: covering))
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        try await Self.wait("the \(covering) opens") { window.rootViewController?.presentedViewController?.view.window != nil }
-        let covered = try #require(window.rootViewController?.presentedViewController)
-
-        let entry = await host.show(Self.card())
-        try await Self.wait("the approval opens") { Self.approvalWindow(in: scene) != nil }
-        let approval = try #require(Self.approvalWindow(in: scene))
-        #expect(approval.windowLevel > window.windowLevel)
-        #expect(approval.windowLevel <= .alert)
-        #expect(approval.isKeyWindow)
-        #expect(window.rootViewController?.presentedViewController === covered)
-
-        host.model.dismiss(entry.id)
-        try await Self.wait("the approval closes") { approval.isHidden && window.isKeyWindow }
-        #expect(window.rootViewController?.presentedViewController === covered)
-        #expect(!covered.isBeingDismissed)
-    }
-
-    enum Covering: CaseIterable { case sheet, alert }
-
-    private struct CoveredApp: View {
-        let approvals: HostApprovalsModel
-        let covering: Covering
-
-        var body: some View {
-            Color.clear
-                .sheet(isPresented: .constant(covering == .sheet)) { Text("Half-written form") }
-                .alert("Delete?", isPresented: .constant(covering == .alert)) { Button("Cancel") {} }
-                .modifier(HostApprovalSheetPresenter(approvals: approvals))
-        }
-    }
-
-    private static func approvalWindow(in scene: UIWindowScene) -> UIWindow? {
-        func showsApproval(_ view: UIView) -> Bool {
-            (view as? UINavigationBar)?.topItem?.title == "Studio Mac" || view.subviews.contains(where: showsApproval)
-        }
-        return scene.windows.first { !$0.isHidden && showsApproval($0) }
-    }
-
-    private static func wait(_ what: String, until condition: () -> Bool) async throws {
-        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
-        let happened = condition()
-        try #require(happened, "Timed out before \(what)")
-    }
-
     private static func card(offersRemember: Bool = true) -> HostApprovalCard {
         HostApprovalCard(id: UUID(), title: "Approve agent launch?", reason: "Launch Claude.", scope: nil,
                          offersRemember: offersRemember, rememberByDefault: false, source: "graftty / fix-login",

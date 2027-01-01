@@ -116,6 +116,7 @@
 		5DE7A11B00000000000000A1 /* SideRailInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DE7A11B00000000000000A2 /* SideRailInteractionTests.swift */; };
 		C884042022907BF506A68229 /* MobileTerminalRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD7111C7715A8F8F41E2C8A /* MobileTerminalRegistryTests.swift */; };
 		CAF2F1261BE1D2E9862B28E7 /* PreviewCapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6717C8CFDA2A367AD3F5421F /* PreviewCapTests.swift */; };
+		CD8E48E59D88924F0A473D68 /* HostApprovalWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33D0291D149D6D15EE94F854 /* HostApprovalWindowTests.swift */; };
 		CE7895E804A9365622D8D33C /* SSHTerminalLoopbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9253D88D71A6DBEE9A8146C /* SSHTerminalLoopbackTests.swift */; };
 		D180563748C10B8F2CFCE625 /* RemoteBrowserButtonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A2E2CD7C1629DD4B74B5A5E /* RemoteBrowserButtonTests.swift */; };
 		D1DF82B8DB0D2157D4883F8D /* HostStoreCompatibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BC2D6F9C7AE51A25327AFA /* HostStoreCompatibilityTests.swift */; };
@@ -236,6 +237,7 @@
 		2E297959F982E90ED939C39C /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		2F8661072B5A91A28C0F46B5 /* BiometricGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricGateTests.swift; sourceTree = "<group>"; };
 		31624370E81298A9DD5E284B /* GrafttyRemoteClientTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = GrafttyRemoteClientTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		33D0291D149D6D15EE94F854 /* HostApprovalWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HostApprovalWindowTests.swift; path = ../../Tests/GrafttyMobileKitTests/UI/HostApprovalWindowTests.swift; sourceTree = "<group>"; };
 		3A4E23E7D15FDB354063BF2C /* RootViewSizeClassTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootViewSizeClassTests.swift; sourceTree = "<group>"; };
 		3D25E071713009F00061D699 /* LaunchScreenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchScreenTests.swift; sourceTree = "<group>"; };
 		3E56275CF0FCFE37F85EFC75 /* SessionClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionClientTests.swift; sourceTree = "<group>"; };
@@ -609,6 +611,7 @@
 			children = (
 				F5748380A8C491DC269B570B /* ChromeTabViewerTests.swift */,
 				1C5DCC2A2DCDCD055596CF18 /* FirstRunTests.swift */,
+				33D0291D149D6D15EE94F854 /* HostApprovalWindowTests.swift */,
 				2CB56C09547732A7C94AAB02 /* HostBrowserProxyTests.swift */,
 				0EBD33190F7D4128236D0E28 /* IPadRootLayoutLandscapeTests.swift */,
 				9A8EA8C63ADB0F23DB68CA6A /* QuestionKeyboardTests.swift */,
@@ -1183,6 +1186,7 @@
 				1C0AE3EB0FB44D3B57E6FDD1 /* AgentChatScrollRailTests.swift in Sources */,
 				6B398E06DA82E2584FB5E129 /* ChromeTabViewerTests.swift in Sources */,
 				8C859CF9A1894FCE4356B2CB /* FirstRunTests.swift in Sources */,
+				CD8E48E59D88924F0A473D68 /* HostApprovalWindowTests.swift in Sources */,
 				47453C7702697742D415A0AB /* HostBrowserProxyTests.swift in Sources */,
 				3138F25737D902148EBC6862 /* IPadRootLayoutLandscapeTests.swift in Sources */,
 				132AF2CB2F76CA9F44FB7DB4 /* LayoutPassProbe.swift in Sources */,
