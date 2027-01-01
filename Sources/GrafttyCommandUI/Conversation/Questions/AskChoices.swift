@@ -97,6 +97,11 @@ private struct AskChoiceRow: View {
                 mark.frame(height: metrics.shared.body.line)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(choice.name).askText(metrics.shared.body, ConversationMetrics.strong).foregroundStyle(style.palette.text)
+                        .background {
+                            if isPicked {
+                                GeometryReader { Color.clear.preference(key: AskPickedNameKey.self, value: $0.frame(in: .named(AskPickedNameKey.space)).origin) }
+                            }
+                        }
                     if let about = choice.about {
                         Text(about).askText(metrics.shared.small).foregroundStyle(style.palette.quiet)
                     }
@@ -125,6 +130,13 @@ private struct AskChoiceRow: View {
             .frame(width: metrics.mark, height: metrics.mark)
             .accessibilityHidden(true)
     }
+}
+
+/// Where the first picked choice shows its name.
+struct AskPickedNameKey: PreferenceKey {
+    static let space = "conversation.ask"
+    static let defaultValue: CGPoint? = nil
+    static func reduce(value: inout CGPoint?, nextValue: () -> CGPoint?) { value = value ?? nextValue() }
 }
 
 /// What a choice changes, in lists that are never cut.

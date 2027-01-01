@@ -6658,6 +6658,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
 
+**CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

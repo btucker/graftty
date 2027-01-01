@@ -16,6 +16,7 @@ struct AskSheet: View {
     @State private var titleHeight: CGFloat = 0
     @State private var askedHeight: CGFloat = 0
     @State private var fieldHeight: CGFloat = 0
+    @State private var pickedName: CGPoint?
     @Environment(ConversationReadBack.self) private var readBack: ConversationReadBack?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,6 +34,8 @@ struct AskSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .preference(key: ConversationCoveredHeightKey.self, value: min(stops.height(stop), stops.height(stop == .typing ? .typing : .low)))
         }
+        .coordinateSpace(.named(AskPickedNameKey.space))
+        .onPreferenceChange(AskPickedNameKey.self) { [$pickedName] in $pickedName.wrappedValue = $0 }
         .animation(moving, value: stop)
         .onAppear { readFrom = readBack?.distance ?? 0 }
         .onChange(of: stop) { if stop == .low { readFrom = readBack?.distance ?? 0 } }
@@ -94,7 +97,7 @@ struct AskSheet: View {
                         Text(lift.name).askText(metrics.shared.small)
                         if stop != .title { Image(systemName: stop == .full ? "chevron.down" : "chevron.up").font(.system(size: metrics.shared.detail.size)) }
                     }
-                    .foregroundStyle(style.palette.text)
+                    .foregroundStyle(style.palette.yours)
                     .frame(minHeight: metrics.shared.mainButtonTarget).contentShape(Rectangle())
                 }
                 .buttonStyle(AskPressStyle())
@@ -201,7 +204,7 @@ struct AskSheet: View {
             AskProblem(answer: answer, style: style).padding(.horizontal, metrics.textInset)
             if content.answer != .terminal {
                 VStack(alignment: .leading, spacing: 0) {
-                    if stop == .typing, let name = chip { chipLabel(name) }
+                    if stop == .typing, let chip { AskChip(name: chip, start: pickedName, style: style) }
                     HStack(alignment: .bottom, spacing: 0) {
                         AskNote(text: Binding(get: { answer.note }, set: { answer.note = $0 }), isFocused: $isNoteFocused,
                                 prompt: actions.notePrompt, metrics: metrics, theme: style.theme, palette: style.palette, isFramed: false,
@@ -231,15 +234,6 @@ struct AskSheet: View {
         return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
-    private func chipLabel(_ name: String) -> some View {
-        Text(name).askText(metrics.shared.small, ConversationMetrics.strong).foregroundStyle(style.palette.sunk).lineLimit(1)
-            .padding(AskMetrics.chipInsets)
-            .background(style.palette.yours, in: RoundedRectangle(cornerRadius: AskMetrics.chipRadius, style: .circular))
-            .padding(.top, metrics.gap).padding(.horizontal, metrics.gap)
-            .accessibilityLabel("Your pick: \(name)")
-            .accessibilityIdentifier("conversation.ask.chip")
-    }
-
     /// An arrow while nothing has to be explained, and words once something does.
     private var sendButton: some View {
         let shared = metrics.shared, title = actions.sendTitle
@@ -262,6 +256,39 @@ struct AskSheet: View {
         .disabled(!actions.canSend)
         .accessibilityLabel(title)
         .accessibilityIdentifier("conversation.ask.send")
+    }
+}
+
+/// The pick in the message box. It starts over the choice's name and moves to its place.
+private struct AskChip: View {
+    let name: String
+    let style: AskStyle
+    /// Kept from when the chip appears, because typing moves the choice.
+    @State private var start: CGPoint?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(name: String, start: CGPoint?, style: AskStyle) {
+        self.name = name
+        self.style = style
+        _start = State(initialValue: start)
+    }
+
+    var body: some View {
+        let metrics = style.metrics
+        Text(name).askText(metrics.shared.small, ConversationMetrics.strong).foregroundStyle(style.palette.sunk).lineLimit(1)
+            .padding(AskMetrics.chipInsets)
+            .background(style.palette.yours, in: RoundedRectangle(cornerRadius: AskMetrics.chipRadius, style: .circular))
+            .accessibilityLabel("Your pick: \(name)")
+            .accessibilityIdentifier("conversation.ask.chip")
+            .visualEffect { [start = reduceMotion ? nil : start] chip, geometry in chip.offset(Self.offset(from: start, to: geometry.frame(in: .named(AskPickedNameKey.space)).origin)) }
+            .padding(.top, metrics.gap).padding(.horizontal, metrics.gap)
+            .transition(.identity)
+            .onAppear { withAnimation(ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion)) { start = nil } }
+    }
+
+    private nonisolated static func offset(from name: CGPoint?, to chip: CGPoint) -> CGSize {
+        guard let name else { return .zero }
+        return CGSize(width: name.x - chip.x - AskMetrics.chipInsets.leading, height: name.y - chip.y - AskMetrics.chipInsets.top)
     }
 }
 

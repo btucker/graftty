@@ -41,7 +41,7 @@ struct AskViewTests {
             commands.compactMap { if case .answer(_, _, let decision, let mode, let note) = $0 { (decision, mode, note) } else { nil } }
         }
 
-        init(_ events: [ConversationEvent], size: CGSize, host agent: AskHost, readBack: CGFloat = 0,
+        init(_ events: [ConversationEvent], size: CGSize, host agent: AskHost, readBack: CGFloat = 0, movesSlowly: Bool = false,
              outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
@@ -62,7 +62,8 @@ struct AskViewTests {
             let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
                 AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
-                    .environment(\._accessibilityReduceMotion, true)
+                    .environment(\._accessibilityReduceMotion, !movesSlowly)
+                    .transaction { if movesSlowly { $0.animation = $0.animation?.speed(0.02) } }
                     .frame(width: size.width, height: size.height)
             }
             var hosting = NSHostingView(rootView: root(size))
@@ -142,7 +143,22 @@ struct AskViewTests {
             await settle()
         }
 
-        func shows(_ id: String) -> Bool { accessibilityFrame("conversation.ask.\(id)", in: host) != nil }
+        func shows(_ id: String) -> Bool { frame(id) != nil }
+        /// In the window, from its bottom left.
+        func frame(_ id: String) -> CGRect? { accessibilityFrame("conversation.ask.\(id)", in: host).map(window.convertFromScreen) }
+
+        func draws(_ color: Color, in id: String) throws -> Bool {
+            let frame = try #require(frame(id)), bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width, wanted = try #require(NSColor(color).usingColorSpace(.sRGB))
+            return (Int(frame.minX * scale)..<Int(frame.maxX * scale)).contains { x in
+                (Int((host.bounds.height - frame.maxY) * scale)..<Int((host.bounds.height - frame.minY) * scale)).contains { y in
+                    guard let drawn = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return abs(drawn.redComponent - wanted.redComponent) + abs(drawn.greenComponent - wanted.greenComponent)
+                        + abs(drawn.blueComponent - wanted.blueComponent) < 0.1
+                }
+            }
+        }
         func says(_ text: String) -> Bool { accessibilityContainsText(text, in: host) }
 
         func views<View: NSView>(_ type: View.Type) -> [View] {
@@ -216,9 +232,9 @@ struct AskViewTests {
     private nonisolated static let wide = CGSize(width: 1000, height: 700), narrow = CGSize(width: 393, height: 700)
 
     private func withChat(_ events: [ConversationEvent], size: CGSize = wide, host: AskHost = .init(agentName: "Claude"), readBack: CGFloat = 0,
-                          outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
+                          movesSlowly: Bool = false, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
                           _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(events, size: size, host: host, readBack: readBack, outcome: outcome)
+        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, outcome: outcome)
         defer { chat.close() }
         try await body(chat)
     }
@@ -394,6 +410,18 @@ struct AskViewTests {
             await answered(chat)
             await chat.arrives(.record(.init(id: "new", actor: .user, body: .message(.init(text: "And the docs")))))
             #expect(!chat.shows("next"))
+        }
+    }
+
+    @Test func theOfferIsAtTheLeadingEdgeOfAWideWindow() async throws {
+        let host = AskHost(agentName: "Claude", next: .init(name: "main", question: "Clear the build files?"), openNext: {})
+        let question = ask(.init(kind: .question, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes")])]))
+        try await withChat(question, size: .init(width: 1440, height: 700), host: host) { chat in
+            await chat.press("choice.0.0")
+            await chat.press("send")
+            await chat.arrives(.record(.init(id: "ask", turnID: "turn-1", actor: .agent, body: .ask(.init(kind: .question, state: .answered(summary: "Yes"))))))
+            let end = try #require(chat.frame("next.dismiss")).maxX
+            #expect(end <= ConversationMetrics.maximumBoxWidth)
         }
     }
 
@@ -594,6 +622,26 @@ struct AskViewTests {
             chat.window.makeFirstResponder(nil)
             await chat.wait { !chat.shows("chip") }
             #expect(!chat.shows("chip"))
+        }
+    }
+
+    @Test("@spec CHAT-6.34: When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on.",
+          arguments: [true, false])
+    func thePickMovesIntoTheChip(moves: Bool) async throws {
+        try await withChat(SampleConversation.question.events, size: Self.narrow, movesSlowly: moves) { chat in
+            await chat.press("choice.0.0")
+            let choice = try #require(chat.frame("choice.0.0"))
+            chat.window.makeFirstResponder(chat.editor("Add a note"))
+            await chat.wait { chat.shows("chip") }
+            let start = try #require(chat.frame("chip"))
+            #expect(choice.intersects(start) == moves, "The chip starts at \(start), and the choice is at \(choice)")
+        }
+    }
+
+    @Test func theButtonThatRaisesThePlanHasTheColorOfALink() async throws {
+        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
+            let isLink = try chat.draws(ConversationPalette(theme: .fallback).yours, in: "lift")
+            #expect(isLink)
         }
     }
 

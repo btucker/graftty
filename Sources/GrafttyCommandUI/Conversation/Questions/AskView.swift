@@ -229,6 +229,7 @@ public struct AskOffer: View {
             .padding(.leading, style.metrics.outerInsets.leading + style.metrics.textInset)
             .padding(.trailing, style.metrics.outerInsets.trailing)
             .frame(maxWidth: ConversationMetrics.maximumBoxWidth)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
