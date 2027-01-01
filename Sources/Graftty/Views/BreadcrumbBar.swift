@@ -44,6 +44,8 @@ struct BreadcrumbBar: View {
     /// A narrow header leaves out the project name and folds the ports, so that the worktree's name keeps the room.
     /// Kept instead of the width, so that a resize does not rebuild the header at every step.
     @State private var isNarrow = false
+    /// Which of `forms` the header has room for, as `HeaderFormLayout` found.
+    @State private var formIndex = 0
 
     /// Leading inset wide enough to clear the three traffic-light buttons
     /// plus the sidebar-toggle button macOS parks to their right when the
@@ -65,26 +67,24 @@ struct BreadcrumbBar: View {
             .modifier(WorkspaceControlGlass())
             .layoutPriority(2)
 
-            // The project name shows only while everything fits whole. One choice decides
-            // that for the names and the chips together, so it flips once as the width changes.
-            ViewThatFits(in: .horizontal) {
-                if !isNarrow {
-                    HStack(spacing: 8) {
-                        historyButton { breadcrumbLabel(showsProject: true) }
-                        chips()
-                    }
-                }
-                FitsAtMinimumWidth {
-                    HStack(spacing: 8) {
-                        historyButton { breadcrumbLabel(showsProject: false) }
-                        fittingChips().layoutPriority(1)
-                    }
-                }
-                // The icon goes before any chip does, and then the name shortens to about a letter.
+            HeaderFormLayout(forms: forms, shownIndex: formIndex) {
                 HStack(spacing: 8) {
-                    historyButton { shortLabel }
-                    fittingChips(orNone: true).layoutPriority(1)
+                    historyButton { nameLabel(form.name) }
+                    ForEach(form.chips, id: \.self) { chip($0).worktreeHeaderWashText().layoutPriority(1) }
                 }
+                Color.clear.onGeometryChange(for: Int.self) { Int($0.size.width.rounded()) } action: { formIndex = $0 }
+                // Measured, never shown. Resizing the window would build `ViewThatFits`'s choices again at every step.
+                ForEach(HeaderForm.pieces(of: forms), id: \.self) { piece in
+                    Group {
+                        switch piece {
+                        case .name(let name): withChevron { nameLabel(name) }
+                        case .chip(let kind): chip(kind)
+                        }
+                    }
+                    .layoutValue(key: HeaderPieceKey.self, value: piece)
+                }
+                .transaction { $0.disablesAnimations = true }
+                .hidden()
             }
             // While the sidebar slides, this moves as one piece and changes form at once;
             // otherwise the new names would fly in over the controls beside them.
@@ -144,53 +144,56 @@ struct BreadcrumbBar: View {
         .animation(.easeInOut(duration: 0.25), value: sidebarHidden)
     }
 
-    /// Only the first choice that fits exists, so no chip is cut off or clickable while hidden.
-    private func fittingChips(orNone: Bool = false) -> some View {
-        ViewThatFits(in: .horizontal) {
-            chips(foldsPorts: isNarrow)
-            chips(foldsPorts: true)
-            foldedChip()
-            foldedChip(iconOnly: true)
-            // Only a header too narrow for the smallest window gets here.
-            if orNone { Color.clear.frame(width: 0, height: 0) }
-        }
+    private var forms: [HeaderForm] {
+        HeaderForm.all(isNarrow: isNarrow, hasPullRequest: prInfo != nil, portCount: portChips.all.count)
     }
 
-    private func chips(foldsPorts: Bool = false) -> some View {
-        HStack(spacing: 8) {
+    /// The only form that is built to be seen, so no chip is cut off or clickable while hidden.
+    private var form: HeaderForm {
+        let forms = forms
+        return forms[min(formIndex, forms.count - 1)]
+    }
+
+    @ViewBuilder private func chip(_ chip: HeaderForm.Chip) -> some View {
+        switch chip {
+        case .pullRequest:
             if let prInfo {
                 PRButton(info: prInfo, theme: theme, onRefresh: onRefreshPR, compact: true)
                     .fixedSize()
                     .accessibilityIdentifier("header.pr")
-                    .worktreeHeaderWashText()
             }
-            if foldsPorts, portChips.all.count > 1 {
-                HeaderFoldedChip(menu: HeaderChipMenu(ports: portChips.all, onOpenPort: onOpenPort), theme: theme)
-                    .worktreeHeaderWashText()
-            } else {
-                HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
-                    .worktreeHeaderWashText()
-            }
+        case .ports:
+            HeaderPortChipsView(chips: portChips, theme: theme, onOpen: onOpenPort)
+        case .foldedPorts:
+            HeaderFoldedChip(menu: HeaderChipMenu(ports: portChips.all, onOpenPort: onOpenPort), theme: theme)
+        case .foldedAll, .foldedIcon:
+            HeaderFoldedChip(menu: HeaderChipMenu(prInfo: prInfo, onRefreshPR: onRefreshPR, ports: portChips.all, onOpenPort: onOpenPort),
+                             theme: theme, iconOnly: chip == .foldedIcon)
         }
     }
 
-    /// The pull request and the ports in one chip.
-    private func foldedChip(iconOnly: Bool = false) -> some View {
-        HeaderFoldedChip(menu: HeaderChipMenu(prInfo: prInfo, onRefreshPR: onRefreshPR, ports: portChips.all, onOpenPort: onOpenPort),
-                         theme: theme, iconOnly: iconOnly)
-            .worktreeHeaderWashText()
+    @ViewBuilder private func nameLabel(_ name: HeaderForm.Name) -> some View {
+        switch name {
+        case .withProject: breadcrumbLabel(showsProject: true)
+        case .worktree: breadcrumbLabel(showsProject: false)
+        case .short: shortLabel
+        }
+    }
+
+    private func withChevron(@ViewBuilder label: () -> some View) -> some View {
+        HStack(spacing: 4) {
+            label()
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(theme.foreground.opacity(0.55))
+        }
     }
 
     private func historyButton(@ViewBuilder label: () -> some View) -> some View {
         Button {
             showsHistory.toggle()
         } label: {
-            HStack(spacing: 4) {
-                label()
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(theme.foreground.opacity(0.55))
-            }
+            withChevron(label: label)
             .worktreeHeaderWashText()
             .contentShape(Rectangle())
         }
@@ -341,14 +344,86 @@ struct BreadcrumbBar: View {
     }
 }
 
-/// Tells `ViewThatFits` how narrow its content can be, so that a name which can
-/// shorten counts as fitting. Laid out, the content takes the width it is offered.
-private struct FitsAtMinimumWidth: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width ?? 0, height: proposal.height)) ?? .zero
+/// What the header shows of the names, and which chips stand beside them.
+private struct HeaderForm: Equatable {
+    enum Name { case withProject, worktree, short }
+    enum Chip { case pullRequest, ports, foldedPorts, foldedAll, foldedIcon }
+    enum Piece: Hashable { case name(Name), chip(Chip) }
+
+    let name: Name
+    let chips: [Chip]
+
+    /// Every form, the fullest first. The project name shows only while everything fits whole.
+    /// The worktree's icon goes before any chip does, and then its name shortens to about a letter.
+    static func all(isNarrow: Bool, hasPullRequest: Bool, portCount: Int) -> [HeaderForm] {
+        let pullRequest: [Chip] = hasPullRequest ? [.pullRequest] : []
+        let whole = pullRequest + (portCount > 0 ? [.ports] : [])
+        guard !whole.isEmpty else {
+            return (isNarrow ? [] : [.init(name: .withProject, chips: [])]) + [.init(name: .worktree, chips: []), .init(name: .short, chips: [])]
+        }
+        let chips = (isNarrow && portCount > 1 ? [] : [whole]) + (portCount > 1 ? [pullRequest + [.foldedPorts]] : []) + [[.foldedAll], [.foldedIcon]]
+        return (isNarrow ? [] : [.init(name: .withProject, chips: whole)])
+            + chips.map { .init(name: .worktree, chips: $0) }
+            // Only a header too narrow for the smallest window goes without chips.
+            + (chips + [[]]).map { .init(name: .short, chips: $0) }
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    static func pieces(of forms: [HeaderForm]) -> [Piece] {
+        var seen: Set<Piece> = []
+        return forms.flatMap { [.name($0.name)] + $0.chips.map(Piece.chip) }.filter { seen.insert($0).inserted }
+    }
+}
+
+private struct HeaderPieceKey: LayoutValueKey {
+    static let defaultValue: HeaderForm.Piece? = nil
+}
+
+/// Lays out the shown form, its first subview, and finds the first form that fits the offered width.
+/// It reports that form's index as the width of its second subview. The others are the pieces it
+/// measures, each once until the content changes.
+private struct HeaderFormLayout: Layout {
+    let forms: [HeaderForm]
+    let shownIndex: Int
+
+    /// The narrowest and the full width of each piece.
+    typealias Cache = [HeaderForm.Piece: ClosedRange<CGFloat>]
+
+    func makeCache(subviews: Subviews) -> Cache { [:] }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        measure(subviews, into: &cache)
+        let shown = subviews[0].sizeThatFits(proposal), index = fittingIndex(proposal.width, cache)
+        guard index != shownIndex else { return shown }
+        // The size must not depend on the form shown before, or the header could not get narrower than that one.
+        let range = range(of: forms[index], cache)
+        return CGSize(width: min(max(proposal.width ?? .infinity, range.lowerBound), range.upperBound), height: shown.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(subviews, into: &cache)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: CGFloat(fittingIndex(proposal.width, cache)), height: 0))
+        for subview in subviews.dropFirst(2) { subview.place(at: bounds.origin, proposal: .unspecified) }
+    }
+
+    private func measure(_ subviews: Subviews, into cache: inout Cache) {
+        guard cache.isEmpty else { return }
+        for subview in subviews {
+            guard let piece = subview[HeaderPieceKey.self] else { continue }
+            let full = subview.sizeThatFits(.unspecified).width
+            // Only the worktree's name shortens.
+            let shortens = piece == .name(.worktree) || piece == .name(.short)
+            cache[piece] = (shortens ? min(subview.sizeThatFits(.zero).width, full) : full)...full
+        }
+    }
+
+    private func range(of form: HeaderForm, _ cache: Cache) -> ClosedRange<CGFloat> {
+        let name = cache[.name(form.name)] ?? 0...0
+        let chips = form.chips.reduce(0) { $0 + 8 + (cache[.chip($1)]?.upperBound ?? 0) }
+        return name.lowerBound + chips...name.upperBound + chips
+    }
+
+    private func fittingIndex(_ width: CGFloat?, _ cache: Cache) -> Int {
+        forms.firstIndex { range(of: $0, cache).lowerBound <= width ?? .infinity } ?? forms.count - 1
     }
 }
