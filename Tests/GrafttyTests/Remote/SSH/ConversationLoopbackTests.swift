@@ -180,7 +180,8 @@ struct ConversationLoopbackTests {
 
     @Test func aHostWithoutTheNewChatSaysSo() async throws {
         try await withHost([], servesNewChat: false) { host in
-            guard case .olderHost = await host.device("mac", kind: .mac).open(nil) else { Issue.record("It served the new Chat"); return }
+            let device = try await host.device("mac", kind: .mac)
+            guard case .olderHost = await device.open(nil) else { Issue.record("It served the new Chat"); return }
         }
     }
 }
