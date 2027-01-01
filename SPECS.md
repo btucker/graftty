@@ -7910,6 +7910,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.542** If the Mac of a remote agent is no longer saved when the user chooses Show in terminal, or a message they sent, on Mac, then the application shall say at once that the message is not in the terminal's history, and shall open nothing and start no visit.
 
+**AGENT-6.543** While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.
+
 ## CLI — CLI
 
 ### CLI-1.x

@@ -2297,6 +2297,9 @@ struct RemoteBrowserButtonTests {
         #expect(notice.minY >= header.maxY && agentViewSwitch(in: page)?.accessibilityFrame == header)
     }
 
+    /// What the phone knows before it opens an agent.
+    enum KnownWorktrees: CaseIterable { case all, hostOnly, nothing, anotherHost }
+
     /// The app's own root view over a live agent, in a window whose width can change.
     @MainActor @Observable
     fileprivate final class WindowPage: AgentPageViews {
@@ -2304,6 +2307,11 @@ struct RemoteBrowserButtonTests {
         @ObservationIgnored let state: MobileAppModel
         @ObservationIgnored private let gate = BiometricGate(authenticator: BrowserUnlockAuthenticator())
         @ObservationIgnored private let hosts: HostStore
+        @ObservationIgnored let notifications: MobileAgentNotifications
+        enum Answers { case none, onlyLastRequest, all }
+        /// Which requests for a host's worktrees are answered.
+        @ObservationIgnored var answers = Answers.all
+        @ObservationIgnored private(set) var requests = 0
         @ObservationIgnored private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         @ObservationIgnored let row: WorktreePanes
         @ObservationIgnored private(set) var clients: [String: SessionClient] = [:]
@@ -2322,9 +2330,27 @@ struct RemoteBrowserButtonTests {
             state = MobileAppModel(defaults: panes.defaults, agentViews: views)
             hosts = HostStore(storeURL: folder.appendingPathComponent("hosts.json"))
             try hosts.add(panes.host)
+            notifications = MobileAgentNotifications(defaults: panes.defaults)
             for session in ["agent", "other"] { clients[session] = panes.startClient(session, reportsControl: reportsControl) }
             state.selectedHostId = panes.host.id
             state.latestWorktrees = [row]
+        }
+
+        private func worktrees(of host: Host) async throws -> [WorktreePanes] {
+            requests += 1
+            let request = requests
+            while answers == .none || (answers == .onlyLastRequest && request != requests) { try await Task.sleep(for: .milliseconds(20)) }
+            return host.id == panes.host.id ? [row] : []
+        }
+
+        private func forgetWorktrees(except known: KnownWorktrees) throws {
+            guard known != .all else { return }
+            state.latestWorktrees = []
+            state.selectedHostId = known == .hostOnly ? panes.host.id : nil
+            guard known == .anotherHost else { return }
+            let second = Host(label: "studio", baseURL: URL(string: "https://other.invalid")!)
+            try hosts.add(second)
+            state.selectedHostId = second.id
         }
 
         private static func row(asking: AttentionRecap?, knowsPane: Bool, history: WorktreeHistory?) -> WorktreePanes {
@@ -2354,10 +2380,11 @@ struct RemoteBrowserButtonTests {
 
         /// Shows the agent, or the list of worktrees. `opensSheets` is for a test
         /// that presses something inside one.
-        func mount(opening session: String? = "agent", opensSheets: Bool = false) async throws {
+        func mount(opening session: String? = "agent", opensSheets: Bool = false, knowing known: KnownWorktrees = .all) async throws {
             gate.applicationWillEnterForeground()
             await gate.authenticateOnActivation()
             state.select(hostID: panes.host.id, worktreePath: session.map { _ in "/agents" }, paneID: session)
+            try forgetWorktrees(except: known)
             setAutomation(opensSheets)
             try panes.mount(Screen(page: self), iPad: sizeClass == .regular, followsWindow: true)
         }
@@ -2371,8 +2398,8 @@ struct RemoteBrowserButtonTests {
         private struct Screen: View {
             let page: WindowPage
             var body: some View {
-                RootView(hostStore: page.hosts, gate: page.gate, notifications: MobileAgentNotifications(defaults: page.panes.defaults),
-                         appState: page.state, notificationIO: .init(fetch: { _ in [page.row] }, reopen: { _, _ in }),
+                RootView(hostStore: page.hosts, gate: page.gate, notifications: page.notifications,
+                         appState: page.state, notificationIO: .init(fetch: page.worktrees, reopen: { _, _ in }),
                          retainedPanes: page.panes.pool)
             }
         }
@@ -2554,6 +2581,55 @@ struct RemoteBrowserButtonTests {
         }
         #expect(page.terminals.isEmpty == (control == .sheetOpen) && (backToChat(in: page) == nil) == (control == .sheetOpen))
         #expect(page.state.agentViews.state.mode == .chat)
+    }
+
+    /// How an agent is opened while another host, or none, is selected.
+    enum PhoneRoute: CaseIterable { case notification, list }
+
+    @Test("@spec AGENT-6.543: While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.",
+          .enabled(if: UIDevice.current.userInterfaceIdiom == .phone), .timeLimit(.minutes(1)),
+          arguments: KnownWorktrees.allCases.map { (PhoneRoute.notification, $0) } + KnownWorktrees.allCases.dropFirst().map { (.list, $0) })
+    func chatOpensBeforeTheTerminal(from route: PhoneRoute, knowing known: KnownWorktrees) async throws {
+        let question = "Is the preview right?"
+        let page = try WindowPage(mode: .chat, sizeClass: .compact,
+                                  asking: .init(title: "Agents", completed: "Ready", next: "Review", need: question), reportsControl: true)
+        defer { page.close() }
+        let socket = page.panes.sockets[1]
+        try await reportOwner(.nobody, of: try #require(page.clients["other"]), over: socket)
+        let before = socket.sent.count
+        if route == .notification { page.answers = .none }
+        try await page.mount(opening: nil, opensSheets: route == .list, knowing: known)
+        switch route {
+        case .notification:
+            // The list asks every host first, so that the last request is the notification's own.
+            try await waitUntil("the list's requests") { page.requests == (known == .anotherHost ? 2 : 1) }
+            page.notifications.open(MobileAgentNotifications.request(for: .init(
+                identifier: "tap", pushDelivery: nil, timestamp: Date(), title: "Agents", subtitle: "", body: question,
+                route: .init(hostID: page.panes.host.id, worktreePath: "/agents", worktreeID: nil, originDeviceID: nil, paneID: "other"))))
+            try await Task.sleep(for: .milliseconds(500))
+            // A host that never answers leaves the person on the list.
+            #expect(page.terminals.isEmpty && button("Agents and context", in: page) == nil)
+            // While the list still waits for its rows.
+            page.answers = .onlyLastRequest
+        case .list:
+            try await waitUntil("the question") { controls(in: page).contains { $0.accessibilityLabel == question } }
+            try await Task.sleep(for: SidebarPointerGuard.settling + .milliseconds(200))
+            try await press(question, in: page)
+            try await press("Open", in: page)
+        }
+        var showedTerminal = false
+        try await waitUntil("Chat") {
+            showedTerminal = showedTerminal || !page.terminals.isEmpty
+            return button("Show Terminal", in: page) != nil && page.state.focusedPaneId == "other"
+        }
+        page.answers = .all
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!showedTerminal && page.terminals.isEmpty)
+        // The pane keeps the terminal view that it builds, even behind Chat.
+        #expect(page.panes.pool.cached(.init(hostID: page.panes.host.id, sessionName: "other"))?.container == nil)
+        let sent = socket.sent.dropFirst(before)
+        #expect(!sent.contains { [.control, .resize, .input, .visibility(.visible)].contains($0) }, "\(sent)")
+        #expect(page.state.agentViews.state.visits.isEmpty)
     }
 
     enum HistoryControl: CaseIterable { case line, button }
