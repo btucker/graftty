@@ -166,6 +166,13 @@ struct WorktreeEntryAttentionTests {
         #expect(restored.paneAttention[commandPane] != nil)
     }
 
+    @Test func finishedToolCallClearsLegacyAttention() {
+        var e = WorktreeEntry(path: "/wt", branch: "f")
+        e.attention = att("needs input", .agentStop)
+        e.clearAgentStopAttention(providerSessionKey: "claude:session:one", ended: .toolCall("call"))
+        #expect(e.attention == nil)
+    }
+
     @Test func missingProviderIdentityDoesNotClearPersistedAttention() {
         var e = WorktreeEntry(path: "/wt", branch: "f")
         e.attention = att("needs input", .agentStop)

@@ -6616,6 +6616,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.71** When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.
 
+**AGENT-3.72** While a Claude prompt is open, when the readable session status of the same Claude process changed after the prompt was asked and has shown no open dialog for one second, the application shall end that agent's own prompts and keep its subagents' prompts.
+
+**AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
+
+**AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.

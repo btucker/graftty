@@ -1107,7 +1107,8 @@ struct GrafttyApp: App {
                         guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
                         state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
                         state.endStoppedTurnPrompts(callerAgentID: event.agentID, runtime: event.runtime, sessionID: event.sessionID,
-                            subagentsRunning: event.subagentsRunning == true, agentsInFlight: event.agentsInFlight, at: event.stoppedAt)
+                            paneSessionName: event.paneSessionName, subagentsRunning: event.subagentsRunning == true,
+                            agentsInFlight: event.agentsInFlight, at: event.stoppedAt)
                         if let notification = state.recordStoppedTurn(
                             callerPath: event.worktree, runtime: event.runtime,
                             callerAgentID: event.agentID, sessionID: event.sessionID,
@@ -1307,6 +1308,16 @@ struct GrafttyApp: App {
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()
         services.claudeSessionRegistry.start(ticker: claudeAgentsTicker)
+        let openPrompts = OpenPromptMonitor(presence: TeamPresenceStorage(rootDirectory: TeamPresenceStorage.defaultRoot()))
+        let openPromptTicker = PollingTicker(interval: .seconds(1), pauseWhenInactive: { false })
+        services.openPromptTicker = openPromptTicker
+        openPromptTicker.start {
+            let observed = await openPrompts.observations(in: binding.wrappedValue)
+            var state = binding.wrappedValue
+            guard state.endPrompts(observed: observed) else { return }
+            binding.wrappedValue = state
+            Self.persistAppState(state)
+        }
         SidebarHostController.shared.followCloudAgents(.shared)
         CloudAgentStore.shared.start(ticker: PollingTicker.cloudAgents(),
                                      connections: CloudLibrary.shared.$connections.eraseToAnyPublisher())

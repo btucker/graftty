@@ -150,9 +150,14 @@ public struct Attention: Codable, Sendable, Equatable {
             && (asked.promptID == nil || asked.promptID != open.promptID))
     }
 
+    func isSecondDelivery(_ request: Attention) -> Bool {
+        let delivered = Set(openItems.flatMap(\.openCalls).compactMap(\.promptID))
+        return request.openCalls.contains { $0.promptID.map(delivered.contains) == true }
+    }
+
     /// A dismissed prompt is still open, so the same call asking again is a second one.
-    mutating func waitForBatchIfRepeating(_ dismissed: Attention?) {
-        guard let dismissed = dismissed?.openItems.first(where: { $0.providerSessionKey == providerSessionKey }) else { return }
+    mutating func waitForBatchIfRepeating(_ dismissed: Attention) {
+        guard let dismissed = dismissed.openItems.first(where: { $0.providerSessionKey == providerSessionKey }) else { return }
         promptCalls = promptCalls?.map { call in
             var call = call
             if dismissed.openCalls.contains(where: { $0.toolCall == call.toolCall && Self.repeats(call, $0) }) {
@@ -169,9 +174,11 @@ public struct Attention: Codable, Sendable, Equatable {
         // The shell reports a finished command once the agent itself has exited,
         // so nobody can answer its prompts anymore.
         guard source != .commandFinished else { return self }
-        if isSubagentPrompt, let existing, existing.timestamp > timestamp {
+        if source == .agentStop, let existing, existing.timestamp > timestamp {
             // A queued hook can predate a notification or another request.
             var items = existing.openItems
+            // One pane or worktree shows only the newest prompt of its top-level agents.
+            if !isSubagentPrompt, items.contains(where: { $0.source == .agentStop && !$0.isSubagentPrompt }) { return existing }
             items.insert(self, at: items.firstIndex { $0.timestamp < timestamp } ?? items.endIndex)
             return Self.showing(items) ?? existing
         }

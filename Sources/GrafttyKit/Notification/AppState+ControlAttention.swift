@@ -304,13 +304,30 @@ public extension AppState {
         return updateEveryWorktree { $0.endPrompts(end, ownedBy: key, at: date) }
     }
 
+    var openPromptSessionKeys: Set<String> {
+        Set(repos.flatMap(\.worktrees).flatMap(\.openPromptSessionKeys))
+    }
+
+    @discardableResult
+    mutating func endPrompts(observed: [String: AgentPromptObservation]) -> Bool {
+        var changed = false
+        for (key, observation) in observed {
+            changed = updateEveryWorktree { $0.endPrompts(observed: observation, ownedBy: key) } || changed
+        }
+        return changed
+    }
+
     /// Ends the prompts that cannot outlive this Stop.
     @discardableResult
     mutating func endStoppedTurnPrompts(callerAgentID: String?, runtime: TeamHookRuntime, sessionID: String?,
-                                        subagentsRunning: Bool, agentsInFlight: Bool?, at date: Date = Date()) -> Bool {
+                                        paneSessionName: String?, subagentsRunning: Bool, agentsInFlight: Bool?,
+                                        at date: Date = Date()) -> Bool {
         // Antigravity also reports a Stop while the conversation's own steps can still wait.
         let ownEnded = !(runtime == .antigravity && subagentsRunning)
             && endPrompts(.all, callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, at: date)
+        if ownEnded {
+            observePromptWaiting(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, paneSessionName: paneSessionName)
+        }
         let subagentsEnded = !subagentsRunning && agentsInFlight == false
             && clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, progressedAt: date)
         return ownEnded || subagentsEnded
@@ -319,18 +336,32 @@ public extension AppState {
     /// Matches the pane's managed agent to its own prompt, which a sibling tool call leaves open.
     mutating func observePromptWaiting(callerAgentID: String?, runtime: TeamHookRuntime, sessionID: String?,
                                        paneSessionName: String?) {
-        guard let callerAgentID, let paneSessionName,
+        guard let paneSessionName,
               let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID),
               let path = OpenResourceRouting.worktree(path: "", paneSessionName: paneSessionName, state: self)?.path else { return }
         updateWorktree(atPath: path) { worktree in
             guard let slot = worktree.paneSlot(forSessionName: paneSessionName),
-                  let index = worktree.agents.firstIndex(where: { $0.paneSlotID == slot && $0.nativeAgentID == callerAgentID })
-            else { return false }
+                  let index = worktree.agents.firstIndex(where: {
+                      $0.paneSlotID == slot && ((callerAgentID != nil && $0.nativeAgentID == callerAgentID)
+                          || (sessionID != nil && $0.providerSessionID == sessionID))
+                  }) else { return false }
             var agent = worktree.agents[index]
             guard agent.observeWaiting(worktree.hasOpenPrompt(in: slot, ownedBy: key)) else { return false }
             worktree.agents[index] = agent
             return true
         }
+    }
+
+    /// Whether the agent's own prompt is still open once `event` is applied. Its
+    /// pane must not turn busy then, because a busy pane hides its open request.
+    func staysWaiting(after event: TeamHookEvent, toolCall: String?, callerAgentID: String?, runtime: TeamHookRuntime,
+                      sessionID: String?, paneSessionName: String, at date: Date = Date()) -> Bool {
+        guard let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID),
+              var worktree = OpenResourceRouting.worktree(path: "", paneSessionName: paneSessionName, state: self),
+              let slot = worktree.paneSlot(forSessionName: paneSessionName),
+              worktree.hasOpenPrompt(in: slot, ownedBy: key) else { return false }
+        worktree.endPrompts(AgentHookAttentionTransition.endedPrompts(event: event, toolCall: toolCall), ownedBy: key, at: date)
+        return worktree.hasOpenPrompt(in: slot, ownedBy: key)
     }
 
     /// Applies a hook that only raises or ends prompts.

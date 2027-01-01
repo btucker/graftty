@@ -141,6 +141,9 @@ public final class ClaudeSessionRegistry {
             sessionID = progress.sessionID ?? progress.agentID
             pane = progress.paneSessionName; occurredAt = progress.progressedAt
             attentionReason = progress.attentionReason
+            if let pane, attentionReason == nil, appState.staysWaiting(
+                after: hook, toolCall: progress.toolCall, callerAgentID: progress.agentID, runtime: runtime,
+                sessionID: progress.sessionID, paneSessionName: pane, at: occurredAt) { return }
         case .stop(let stop):
             path = stop.worktree; runtime = stop.runtime; event = .stop
             sessionID = stop.sessionID ?? stop.agentID
@@ -149,7 +152,8 @@ public final class ClaudeSessionRegistry {
         case .recap, .response, .prompt:
             return
         }
-        guard let pane, appState.worktree(forPath: path)?.paneSlot(forSessionName: pane) != nil else { return }
+        guard let pane, OpenResourceRouting.hasPane(pane, path: path, isPrompt: attentionReason != nil, state: appState)
+        else { return }
         recordHook(runtime: runtime, event: event, sessionID: sessionID, paneSessionName: pane,
                    attentionReason: attentionReason, subagentsRunning: subagentsRunning, occurredAt: occurredAt)
     }

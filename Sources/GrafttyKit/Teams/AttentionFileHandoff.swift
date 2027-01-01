@@ -578,7 +578,7 @@ public struct AttentionFileHandoff: Sendable {
     public func remove(_ files: [URL]) throws {
         var firstFailure: (any Error)?
         for file in files {
-            do { try FileManager.default.removeItem(at: file) } catch { firstFailure = firstFailure ?? error }
+            do { try removeIfPresent(file) } catch { firstFailure = firstFailure ?? error }
         }
         if let firstFailure { throw firstFailure }
     }
@@ -674,10 +674,15 @@ public struct AttentionFileHandoff: Sendable {
                 continue
             }
             try handle(event)
-            if removeHandled { try FileManager.default.removeItem(at: file) }
+            if removeHandled { try removeIfPresent(file) }
             handled.append(file)
         }
         return handled
+    }
+
+    /// A hook deletes its queued prompt once the socket confirms it, even while a drain holds that prompt.
+    private func removeIfPresent(_ file: URL) throws {
+        do { try FileManager.default.removeItem(at: file) } catch CocoaError.fileNoSuchFile {}
     }
 
     private func reportURL(worktree: String, agentID: String) -> URL {

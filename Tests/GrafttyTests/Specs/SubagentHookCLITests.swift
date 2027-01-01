@@ -1,5 +1,5 @@
 import Foundation
-import GrafttyKit
+@testable import GrafttyKit
 import Testing
 @testable import GrafttyCLI
 
@@ -92,5 +92,67 @@ struct SubagentHookCLITests {
         #expect(sent.subagentID == "sub-a")
         #expect(sent.subagentToolCall == nil)
         #expect(try message(.stop, payload: ["hook_event_name": "SubagentStop"]) == nil)
+    }
+}
+
+/// A provider can end a hook while it waits for a host that accepts no connection.
+@Suite("Prompt hooks queue their events before they contact the host")
+struct PromptHookQueueTests {
+    @Test(.timeLimit(.minutes(1)))
+    func promptIsQueuedFirst() async throws {
+        let queued = try await queuedAtFirstConnection(["claude", "permission-request"], payload: [
+            "session_id": "session", "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash", "tool_input": ["command": "touch a"]])
+        #expect(queued.contains { if case .prompt(let event) = $0 { event.request.attentionReason == .permission } else { false } })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func finishedQuestionIsQueuedFirst() async throws {
+        let payload: [String: Any] = ["session_id": "session", "hook_event_name": "PostToolUse",
+                                      "tool_name": "request_user_input", "tool_input": ["questions": []]]
+        let queued = try await queuedAtFirstConnection(["codex", "post-tool-use"], payload: payload)
+        #expect(queued.contains {
+            guard case .progress(let event) = $0 else { return false }
+            return event.hookEvent == .postToolUse && event.toolCall == AgentStopHookFilter.toolCallKey(stdinJSON: payload)
+        })
+    }
+
+    /// The events that wait in the queue when the hook first connects to the host.
+    @MainActor
+    private func queuedAtFirstConnection(_ hook: [String], payload: [String: Any]) async throws -> [AttentionFileActivityEvent] {
+        let root = URL(fileURLWithPath: "/private/tmp/graftty-hook-\(UUID().uuidString.prefix(8))")
+        let repo = root.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        try AppState(repos: [RepoEntry(path: repo.path, displayName: "Repo", worktrees: [
+            WorktreeEntry(path: repo.path, branch: "main", state: .running)])]).save(to: root.appendingPathComponent("Library/Application Support/Graftty"))
+        let socket = root.appendingPathComponent("s").path
+        let listener = try LocalIPC.makeUnixListener(path: socket, backlog: 8)
+        defer { close(listener) }
+
+        let process = Process(), input = Pipe()
+        process.executableURL = try OpenCLITests().openExecutable()
+        process.arguments = ["team", "hook"] + hook
+        process.currentDirectoryURL = repo
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": root.path, "CFFIXED_USER_HOME": root.path, "GRAFTTY_SOCK": socket,
+                               "GRAFTTY_ATTENTION_DIR": root.appendingPathComponent("attention").path, "ZMX_SESSION": "pane"]
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit() }
+        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+        try input.fileHandleForWriting.close()
+
+        var pending = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        while poll(&pending, 1, 0) == 0 {
+            try #require(process.isRunning, "The hook ended without contacting its host")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        var queued: [AttentionFileActivityEvent] = []
+        try AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+            .consumeActivities(acceptingWorktree: { _ in true }) { queued.append($0) }
+        return queued
     }
 }

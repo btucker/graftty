@@ -42,6 +42,11 @@ public enum AgentHookAttentionClassifier {
         return nil
     }
 
+    public static func finishesQuestion(runtime: TeamHookRuntime, event: TeamHookEvent, stdinJSON: [String: Any]) -> Bool {
+        (event == .postToolUse || event == .postToolUseFailure)
+            && reason(runtime: runtime, event: .preToolUse, stdinJSON: stdinJSON) != nil
+    }
+
     private static func normalizedToolName(_ value: String) -> String {
         value.components(separatedBy: CharacterSet.alphanumerics.inverted)
             .joined()
@@ -119,6 +124,10 @@ public enum AgentHookAttentionIdentity {
     /// Starts the key of every prompt of one subagent, or of every subagent in the session.
     static func subagentPrefix(parent: String, subagentID: String? = nil) -> String {
         parent + subagentMarker + (subagentID.map { $0 + ":" } ?? "")
+    }
+
+    static func sessionKey(of key: String) -> String {
+        key.range(of: subagentMarker).map { String(key[..<$0.lowerBound]) } ?? key
     }
 
     static func isSubagentKey(_ key: String) -> Bool { key.contains(subagentMarker) }

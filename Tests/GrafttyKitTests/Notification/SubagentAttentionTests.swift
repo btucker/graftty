@@ -395,11 +395,13 @@ struct SubagentAttentionTests {
         #expect(try await listed(platform).isEmpty)
     }
 
-    @Test func delayedPermissionRespectsNewerPaneEvents() throws {
+    @Test(arguments: ["a", nil])
+    func delayedPermissionRespectsNewerPaneEvents(subagent: String?) throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()
         let slot = try #require(platform.state.worktree(forPath: "/repo")?.splitTree.allLeaves.first)
         let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
-            sessionID: "session", paneSessionName: platform.paneSession, subagentID: "a", subagentAttentionReason: .permission)
+            sessionID: "session", paneSessionName: platform.paneSession, attentionReason: subagent == nil ? .permission : nil,
+            subagentID: subagent, subagentAttentionReason: subagent == nil ? nil : .permission)
         let t = Date()
         for source: AttentionSource in [.userNotify, .commandFinished] {
             let newer = Attention(text: "Finished", timestamp: t, source: source)

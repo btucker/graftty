@@ -202,6 +202,7 @@ struct TeamHook: ParsableCommand {
     }
 
     func run() throws {
+        let hookStartedAt = Date()
         // Drain the hook event JSON the runtime writes to our stdin
         // BEFORE doing anything else. If we exit without consuming it,
         // the runtime's write syscall hits EPIPE and reports "failed to
@@ -293,7 +294,6 @@ struct TeamHook: ParsableCommand {
             AttentionReportIdentity.currentAgentID(worktreePath: worktreePath, runtime: runtime, sessionID: resolvedSessionID)
                 ?? resolvedSessionID.map { TeamAgentIdentity(runtime: runtime, nativeSessionID: $0).rawValue }
         }
-        let hookStartedAt = Date()
         let toolCall = AgentStopHookFilter.toolCallKey(stdinJSON: stdinPayload)
         func stageAttentionProgress() {
             try? AttentionFileHandoff().progress(
@@ -332,7 +332,9 @@ struct TeamHook: ParsableCommand {
                 paneSessionName: paneSessionName
             )
         }
-        if effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || attentionReason != nil {
+        // An answer that overtakes its queued question through the socket would leave that question open.
+        if effectiveEvent == .sessionStart || effectiveEvent == .userPromptSubmit || attentionReason != nil
+            || AgentHookAttentionClassifier.finishesQuestion(runtime: runtime, event: effectiveEvent, stdinJSON: stdinPayload) {
             stageAttentionProgress()
         }
         let changedFiles = ContextReporting.changedFiles(stdinPayload, event: effectiveEvent, transcriptWrite: transcriptWrite)
@@ -350,13 +352,16 @@ struct TeamHook: ParsableCommand {
             : .unknown
         // Send before Attention's Stop handoff, which can return without a team hook.
         // This one-way message only supplies provider evidence; it does not change liveness.
-        try? SocketClient.send(.providerActivity(
-            callerWorktree: worktreePath,
-            runtime: runtime,
-            sessionID: resolvedSessionID,
-            paneSessionName: paneSessionName,
-            activity: providerSleepActivity
-        ))
+        // A prompt's own request carries the same evidence, and must be queued before any wait for the host.
+        if attentionReason == nil {
+            try? SocketClient.send(.providerActivity(
+                callerWorktree: worktreePath,
+                runtime: runtime,
+                sessionID: resolvedSessionID,
+                paneSessionName: paneSessionName,
+                activity: providerSleepActivity
+            ))
+        }
         if effectiveEvent == .stop,
            let action = try? AttentionFileHandoff().stop(
                 worktree: worktreePath,
@@ -399,7 +404,8 @@ struct TeamHook: ParsableCommand {
             agentsInFlight: agentsInFlight,
             attentionAction: attentionReason == .permission ? PermissionAction.phrase(stdinJSON: stdinPayload) : nil,
             toolCall: toolCall,
-            promptID: attentionReason == nil ? nil : UUID()
+            promptID: attentionReason == nil ? nil : UUID(),
+            askedAt: attentionReason == nil ? nil : hookStartedAt
         )
         // The provider can end this hook before a busy host answers, so the
         // request waits in the queue until the host confirms it (AGENT-3.71).

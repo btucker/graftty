@@ -2149,6 +2149,67 @@ struct HeadlessHostRuntimeTests {
         #expect(try !isWaiting())
     }
 
+    @Test func agentThatExitsLeavesNoPrompt() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        func isWaiting() -> Bool { runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true }
+        func register(startedAt: Int64?) throws {
+            try runtime.presence.write(TeamPresenceRecord(teamID: "team", worktree: root.path, runtime: .codex,
+                paneSessionName: pane, pid: getpid(), processStartTimeMicroseconds: startedAt, registeredAt: Date(),
+                runtimeSessionID: "session"))
+        }
+        _ = await runtime.handle(.teamHook(TeamHookRequest(callerWorktree: root.path, runtime: .codex, event: .preToolUse,
+            sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked")))
+        try register(startedAt: ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        await runtime.endFinishedPrompts()
+        #expect(isWaiting())
+        try register(startedAt: 1)
+        await runtime.endFinishedPrompts()
+        #expect(!isWaiting())
+    }
+
+    @Test func queuedSiblingProgressDoesNotReportTheWaitingPaneBusy() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        func isBusy(afterFinishing call: String, at date: Date) throws -> Bool {
+            try handoff.progress(worktree: root.path, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, paneSessionName: pane, hookEvent: .postToolUse, toolCall: call)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.agentLiveness.livenessBySession[pane] == .busy
+        }
+        try handoff.prompt(TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane, attentionReason: .permission, toolCall: "asked"), at: start)
+        #expect(try !isBusy(afterFinishing: "sibling", at: start.addingTimeInterval(1)))
+        #expect(try isBusy(afterFinishing: "asked", at: start.addingTimeInterval(2)))
+    }
+
+    @Test func queuedPromptFromAnotherDirectoryReportsItsPaneWaiting() async throws {
+        let (root, config, initial) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = initial
+        let entered = root.appendingPathComponent("entered").path
+        state.repos[0].worktrees.append(WorktreeEntry(path: entered, branch: "entered", state: .running))
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let start = Date()
+        func isBusy(after event: TeamHookEvent, in worktree: String, reason: AgentHookAttentionReason? = nil, at date: Date) throws -> Bool {
+            try handoff.progress(worktree: worktree, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, paneSessionName: pane, hookEvent: event, attentionReason: reason)
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.agentLiveness.livenessBySession[pane] == .busy
+        }
+        #expect(try isBusy(after: .userPromptSubmit, in: root.path, at: start))
+        #expect(try !isBusy(after: .permissionRequest, in: entered, reason: .permission, at: start.addingTimeInterval(1)))
+    }
+
     @Test func fileStopClearsASubagentPromptOnceNoAgentCanOwnIt() async throws {
         let (root, config, state) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

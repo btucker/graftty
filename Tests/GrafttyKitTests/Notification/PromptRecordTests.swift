@@ -9,7 +9,7 @@ struct PromptRecordTests {
     private typealias Platform = ControlRequestCoreTests.RecordingPlatform
 
     private func hook(_ event: TeamHookEvent, reason: AgentHookAttentionReason? = nil, call: String? = nil,
-                      endsPrompts: Bool? = nil, subagent: String? = nil, session: String = "session", agent: String = "agent",
+                      endsPrompts: Bool? = nil, subagent: String? = nil, session: String = "session", agent: String? = "agent",
                       runtime: TeamHookRuntime = .claude, worktree: String = "/repo", action: String? = nil,
                       subagentsRunning: Bool = false, on platform: Platform) async {
         _ = await ControlRequestCore.handleRequest(.teamHook(
@@ -163,6 +163,76 @@ struct PromptRecordTests {
         #expect(platform.state.repos[0].worktrees[1].attention == nil)
         await hook(.userPromptSubmit, worktree: "/repo/entered", on: platform)
         #expect(try !isWaiting(platform))
+    }
+
+    private func permission(_ platform: Platform, askedAt: Date? = nil) -> TeamHookRequest {
+        TeamHookRequest(callerWorktree: "/repo", callerAgentID: "agent", runtime: .claude, event: .permissionRequest,
+                        sessionID: "session", paneSessionName: platform.paneSession, attentionReason: .permission,
+                        toolCall: "asked", promptID: UUID(), askedAt: askedAt)
+    }
+
+    /// A busy pane hides its open request from Needs Attention.
+    @Test func siblingProgressDoesNotReportTheWaitingPaneBusy() async throws {
+        let platform = try Platform()
+        await hook(.permissionRequest, reason: .permission, call: "asked", on: platform)
+        await hook(.postToolUse, call: "sibling", on: platform)
+        #expect(platform.liveness.map(\.0) == [.permissionRequest])
+        await hook(.postToolUse, call: "asked", on: platform)
+        #expect(platform.liveness.map(\.0) == [.permissionRequest, .postToolUse])
+    }
+
+    @Test func promptFromAnotherDirectoryReportsItsPaneWaiting() async throws {
+        let platform = try Platform()
+        platform.state.repos[0].worktrees.append(WorktreeEntry(path: "/repo/entered", branch: "entered", state: .running))
+        await hook(.userPromptSubmit, on: platform)
+        await hook(.postToolUse, call: "other", worktree: "/repo/entered", on: platform)
+        await hook(.permissionRequest, reason: .permission, call: "asked", worktree: "/repo/entered", on: platform)
+        #expect(platform.liveness.map(\.0) == [.userPromptSubmit, .permissionRequest])
+    }
+
+    @Test func dismissedPromptIsNotRaisedByItsSecondDelivery() async throws {
+        let platform = try Platform()
+        let request = permission(platform)
+        _ = await ControlRequestCore.handleRequest(.teamHook(request), platform: platform)
+        platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession)
+        let raisedAgain = platform.state.applyPromptHook(request) != nil
+        #expect(!raisedAgain)
+        #expect(await !isListed(platform))
+        #expect(try isWaiting(platform))
+        await hook(.postToolUse, call: "asked", on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    /// The queue keeps the batch's own time, which is earlier than the busy host's.
+    @Test func promptHandledAfterItsBatchStillEndsWithIt() async throws {
+        let platform = try Platform()
+        let asked = Date().addingTimeInterval(-10)
+        _ = await ControlRequestCore.handleRequest(.teamHook(permission(platform, askedAt: asked)), platform: platform)
+        #expect(try isWaiting(platform))
+        let batch = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
+                                    sessionID: "session", paneSessionName: platform.paneSession, endsPrompts: true)
+        platform.state.applyPromptHook(batch, at: asked.addingTimeInterval(1))
+        #expect(try !isWaiting(platform))
+    }
+
+    @Test(arguments: [true, false])
+    func managedAgentStopsWaitingAfterADeclinedPrompt(stopped: Bool) async throws {
+        let platform = try Platform()
+        var agent = ManagedAgent(name: "Claude", provider: .claude, parent: nil)
+        agent.paneSlotID = try slot(platform)
+        agent.nativeAgentID = "agent"
+        agent.providerSessionID = "session"
+        _ = agent.observeWaiting(false)
+        platform.state.repos[0].worktrees[0].agents = [agent]
+        await hook(.permissionRequest, reason: .permission, call: "asked", on: platform)
+        #expect(platform.state.repos[0].worktrees[0].agents.first?.status == .waiting)
+        if stopped {
+            await hook(.stop, on: platform)
+        } else {
+            // The CLI's PostToolBatch message carries no agent ID.
+            await hook(.permissionRequest, endsPrompts: true, agent: nil, on: platform)
+        }
+        #expect(platform.state.repos[0].worktrees[0].agents.first?.status == .running)
     }
 
     @Test func managedAgentWaitsWithItsPrompt() async throws {

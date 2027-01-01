@@ -8,6 +8,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     let monitor = WorktreeMonitor(watchContents: true)
     var task: Task<Void, Never>?
     var portTask: Task<Void, Never>?
+    var promptTask: Task<Void, Never>?
     var resourceTask: Task<Void, Never>?
     /// Repositories with a reported change.
     var dirty: Set<String> = []
@@ -44,6 +45,13 @@ final class HostMaintenance: WorktreeMonitorDelegate {
                 guard let runtime = self?.runtime else { return }
                 await runtime.refreshPortBindings()
                 try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        promptTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let runtime = self?.runtime else { return }
+                await runtime.endFinishedPrompts()
+                try? await Task.sleep(for: .seconds(1))
             }
         }
         task = Task { [weak self] in
@@ -97,7 +105,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     }
     func repositoryChanged(_ path: String) { dirty.insert(path) }
     func worktreeContentChanged(_ path: String) { dirtyWorktrees.insert(path) }
-    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; monitor.stopAll() }
+    func stop() { resourceTask?.cancel(); resourceTask = nil; runtime?.hostResources = nil; task?.cancel(); task = nil; portTask?.cancel(); portTask = nil; promptTask?.cancel(); promptTask = nil; monitor.stopAll() }
     nonisolated func worktreeMonitorDidDetectChange(_ monitor: WorktreeMonitor, repoPath: String) {
         Task { @MainActor [weak self] in self?.repositoryChanged(repoPath) }
     }
@@ -125,6 +133,11 @@ public extension HeadlessHostRuntime {
         maintenance = coordinator
         coordinator.start()
         _ = InstalledAgents.shared.current()
+    }
+
+    internal func endFinishedPrompts() async {
+        let observed = await openPrompts.observations(in: state)
+        if state.endPrompts(observed: observed) { try? save() }
     }
 
     func refreshRepository(_ path: String) async throws {
@@ -326,7 +339,8 @@ public extension HeadlessHostRuntime {
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
                 state.endStoppedTurnPrompts(callerAgentID: stop.agentID, runtime: stop.runtime, sessionID: stop.sessionID,
-                    subagentsRunning: stop.subagentsRunning == true, agentsInFlight: stop.agentsInFlight, at: stop.stoppedAt)
+                    paneSessionName: stop.paneSessionName, subagentsRunning: stop.subagentsRunning == true,
+                    agentsInFlight: stop.agentsInFlight, at: stop.stoppedAt)
                 ControlRequestCore.recordStoppedTurn(callerPath: stop.worktree, runtime: stop.runtime,
                     callerAgentID: stop.agentID, sessionID: stop.sessionID, paneSessionName: stop.paneSessionName,
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID,

@@ -265,7 +265,8 @@ public enum ControlRequestCore {
                                           attentionReason: AgentHookAttentionReason?, subagentsRunning: Bool = false,
                                           platform: any ControlPlatform) {
         guard let paneSessionName,
-              platform.state.worktree(forPath: callerPath)?.paneSlot(forSessionName: paneSessionName) != nil else { return }
+              OpenResourceRouting.hasPane(paneSessionName, path: callerPath, isPrompt: attentionReason != nil,
+                                          state: platform.state) else { return }
         platform.recordHookLiveness(runtime: runtime, event: event, sessionID: sessionID,
                                     paneSessionName: paneSessionName, attentionReason: attentionReason,
                                     subagentsRunning: subagentsRunning)
@@ -523,9 +524,15 @@ public enum ControlRequestCore {
                 handoff.confirmedAt(worktree: callerPath, agentID: callerAgentID)
             }
         }
-        recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
-                           paneSessionName: paneSessionName, attentionReason: attentionReason,
-                           subagentsRunning: subagentsRunning, platform: platform)
+        let staysWaiting = attentionReason == nil && paneSessionName.map {
+            platform.state.staysWaiting(after: event, toolCall: prompt.toolCall, callerAgentID: callerAgentID, runtime: runtime,
+                                        sessionID: sessionID, paneSessionName: $0)
+        } == true
+        if !staysWaiting {
+            recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
+                               paneSessionName: paneSessionName, attentionReason: attentionReason,
+                               subagentsRunning: subagentsRunning, platform: platform)
+        }
         let revisionBefore = platform.state.persistenceRevision
         func checkDue() -> Bool {
             let worktree = platform.state.worktree(forPath: callerPath)
@@ -540,7 +547,8 @@ public enum ControlRequestCore {
             // Saved here because a Stop that asks for a recap returns before the save below.
             // The turn is finished even if this save fails, so record it; the next save includes the clear.
             if platform.state.endStoppedTurnPrompts(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID,
-                                                    subagentsRunning: subagentsRunning, agentsInFlight: agentsInFlight) {
+                                                    paneSessionName: paneSessionName, subagentsRunning: subagentsRunning,
+                                                    agentsInFlight: agentsInFlight) {
                 try? platform.stateDidChange()
             }
             var consumedFallbackReportedAt: Date?
@@ -575,7 +583,8 @@ public enum ControlRequestCore {
                                   stoppedAt: Date(), recapReportedAt: reportedAt, turnID: turnID, platform: platform)
             }
         case .record(let reason):
-            if let (notification, path) = platform.state.recordOwnPrompt(prompt, reason: reason) {
+            if let (notification, path) = platform.state.recordOwnPrompt(
+                prompt, reason: reason, at: min(prompt.askedAt ?? .distantFuture, Date())) {
                 platform.postAgentNotification(notification, worktreePath: path)
             }
         case .clear:
