@@ -26,6 +26,10 @@ struct ConversationRowView: View {
     }
 
     @ViewBuilder private var content: some View {
+        if let end = part.place.end { RequestEndRow(end: end, context: context) } else { row }
+    }
+
+    @ViewBuilder private var row: some View {
         switch part.row.content {
         case .message(let record):
             if case .message(let message) = record.body { MessageRow(record: record, message: message, part: part, context: context) }

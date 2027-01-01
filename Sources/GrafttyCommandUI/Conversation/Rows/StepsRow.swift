@@ -25,9 +25,13 @@ struct StepsRow: View {
             }
             .padding(.leading, ConversationMetrics.stepIndent)
         } else if group.steps.isEmpty {
+            #if os(macOS)
             ActivityLine(group: group, since: part.setting.workingSince, context: context)
                 .conversationText(context.metrics.small)
                 .foregroundStyle(context.palette.quiet)
+            #else
+            PhoneActivityLine(group: group, since: part.setting.workingSince, context: context)
+            #endif
         } else {
             summary
         }
@@ -37,24 +41,32 @@ struct StepsRow: View {
 
     private var summary: some View {
         Button { context.open.toggle(part.id, in: part.id) } label: {
-            HStack(spacing: 0) {
-                Image(systemName: "chevron.right").imageScale(.small)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    .animation(ConversationMotion.animation(ConversationMotion.arrow, reduceMotion: reduceMotion), value: isOpen)
-                    .frame(width: ConversationMetrics.stepIndent, alignment: .leading)
-                    .accessibilityHidden(true)
-                if group.isCurrent {
-                    ActivityLine(group: group, since: part.setting.workingSince, context: context)
-                } else {
-                    Text(ConversationStepText.summary(group)).multilineTextAlignment(.leading)
-                }
-            }
-            .conversationText(context.metrics.small)
-            .padding(.vertical, ConversationMetrics.spaceAfterName)
+            #if os(macOS)
+            line
+            #else
+            if group.isCurrent { PhoneActivityLine(group: group, since: part.setting.workingSince, context: context) } else { line }
+            #endif
         }
         .buttonStyle(ConversationQuietStyle(context: context))
         .accessibilityValue(isOpen ? "Open" : "Closed")
         .leading()
+    }
+
+    private var line: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "chevron.right").imageScale(.small)
+                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                .animation(ConversationMotion.animation(ConversationMotion.arrow, reduceMotion: reduceMotion), value: isOpen)
+                .frame(width: ConversationMetrics.stepIndent, alignment: .leading)
+                .accessibilityHidden(true)
+            if group.isCurrent {
+                ActivityLine(group: group, since: part.setting.workingSince, context: context)
+            } else {
+                Text(ConversationStepText.summary(group)).multilineTextAlignment(.leading)
+            }
+        }
+        .conversationText(context.metrics.small)
+        .padding(.vertical, ConversationMetrics.spaceAfterName)
     }
 }
 

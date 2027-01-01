@@ -277,7 +277,10 @@ struct ConversationListMotion {
     // MARK: Where the reader is
 
     var readingLine: (rowID: String, offset: CGFloat)? {
-        guard let held = anchor(evenWhenFollowing: true), let part = index[held.id], let row = index[parts[part].place.rowID] else { return nil }
+        guard let held = anchor(evenWhenFollowing: true), var part = index[held.id] else { return nil }
+        // The line below a request can be gone later.
+        if parts[part].place.end != nil { part += part + 1 < parts.count ? 1 : -1 }
+        guard parts.indices.contains(part), let row = index[parts[part].place.rowID] else { return nil }
         return (parts[row].id, surface.viewport.minY - placement.tops[row])
     }
 

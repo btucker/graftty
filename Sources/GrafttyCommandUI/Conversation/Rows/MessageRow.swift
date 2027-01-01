@@ -181,14 +181,13 @@ private struct DeliveryLine: View {
     let message: ConversationMessage
     let isWorking: Bool
     let context: ConversationRowContext
-    @State private var refusal: String?
-    @State private var isWaiting = false
+    @State private var commands = ConversationRowCommands()
     @State private var warnsOfFiles = false
 
     var body: some View {
         if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking) {
             HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(warnsOfFiles ? "You’ll have to attach the files again." : refusal ?? text)
+                Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? text)
                     .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
                 if warnsOfFiles {
                     Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
@@ -199,7 +198,7 @@ private struct DeliveryLine: View {
             }
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
-            .onChange(of: message.delivery) { (refusal, warnsOfFiles) = (nil, false) }
+            .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false }
         }
     }
 
@@ -214,30 +213,15 @@ private struct DeliveryLine: View {
     }
 
     private func send() {
-        perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn))
+        commands.perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn), in: context.model)
     }
 
     private func takeBack(toEdit: Bool) {
-        perform(.takeBack(id: record.id)) { if toEdit { putInDraft() } }
+        commands.perform(.takeBack(id: record.id), in: context.model) { if toEdit { putInDraft() } }
     }
 
     private func putInDraft() {
         guard !(context.model.draft.text + "\n").hasPrefix(message.text + "\n") else { return }
         context.model.draft.text = [message.text, context.model.draft.text].filter { !$0.isEmpty }.joined(separator: "\n")
-    }
-
-    private func perform(_ command: ConversationCommand, then: @escaping @MainActor () -> Void = {}) {
-        guard !isWaiting else { return }
-        isWaiting = true
-        Task { @MainActor in
-            let outcome = await context.model.perform(command)
-            isWaiting = false
-            refusal = nil
-            switch outcome {
-            case .accepted: then()
-            case .refused(let reason): refusal = reason
-            case .uncertain, .alreadyAnswered, .unknown: refusal = "It’s not known whether that worked."
-            }
-        }
     }
 }

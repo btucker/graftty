@@ -6602,6 +6602,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.41** While the steps are open, the application shall say which of them the agent's own reviewer approved without the user.
 
+**CHAT-4.42** When a request that someone asked for ends, the application shall say below it how it ended, and why if it failed, unless a row already says so.
+
+**CHAT-4.43** While a task that an answered request started still runs, the application shall name it below the request and let the user stop it there.
+
+**CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

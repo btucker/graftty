@@ -211,6 +211,7 @@ private struct ConversationListHost {
                     next[row.id] = split
                     parts += split.parts
                 }
+                if let end = ConversationRequestEnd(of: request) { parts.append(.end(end, of: request.id)) }
             }
             split = next
             host.open.rows = next.mapValues(\.row)
