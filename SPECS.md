@@ -7812,7 +7812,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.530** While a window shows its notice about a change of mode on iPhone, when the user opens another agent in that window, the application shall keep showing the notice.
 
-**AGENT-6.531** When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.
+**AGENT-6.531** When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode and control of the terminal. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.
 
 **AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
 

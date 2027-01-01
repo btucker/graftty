@@ -356,10 +356,14 @@ struct AgentViewModeTests {
     /// A Mac terminal that shares its session with other devices.
     private func surface(_ slot: PaneSlotID, backend: FakeSurfaceHandleZmxBackend, terminal: SurfaceHandleTestHarness,
                          ownership: SessionDisplayOwnershipStore) -> SurfaceHandle? {
-        SurfaceHandle(
+        let handle = SurfaceHandle(
             terminalID: slot, app: fakeApp(), worktreePath: "/repo/chat", socketPath: "/tmp/graftty.sock",
             zmxSpawnConfiguration: testSurfaceHandleSpawnConfiguration(), displayOwnershipStore: ownership,
             displayClientID: .init("mac"), surfaceFactory: terminal.factory, zmxBackendFactory: { _, _, _, _ in backend })
+        // A mounted view must not ask Ghostty about a surface that does not exist.
+        (handle?.view as? SurfaceNSView)?.surfaceOperations = .init(
+            setSize: { _, _, _ in }, size: { _ in .zero }, refresh: { _ in }, setFocus: { _, _ in })
+        return handle
     }
 
     @Test("@spec AGENT-6.537: While an agent shows Chat on Mac and another device controls its terminal, the application shall not show Take Control, and when the user sends a message, the application shall deliver it and leave control and the terminal's size as they were.")
@@ -421,7 +425,7 @@ struct AgentViewModeTests {
     /// What the window shows for the agent when the user asks for the message.
     enum HistoryStart: CaseIterable { case chat, terminalBehindAnother, terminalOnScreen }
 
-    @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.",
+    @Test("@spec AGENT-6.531: When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode and control of the terminal. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.",
           arguments: HistoryControl.allCases, HistoryStart.allCases)
     func theHistoryShowsAMessageInTheTerminal(control: HistoryControl, start: HistoryStart) async throws {
         let mode: AgentViewMode = start == .chat ? .chat : .terminal
@@ -450,6 +454,16 @@ struct AgentViewModeTests {
         var history = WorktreeHistory()
         history.record(.init(text: control == .line ? message
             : "<graftty-peer-message agent=\"/repo/layout#claude\">\(message)</graftty-peer-message>", at: Date()))
+        // Another device has control of the agent's terminal.
+        let stage = PromptPage(model: model, views: views)
+        let ownership = SessionDisplayOwnershipStore(), backend = FakeSurfaceHandleZmxBackend()
+        let handle = try #require(surface(asked, backend: backend, terminal: SurfaceHandleTestHarness(surface: fakeSurface()), ownership: ownership))
+        stage.manager.displayOwnershipStore = ownership
+        stage.manager.insertSurfaceForTesting(handle, for: asked)
+        let name = try #require(handle.zmxSessionName), phone = DisplayClientID("phone"), grid = try DisplayGrid(cols: 73, rows: 29)
+        _ = ownership.attachClient(sessionName: name, clientID: phone, kind: .ios, role: .interactive, visible: true, grid: grid)
+        try #require(ownership.claimOwner(sessionName: name, clientID: phone, kind: .ios, grid: grid).accepted)
+        let before = ownership.snapshot(sessionName: name)
         var lookups = 0
         let actions = WorktreeContextActions(openWorktree: { _, _ in false }, revealInTerminal: { request in
             await MacMessageReveal.reveal(request, chatTab: model.entry.showsChat(in: asked, views: views.state) ? model.entry.agentTab(asked) : nil,
@@ -459,7 +473,7 @@ struct AgentViewModeTests {
         })
         let page = hosted(VStack {
             WorktreeBriefContent(context: Self.context(path: entry.path, history: history)).frame(height: 300)
-            PromptPage(model: model, views: views)
+            stage
         }
         .onChange(of: model.entry.tabsOnStage, initial: true) { _, tabs in views.setStage(tabs, owner: window) }
         .environment(\.worktreeContextActions, actions).environment(\.accessibilityEnabled, true))
@@ -482,6 +496,8 @@ struct AgentViewModeTests {
         #expect(views.state.visits.mapValues(\.reason) == (mode == .chat ? [model.entry.agentTab(asked): .chosen] : [:]))
         #expect(model.entry.workspaceLayout?.isOnStage(asked) == (start != .terminalOnScreen))
         #expect(model.entry.showsChat(in: asked, views: views.state) == false)
+        #expect(ownership.snapshot(sessionName: name) == before)
+        #expect(backend.takeControlCount == 0 && backend.writes.isEmpty)
     }
 
     private static func context(path: String, history: WorktreeHistory) -> SidebarWorktreeContext {

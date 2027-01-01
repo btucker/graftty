@@ -2600,12 +2600,19 @@ struct RemoteBrowserButtonTests {
         }
     }
 
+    /// Where the user is before choosing the message of "other", which shows Chat, in the report.
+    enum ChatReportOrigin: CaseIterable { case home, iPad, iPadWithTheAgentOnStage }
+
     @Test("@spec AGENT-6.528: When the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone while its agent shows Chat, the application shall open that agent's terminal as a visit, close the report and scroll the terminal to the message once it is there, and keep the mode.", .timeLimit(.minutes(1)),
-          arguments: [UserInterfaceSizeClass.compact, .regular], HistoryControl.allCases)
-    func theReportShowsAMessageInTheTerminal(sizeClass: UserInterfaceSizeClass, control: HistoryControl) async throws {
-        let page = try messagePage(.chat, sizeClass: sizeClass, control: control)
+          arguments: ChatReportOrigin.allCases, HistoryControl.allCases)
+    func theReportShowsAMessageInTheTerminal(from origin: ChatReportOrigin, control: HistoryControl) async throws {
+        let page = try messagePage(.chat, sizeClass: origin == .home ? .compact : .regular, control: control)
         defer { page.close() }
-        try await page.mount(opening: sizeClass == .regular ? "agent" : nil, opensSheets: true)
+        try await page.mount(opening: origin == .home ? nil : origin == .iPad ? "agent" : "other", opensSheets: true)
+        if origin == .iPadWithTheAgentOnStage {
+            try await waitUntil("the agent's Chat") { button("Show Terminal", in: page) != nil && page.state.focusedPaneId == "other" }
+            #expect(page.terminals.isEmpty)
+        }
         try await chooseMessage(with: control, in: page)
         try await waitUntil("the agent's terminal") { !page.terminals.isEmpty && page.state.focusedPaneId == "other" }
         #expect(page.state.agentViews.state.visits[page.tab("other")]?.reason == .chosen)
