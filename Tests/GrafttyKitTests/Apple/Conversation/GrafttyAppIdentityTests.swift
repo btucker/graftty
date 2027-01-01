@@ -112,6 +112,17 @@ struct GrafttyAppIdentityTests {
         #expect(HelperSocketGreeting.returnSocket(in: HelperSocketGreeting.line(returnSocket: name)) == nil)
     }
 
+    @Test func aHelperThatNeverAnswersIsNotReportedAsARefusal() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("s.sock").path
+        let listener = try LocalIPC.makeUnixListener(path: path, backlog: 1)
+        defer { Darwin.close(listener) }
+        #expect { try HelperSocketClient.connect(to: path, patience: .seconds(1)) } throws: { error in
+            (error as? POSIXError)?.code == .ETIMEDOUT
+        }
+    }
+
     @Test func aProgramThatEitherSideStartsInheritsNoConnection() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -258,6 +269,27 @@ struct GrafttyAppIdentityTests {
             #expect(folderMode == 0o700)
             helper.socket.stop()
             #expect(!files.fileExists(atPath: helper.path))
+        }
+    }
+
+    @Test func aHelperCanExitAsSoonAsItHasStopped() async throws {
+        try await withHelper { helper in
+            let greeted = 8
+            async let apps: Void = withThrowingTaskGroup(of: String.self) { group in
+                for _ in 0..<greeted {
+                    group.addTask { try await FakeGrafttyApp.run(helper.app.mainExecutable, ["never-connect-again", helper.path, ""]) }
+                }
+                try await group.waitForAll()
+            }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while helper.socketFiles.count <= greeted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let folder = (helper.path as NSString).deletingLastPathComponent
+            let files = helper.socketFiles.map { folder + "/" + $0 }
+            #expect(files.count == greeted + 1)
+            helper.socket.stop()
+            let remaining = files.filter { access($0, F_OK) == 0 }
+            #expect(remaining == [])
+            try await apps
         }
     }
 

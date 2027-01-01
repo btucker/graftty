@@ -45,7 +45,8 @@ public final class HelperSocket: @unchecked Sendable {
         self.onConnection = onConnection
     }
 
-    deinit { stop() }
+    /// This can run on a connection's queue, where waiting would never end.
+    deinit { closeEverything() }
 
     public static func path(sessionID: String, stateDirectory: URL = AppState.defaultDirectory) -> String {
         let key = SHA256.hash(data: Data(sessionID.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -72,9 +73,16 @@ public final class HelperSocket: @unchecked Sendable {
         }
     }
 
+    /// The process can exit once this returns: queued messages are sent, unless
+    /// the app stopped reading, and no socket file is left.
     public func stop() {
+        for connection in closeEverything() { connection.waitUntilClosed() }
+    }
+
+    @discardableResult
+    private func closeEverything() -> [HelperSocketConnection] {
         let open = lock.withLock { () -> [HelperSocketConnection] in
-            guard let listener else { return [] }
+            guard let listener else { return Array(connections.values) }
             listener.cancel()
             self.listener = nil
             try? withSocketFileLocked {
@@ -84,6 +92,7 @@ public final class HelperSocket: @unchecked Sendable {
             return Array(connections.values)
         }
         for connection in open { connection.close() }
+        return open
     }
 
     private var directory: String { (path as NSString).deletingLastPathComponent }
@@ -150,7 +159,7 @@ enum HelperSocketClient {
         defer { Darwin.close(first) }
         var timeout = timeval(tv_sec: Int(patience.components.seconds), tv_usec: 0)
         setsockopt(first, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        guard let name = HelperSocketGreeting.returnSocket(in: readLine(first)) else { throw HelperSocketError.refusedByHelper }
+        guard let name = HelperSocketGreeting.returnSocket(in: try readLine(first)) else { throw HelperSocketError.refusedByHelper }
         return try open(((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(name))
     }
 
@@ -193,10 +202,15 @@ enum HelperSocketClient {
         return socket.pfi.fi_status & UInt32(PROC_FP_SHARED) == 0
     }
 
-    private static func readLine(_ fd: Int32) -> Data {
+    private static func readLine(_ fd: Int32) throws -> Data {
         var line = Data()
         var byte: UInt8 = 0
-        while line.count < 128, Darwin.recv(fd, &byte, 1, 0) == 1, byte != 10 { line.append(byte) }
+        while line.count < 128 {
+            let count = Darwin.recv(fd, &byte, 1, 0)
+            guard count >= 0 else { throw errno == EAGAIN ? POSIXError(.ETIMEDOUT) : LocalIPC.posixError() }
+            if count == 0 || byte == 10 { break }
+            line.append(byte)
+        }
         return line
     }
 }
@@ -219,7 +233,7 @@ public final class HelperSocketConnection: @unchecked Sendable {
     private var onGreeted: (@Sendable (HelperSocketConnection) -> Void)?
     private var phase = Phase.accepted
     private var source: DispatchSourceRead?
-    private var returnListener: DispatchSourceRead?
+    private var returnSocket: (path: String, listener: DispatchSourceRead)?
     private var peer = audit_token_t()
     private var pending = Data()
 
@@ -236,6 +250,10 @@ public final class HelperSocketConnection: @unchecked Sendable {
 
     public func close() {
         queue.async { self.finish() }
+    }
+
+    fileprivate func waitUntilClosed() {
+        queue.sync {}
     }
 
     static func accept(from listeningFD: Int32) -> Int32? {
@@ -276,11 +294,8 @@ public final class HelperSocketConnection: @unchecked Sendable {
         guard let listeningFD = try? LocalIPC.makeUnixListener(path: path, backlog: 16) else { return finish() }
         let listener = DispatchSource.makeReadSource(fileDescriptor: listeningFD, queue: queue)
         listener.setEventHandler { [weak self] in self?.acceptReturn(from: listeningFD) }
-        listener.setCancelHandler {
-            Darwin.close(listeningFD)
-            unlink(path)
-        }
-        returnListener = listener
+        listener.setCancelHandler { Darwin.close(listeningFD) }
+        returnSocket = (path, listener)
         listener.resume()
         phase = .greeted
         write(HelperSocketGreeting.line(returnSocket: name))
@@ -295,12 +310,18 @@ public final class HelperSocketConnection: @unchecked Sendable {
         }
         Darwin.close(fd)
         fd = returned
-        returnListener?.cancel()
-        returnListener = nil
+        closeReturnSocket()
         beginReading()
         phase = .open
         onGreeted?(self)
         onGreeted = nil
+    }
+
+    private func closeReturnSocket() {
+        guard let returnSocket else { return }
+        unlink(returnSocket.path)
+        returnSocket.listener.cancel()
+        self.returnSocket = nil
     }
 
     private func beginReading() {
@@ -350,8 +371,7 @@ public final class HelperSocketConnection: @unchecked Sendable {
         onGreeted = nil
         pending = Data()
         continuation.finish()
-        returnListener?.cancel()
-        returnListener = nil
+        closeReturnSocket()
         if let source {
             source.cancel()
         } else {
