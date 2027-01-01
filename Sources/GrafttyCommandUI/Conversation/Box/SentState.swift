@@ -16,6 +16,8 @@ public final class SentState {
         let id: String
         let draft: ConversationDraft
         let startsNextTurn: Bool
+        /// False for a command from a menu, whose words the user did not write.
+        let isFromBox: Bool
         var outcome: Outcome
     }
 
@@ -35,6 +37,8 @@ public final class SentState {
     private var stop = Stop.none
     @ObservationIgnored private var choosing: [Setting: UUID] = [:]
     @ObservationIgnored private var lastDelivery: Task<Void, Never>?
+    /// What refusals have put at the beginning of the draft, so that the next one goes after it.
+    @ObservationIgnored private var putBack = ConversationDraft()
 
     private static let slow = Duration.milliseconds(500)
 
@@ -50,22 +54,30 @@ public final class SentState {
         guard canSend(model) else { return }
         let draft = model.draft
         model.draft = .init()
-        send(draft, in: model, afterThisTurn: afterThisTurn)
+        putBack = .init()
+        preparation = .init()
+        send(draft, in: model, afterThisTurn: afterThisTurn, isFromBox: true)
     }
 
-    func send(_ draft: ConversationDraft, in model: ConversationModel, afterThisTurn: Bool = false) {
+    func send(_ command: AgentChatCommand, in model: ConversationModel) {
+        send(.init(text: command.invocation), in: model, afterThisTurn: false, isFromBox: false)
+    }
+
+    private func send(_ draft: ConversationDraft, in model: ConversationModel, afterThisTurn: Bool, isFromBox: Bool) {
         model.follow = .latest
         refusal = nil
         let isWatching = unsettled.contains { $0.outcome == .waitingForConnection }
-        // Claude writes the IDs of its messages in lower case.
-        unsettled.append(.init(id: UUID().uuidString.lowercased(), draft: draft, startsNextTurn: afterThisTurn, outcome: .waitingForConnection))
+        unsettled.append(.init(id: Self.newID(), draft: draft, startsNextTurn: afterThisTurn, isFromBox: isFromBox, outcome: .waitingForConnection))
         if model.connection == .live { deliverWaiting(in: model) } else if !isWatching { deliverWhenConnected(model) }
     }
+
+    /// Claude writes the IDs of its messages in lower case.
+    private static func newID() -> String { UUID().uuidString.lowercased() }
 
     func takeBack(_ id: String, in model: ConversationModel) {
         guard let message = unsettled.first(where: { $0.id == id }), message.outcome == .waitingForConnection else { return }
         settle(id, nil)
-        model.draft = message.draft.followed(by: model.draft)
+        if message.isFromBox { model.draft = message.draft.followed(by: model.draft) }
     }
 
     /// The user has seen that it may not have arrived.
@@ -86,20 +98,23 @@ public final class SentState {
     private func deliverWaiting(in model: ConversationModel) {
         for index in unsettled.indices where unsettled[index].outcome == .waitingForConnection {
             unsettled[index].outcome = .sending(isSlow: false)
-            deliver(unsettled[index], in: model, orElse: .waitingForConnection)
+            deliver(unsettled[index], in: model)
         }
     }
 
+    /// The host never delivers an ID that it knows, so this is a new message, which can arrive twice.
     func sendAgain(_ id: String, in model: ConversationModel) {
         guard let index = unsettled.firstIndex(where: { $0.id == id }), unsettled[index].outcome == .uncertain else { return }
-        unsettled[index].outcome = .sending(isSlow: false)
-        deliver(unsettled[index], in: model, orElse: .uncertain)
+        let old = unsettled[index]
+        unsettled[index] = .init(id: Self.newID(), draft: old.draft, startsNextTurn: old.startsNextTurn, isFromBox: old.isFromBox, outcome: .waitingForConnection)
+        deliverWhenConnected(model)
     }
 
-    /// `unsent` is what it is again when the connection is gone before its turn comes.
-    private func deliver(_ message: Message, in model: ConversationModel, orElse unsent: Message.Outcome) {
+    private func deliver(_ message: Message, in model: ConversationModel) {
         let slowly = Task {
             try await Task.sleep(for: Self.slow)
+            // The answer can come between the end of the sleep and this line.
+            try Task.checkCancellation()
             settle(message.id, .sending(isSlow: true))
         }
         let previous = lastDelivery
@@ -107,7 +122,7 @@ public final class SentState {
             await previous?.value
             guard model.connection == .live else {
                 slowly.cancel()
-                settle(message.id, unsent)
+                settle(message.id, .waitingForConnection)
                 deliverWhenConnected(model)
                 return
             }
@@ -116,13 +131,19 @@ public final class SentState {
             slowly.cancel()
             switch outcome {
             case .accepted, .alreadyAnswered: settle(message.id, nil)
-            case .uncertain, .unknown: settle(message.id, .uncertain)
+            case .uncertain, .unknown: settle(message.id, model.view.shows(message.id) ? nil : .uncertain)
             case .refused(let reason):
                 settle(message.id, nil)
-                model.draft = draft.followed(by: model.draft)
+                if message.isFromBox { putBack(draft, in: model) }
                 refusal = reason
             }
         }
+    }
+
+    private func putBack(_ draft: ConversationDraft, in model: ConversationModel) {
+        let written = model.draft.rest(after: putBack)
+        putBack = written == nil ? draft : putBack.followed(by: draft)
+        model.draft = putBack.followed(by: written ?? model.draft)
     }
 
     private func settle(_ id: String, _ outcome: Message.Outcome?) {
@@ -134,6 +155,13 @@ public final class SentState {
     func missing(from view: ConversationView) -> [Message] {
         unsettled.filter { !view.shows($0.id) }
     }
+
+    /// The conversation says what became of them, and may later drop them from a page.
+    func settleShown(in view: ConversationView) {
+        unsettled.removeAll { $0.outcome == .uncertain && view.shows($0.id) }
+    }
+
+    func attachingFailed(_ reason: String) { refusal = reason }
 
     // MARK: Stopping
 
@@ -152,21 +180,26 @@ public final class SentState {
         let requestID = model.view.startedRequestID
         stop = .asked(at: date, requestID: requestID)
         refusal = nil
-        Task { if let reason = Self.refusal(await model.perform(.stop)) { stopFailed(reason) } }
+        Task { if let reason = Self.refusal(await model.perform(.stop)) { stopFailed(reason, of: requestID, in: model.view) } }
     }
 
     func forceStop(_ model: ConversationModel) {
         guard case .asked(let at, let requestID) = stop else { return }
         stop = .forcing(at: at, requestID: requestID)
         Task {
-            if let reason = Self.refusal(await model.perform(.forceStop)) { stopFailed(reason) } else if isForcing { stop = .asked(at: at, requestID: requestID) }
+            if let reason = Self.refusal(await model.perform(.forceStop)) {
+                stopFailed(reason, of: requestID, in: model.view)
+            } else if case .forcing(_, requestID) = stop {
+                stop = .asked(at: at, requestID: requestID)
+            }
         }
     }
 
     func workEnded() { stop = .none }
 
-    private func stopFailed(_ reason: String) {
-        if case .none = stop { return }
+    /// A refusal that comes after its request has ended is no error.
+    private func stopFailed(_ reason: String, of requestID: String?, in view: ConversationView) {
+        guard stopRequestedAt(in: view) != nil, requestID == view.startedRequestID else { return }
         stop = .none
         refusal = reason
     }

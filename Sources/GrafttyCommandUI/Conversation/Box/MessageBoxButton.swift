@@ -21,6 +21,14 @@ extension ConversationDraft {
     func followed(by later: Self) -> Self {
         .init(text: [text, later.text].filter { !$0.isEmpty }.joined(separator: "\n"), files: files + later.files, images: images + later.images)
     }
+
+    /// What `followed(by:)` put after `beginning`. Nil when this does not begin with it.
+    func rest(after beginning: Self) -> Self? {
+        guard text.hasPrefix(beginning.text), files.starts(with: beginning.files), images.starts(with: beginning.images) else { return nil }
+        var rest = text.dropFirst(beginning.text.count)
+        if !beginning.text.isEmpty, !rest.isEmpty, rest.removeFirst() != "\n" { return nil }
+        return .init(text: String(rest), files: Array(files.dropFirst(beginning.files.count)), images: Array(images.dropFirst(beginning.images.count)))
+    }
 }
 
 /// What a key does in the message box. Nil leaves it to the text.

@@ -39,4 +39,9 @@ struct CommandMenuTests {
         #expect(CommandMenu.draft(choosing: review, over: "") == "/review ")
         #expect(CommandMenu.draft(choosing: review, over: "the docs too") == "/review the docs too")
     }
+
+    @Test(arguments: ["/tmp/build fails, see why", "/review all of this", "/Users/me/notes.txt"])
+    func choosingKeepsAMessageThatBeginsWithASlash(draft: String) {
+        #expect(CommandMenu.draft(choosing: settings.commands[0], over: draft) == "/review " + draft)
+    }
 }

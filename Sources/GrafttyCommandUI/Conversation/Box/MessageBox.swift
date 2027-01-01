@@ -87,10 +87,10 @@ public struct MessageBox: View {
 
     public var body: some View {
         let notice = notice, suggestion = suggestion, isTyping = style.isPhone && isFocused
-        let missing = sent.missing(from: model.view).filter { $0.outcome != .sending(isSlow: false) }
+        let missing = sent.missing(from: model.view), pending = missing.filter { $0.outcome != .sending(isSlow: false) }
         VStack(alignment: .leading, spacing: 0) {
-            if !missing.isEmpty {
-                PendingMessages(messages: missing, style: style, takeBack: { sent.takeBack($0, in: model) },
+            if !pending.isEmpty {
+                PendingMessages(messages: pending, style: style, takeBack: { sent.takeBack($0, in: model) },
                                 sendAgain: { sent.sendAgain($0, in: model) }, dismiss: sent.dismiss)
             }
             if let notice, !isTyping || notice.staysWhileTyping { MessageBoxNoticeView(notice: notice, agentName: agentName, style: style, act: act) }
@@ -106,7 +106,9 @@ public struct MessageBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.colorScheme, style.theme.isDark ? .dark : .light)
         .onChange(of: isWorking, initial: true) { if !isWorking { sent.workEnded() } }
-        .onChange(of: [settings.model, settings.effort, settings.mode]) { sent.settingsChanged() }
+        .onChange(of: missing.map(\.id), initial: true) { sent.settleShown(in: model.view) }
+        // Initially too, because the agent may have reported its settings while the box was away.
+        .onChange(of: [settings.model, settings.effort, settings.mode], initial: true) { sent.settingsChanged() }
         .onChange(of: model.draft.text) {
             if model.draft.text != dismissedSlash { dismissedSlash = nil }
             highlighted = nil
@@ -256,9 +258,9 @@ public struct MessageBox: View {
             isFocused = true
         case .send(let command):
             menu = nil
-            sent.send(.init(text: command.invocation), in: model)
+            sent.send(command, in: model)
         case .terminal:
-            if model.draft.text.hasPrefix("/") { model.draft.text = "" }
+            model.draft.text = CommandMenu.withoutTypedCommand(model.draft.text)
             closeMenu()
             openTerminal?()
         case .files:
@@ -414,7 +416,10 @@ private struct MessageBoxFiles: ViewModifier {
     func body(content: Content) -> some View {
         content
             .fileImporter(isPresented: $isChoosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { paste?(urls.map(MessageBoxAttachment.provider)) }
+                switch result {
+                case .success(let urls): paste?(urls.map(MessageBoxAttachment.provider))
+                case .failure(let error): sent.attachingFailed(error.localizedDescription)
+                }
             }
             .photosPicker(isPresented: $isChoosingPhotos, selection: $photos, maxSelectionCount: WorktreeAgentConfiguration.maximumPromptImageCount, matching: .images)
             .onChange(of: photos) {
@@ -434,11 +439,18 @@ enum MessageBoxAttachment {
             DispatchQueue.global(qos: .userInitiated).async {
                 let isScoped = url.startAccessingSecurityScopedResource()
                 defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
-                do { done(try Data(contentsOf: url, options: .mappedIfSafe), nil) } catch { done(nil, error) }
+                do { done(type.conforms(to: .image) ? try Data(contentsOf: url, options: .mappedIfSafe) : try beginning(of: url), nil) } catch { done(nil, error) }
             }
             return nil
         }
         return provider
+    }
+
+    /// One byte over the limit is enough to refuse a file, which can have any size.
+    private static func beginning(of url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        return try file.read(upToCount: AgentChatDocument.maximumBytes + 1) ?? Data()
     }
 
     static func provider(_ photo: PhotosPickerItem) -> NSItemProvider {

@@ -13,6 +13,7 @@ import Testing
         let model: ConversationModel
         let sent = SentState()
         let host: NSHostingView<AnyView>
+        let updates: AsyncStream<ConversationUpdate>.Continuation
         var editor: AgentChatPasteTextView.Editor? {
             func find(_ view: NSView) -> AgentChatPasteTextView.Editor? { (view as? AgentChatPasteTextView.Editor) ?? view.subviews.lazy.compactMap(find).first }
             return find(host)
@@ -55,7 +56,7 @@ import Testing
         model.draft.text = draft
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: isPhone ? 393 : 860, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AnyView(EmptyView())), box = Box(model: model, host: host)
+        let host = NSHostingView(rootView: AnyView(EmptyView())), box = Box(model: model, host: host, updates: updates.continuation)
         host.rootView = AnyView(VStack(spacing: 0) {
             Spacer(minLength: 0)
             MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", isWorking: isWorking, menu: menu, openTerminal: {}, restart: {})
@@ -201,6 +202,73 @@ import Testing
             box.sent.choose(.mode, "plan", in: box.model)
             #expect(box.model.draft == .init(text: "Keep me", images: [Data([1])]))
         }
+    }
+
+    @Test func aPickThatWasNeverReportedEndsWhenTheBoxComesBack() async throws {
+        try await hosted(view { $0.settings.mode = "ask" }) { box in
+            let root = box.host.rootView
+            box.host.rootView = AnyView(EmptyView())
+            #expect(await box.settles { box.editor == nil })
+            box.sent.choose(.mode, "plan", in: box.model)
+            try await Task.sleep(for: .milliseconds(50))
+            box.host.rootView = root
+            #expect(await box.settles { box.editor != nil })
+            #expect(await box.settles { box.sent.choices.isEmpty })
+        }
+    }
+
+    @Test func aMessageThatTheListHasShownStaysSettled() async throws {
+        try await hosted(view(), draft: "Ship it", outcome: .uncertain) { box in
+            box.sent.send(in: box.model)
+            #expect(await box.says("This may not have arrived"))
+            let id = try #require(box.sent.unsettled.first?.id)
+            let record = ConversationRecord(id: "r", actor: .user, body: .message(.init(text: "Ship it", submissionID: id, delivery: .sent)))
+            box.updates.yield(.init(sequence: 1, change: .init(requests: [.init(id: "new", state: .working, origin: .user, rows: [.upsert(.init(id: "r", content: .message(record)), after: nil)])])))
+            #expect(await box.settles { box.sent.unsettled.isEmpty })
+        }
+    }
+
+    @Test func aWideScrollerTakesNoRoomUntilTheTextScrolls() async throws {
+        try await hosted(view()) { box in
+            let scroll = try #require(box.editor?.enclosingScrollView)
+            scroll.scrollerStyle = .legacy
+            scroll.tile()
+            #expect(scroll.contentView.frame.width == scroll.bounds.width)
+        }
+    }
+
+    @Test func sendingRemovesTheErrorOfAnAttachment() async throws {
+        try await hosted(view(), draft: "Hi") { box in
+            let paste = try #require(box.editor?.pasteImages)
+            paste([NSItemProvider()])
+            #expect(await box.says("could not be prepared"))
+            box.sent.send(in: box.model)
+            #expect(await box.settles { !accessibilityContainsText("could not be prepared", in: box.host) })
+        }
+    }
+
+    @Test func aFileWithoutAnExtensionIsAttached() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), url = folder.appending(path: "Makefile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("all:".utf8).write(to: url)
+        try await hosted(view()) { box in
+            let paste = try #require(box.editor?.pasteImages)
+            paste([MessageBoxAttachment.provider(url)])
+            #expect(await box.settles { box.sent.preparation.isLoading == false && !box.model.draft.files.isEmpty })
+            #expect(box.model.draft.files == [.init(name: "Makefile", data: Data("all:".utf8))])
+        }
+    }
+
+    @Test func aHugeFileIsNotReadWhole() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mov")
+        try Data(count: AgentChatDocument.maximumBytes * 2).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let provider = MessageBoxAttachment.provider(url), type = try #require(provider.registeredTypeIdentifiers.first)
+        let count: Int? = await withCheckedContinuation { done in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in done.resume(returning: data?.count) }
+        }
+        #expect(count == AgentChatDocument.maximumBytes + 1)
     }
 
     @Test func theBoxGrowsAndThenScrolls() async throws {

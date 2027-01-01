@@ -29,10 +29,10 @@ import Testing
 
     private let host = Host(), sent = SentState()
 
-    private func model(_ requests: [ConversationRequest] = []) async -> ConversationModel {
+    private func model(_ requests: [ConversationRequest] = [], perform: (@Sendable (ConversationCommand) async -> ConversationOutcome)? = nil) async -> ConversationModel {
         let page = ConversationPage(view: .init(requests: requests), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
         let updates = AsyncStream<ConversationUpdate>.makeStream()
-        let model = ConversationModel(client: .init(open: { [host] _ in _ = host; return .attached(page, updates.stream) }, perform: { [host] in await host.take($0) }))
+        let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: perform ?? { [host] in await host.take($0) }))
         await model.open()
         return model
     }
@@ -60,25 +60,67 @@ import Testing
         #expect(sent.refusal == nil)
     }
 
+    /// Has lost its first answer, and never says more about an ID it knows.
+    private actor ForgetfulHost {
+        private(set) var ids: [String] = []
+        func take(_ command: ConversationCommand) -> ConversationOutcome {
+            guard case .send(let id, _, _, _, _) = command else { return .accepted }
+            defer { ids.append(id) }
+            return ids.isEmpty || ids.contains(id) ? .uncertain : .accepted
+        }
+    }
+
     @Test("""
-    @spec CHAT-7.4: If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, and send it again under the same ID when the user asks.
+    @spec CHAT-7.4: If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, say that sending it again can deliver it twice, and send it again under a new ID when the user asks.
     """)
-    func aMessageOfUnknownFateIsKept() async throws {
-        let model = await model()
+    func aMessageOfUnknownFateCanBeSentAgain() async throws {
+        let forgetful = ForgetfulHost(), model = await model(perform: { await forgetful.take($0) })
         model.draft.text = "Ship it"
         sent.send(in: model)
-        await host.answer(.uncertain)
         await until { sent.unsettled.first?.outcome == .uncertain }
         let message = try #require(sent.unsettled.first)
         #expect(message.outcome == .uncertain && message.draft.text == "Ship it")
-        #expect(await host.commands.count == 1)
+        #expect(await forgetful.ids == [message.id])
         sent.sendAgain(message.id, in: model)
-        #expect(await host.isAsked(times: 2))
-        await host.answer(.accepted)
-        await until { sent.unsettled.isEmpty }
+        await until { sent.unsettled.isEmpty || sent.unsettled.first?.outcome == .uncertain }
         #expect(sent.unsettled.isEmpty && model.draft.isEmpty)
-        let ids = await host.commands.compactMap { if case .send(let id, _, _, _, _) = $0 { id } else { nil } }
-        #expect(ids == [message.id, message.id])
+        let ids = await forgetful.ids
+        #expect(ids.count == 2 && Set(ids).count == 2)
+    }
+
+    @Test func refusedMessagesComeBackInTheirOrder() async {
+        let model = await model()
+        for text in ["One", "Two"] {
+            model.draft.text = text
+            sent.send(in: model)
+        }
+        model.draft.text = "Later"
+        await host.answer(.refused("The agent is gone."))
+        await host.answer(.refused("The agent is gone."))
+        await until { sent.unsettled.isEmpty }
+        #expect(model.draft.text == "One\nTwo\nLater")
+    }
+
+    @Test func aRefusedCommandOfAMenuStaysOutOfTheDraft() async {
+        let model = await model()
+        model.draft.text = "Half a thought"
+        sent.send(.init(name: "compact", description: ""), in: model)
+        await host.answer(.refused("Not now."))
+        await until { sent.unsettled.isEmpty }
+        #expect(model.draft.text == "Half a thought" && sent.refusal == "Not now.")
+    }
+
+    private func keepMainThreadBusy(for seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+
+    @Test func anAnswerBesideTheEndOfTheWaitIsKept() async {
+        let model = await model()
+        model.draft.text = "Ship it"
+        sent.send(in: model)
+        #expect(await host.isAsked(times: 1))
+        Task.detached { [host] in await host.answer(.uncertain) }
+        keepMainThreadBusy(for: 0.8)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(sent.unsettled.map(\.outcome) == [.uncertain])
     }
 
     @Test func aMessageThatTheListShowsIsSettled() async throws {
@@ -159,6 +201,23 @@ import Testing
         await until { sent.refusal != nil }
         #expect(sent.refusal == "Nothing runs." && !sent.isForcing && sent.stopRequestedAt(in: model.view) == nil)
         #expect(await host.commands == [.stop, .forceStop])
+    }
+
+    @Test func aLateRefusalLeavesTheStopOfTheNextRequest() async {
+        let first = ConversationRequest(id: "q1", state: .working, origin: .user, rows: [])
+        let page = ConversationPage(view: .init(requests: [first]), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
+        let updates = AsyncStream<ConversationUpdate>.makeStream()
+        let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { [host] in await host.take($0) }))
+        await model.open()
+        sent.stop(model)
+        #expect(await host.isAsked(times: 1))
+        updates.continuation.yield(.init(sequence: 1, change: .init(requests: [.init(id: "q1", state: .done, origin: .user), .init(id: "q2", state: .working, origin: .user)])))
+        await until { model.view.requests.count == 2 }
+        sent.stop(model, at: .distantPast)
+        await host.answer(.refused("Nothing runs."))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(sent.stopRequestedAt(in: model.view) == .distantPast && sent.refusal == nil)
+        await host.answer(.accepted)
     }
 
     @Test func aMessageSentAfterStopKeepsTheStop() async {

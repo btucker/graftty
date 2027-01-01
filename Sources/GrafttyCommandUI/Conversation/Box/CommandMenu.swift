@@ -18,7 +18,13 @@ enum CommandMenu {
     }
 
     static func draft(choosing command: AgentChatCommand, over draft: String) -> String {
-        AgentChatSlashQuery.draft(choosing: command) + (draft.hasPrefix("/") ? "" : draft)
+        AgentChatSlashQuery.draft(choosing: command) + withoutTypedCommand(draft)
+    }
+
+    /// A choice replaces the typed beginning of a command, and nothing else that starts with a slash.
+    static func withoutTypedCommand(_ draft: String) -> String {
+        let isCommand = draft.hasPrefix("/") && !draft.dropFirst().contains { $0.isWhitespace || $0 == "/" }
+        return isCommand ? "" : draft
     }
 
     private static func menu(_ commands: [AgentChatCommand], _ terminalOnly: [AgentChatCommand]) -> MessageBoxMenu {

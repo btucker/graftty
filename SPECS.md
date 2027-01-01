@@ -6618,7 +6618,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.3** When the host refuses a message, the application shall put its text and attachments back into the message box before anything written since, and say why it was refused.
 
-**CHAT-7.4** If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, and send it again under the same ID when the user asks.
+**CHAT-7.4** If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, say that sending it again can deliver it twice, and send it again under a new ID when the user asks.
 
 **CHAT-7.5** When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
 

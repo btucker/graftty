@@ -283,6 +283,8 @@ extension AgentChatPasteTextView: NSViewRepresentable {
             view.font = font
             view.defaultParagraphStyle = paragraph
             view.typingAttributes[.paragraphStyle] = paragraph
+            // A scroller of the wide kind would make the text narrower than the copy that sets the height.
+            scroll.autohidesScrollers = true
         }
         view.delegate = context.coordinator
         view.setAccessibilityLabel(editorLabel)

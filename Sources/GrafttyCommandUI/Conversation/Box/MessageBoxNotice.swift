@@ -30,10 +30,10 @@ struct MessageBoxNotice: Equatable {
           newest: ConversationRequest?, failure: MessageBoxFailure?, agentName: String, canOpenTerminal: Bool, canRestart: Bool) {
         switch connection {
         case .lost:
-            self.init(title: "Connection lost", text: "Messages you send wait here until it’s back. \(agentName) may still be working.", isBad: true, action: .connect)
+            self.init(title: "Connection lost", text: "Messages you send wait here until it’s back. \(agentName) may still be working.", isBad: true, action: .connect, staysWhileTyping: true)
             return
         case .unavailable(let reason):
-            self.init(title: "Chat can’t connect", text: reason, isBad: true, action: .connect)
+            self.init(title: "Chat can’t connect", text: reason, isBad: true, action: .connect, staysWhileTyping: true)
             return
         case .connecting, .live, .olderHost: break
         }

@@ -27,17 +27,25 @@ struct PendingMessages: View {
                 .foregroundStyle(style.theme.background)
                 .padding(ConversationMetrics.bubblePadding)
                 .background(style.palette.yours, in: RoundedRectangle(cornerRadius: style.metrics.bubbleRadius, style: .circular))
-            HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(state(message.outcome)).foregroundStyle(message.outcome == .uncertain ? style.palette.failed : style.palette.quiet)
-                switch message.outcome {
-                case .waitingForConnection: link("Take back", message, takeBack)
-                case .uncertain:
-                    link("Send again", message, sendAgain)
-                    link("Dismiss", message, dismiss)
-                case .sending: EmptyView()
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: ConversationMetrics.linkSpacing) { line(message) }
+                VStack(alignment: .trailing, spacing: ConversationMetrics.linkSpacing) { line(message) }
             }
             .conversationText(style.metrics.small)
+        }
+    }
+
+    @ViewBuilder private func line(_ message: SentState.Message) -> some View {
+        Text(state(message.outcome)).multilineTextAlignment(.trailing)
+            .foregroundStyle(message.outcome == .uncertain ? style.palette.failed : style.palette.quiet)
+        HStack(spacing: ConversationMetrics.linkSpacing) {
+            switch message.outcome {
+            case .waitingForConnection: link("Take back", message, takeBack)
+            case .uncertain:
+                link("Send again", message, sendAgain)
+                link("Dismiss", message, dismiss)
+            case .sending: EmptyView()
+            }
         }
     }
 
@@ -57,7 +65,7 @@ struct PendingMessages: View {
         switch outcome {
         case .waitingForConnection: "Waits for the connection"
         case .sending: "Sending…"
-        case .uncertain: "This may not have arrived"
+        case .uncertain: "This may not have arrived. Sending it again can deliver it twice."
         }
     }
 }

@@ -54,7 +54,7 @@ struct MessageBoxNoticeTests {
     """)
     func aLostConnectionComesFirst() {
         let lost = notice(.failed(""), .signedOut, connection: .lost)
-        #expect(lost?.title == "Connection lost" && lost?.action == .connect && lost?.isBad == true)
+        #expect(lost?.title == "Connection lost" && lost?.action == .connect && lost?.isBad == true && lost?.staysWhileTyping == true)
         #expect(notice(connection: .unavailable("The host is asleep."))?.text == "The host is asleep.")
         #expect(notice(connection: .connecting) == nil)
     }
