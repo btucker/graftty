@@ -14,6 +14,17 @@ struct WorkspaceLayoutTests {
         return (layout, first, second)
     }
 
+    @Test("@spec LAYOUT-2.379: When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.")
+    func savedChatChoicesAreDropped() throws {
+        let (layout, _, _) = try twoPaneLayout()
+        var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(layout)) as? [String: Any])
+        saved["chatSessions"] = ["a", "other"]
+        let restored = try JSONDecoder().decode(WorkspaceLayout<String>.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(restored == layout)
+        let resaved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as? [String: Any])
+        #expect(resaved["chatSessions"] == nil && resaved["groups"] != nil)
+    }
+
     @Test("@spec LAYOUT-2.247: When the user puts an off-stage agent on stage, the application shall show it in the focused stage pane and keep the agent it replaces in the gallery off stage.")
     func stagingReplacesFocusedPane() throws {
         var (layout, first, _) = try twoPaneLayout()

@@ -143,20 +143,11 @@ struct WorktreePreviewMenu: View {
     let host: Host
     let worktree: String
     let theme: GhosttyThemeColors
-    var usesFloatingStyle = false
-    var openLatest: (() -> Void)? = nil
-    var latestFilename: String? = nil
-    var isLatestBusy = false
-    /// List and read through the same transport as the enclosing browser button.
-    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
     @State private var library = WorktreePreviewLibrary()
 
     var body: some View {
-        WorktreePreviewButton(library: library, host: host, worktree: worktree, usesFloatingStyle: usesFloatingStyle,
-                              openLatest: openLatest, latestFilename: latestFilename, isLatestBusy: isLatestBusy,
-                              managementTransport: managementTransport)
-            .modifier(WorktreePreviewPresenter(library: library, host: host, worktree: worktree, theme: theme,
-                                               managementTransport: managementTransport))
+        WorktreePreviewButton(library: library, host: host, worktree: worktree)
+            .modifier(WorktreePreviewPresenter(library: library, host: host, worktree: worktree, theme: theme))
     }
 }
 

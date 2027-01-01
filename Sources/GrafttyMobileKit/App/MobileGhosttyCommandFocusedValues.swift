@@ -12,6 +12,9 @@ enum MobileGhosttyCommandSemantic: Sendable, Hashable {
 
 struct MobileGhosttyCommandContext {
     let keybindingSet: MobileGhosttyKeybindingSet
+    /// An iPhone session has no panes or worktree list beside it, so it offers
+    /// only the change of Chat and Terminal, and no menu lists that.
+    var isPhoneSession = false
     let perform: (MobileGhosttyCommandSemantic) -> Void
     let isEnabled: (GhosttyAction) -> Bool
 }
@@ -90,7 +93,7 @@ struct MobileGhosttyCommandButtons: View {
     }
 
     static func unlistedCommands(for context: MobileGhosttyCommandContext) -> [MobileGhosttyCommandDescriptor] {
-        let listed = Set(listedCommands(for: context).map(\.id))
+        let listed = context.isPhoneSession ? [] : Set(listedCommands(for: context).map(\.id))
         return renderableCommands(for: context).filter { !listed.contains($0.id) }
     }
 
@@ -126,6 +129,15 @@ struct MobileGhosttyCommandButtons: View {
     private static func commandCandidates(
         for context: MobileGhosttyCommandContext
     ) -> [MobileGhosttyCommandCandidate] {
+        // One command whatever the mode is, so a second quick press still
+        // finds it. A Ghostty binding on the chord keeps it (TERM-8.22).
+        let switchAgentView = context.keybindingSet.bridge.allBindings.values.contains(GrafttyNavigationShortcuts.switchAgentView) ? nil : commandCandidate(
+            semantic: .switchAgentView,
+            label: "Switch Chat and Terminal",
+            chord: GrafttyNavigationShortcuts.switchAgentView,
+            source: .fixedPane
+        )
+        if context.isPhoneSession { return switchAgentView.map { [$0.value] } ?? [] }
         let fixedCandidates = [
             commandCandidate(
                 semantic: .navigateWorktree(forward: true),
@@ -151,14 +163,7 @@ struct MobileGhosttyCommandButtons: View {
                 chord: GrafttyNavigationShortcuts.previousPane,
                 source: .fixedPane
             ),
-            // One command whatever the mode is, so a second quick press still
-            // finds it. A Ghostty binding on the chord keeps it (TERM-8.22).
-            context.keybindingSet.bridge.allBindings.values.contains(GrafttyNavigationShortcuts.switchAgentView) ? nil : commandCandidate(
-                semantic: .switchAgentView,
-                label: "Switch Chat and Terminal",
-                chord: GrafttyNavigationShortcuts.switchAgentView,
-                source: .fixedPane
-            ),
+            switchAgentView,
         ].compactMap { $0 }
 
         let hostCandidates: [GrafttyNavigationShortcuts.SourcedCandidate<MobileGhosttyCommandCandidate>]

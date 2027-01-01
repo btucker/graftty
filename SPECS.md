@@ -642,6 +642,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.378** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
 
+**LAYOUT-2.379** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -3254,7 +3256,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.57** While an iPhone agent terminal is visible, the application shall blend the screen's top edge into the shared worktree identity smear, fade that overlay into the terminal below, and preserve the terminal's touch handling.
 
-**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show Preview and Agents and context in one capsule with at least 44-point targets, include Browser only when active browser offers exist, never reserve a blank Browser slot when absent, and keep the group stable when no latest pane preview exists.
+**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show the Agent view switch and Agents and context in one capsule with at least 44-point targets, include Preview between them only when the worktree has previews and Browser only when active browser offers exist, and never reserve a blank slot for either.
 
 **IOS-4.59** When a mobile terminal displays a Back badge, the application shall count pending requests only in the worktree list that Back opens, respecting its project scope and search query.
 
@@ -6422,6 +6424,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.2** While a worktree on iPad has no previews, the application shall leave the Preview button out of the toolbar, keep listing the worktree's previews, and show the button when one arrives.
 
+**PREVIEW-4.3** While an iPhone session's worktree has no previews, the application shall leave the Preview button out of the session's header, keep listing the worktree's previews, and show the button when one arrives.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
@@ -7585,6 +7589,24 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.514** When the user presses Command-V in a terminal on iPad while the clipboard holds text, the application shall report that the user typed there.
 
 **AGENT-6.515** When the user leaves Graftty on iPad and comes back, the application shall keep a visit to an agent's terminal open.
+
+**AGENT-6.516** When the user opens an agent on iPhone, the application shall show it in the current Chat or Terminal mode and start no terminal visit, and when the user presses the Agent view switch, every agent that offers Chat shall follow.
+
+**AGENT-6.517** While a session is open on iPhone, the application shall show the whole Agent view switch, 72 by 44 points, in the header, whether an agent with or without Chat, a finished agent or a shell is open, and shall keep it before the sidebar button and shorten the agent's name rather than either control.
+
+**AGENT-6.518** When the mode changes on iPhone, the application shall leave the on-screen keyboard down if it was down, and if it was up shall keep it up for the agent's new view.
+
+**AGENT-6.519** When the user presses Answer in Terminal in Chat on iPhone, the application shall show that agent's terminal below a strip with Back to Chat, and end the visit when the user presses it, or two seconds after the prompt clears.
+
+**AGENT-6.520** When the user leaves an agent on iPhone for another agent or another screen, the application shall end the visit to its terminal, and when the application goes to the background or locks, it shall keep the visit.
+
+**AGENT-6.521** When Chat becomes available on iPhone for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.522** When the mode changes on iPhone, the application shall send nothing to the host, leave control of the terminal with the device that has it, and keep an unsent message.
+
+**AGENT-6.523** When the user changes the mode on iPhone, the application shall show the notice under the session's header without moving the page, and shall say when the open agent has no Chat.
+
+**AGENT-6.524** When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard, and shall offer no other application command there.
 
 ## CLI — CLI
 

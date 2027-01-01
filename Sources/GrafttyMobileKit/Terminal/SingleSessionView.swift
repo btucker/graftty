@@ -110,6 +110,9 @@ struct SingleSessionView: View {
     @State private var topSafeAreaInset: CGFloat = 0
     @State private var compactHeaderHeight: CGFloat = 0
     @State private var inputRequestHeight: CGFloat = 0
+    @State private var visitStripHeight: CGFloat = 0
+    /// What sits under the header's controls and must not cover terminal rows.
+    private var headerBannerHeight: CGFloat { max(inputRequestHeight, visitStripHeight) }
     private var containerBottomInset: CGFloat { max(0, windowBottom - containedContentBottom) }
     private var isCompactShellRoute: Bool { compactWorkspace != nil && sessionAgent == nil }
     /// Embedded panes let their shared multi-pane parent manage the keyboard
@@ -127,8 +130,6 @@ struct SingleSessionView: View {
     private let onUserInput: (() -> Void)?
     /// The iPad workspace's model for this tab, which outlives a tab change.
     private let embeddedChatModel: AgentChatModel?
-    /// The iPhone's choice for this tab, mirrored from `MobileChatViewChoice`.
-    @State private var compactShowsChat = false
     /// Kept while Terminal shows, so the draft is here on the way back.
     @State private var whyRequest: TerminalWhyRequest?
     @State private var ownChatModel = AgentChatModel()
@@ -146,6 +147,14 @@ struct SingleSessionView: View {
     let onBackToWorktrees: (() -> Void)?
     private let fontSizeStore: TerminalFontSizeStore
     private let sidebarNavigation: SidebarNavigationState?
+    /// The app-wide Chat or Terminal mode, which the iPhone's session follows.
+    /// An iPad pane leaves it to the worktree view that holds the pane.
+    private let agentViews: AgentViewStore
+    /// Names this screen in `AgentViewStore.setStage`.
+    @State private var stageOwner = UUID()
+    @State private var window = WindowReference()
+    /// The notice this screen's own change of mode published. Other windows leave it out.
+    @State private var agentViewNoticeID: UUID?
     @Environment(\.recentPaneActions) private var recentPaneActions
     @State private var recordedRecentVisit = false
     @State private var handledControlOnOpen = false
@@ -287,6 +296,7 @@ struct SingleSessionView: View {
         sidebarNavigation: SidebarNavigationState? = nil,
         retainedPanes: RetainedPaneClientPool<RetainedMobilePane>? = nil,
         attentionWorktrees: [WorktreePanes] = [],
+        agentViews: AgentViewStore? = nil,
         initialClient: SessionClient? = nil,
         initialController: TerminalController? = nil,
         initialKeyboardBottomInset: CGFloat = 0,
@@ -310,14 +320,12 @@ struct SingleSessionView: View {
         self.embeddedTerminalVisit = embeddedTerminalVisit
         self.onUserInput = onUserInput
         self.embeddedChatModel = embeddedChatModel
-        self._compactShowsChat = State(initialValue: step.worktreePath.map {
-            MobileChatViewChoice.showsChat(hostID: step.host.id, worktreePath: $0, sessionName: step.sessionName)
-        } ?? false)
         self.onPaneInteraction = onPaneInteraction
         self.onBackToWorktrees = onBackToWorktrees
         self.fontSizeStore = fontSizeStore
         self.sidebarNavigation = sidebarNavigation
         self.retainedPanes = retainedPanes
+        self.agentViews = agentViews ?? .shared
         self.remoteConnectionProvider = remoteConnectionProvider
         self.previewManagementTransport = previewManagementTransport
         self._attentionWorktrees = State(initialValue: attentionWorktrees)
@@ -343,6 +351,15 @@ struct SingleSessionView: View {
                 compactFloatingHeader(workspace)
             }
         }
+        .overlay(alignment: .top) {
+            if isFullScreen, agentViews.notice.map({ $0.id == agentViewNoticeID }) ?? true {
+                AgentViewNotice(store: agentViews)
+                    .foregroundStyle(terminalTheme.foreground)
+                    .environment(\.colorScheme, terminalTheme.isDark ? .dark : .light)
+                    .padding(.top, compactWorkspace == nil ? floatingChromeClearance : compactHeaderHeight)
+            }
+        }
+        .background { if isFullScreen { modeTracker } }
         // Observe input request height above both compactFloatingHeader and
         // embeddedPaneBanner so terminalTopInset reserves room for the banner.
         .onPreferenceChange(WorkspaceInputRequestHeightKey.self) { inputRequestHeight = $0 }
@@ -355,10 +372,15 @@ struct SingleSessionView: View {
             agentLaunchSelection.activate()
             updateTerminalVisibility()
         }
-        .onChange(of: showsChat) { _, _ in
+        .onChange(of: showsChat) { _, showsChat in
             updateTerminalVisibility()
+            if isFullScreen { keepKeyboard(inChat: showsChat) }
         }
-        .onDisappear { agentLaunchSelection.invalidate() }
+        .onDisappear {
+            agentLaunchSelection.invalidate()
+            // Chat may not have had a message field to take the keyboard yet.
+            if isFullScreen { chatModel.wantsKeyboard = false }
+        }
         .onChange(of: compactWorkspace) { _, workspace in
             if let session = agentLaunchSelection.takeReady(in: workspace) { selectWorkspaceSession(session) }
         }
@@ -522,12 +544,75 @@ struct SingleSessionView: View {
         }
     }
 
-    private var showsChat: Bool { chatAgent != nil && (isEmbeddedPane || compactShowsChat) }
-    /// Only this device's stored choice changes. Nothing is sent to the host.
-    private func setCompactShowsChat(_ value: Bool) {
-        guard let path = step.worktreePath else { return }
-        MobileChatViewChoice.setShowsChat(value, hostID: step.host.id, worktreePath: path, sessionName: step.sessionName)
-        compactShowsChat = value
+    private var showsChat: Bool {
+        if isEmbeddedPane { return chatAgent != nil }
+        return agentTab.map { agentViews.state.showsChat($0, chatAvailable: chatAgent != nil) } ?? false
+    }
+    private var agentTab: AgentTabKey? {
+        step.worktreePath.map { AgentTabKey(hostID: step.host.id, worktreePath: $0, session: step.sessionName) }
+    }
+    private var agentNeedsInput: Bool { paneWorktreeContext?.needsInput(session: step.sessionName) ?? false }
+    /// Why the iPhone's agent shows its terminal while the others show Chat.
+    private var phoneTerminalVisit: AgentTerminalVisit? {
+        guard isFullScreen, let agentTab else { return nil }
+        return agentViews.state.shownVisit(agentTab, chatAvailable: chatAgent != nil)
+    }
+    private func showTerminal(_ reason: AgentTerminalVisit.Reason) {
+        if isEmbeddedPane { return onEmbeddedShowTerminal(reason) }
+        if let agentTab { agentViews.visit(agentTab, reason: reason, needsInput: agentNeedsInput) }
+    }
+    private var reportTyping: (() -> Void)? {
+        guard isFullScreen, let agentTab else { return onUserInput }
+        return { [agentViews] in agentViews.typed(in: agentTab) }
+    }
+    private var visitNeedsInput: [AgentTabKey: Bool] {
+        agentViews.state.visitorsNeedingInput(among: agentTab.map { [$0] } ?? [], key: { $0 }, needsInput: { _ in agentNeedsInput })
+    }
+
+    /// Changes the mode for every agent. It is not a tap on this one, so it
+    /// acknowledges nothing and sends nothing to the host.
+    private func flipAgentView() {
+        agentViews.flip(focusedAgentHasChat: chatAgent != nil)
+        agentViewNoticeID = agentViews.notice?.id
+    }
+
+    private var agentViewSwitch: some View {
+        AgentViewSwitch(mode: agentViews.state.mode, size: AgentViewSwitch.touchSize,
+                        foreground: terminalTheme.foreground, onFlip: flipAgentView)
+    }
+
+    /// Ties this screen to the app-wide mode: the agent it has on stage, its
+    /// prompts during a visit, and the keyboard command.
+    private var modeTracker: some View {
+        WindowReader(window: window).accessibilityHidden(true)
+            .modifier(AgentStage(views: agentViews, tabs: { agentTab.map { [$0] } ?? [] }, owner: stageOwner))
+            .onChange(of: visitNeedsInput, initial: true) { _, visits in
+                for (tab, needsInput) in visits { agentViews.needsInput(needsInput, in: tab) }
+            }
+            .background { MobileUnlistedCommandShortcuts(context: commandContext) }
+    }
+
+    private var commandContext: MobileGhosttyCommandContext? {
+        guard isFullScreen else { return ghosttyCommandContext }
+        return MobileGhosttyCommandContext(
+            keybindingSet: appliedPresentation.map { GhosttyKeybindingsFetcher.pairedPresentation($0.keybindings) } ?? .bundledFallback,
+            isPhoneSession: true,
+            perform: { if $0 == .switchAgentView { flipAgentView() } },
+            isEnabled: { _ in false })
+    }
+
+    /// A change of view never opens the iPhone's keyboard. One that is already
+    /// up stays up for the new view.
+    private func keepKeyboard(inChat showsChat: Bool) {
+        let isUp = window.isActive && window.pageHasKeyboard
+        if showsChat {
+            // A request left over from the hidden terminal would open the keyboard later.
+            consumedFocusRequestCount = focusRequestCount
+        } else if isUp {
+            keyboardAllowed = true
+            focusRequestCount += 1
+        }
+        chatModel.wantsKeyboard = showsChat && isUp
     }
 
     private var compactAgentKey: String { "workspace.iphone.agent.\(step.host.id).\(step.worktreePath ?? "")" }
@@ -648,7 +733,7 @@ struct SingleSessionView: View {
                         topOverlayInset: topOverlayInset
                     ),
                     attentionContext: paneWorktreeContext,
-                    showTerminal: { if isEmbeddedPane { onEmbeddedShowTerminal($0) } else { setCompactShowsChat(false) } })
+                    showTerminal: showTerminal)
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })
@@ -770,6 +855,9 @@ struct SingleSessionView: View {
             .overlay(alignment: .topTrailing) {
                 if !isEmbeddedPane, compactWorkspace == nil {
                     remoteOpenControls
+                        // The terminal's theme can be dark in a light app.
+                        .foregroundStyle(terminalTheme.foreground)
+                        .environment(\.colorScheme, terminalTheme.isDark ? .dark : .light)
                         .modifier(TerminalFloatingControlPlacement())
                         .padding(.trailing, 12)
                 }
@@ -798,7 +886,7 @@ struct SingleSessionView: View {
                         .padding(.top, Self.floatingRailTopInset(
                             hasFloatingControls: step.worktreePath != nil && coordinator != nil,
                             floatingControlsHeight: floatingControlsHeight,
-                            inputRequestHeight: inputRequestHeight,
+                            inputRequestHeight: headerBannerHeight,
                             topOverlayInset: topOverlayInset
                         ))
                         // CONTEXT-49: the map ends where the terminal does, above the keyboard and its control bar.
@@ -931,7 +1019,7 @@ struct SingleSessionView: View {
                 recordedRecentVisit = false
                 recordRecentVisit()
                 if isFocused {
-                    if client?.isOwner == true, keyboardAllowed {
+                    if client?.isOwner == true, keyboardAllowed, !showsChat {
                         focusRequestCount &+= 1
                     }
                 } else {
@@ -951,11 +1039,11 @@ struct SingleSessionView: View {
 
     private var floatingChromeClearance: CGFloat { compactWorkspace == nil ? 68 : max(68, compactHeaderHeight + 12) }
     /// An agent terminal's rows run up behind the floating controls and dissolve into
-    /// the header wash (IOS-4.56). A plain terminal, or one under an input request,
-    /// reserves the chrome so every row stays readable.
+    /// the header wash (IOS-4.56). A plain terminal, or one under an input request or
+    /// a visit's strip, reserves the chrome so every row stays readable.
     private var terminalTopInset: CGFloat {
         if isEmbeddedPane || isTerminalSheet { return 0 }
-        if compactWorkspace != nil, inputRequestHeight == 0 { return topSafeAreaInset }
+        if compactWorkspace != nil, headerBannerHeight == 0 { return topSafeAreaInset }
         return topSafeAreaInset + floatingChromeClearance
     }
     /// The part of the terminal behind the floating header.
@@ -964,7 +1052,7 @@ struct SingleSessionView: View {
     }
     private var compactContentTopInset: CGFloat { compactWorkspace == nil ? 0 : topSafeAreaInset + floatingChromeClearance }
     private var topOverlayInset: CGFloat {
-        guard inputRequestHeight > 0 else { return 64 }
+        guard headerBannerHeight > 0 else { return 64 }
         let controlsHeight = isEmbeddedPane ? max(44, floatingControlsHeight) + inputRequestHeight : topSafeAreaInset + compactHeaderHeight
         return max(64, controlsHeight + 12)
     }
@@ -995,21 +1083,22 @@ struct SingleSessionView: View {
                 TerminalFloatingControlGroup(compactGlyphs: true) {
                     backButton
                 }
-                Spacer(minLength: 0)
                 TerminalFloatingControlGroup(compactGlyphs: true) {
                     CompactAgentBar(worktree: workspace, session: step.sessionName, host: step.host,
                                     theme: terminalTheme, centered: true)
                 }
                 .allowsHitTesting(false)
+                // The name shortens first. The controls keep their size.
+                .frame(maxWidth: .infinity)
                 .layoutPriority(-1)
-                Spacer(minLength: 0)
-                if coordinator == nil, chatAgent != nil {
-                    TerminalFloatingControlGroup(compactGlyphs: true) {
-                        compactChatToggleControl
-                    }
-                } else {
-                    remoteOpenControls.fixedSize()
+                remoteOpenControls.fixedSize()
+            }
+            if let phoneTerminalVisit {
+                AgentTerminalVisitStrip(visit: phoneTerminalVisit, theme: terminalTheme) {
+                    if let agentTab { agentViews.endVisit(agentTab) }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visitStripHeight = $0 }
+                .onDisappear { visitStripHeight = 0 }
             }
             WorkspaceInputRequest(context: worktreeContext, selectedSession: step.sessionName,
                                   reservesSpaceWhenDismissed: true, onSelect: { session in
@@ -1609,19 +1698,6 @@ struct SingleSessionView: View {
     }
 
     @ViewBuilder
-    private var compactChatToggleControl: some View {
-        if compactWorkspace != nil, chatAgent != nil {
-            TerminalFloatingGlyphButton(
-                systemName: showsChat ? "apple.terminal" : "bubble.left.and.text.bubble.right",
-                accessibilityLabel: showsChat ? "Show Terminal" : "Show Chat"
-            ) {
-                setCompactShowsChat(!showsChat)
-            }
-            .accessibilityIdentifier("workspace.chat.toggle")
-        }
-    }
-
-    @ViewBuilder
     private var remoteOpenControls: some View {
         if !isTerminalSheet, let worktree = step.worktreePath, let coordinator {
             RemoteOpenButton(host: step.host, worktree: worktree, coordinator: coordinator,
@@ -1635,13 +1711,15 @@ struct SingleSessionView: View {
                 theme: terminalTheme,
                 showsWorktreeContext: !isEmbeddedPane,
                 showsPreviewLibrary: compactWorkspace != nil,
-                leadingControl: compactWorkspace != nil && chatAgent != nil ? AnyView(compactChatToggleControl) : nil,
+                leadingControl: isFullScreen ? AnyView(agentViewSwitch) : nil,
                 exportControls: isEmbeddedPane ? paneControlsSink.map { sink in { sink(step.sessionName, $0) } } : nil,
                 isPaneOwner: { client?.isOwner == true },
                 canPresentAuthentication: { true },
                 terminalRequest: $terminalBrowserRequest)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { floatingControlsHeight = $0 }
                 .fixedSize(horizontal: isEmbeddedPane, vertical: isEmbeddedPane)
+        } else if isFullScreen {
+            TerminalFloatingControlGroup(compactGlyphs: compactWorkspace != nil) { agentViewSwitch }
         }
     }
 
@@ -1717,7 +1795,7 @@ struct SingleSessionView: View {
             ) : nil,
             agentCompletion: agentCompletion,
             isAutocorrectionEnabled: isAutocorrectionEnabled,
-            hardwareKeyboardCommands: isPaneFocused ? ghosttyCommandContext.map {
+            hardwareKeyboardCommands: isPaneFocused ? commandContext.map {
                     MobileGhosttyCommandButtons.hardwareKeyboardCommands(for: $0)
                 } ?? [] : [],
             renderPace: client.renderPace,
@@ -1738,7 +1816,7 @@ struct SingleSessionView: View {
             onPasteRequested: { [weak client] in
                 client?.pasteFromClipboard() ?? false
             },
-            onUserInput: onUserInput,
+            onUserInput: reportTyping,
             onFilesPasted: { [weak client] files in
                 guard let client else {
                     SessionClient.discardFiles(files)
@@ -1875,10 +1953,10 @@ struct SingleSessionView: View {
         sendsInput: Bool = true,
         completionKey: AgentCompletionKey? = nil
     ) -> () -> Void {
-        { [paneContainerBox, onUserInput] in
+        { [paneContainerBox, reportTyping] in
             paneContainerBox.view?.cancelPendingApplicationScroll()
             paneContainerBox.cancelActiveSelectionIfAny()
-            if sendsInput { onUserInput?() }
+            if sendsInput { reportTyping?() }
             if let completionKey, paneContainerBox.view?.handleAgentCompletionControl(completionKey) == true { return }
             if resetsInputContext { paneContainerBox.view?.terminalView.commitAndResetTextContext() }
             body()

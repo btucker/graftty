@@ -170,6 +170,7 @@ private struct AgentViewFixture: View {
     /// Every window shares it, as in the app.
     private static let agentViews = AgentViewStore(defaults: defaults)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var path = NavigationPath()
     @State private var sizeClasses: [String] = []
     @State private var store = HostStore(storeURL: folder.appendingPathComponent("hosts-\(UUID()).json"))
     @State private var state = MobileAppModel(defaults: defaults, agentViews: agentViews)
@@ -198,10 +199,31 @@ private struct AgentViewFixture: View {
     }
 
     /// The app's root view makes the same choice, so a change of size class mounts another layout.
+    /// The simulator can deliver a whole launch's keys without their modifiers.
+    /// This chord is the fixture's own, so a test can tell that from a fault.
+    @State private var chordsArrive = false
+
     @ViewBuilder private var root: some View {
         switch sizeClass {
         case .regular: IPadRootLayout(hostStore: store, appState: state)
+        case _ where UIDevice.current.userInterfaceIdiom == .phone: phoneSession
         default: Text("Compact")
+        }
+    }
+
+    /// The session screen the app pushes for an agent, a shell or a finished agent.
+    private var phoneSession: some View {
+        NavigationStack(path: $path) {
+            Text("Worktrees").navigationDestination(for: SessionStep.self) { step in
+                SingleSessionView(step: step, navigationPath: $path, retainedPanes: pool, attentionWorktrees: [row],
+                                  agentViews: Self.agentViews)
+                    .id(step.paneIdentity)
+            }
+        }
+        .onChange(of: state.focusedPaneId, initial: true) { _, session in
+            guard let session else { return }
+            path = NavigationPath([SessionStep(host: Self.host, worktreePath: row.path, sessionName: session, title: session,
+                                               continuesWorktreeVisit: true)])
         }
     }
 
@@ -213,6 +235,11 @@ private struct AgentViewFixture: View {
                     Text(state.focusedPaneId ?? "none").accessibilityIdentifier("workspace.focus").allowsHitTesting(false)
                     AgentViewWindowStatus(visits: Self.agentViews.state.visits.map { "\($0.key.session):\($0.value.reason)" }.sorted(),
                                           sizeClasses: sizeClasses)
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Button(chordsArrive ? "Chords arrive" : "No chord yet") { chordsArrive = true }
+                            .keyboardShortcut("y", modifiers: [.control, .command])
+                            .allowsHitTesting(false)
+                    }
                 }
                 .font(.caption2).opacity(0.02)
             }

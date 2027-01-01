@@ -620,6 +620,7 @@ public struct RootView: View {
                                       },
                                       sidebarNavigation: iPadAppState.sidebarNavigation, retainedPanes: retainedPanes,
                                       attentionWorktrees: Self.sessionRows(for: step, appState: iPadAppState),
+                                      agentViews: iPadAppState.agentViews,
                                       remoteConnectionProvider: notificationConnectionProvider)
                         .id(step.paneIdentity)
                         .onAppear {

@@ -174,7 +174,7 @@ public struct IPadRootLayout: View {
         ), when: !hostStore.hosts.isEmpty && appState.columnVisibility == .all)
         .focusedSceneValue(\.mobileGhosttyCommandContext, ghosttyCommandContext)
         .background { MobileUnlistedCommandShortcuts(context: ghosttyCommandContext) }
-        .modifier(IPadAgentStage(appState: appState))
+        .modifier(AgentStage(views: appState.agentViews, tabs: { appState.tabsOnStage }, owner: appState.agentStageOwner))
         .task(id: HostPresentationRefreshKey(
             hostID: selectedHost?.id,
             isReady: LiveSessionReadiness.isActive(
@@ -815,7 +815,6 @@ struct IPadDetailColumn: View {
     var canSelectPane: (String) -> Bool = { _ in true }
     /// How tests list the worktree's previews.
     var previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
-    static let agentViewSwitchSize = CGSize(width: 72, height: 44)
     /// Narrower than this, Preview, Browser and the drawer move into the More menu.
     static let resourceButtonsMinimumWidth: CGFloat = 600
     @State private var previews = WorktreePreviewLibrary()
@@ -872,7 +871,7 @@ struct IPadDetailColumn: View {
                 // another button. It stays for a shell and a finished agent.
                 if host != nil, selectedWorktree != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        AgentViewSwitch(mode: appState.agentViews.state.mode, size: Self.agentViewSwitchSize,
+                        AgentViewSwitch(mode: appState.agentViews.state.mode, size: AgentViewSwitch.touchSize,
                                         foreground: appState.theme.foreground, onFlip: appState.flipAgentView)
                     }
                     if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }

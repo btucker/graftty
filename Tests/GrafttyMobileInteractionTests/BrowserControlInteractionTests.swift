@@ -171,6 +171,44 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         idle.terminate()
     }
 
+    /// @spec AGENT-6.524: When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard, and shall offer no other application command there.
+    func testShortcutFlipsOncePerPressOnIPhone() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone session screen")
+        for arguments in [[], ["--finished"]] {
+            let app = try launchPhoneWithChords(arguments)
+            let control = app.switches["workspace.agentView.switch"]
+            waitForValue("Terminal", of: control, "The wrong mode to start")
+            if arguments.isEmpty { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            app.typeKey("t", modifierFlags: [.control, .command])
+            waitForValue("Chat", of: control, "One press \(arguments)")
+            Thread.sleep(forTimeInterval: 1)
+            app.typeKey("t", modifierFlags: [.control, .command])
+            waitForValue("Terminal", of: control, "From Chat \(arguments)")
+            Thread.sleep(forTimeInterval: 1)
+            // An odd count ends in the other mode only if no press is lost or doubled.
+            for _ in 0..<3 { app.typeKey("t", modifierFlags: [.control, .command]) }
+            waitForValue("Chat", of: control, "Three quick presses \(arguments)")
+            app.terminate()
+        }
+    }
+
+    /// Some launches in the simulator lose the modifiers of every key, so this
+    /// tries again until the fixture's own chord arrives.
+    private func launchPhoneWithChords(_ arguments: [String]) throws -> XCUIApplication {
+        for _ in 0..<10 {
+            let app = XCUIApplication()
+            app.launchArguments = ["--agent-view-fixture"] + arguments
+            app.launch()
+            XCTAssertTrue(app.switches["workspace.agentView.switch"].waitForExistence(timeout: 20), app.debugDescription)
+            Thread.sleep(forTimeInterval: 2)
+            connectKeyboard(app)
+            app.typeKey("y", modifierFlags: [.control, .command])
+            if app.buttons["Chords arrive"].waitForExistence(timeout: 3) { return app }
+            app.terminate()
+        }
+        throw XCTSkip("The simulator delivered no key with its modifiers in ten launches")
+    }
+
     /// The first key event after a launch never arrives, so spend it on a key
     /// that does nothing.
     private func connectKeyboard(_ app: XCUIApplication) {

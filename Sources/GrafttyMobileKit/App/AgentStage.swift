@@ -4,22 +4,28 @@ import GrafttyProtocol
 import SwiftUI
 import UIKit
 
-/// Tells the shared `AgentViewStore` which agents this window shows. A visit to
-/// an agent's terminal lasts only while some window shows that agent. Leaving
-/// for the background keeps the stage; closing the window gives it up.
-struct IPadAgentStage: ViewModifier {
-    let appState: MobileAppModel
+/// Tells the shared `AgentViewStore` which agents a screen shows. A visit to
+/// an agent's terminal lasts only while some screen shows that agent. Going to
+/// the background or under a sheet keeps the stage; removing the screen or
+/// closing its window gives it up.
+struct AgentStage: ViewModifier {
+    let views: AgentViewStore
+    /// Read in this modifier's own body, so a change of tabs doesn't redraw the
+    /// whole screen around it.
+    let tabs: () -> Set<AgentTabKey>
+    let owner: UUID
 
     func body(content: Content) -> some View {
+        let tabs = tabs()
         content
             .background { WindowCloseObserver(onClose: leave).accessibilityHidden(true) }
-            .onAppear { report(appState.tabsOnStage) }
-            .onChange(of: appState.tabsOnStage) { _, tabs in report(tabs) }
-            .onDisappear(perform: leave)
+            .background { ViewAttachmentObserver(didDetach: leave).frame(width: 0, height: 0) }
+            .onAppear { report(tabs) }
+            .onChange(of: tabs) { _, tabs in report(tabs) }
     }
 
-    private func report(_ tabs: Set<AgentTabKey>) { appState.agentViews.setStage(tabs, owner: appState.agentStageOwner) }
-    private func leave() { appState.agentViews.setStage(nil, owner: appState.agentStageOwner) }
+    private func report(_ tabs: Set<AgentTabKey>) { views.setStage(tabs, owner: owner) }
+    private func leave() { views.setStage(nil, owner: owner) }
 }
 
 /// Reports that the window holding it has closed, which SwiftUI does not: a

@@ -171,6 +171,18 @@ struct IPadRootLayoutSelectionTests {
         #expect(taken.map(\.semantic) == [.ghostty(.newSplitRight)])
     }
 
+    @Test("An iPhone session offers only the change of Chat and Terminal, and leaves the chord to a Ghostty binding", arguments: [false, true])
+    func anIPhoneOffersOnlyTheChangeOfMode(chordIsTaken: Bool) {
+        let bridge = GhosttyKeybindBridge { action in
+            action == GhosttyAction.newSplitRight.rawValue ? ShortcutChord(key: chordIsTaken ? "t" : "d", modifiers: [.control, .command]) : nil
+        }
+        let context = MobileGhosttyCommandContext(keybindingSet: .init(bridge: bridge, source: .hostResolved), isPhoneSession: true,
+                                                  perform: { _ in }, isEnabled: { _ in true })
+        let expected = chordIsTaken ? [] : ["Switch Chat and Terminal"]
+        #expect(MobileGhosttyCommandButtons.unlistedCommands(for: context).map(\.label) == expected)
+        #expect(MobileGhosttyCommandButtons.hardwareKeyboardCommands(for: context).map(\.title) == expected)
+    }
+
     @Test("shared Ghostty shortcut converter is visible to mobile Xcode tests")
     func sharedGhosttyShortcutConverterIsVisible() {
         #expect(KeyboardShortcutFromChord.shortcut(from: .init(key: "tab", modifiers: [.control])) != nil)

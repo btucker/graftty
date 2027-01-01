@@ -285,7 +285,7 @@ struct MobileAgentSidebar: View {
                 Spacer()
                 Group {
                     if let onOpenTerminal {
-                        Button(action: onOpenTerminal) { Image(systemName: "apple.terminal").frame(width: 44, height: 44) }
+                        Button(action: onOpenTerminal) { Image(systemName: TerminalDrawerIcon.symbol).frame(width: 44, height: 44) }
                             .accessibilityLabel("Terminal").accessibilityIdentifier("workspace.terminal.open")
                     }
                     Button(action: onClose) { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }

@@ -4,6 +4,9 @@ import SwiftUI
 /// The app-wide Chat or Terminal mode in a header: two icons with a lit knob
 /// on the current mode. The whole control is one target.
 public struct AgentViewSwitch: View {
+    /// Its size on iPhone and iPad.
+    public static let touchSize = CGSize(width: 72, height: 44)
+
     private let mode: AgentViewMode
     private let size: CGSize
     private let foreground: Color

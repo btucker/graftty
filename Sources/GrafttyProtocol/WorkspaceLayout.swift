@@ -47,9 +47,6 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
     /// Drawer tabs that hold more than one shell. Absent in layouts saved before drawer
     /// splits; a version without them ignores this and shows each shell as a tab.
     private(set) var drawerSplits: [DrawerTab]?
-    /// Agent tabs this viewer shows as Chat. Every other tab shows Terminal.
-    /// Optional so a layout saved before Chat existed still loads.
-    public private(set) var chatSessions: Set<Session>?
     /// Ended agents this viewer has already been shown, so a dismissed one stays hidden.
     /// Absent in layouts saved before these were tracked, which cannot tell the two apart.
     private var shownEnds: Set<Session>?
@@ -252,26 +249,14 @@ public struct WorkspaceLayout<Session: Hashable & Codable & Sendable>: Codable, 
         return lastAgent
     }
 
-    public func showsChat(_ session: Session) -> Bool { chatSessions?.contains(session) ?? false }
-
-    /// Records this viewer's view of a tab. It changes no selection or focus.
-    public mutating func setShowsChat(_ value: Bool, for session: Session) {
-        guard sessions.contains(session) else { return }
-        var chosen = chatSessions ?? []
-        if value { chosen.insert(session) } else { chosen.remove(session) }
-        chatSessions = chosen.isEmpty ? nil : chosen
-    }
-
     public mutating func remove(_ session: Session) {
-        chatSessions?.remove(session)
-        if chatSessions?.isEmpty == true { chatSessions = nil }
         storedGalleryOrder?.removeAll { $0 == session }
         if storedGalleryOrder?.isEmpty == true { storedGalleryOrder = nil }
         detach(session)
     }
 
-    /// Takes a tab out of its group or the drawer. Its view choice and tile
-    /// position stay, for a move that puts it back somewhere else.
+    /// Takes a tab out of its group or the drawer. Its tile position stays, for
+    /// a move that puts it back somewhere else.
     private mutating func detach(_ session: Session) {
         let neighbor = drawerNeighbor(of: session)
         let splits = (drawerSplits ?? []).compactMap { $0.replacing(session, with: nil) }.filter { $0.sessions.count > 1 }

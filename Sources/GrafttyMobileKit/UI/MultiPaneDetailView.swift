@@ -4,26 +4,6 @@ import GrafttyProtocol
 import SwiftUI
 import UIKit
 
-/// The window a page is in, for the choices only the active window may make.
-@MainActor
-private final class WindowReference {
-    weak var view: UIView?
-    /// Side by side, both windows are on screen and each has a key window of
-    /// its own. Only the one in use has the active appearance.
-    var isActive: Bool { view?.traitCollection.activeAppearance != .inactive }
-}
-
-private struct WindowReader: UIViewRepresentable {
-    let window: WindowReference
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        window.view = view
-        return view
-    }
-    func updateUIView(_ view: UIView, context: Context) {}
-}
-
 /// The regular-width workspace renders device-local tabs, splits, and a drawer.
 /// Terminal attachments are retained by RootView across presentation changes.
 struct MultiPaneDetailView: View {
