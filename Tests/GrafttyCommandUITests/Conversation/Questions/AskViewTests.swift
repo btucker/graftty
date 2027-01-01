@@ -62,6 +62,7 @@ struct AskViewTests {
             let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
                 AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
+                    .environment(\._accessibilityReduceMotion, true)
                     .frame(width: size.width, height: size.height)
             }
             var hosting = NSHostingView(rootView: root(size))
@@ -84,6 +85,7 @@ struct AskViewTests {
         func arrives(_ event: ConversationEvent) async {
             sequence += 1
             feed.yield(.init(sequence: sequence, change: deriver.apply([event])))
+            await wait { model.view == deriver.view }
             await settle()
         }
 
@@ -95,8 +97,18 @@ struct AskViewTests {
             }
         }
 
+        /// Nothing moves here, so a few rounds of layout are enough once an answer is on its way no longer.
         func settle() async {
-            for _ in 0..<20 {
+            await layOut()
+            guard isSending else { return }
+            await wait { !isSending }
+            await layOut()
+        }
+
+        private var isSending: Bool { says("Sending…") || says("Restarting") }
+
+        private func layOut() async {
+            for _ in 0..<5 {
                 host.layoutSubtreeIfNeeded()
                 try? await Task.sleep(for: .milliseconds(20))
             }
