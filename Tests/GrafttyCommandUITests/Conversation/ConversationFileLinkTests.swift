@@ -11,6 +11,8 @@ struct ConversationFileLinkTests {
         ("Sources/App.swift", "Sources/App.swift"), ("App.swift:12", "App.swift"), ("Sources/App.swift:12:3", "Sources/App.swift"),
         ("/w/App.swift#L12", "/w/App.swift"), ("App.swift#L12-L20", "App.swift"), ("file:///w/My%20App.swift#L3", "/w/My App.swift"),
         ("file://localhost/w/a", "/w/a"), ("docs/My%20notes.md", "docs/My notes.md"), ("../a/b", "../a/b"), ("Makefile", "Makefile"),
+        ("Makefile#L12", "Makefile"), ("App.swift#L12C3-L20C5", "App.swift"), ("App.swift:12-20", "App.swift"), ("Sources/App.swift:12-20", "Sources/App.swift"),
+        ("docs/testing.md#retries", "docs/testing.md"), ("/w/C#/App.cs", "/w/C#/App.cs"), ("docs/a%23b.md", "docs/a#b.md"),
     ])
     func findsTheFile(target: String, path: String) throws {
         let link = try #require(ConversationFileLink(target: target))

@@ -27,7 +27,7 @@ enum ConversationSpokenText {
             let before = part.place.index == 0 ? [sender(record, in: part, agentName: agentName)] : []
             let delivery = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: part.setting.isWorking)?.text
             let after = part.place.isLast ? message.attachments + [delivery].compactMap { $0 } : []
-            return (before + [message.text] + after).joined(separator: ". ")
+            return (before + [message.text] + after).filter { !$0.isEmpty }.joined(separator: ". ")
         case .ask(let record):
             guard case .ask(let ask) = record.body else { return "" }
             let question = ask.state == .open ? [] : ConversationAskText.questions(ask) + [ask.why, ask.command].compactMap { $0 }

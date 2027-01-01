@@ -127,6 +127,11 @@ struct ConversationRowsTests {
         #expect(ConversationStepOutput(Data(diff.utf8), of: .init(tool: "Bash", state: .finished)).copyText == diff)
     }
 
+    @Test func filesPutTogetherWithoutGitsLineKeepTheirNames() {
+        let diff = "--- a/a.swift\n+++ b/a.swift\n@@ -1 +1 @@\n-x\n+y\n--- a/b.swift\n+++ b/b.swift\n@@ -1 +1 @@\n-x\n+y"
+        #expect(ConversationDiffLine.lines(diff).filter { $0.kind == .heading }.map(\.text) == ["a.swift", "@@ -1 +1 @@", "b.swift", "@@ -1 +1 @@"])
+    }
+
     @Test func aChangedFileIsNamedOnce() {
         let step = ConversationStep(tool: "Edit", paths: ["a.swift"], added: 1, state: .finished)
         let pieces = ConversationStepPiece.pieces(of: step, output: .diff([.init(kind: .heading, text: "a.swift"), .init(kind: .added, text: "new")]))
@@ -279,7 +284,7 @@ struct ConversationRowsTests {
     }
 
     @Test("""
-    @spec CHAT-4.38: If a message with files was not sent or is taken back to edit it, then the application shall say that the files must be attached again.
+    @spec CHAT-4.38: If a message with files was not sent and is safe to send again, or is taken back to edit it, then the application shall say that the files must be attached again.
     """)
     func neverDropsFilesSilently() async throws {
         let failed = delivered(.failed(retrySafe: true), attachments: ["plan.md"])
@@ -292,7 +297,11 @@ struct ConversationRowsTests {
         }
         try await whenItSays("Attach the files again", row(.failed(retrySafe: true))) { host in
             #expect(accessibilityPress(label: "Edit", in: host))
+            #expect(accessibilityPress(label: "Edit", in: host))
             #expect(model.draft.text == "Read it")
+            model.draft.text += "\nand answer"
+            #expect(accessibilityPress(label: "Edit", in: host))
+            #expect(model.draft.text == "Read it\nand answer")
             #expect(await sent.commands.isEmpty)
         }
         model.draft.text = ""
@@ -311,12 +320,24 @@ struct ConversationRowsTests {
         }
     }
 
+    @Test func aMessageOfOnlyFilesHasNoTextToEditOrSay() {
+        let message = ConversationMessage(text: "", delivery: .failed(retrySafe: true), attachments: ["plan.md"])
+        #expect(ConversationDeliveryText.words(message, isWorking: false)?.actions == [])
+        let row = part(.message(.init(id: "r", actor: .user, body: .message(message))))
+        #expect(ConversationSpokenText.text(row, agentName: "Claude") == "You. plan.md. Not sent. Attach the files again to send it.")
+    }
+
     @Test("""
     @spec CHAT-4.39: When an approval was answered, the application shall show what it was for: the command, the reason or the names of the changed files, and otherwise that it was a request for permission.
     """, arguments: [
         ("diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/old.png b/new.png\nsimilarity index 100%\nrename from old.png\nrename to new.png\ndiff --git a/b.bin b/b.bin\nBinary files a/b.bin and b/b.bin differ", nil, ["a.swift", "new.png", "b.bin"]),
         ("--- a/gone.swift\n+++ /dev/null\n@@ -1 +0,0 @@\n-x", nil, ["gone.swift"]),
-        (nil, nil, ["Permission request"]), ("", nil, ["Permission request"]), (nil, "make", []),
+        ("--- a/a.swift\n+++ b/a.swift\n@@ -1 +1 @@\n-x\n+y\n--- a/b.swift\n+++ b/b.swift\n@@ -1,2 +1 @@\n-x\n y", nil, ["a.swift", "b.swift"]),
+        ("--- a/new.swift\n+++ b/new.swift\nlet x = 1\n--- a/other.swift\n+++ b/other.swift\nlet y = 1", nil, ["new.swift", "other.swift"]),
+        ("--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old\n+++ new", nil, ["q.sql"]),
+        ("diff --git a/a.bat b/a.bat\n--- a/a.bat\n+++ b/a.bat\n@@ -1 +1 @@\n-x\r\n+y\r\ndiff --git a/b.bin b/b.bin\nBinary files a/b.bin and b/b.bin differ", nil, ["a.bat", "b.bin"]),
+        ("--- a/my file.swift\t\n+++ b/my file.swift\t\n@@ -1 +1 @@\n-x\n+y\n--- a/my file.swift\t\n+++ b/my file.swift\t\n@@ -9 +9 @@\n-x\n+y", nil, ["my file.swift"]),
+        (nil, nil, ["Permission request"]), ("", nil, ["Permission request"]), (nil, "", ["Permission request"]), (nil, "make", []),
     ] as [(String?, String?, [String])])
     func saysWhatAnApprovalWasFor(diff: String?, command: String?, words: [String]) {
         let ask = ConversationAsk(kind: .approval, state: .answered(summary: "Approved"), command: command, diff: diff)

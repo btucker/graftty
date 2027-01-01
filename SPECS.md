@@ -6594,7 +6594,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.37** While a message waits until the user sends it, the application shall show all of its text and the names of its files, and offer to send it only if the user wrote it and nothing blocks that.
 
-**CHAT-4.38** If a message with files was not sent or is taken back to edit it, then the application shall say that the files must be attached again.
+**CHAT-4.38** If a message with files was not sent and is safe to send again, or is taken back to edit it, then the application shall say that the files must be attached again.
 
 **CHAT-4.39** When an approval was answered, the application shall show what it was for: the command, the reason or the names of the changed files, and otherwise that it was a request for permission.
 

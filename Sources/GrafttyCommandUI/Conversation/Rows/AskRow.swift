@@ -38,7 +38,7 @@ struct AskRow: View {
         .foregroundStyle(context.palette.text)
         .textSelection(.enabled)
         .leading()
-        if let command = ask.command {
+        if let command = ask.command, !command.isEmpty {
             ConversationLongText(AttributedString(ConversationStepText.command(command)), id: part.id, partID: part.id, context: context)
                 .conversationText(context.metrics.stepCode, design: .monospaced)
                 .foregroundStyle(context.palette.text)
@@ -64,7 +64,7 @@ enum ConversationAskText {
         case .plan: ["Plan"]
         case .approval:
             if let diff = ask.diff, case let files = ConversationDiffLine.files(in: diff), !files.isEmpty { files }
-            else if ask.command == nil, ask.why?.isEmpty != false { ["Permission request"] }
+            else if ask.command?.isEmpty != false, ask.why?.isEmpty != false { ["Permission request"] }
             else { [] }
         case .unknown: []
         }

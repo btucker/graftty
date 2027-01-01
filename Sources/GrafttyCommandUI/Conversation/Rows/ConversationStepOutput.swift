@@ -61,16 +61,25 @@ struct ConversationDiffLine: Equatable, Sendable {
         var lines = diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         // Before the first change, +++ and --- name files. After it, they are text.
-        var isInFile = !diff.contains("@@"), before = ""
-        return lines.compactMap { line in
-            if line.hasPrefix("diff --git ") { isInFile = false }
-            if line.hasPrefix("@@") { isInFile = true; return .init(kind: .heading, text: String(line)) }
+        var isInFile = !diff.contains("@@"), before = "", rest = (old: 0, new: 0)
+        return zip(lines, lines.dropFirst() + [""]).compactMap { line, next in
+            // Codex puts the changes of several files together without a line of Git's between them.
+            let beginsFile = rest == (0, 0) && line.hasPrefix("--- ") && next.hasPrefix("+++ ")
+            if line.hasPrefix("diff --git ") || beginsFile { isInFile = false }
+            if line.hasPrefix("@@") {
+                isInFile = true
+                rest = lineCounts(ofChange: line)
+                return .init(kind: .heading, text: String(line))
+            }
             guard isInFile else {
                 if line.hasPrefix("--- ") { before = path(line, side: "a/") }
                 guard line.hasPrefix("+++ ") else { return nil }
+                isInFile = !next.hasPrefix("@@")
                 let after = path(line, side: "b/")
                 return .init(kind: .heading, text: after == "/dev/null" ? before : after)
             }
+            if line.first != "+", line.first != "\\" { rest.old = max(0, rest.old - 1) }
+            if line.first != "-", line.first != "\\" { rest.new = max(0, rest.new - 1) }
             switch line.first {
             case "+": return .init(kind: .added, text: String(line.dropFirst()))
             case "-": return .init(kind: .removed, text: String(line.dropFirst()))
@@ -80,18 +89,30 @@ struct ConversationDiffLine: Equatable, Sendable {
         }
     }
 
+    private static func lineCounts(ofChange heading: Substring) -> (old: Int, new: Int) {
+        guard let counts = heading.prefixMatch(of: #/@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))?/#) else { return (0, 0) }
+        return (counts.1.flatMap { Int($0) } ?? 1, counts.2.flatMap { Int($0) } ?? 1)
+    }
+
     static func files(in diff: String) -> [String] {
-        let start = "diff --git "
-        return ("\n" + diff).components(separatedBy: "\n" + start).enumerated().flatMap { index, section -> [String] in
-            let named = lines(index == 0 ? String(section.dropFirst()) : start + section).filter { $0.kind == .heading && !$0.text.hasPrefix("@@") }.map(\.text)
-            guard named.isEmpty, index > 0 else { return named }
+        var sections: [[Substring]] = [[]]
+        for line in diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if line.hasPrefix("diff --git ") { sections.append([]) }
+            sections[sections.endIndex - 1].append(line)
+        }
+        return sections.flatMap { section -> [String] in
+            let named = lines(section.joined(separator: "\n")).filter { $0.kind == .heading && !$0.text.hasPrefix("@@") }.map(\.text)
+            guard named.isEmpty, let first = section.first, first.hasPrefix("diff --git ") else { return named }
             // A file that was only renamed, or is not text.
-            return section.split(whereSeparator: \.isNewline).first?.components(separatedBy: " b/").last.map { [$0] } ?? []
+            return first.components(separatedBy: " b/").suffix(1)
+        }.reduce(into: []) { files, file in
+            if !files.contains(file) { files.append(file) }
         }
     }
 
     private static func path(_ line: Substring, side: String) -> String {
-        let path = line.dropFirst(4)
+        // Git ends a path with a tab when it has a space, and other programs put the time after one.
+        let path = line.dropFirst(4).prefix { $0 != "\t" }
         return String(path.hasPrefix(side) ? path.dropFirst(side.count) : path)
     }
 }

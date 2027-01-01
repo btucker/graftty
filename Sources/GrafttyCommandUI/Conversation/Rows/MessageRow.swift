@@ -169,7 +169,7 @@ enum ConversationDeliveryText {
         case .sent: isWorking ? ("Sent", []) : nil
         case .seen: isWorking ? ("Seen", []) : nil
         case .failed(retrySafe: false): ("Not sent.", [])
-        case .failed where !message.attachments.isEmpty: ("Not sent. Attach the files again to send it.", [.editCopy])
+        case .failed where !message.attachments.isEmpty: ("Not sent. Attach the files again to send it.", message.text.isEmpty ? [] : [.editCopy])
         case .failed: ("Not sent. It’s safe to send again.", [.sendAgain])
         case .held, .uncertain, .unknown: nil
         }
@@ -222,6 +222,7 @@ private struct DeliveryLine: View {
     }
 
     private func putInDraft() {
+        guard !(context.model.draft.text + "\n").hasPrefix(message.text + "\n") else { return }
         context.model.draft.text = [message.text, context.model.draft.text].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

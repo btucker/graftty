@@ -8,17 +8,19 @@ struct ConversationFileLink: Hashable, Sendable {
     /// Nil for anything that is not a path or a file URL.
     init?(target: String) {
         var rest = target
+        // A folder can be named C#, so what has a slash or a dot after it is no section.
+        if let section = rest.firstMatch(of: #/#[^\/.]*$/#) { rest.removeSubrange(section.range) }
         var hasLine = false
-        if let suffix = rest.firstMatch(of: #/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/#) {
+        if let line = rest.firstMatch(of: #/:\d+(?:[:\-]\d+)?$/#) {
             hasLine = true
-            rest.removeSubrange(suffix.range)
+            rest.removeSubrange(line.range)
         }
         if rest.lowercased().hasPrefix("file:") {
             guard let url = URL(string: rest), url.host() == nil || url.host() == "" || url.host() == "localhost" else { return nil }
             rest = url.path(percentEncoded: false)
             guard rest.hasPrefix("/") else { return nil }
         } else {
-            guard !rest.hasPrefix("//"), !rest.hasPrefix("#"), rest.prefixMatch(of: #/[A-Za-z][A-Za-z0-9+.\-]*:/#) == nil else { return nil }
+            guard !rest.hasPrefix("//"), rest.prefixMatch(of: #/[A-Za-z][A-Za-z0-9+.\-]*:/#) == nil else { return nil }
             // tel:123 and localhost:8080 look like a file with a line.
             if hasLine, !rest.contains(where: { $0 == "." || $0 == "/" }) { return nil }
             rest = rest.removingPercentEncoding ?? rest
@@ -41,7 +43,6 @@ struct ConversationFileLink: Hashable, Sendable {
         self.path = path
     }
 
-    /// Whether the words of the link name this file.
     func isNamed(by words: String) -> Bool {
         guard let named = Self(target: words.trimmingCharacters(in: .whitespaces))?.path else { return false }
         return path == named || path.hasSuffix("/" + named) || named.hasSuffix("/" + path)
