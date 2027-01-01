@@ -91,6 +91,8 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     private let useBinaryPaging: Bool
     private let passThroughBinaryPaging: Bool
     private let deferOutputConsumption: Bool
+    /// Times the SSH round trip and the consumer for output pacing.
+    private let uptimeNanoseconds: @Sendable () -> UInt64
     private var deliveredOutputBytes: UInt64 = 0
     private var consumedOutputBytes: UInt64 = 0
     private var acknowledgedOutputBytes: UInt64 = 0
@@ -121,11 +123,24 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
     /// `deferOutputConsumption: true` and report parser completion via
     /// `acknowledgeOutputConsumed(bytes:processingNanoseconds:)` (`REMOTE-36.39`).
     /// Relayed pass-through streams retain fixed credit by default.
-    public init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
+    public convenience init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
                 outputWindowBytes: Int? = TerminalOutputCredit.clientWindowBytes,
                 useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool = false,
                 deferOutputConsumption: Bool = false,
                 passThroughBinaryPaging: Bool = false) {
+        self.init(parentChannel: parentChannel, parentHandler: parentHandler, sessionName: sessionName,
+                  outputWindowBytes: outputWindowBytes, useBinaryPaging: useBinaryPaging,
+                  adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption,
+                  passThroughBinaryPaging: passThroughBinaryPaging,
+                  uptimeNanoseconds: { DispatchTime.now().uptimeNanoseconds })
+    }
+
+    /// Takes the clock, so a test can decide how fast its consumer is.
+    init(parentChannel: Channel, parentHandler: NIOSSHHandler, sessionName: String,
+         outputWindowBytes: Int?, useBinaryPaging: Bool = true, adaptiveOutputWindow: Bool,
+         deferOutputConsumption: Bool, passThroughBinaryPaging: Bool = false,
+         uptimeNanoseconds: @escaping @Sendable () -> UInt64) {
+        self.uptimeNanoseconds = uptimeNanoseconds
         self.parentChannel = parentChannel
         self.parentHandler = parentHandler
         self.sessionName = sessionName
@@ -193,7 +208,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             }
         }
         let child: Channel
-        let openingStarted = ContinuousClock.now
+        let openingStarted = uptimeNanoseconds()
         do {
             let passThrough = passThroughBinaryPaging
             child = try await openChildChannel(
@@ -221,7 +236,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
         }
 
         // SSH child open already exchanges a request and confirmation.
-        let roundTrip = ContinuousClock.now - openingStarted
+        let roundTrip = Duration.nanoseconds(uptimeNanoseconds() - openingStarted)
         let openingAccepted = lock.withLock {
             guard !closed else { return false }
             outputPacing?.recordRoundTrip(roundTrip)
@@ -433,7 +448,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             try await withCheckedThrowingContinuation { cont in
                 let flow = lock.withLock { () -> OutputFlow? in
                     if !Task.isCancelled, !deferOutputConsumption, outputPacing?.adaptive == true {
-                        outputPacing?.consumerReady(atNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                        outputPacing?.consumerReady(atNanoseconds: uptimeNanoseconds())
                     }
                     if Task.isCancelled { cont.resume(throwing: CancellationError()) }
                     else if let next = popOutputLocked() {
@@ -806,7 +821,7 @@ public final class TerminalSessionClient: PauseFlushingWebSocketClient, @uncheck
             if !deferOutputConsumption {
                 consumedOutputBytes &+= UInt64(bytes.count)
                 if outputPacing?.adaptive == true {
-                    outputPacing?.didDeliver(bytes: bytes.count, atNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                    outputPacing?.didDeliver(bytes: bytes.count, atNanoseconds: uptimeNanoseconds())
                 }
             }
         }

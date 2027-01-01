@@ -116,9 +116,15 @@ struct AgentInstallFixture {
         chmod +x "$HOME/.local/bin/$PROVIDER"
         """)
     }
+    /// Install from a child process so parallel tests cannot inherit a writable
+    /// descriptor for the executable and cause ETXTBSY on Linux.
     func executable(_ url: URL, _ body: String) throws {
-        try Data(("#!/bin/sh\n" + body + "\n").utf8).write(to: url)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        let source = root.appendingPathComponent("source-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Data(("#!/bin/sh\n" + body + "\n").utf8).write(to: source)
+        let install = try Process.run(URL(fileURLWithPath: "/usr/bin/install"), arguments: ["-m", "700", source.path, url.path])
+        install.waitUntilExit()
+        try #require(install.terminationStatus == 0)
     }
     func run(_ provider: TeamHookRuntime, mode: String = "ok") async throws -> CLIOutput {
         try await runScript(LinuxHostScripts.ensureAgentCLI(provider: provider, staging: staging.path), provider: provider, mode: mode)

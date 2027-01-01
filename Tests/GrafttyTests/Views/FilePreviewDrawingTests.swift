@@ -42,7 +42,12 @@ struct FilePreviewDrawingTests {
         defer { tray.tearDown(); window.contentView = nil }
         var checks = 0
         var draws = false
-        tray.drawsFrame = { _ in checks += 1; return draws }
+        tray.drawsFrame = { view in
+            // A replacement can load before its first layout. The real check cannot tell yet either.
+            guard !view.bounds.isEmpty else { return nil }
+            checks += 1
+            return draws
+        }
         try await waitUntil { !errorLabel(in: tray).isHidden }
         #expect(checks == 3)
         #expect(errorLabel(in: tray).stringValue == "This document could not be previewed.")
