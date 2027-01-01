@@ -59,15 +59,33 @@ struct HostApprovalRows: View {
     }
 }
 
+/// UIKit presents one sheet at a time, so an approval in the app's own window would wait for an open form to close.
 struct HostApprovalSheetPresenter: ViewModifier {
     let approvals: HostApprovalsModel
+    /// Outlasts the request while the sheet animates away.
+    @State private var sheetIsUp = false
 
     func body(content: Content) -> some View {
+        content
+            .background {
+                CoveringWindow(isShown: approvals.presented != nil || sheetIsUp, level: .hostApproval) {
+                    HostApprovalSheetHost(approvals: approvals) { sheetIsUp = approvals.presented != nil }
+                }
+            }
+            .onChange(of: approvals.presented != nil, initial: true) { _, isOpen in if isOpen { sheetIsUp = true } }
+    }
+}
+
+private struct HostApprovalSheetHost: View {
+    let approvals: HostApprovalsModel
+    let onClosed: () -> Void
+
+    var body: some View {
         let shown = approvals.presented
-        content.sheet(item: Binding(
+        Color.clear.sheet(item: Binding(
             get: { shown },
             set: { if $0 == nil, let shown { approvals.dismiss(shown.id) } }
-        )) { request in
+        ), onDismiss: onClosed) { request in
             HostApprovalSheet(approvals: approvals, request: request)
                 .id(request.id)
         }

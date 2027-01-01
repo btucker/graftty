@@ -133,7 +133,7 @@ public struct RootView: View {
         }
         // Sheets and alerts sit above this view, so the lock needs its own window.
         .background {
-            LockWindow(isLocked: gate.state == .locked && hostStore.contents != .loading) { lockOverlay }
+            CoveringWindow(isShown: gate.state == .locked && hostStore.contents != .loading, level: .appLock) { lockOverlay }
         }
         .environment(\.biometricGate, gate)
         .environment(inputRequestDismissals)
