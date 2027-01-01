@@ -47,7 +47,7 @@ struct PairingRequestSheet: View {
         return Copy(
             title: name.isEmpty ? "A device wants to connect to this Mac"
                                 : "\u{201C}\(name)\u{201D} wants to connect to this Mac",
-            detail: request.origin == .invite
+            detail: request.origin == .browser ? "Web browser · invited by this Mac" : request.origin == .invite
                 ? "\(request.kind.displayLabel) · using an invite from this Mac"
                 : "\(request.kind.displayLabel) · found this Mac nearby",
             prompt: "Check that it shows the same code:",
@@ -61,7 +61,11 @@ struct PairingRequestSheet: View {
         let copy = Self.copy(for: request)
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
-                SettingsIconBadge(deviceKind: request.kind, tint: .accentColor)
+                if request.origin == .browser {
+                    SettingsIconBadge(systemName: "globe", tint: .accentColor)
+                } else {
+                    SettingsIconBadge(deviceKind: request.kind, tint: .accentColor)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(copy.title)
                         .font(.headline)

@@ -67,6 +67,17 @@ public final class ConversationModel {
     @ObservationIgnored private var cursor: ConversationCursor?
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var opens = 0
+    @ObservationIgnored private var loading = Loading.idle
+
+    /// From when an earlier page is asked for until it is in the view, updates are held back:
+    /// the host already sends changes to rows that are still on their way.
+    private enum Loading {
+        case idle
+        case opening(waiting: [CheckedContinuation<Void, Never>])
+        case asked(held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
+        /// The page is here, and an update that came before it is not.
+        case received(ConversationPage, held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
+    }
 
     public init(client: ConversationClient) {
         self.client = client
@@ -87,11 +98,15 @@ public final class ConversationModel {
     /// Attaches, or attaches again from the last update this device holds.
     public func open() async {
         following?.cancel()
+        discardEarlier()
+        if case .idle = loading { loading = .opening(waiting: []) }
         opens += 1
         let latest = opens
         if connection != .live { connection = .connecting }
         let feed = await client.open(cursor)
-        guard latest == opens else { return }
+        guard latest == opens, case .opening(let waiting) = loading else { return }
+        loading = .idle
+        defer { waiting.forEach { $0.resume() } }
         switch feed {
         case .attached(let page, let updates):
             view = page.view
@@ -110,9 +125,11 @@ public final class ConversationModel {
         following = Task { [weak self] in
             for await update in updates {
                 guard !Task.isCancelled, let self else { return }
-                guard self.fold(update) else { return await self.reload() }
+                guard self.receive(update) else { return await self.reload() }
             }
-            if !Task.isCancelled { self?.connection = .lost }
+            guard !Task.isCancelled, let self else { return }
+            self.discardEarlier()
+            self.connection = .lost
         }
     }
 
@@ -120,9 +137,113 @@ public final class ConversationModel {
         await client.perform(command)
     }
 
+    /// Whether the user has read this row, on any device.
+    public func isRead(_ rowID: String) -> Bool {
+        guard let row = view.place(ofRow: view.readingRowID(for: rowID) ?? rowID),
+              let read = readRowID.flatMap(view.place(ofRow:)) else { return false }
+        return row <= read
+    }
+
+    public func detail(_ recordID: String, offset: Int) async -> Data? {
+        await client.detail(recordID, offset)
+    }
+
+    /// Puts the page before the first request into the view. Calls that overlap load one page.
+    public func loadEarlier() async {
+        switch loading {
+        case .idle:
+            guard connection == .live, let earlier else { return }
+            let latest = opens
+            loading = .asked(held: [], waiting: [])
+            let page = await client.earlier(earlier)
+            guard latest == opens, case .asked(let held, let waiting) = loading else { return }
+            if let page {
+                loading = .received(page, held: held, waiting: waiting)
+                guard addEarlier() else { return await reloadWhileFollowing() }
+                await loadingEnded()
+            } else {
+                loading = .idle
+                let fits = held.allSatisfy(fold)
+                waiting.forEach { $0.resume() }
+                if !fits { await reloadWhileFollowing() }
+            }
+        case .opening:
+            await loadingEnded()
+            await loadEarlier()
+        case .asked, .received: await loadingEnded()
+        }
+    }
+
+    /// `reload` leaves the following task alone, because that task calls it.
+    private func reloadWhileFollowing() async {
+        following?.cancel()
+        await reload()
+    }
+
+    private func loadingEnded() async {
+        await withCheckedContinuation { continuation in
+            switch loading {
+            case .idle: continuation.resume()
+            case .opening(let waiting): loading = .opening(waiting: waiting + [continuation])
+            case .asked(let held, let waiting): loading = .asked(held: held, waiting: waiting + [continuation])
+            case .received(let page, let held, let waiting): loading = .received(page, held: held, waiting: waiting + [continuation])
+            }
+        }
+    }
+
+    /// Adds the received page once every update from before it is here. False when the view no longer fits.
+    private func addEarlier() -> Bool {
+        guard case .received(let page, let held, let waiting) = loading,
+              max(held.last?.sequence ?? 0, cursor?.sequence ?? 0) >= page.cursor.sequence else { return true }
+        loading = .idle
+        defer { waiting.forEach { $0.resume() } }
+        guard held.prefix(while: { $0.sequence <= page.cursor.sequence }).allSatisfy(fold) else { return false }
+        var requests = page.view.requests
+        if let older = requests.last, older.id == view.requests.first?.id {
+            view.requests[0].rows = older.rows + view.requests[0].rows
+            requests.removeLast()
+        }
+        view.requests = requests + view.requests
+        cursor = page.cursor
+        earlier = page.earlier
+        return held.allSatisfy(fold)
+    }
+
+    /// The host's next answer replaces or continues the view from `cursor`, so nothing held back is lost.
+    private func discardEarlier() {
+        switch loading {
+        case .idle, .opening: return
+        case .asked(_, let waiting), .received(_, _, let waiting):
+            loading = .idle
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    private func receive(_ update: ConversationUpdate) -> Bool {
+        switch loading {
+        case .idle, .opening: return fold(update)
+        case .asked(let held, let waiting):
+            loading = .asked(held: held + [update], waiting: waiting)
+            return true
+        case .received(let page, let held, let waiting):
+            loading = .received(page, held: held + [update], waiting: waiting)
+            return addEarlier()
+        }
+    }
+
+    private func moveRead(to rowID: String) {
+        guard let place = view.place(ofRow: rowID) else {
+            if readRowID.flatMap(view.place(ofRow:)) == nil { readRowID = rowID }
+            return
+        }
+        if let current = readRowID.flatMap(view.place(ofRow:)), place <= current { return }
+        readRowID = rowID
+    }
+
     private func fold(_ update: ConversationUpdate) -> Bool {
         guard let cursor, update.sequence > cursor.sequence else { return true }
         guard view.apply(update.change) else { return false }
+        if let rowID = update.change.readRowID { moveRead(to: rowID) }
         self.cursor = .init(binding: cursor.binding, sequence: update.sequence, token: cursor.token)
         return true
     }

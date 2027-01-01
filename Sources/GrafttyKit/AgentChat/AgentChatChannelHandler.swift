@@ -45,8 +45,7 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         if case .submit(let submission) = message {
             guard submission.images == nil || features.contains(.images),
                   submission.documents == nil || features.contains(.documents),
-                  AgentChatDocument.validationError(submission.documents ?? [], images: submission.images ?? []) == nil,
-                  submission.text.utf8.count <= AgentChatClientMessage.maximumTextFrameBytes else { close(context); return }
+                  Self.accepts(submission.text, submission.documents ?? [], submission.images ?? []) else { close(context); return }
         }
         let channel = context.channel
         switch message {
@@ -63,6 +62,14 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             }
             run(on: channel) { [self, opener, deviceID] in
                 let connection = await opener(deviceID, worktreePath, agentID, features)
+                if features.contains(.conversation), let conversation = connection.conversation {
+                    let cursor: ConversationCursor? = if let binding, let sinceSequence, let sessionToken {
+                        .init(binding: binding, sequence: sinceSequence, token: sessionToken)
+                    } else {
+                        nil
+                    }
+                    if await serve(conversation, of: connection, from: cursor, on: channel) { return }
+                }
                 switch await connection.openResuming(resumeCursor) {
                 case .unavailable(let reason):
                     await send(.unavailable(reason: reason), on: channel)
@@ -116,9 +123,9 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             queueAction(submissionID, on: context) { await $0.promoteQueued(binding, submissionID) }
         case .editQueued(let binding, let submissionID, let text):
             queueAction(submissionID, on: context) { await $0.editQueued(binding, submissionID, text) }
-        case .conversation:
-            // No host serves the conversation yet, so no viewer can have attached to it.
-            close(context)
+        case .conversation(let request):
+            guard features.contains(.conversation) else { close(context); return }
+            answer(request, on: context)
         case .interrupt(let binding):
             guard features.contains(.midTurnSteering) else { close(context); return }
             let connection = connection
@@ -126,6 +133,54 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
                 let accepted = await connection?.interrupt(binding) ?? false
                 await send(.interrupted(accepted: accepted), on: channel)
             }
+        }
+    }
+
+    private static func accepts(_ text: String, _ documents: [AgentChatDocument], _ images: [Data]) -> Bool {
+        AgentChatDocument.validationError(documents, images: images) == nil
+            && text.utf8.count <= AgentChatClientMessage.maximumTextFrameBytes
+    }
+
+    /// False when the agent has only today's Chat.
+    private func serve(
+        _ conversation: ConversationClient, of connection: AgentChatConnection, from cursor: ConversationCursor?, on channel: Channel
+    ) async -> Bool {
+        let first: ConversationServerMessage, updates: AsyncStream<ConversationUpdate>
+        switch await conversation.open(cursor) {
+        case .olderHost: return false
+        case .unavailable(let reason):
+            await send(.unavailable(reason: reason), on: channel)
+            return true
+        case .attached(let page, let stream): (first, updates) = (.attached(page), stream)
+        case .resumed(let stream): (first, updates) = (.resumed, stream)
+        }
+        await adopt(connection, on: channel)
+        guard await send(.conversation(first), on: channel) else { return true }
+        for await update in updates {
+            guard !Task.isCancelled, await send(.conversation(.update(update)), on: channel) else { return true }
+        }
+        // The device has to attach again, as for today's Chat.
+        channel.close(promise: nil)
+        return true
+    }
+
+    private func answer(_ request: ConversationClientMessage, on context: ChannelHandlerContext) {
+        if case .perform(_, .send(_, let text, let files, let images, _)) = request, !Self.accepts(text, files, images) {
+            return close(context)
+        }
+        let channel = context.channel
+        let conversation = connection?.conversation
+        run(on: channel) { [self] in
+            let reply: ConversationServerMessage
+            switch request {
+            case .perform(let id, let command):
+                reply = .performed(id: id, outcome: await conversation?.perform(command) ?? .refused("Chat is not connected to this agent."))
+            case .earlier(let id, let token): reply = .earlier(id: id, page: await conversation?.earlier(token))
+            case .detail(let id, let recordID, let offset): reply = .detail(id: id, data: await conversation?.detail(recordID, offset))
+            // A newer device asked for something that this host does not know.
+            case .unknown: return
+            }
+            await send(.conversation(reply), on: channel)
         }
     }
 

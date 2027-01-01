@@ -177,9 +177,9 @@ extension SplitTree.Node {
                 sessionName: sessionName ?? "",
                 title: titles[slot] ?? "",
                 attentionText: paneAttention?.text,
-                // The parent's hooks keep the pane busy while its subagent waits for
-                // the user, and a busy pane's request is not shown (AGENT-3.61).
-                isBusy: paneAttention?.openItems.contains(where: \.isSubagentPrompt) != true
+                // The agent's hooks keep the pane busy while its subagent or a Codex approval
+                // waits for the user, and a busy pane's request is not shown (AGENT-3.61, AGENT-3.75).
+                isBusy: paneAttention?.openItems.contains { $0.isSubagentPrompt || $0.waits(forCall: Attention.codexServerCall) } != true
                     && AgentLivenessMerge.isPaneBusy(sessionName: sessionName, liveness: liveness),
                 attentionSource: paneAttention?.source,
                 attentionTimestamp: paneAttention?.timestamp
