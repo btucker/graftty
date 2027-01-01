@@ -1098,6 +1098,7 @@ extension SocketRequestRouter {
         guard let terminalID = wt.splitTree.leaf(atPaneID: index) else {
             return .error("no pane with id \(index) in this worktree")
         }
+        if let refusal = PaneSendPromptGuard.refusal(in: wt, pane: terminalID) { return refusal }
         if let handle = terminalManager.handle(for: terminalID) {
             return handleSendPane_forTesting(
                 text: text,

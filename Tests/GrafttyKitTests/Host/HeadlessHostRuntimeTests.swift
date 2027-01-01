@@ -712,6 +712,32 @@ struct HeadlessHostRuntimeTests {
         return (root, configuration, state)
     }
 
+    @Test("@spec AGENT-3.67: When a pane send on a headless host targets a pane whose agent is waiting on a prompt, the host shall refuse it and type nothing.")
+    func sendPaneRefusesAPaneWithAnOpenPrompt() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+        let slot = try #require(runtime.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "1", pressEnter: true))
+        }
+
+        runtime.state.repos[0].worktrees[0].setAttention(
+            Attention(text: "Claude needs permission", timestamp: Date(), source: .agentStop,
+                      providerSessionKey: "claude:session"), pane: slot)
+        let refusal = ResponseMessage.error("The agent in this pane is waiting for an answer. Answer it in Graftty.")
+        #expect(await send() == refusal)
+        runtime.state.repos[0].worktrees[0].acknowledgeAttention()
+        #expect(await send() == refusal)
+        #expect(terminals.sent.isEmpty)
+
+        runtime.state.repos[0].worktrees[0].clearAgentStopAttention(providerSessionKey: "claude:session")
+        #expect(await send() == .ok)
+        #expect(terminals.sent.map(\.text) == ["1\r"])
+    }
+
     @Test("Headless host supports local worktree list, context show, and attention control while rejecting --remote clearly")
     func headlessCrossWorktreeReadAndAttention() async throws {
         let (root, configuration, initialState) = try fixture()

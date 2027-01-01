@@ -409,6 +409,9 @@ public extension HeadlessHostRuntime {
                 return .ok
             case .closePane(let path, let index): try await closePane(target: paneSession(path, index: index))
             case .sendPane(let path, let index, let text, let enter):
+                let worktree = try requireWorktree(path)
+                if let pane = worktree.splitTree.leaf(atPaneID: index),
+                   let refusal = PaneSendPromptGuard.refusal(in: worktree, pane: pane) { return refusal }
                 try await terminals.send(text + (enter ? "\r" : ""), to: paneSession(path, index: index))
             case .showPane(let path, let index, let lines):
                 return .paneShow(try await terminals.show(paneSession(path, index: index), lines: lines))

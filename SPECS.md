@@ -6608,6 +6608,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
+**AGENT-3.66** When a pane send targets a pane whose agent is waiting on a prompt, the application shall refuse it and type nothing.
+
+**AGENT-3.67** When a pane send on a headless host targets a pane whose agent is waiting on a prompt, the host shall refuse it and type nothing.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
