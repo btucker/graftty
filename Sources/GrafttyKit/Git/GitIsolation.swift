@@ -19,6 +19,13 @@ enum GitIsolation {
     }
     static let transferOptions = ["--no-recurse-submodules", "--upload-pack=git-upload-pack"]
 
+    /// `remotes.<name>` can turn a name into a group, and Git then drops the upload-pack option.
+    /// Git refuses groups when it reads refspecs from its input, so that input must be empty.
+    static func refusingRemoteGroups(_ args: [String]) -> [String] {
+        guard let index = commandIndex(args), args[index] == "fetch" else { return args }
+        return Array(args[...index]) + ["--stdin"] + Array(args[(index + 1)...])
+    }
+
     private static func commandIndex(_ args: [String]) -> Int? {
         var index = 0
         while index < args.count, args[index] == "-c" { index += 2 }
@@ -27,31 +34,57 @@ enum GitIsolation {
 
     static func environment(
         for args: [String], at directory: String, using runner: CLIRunner, timeout: Duration?
-    ) async -> [String: String] {
+    ) async throws -> [String: String] {
+        let inherited = CLIRunner.enrichedEnvironment().merging(runner.environment) { $1 }
+        async let personalSettings = PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout)
+        var environment = [
+            // `protocol.*.allow` in the repository would override any such setting made here, but not this variable.
+            "GIT_ALLOW_PROTOCOL": "https:http:ssh:git:graftty",
+            // Git ignores `core.gitProxy` when this variable exists.
+            "GIT_PROXY_COMMAND": inherited["GIT_PROXY_COMMAND"] ?? "",
+        ]
+        // Any command can fetch missing objects, and Git then takes the upload-pack command from the repository.
+        // A remote on this computer runs that command here. A command may therefore use such a remote or
+        // fetch missing objects, but not both. Either choice is safe if the repository changes meanwhile.
         let isTransfer = commandIndex(args).map { transferCommands.contains(args[$0]) } ?? false
-        // `protocol.*.allow` in the repository would override any such setting made here, but not this variable.
-        // Any command can fetch missing objects from a remote that the repository names. A remote on this
-        // computer runs its upload-pack command here, so only commands that fix that command may use one.
-        var environment = ["GIT_ALLOW_PROTOCOL": "https:http:ssh:graftty" + (isTransfer ? ":file" : "")]
-        let settings = fixedSettings + (await PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout))
-        environment["GIT_CONFIG_COUNT"] = String(settings.count)
-        for (index, setting) in settings.enumerated() {
+        if isTransfer, !(await hasNetworkOrigin(at: directory, using: runner, timeout: timeout)) {
+            environment["GIT_ALLOW_PROTOCOL"]? += ":file"
+            environment["GIT_NO_LAZY_FETCH"] = "1"
+        }
+        let settings = fixedSettings + [.init(key: "core.askPass", value: inherited["SSH_ASKPASS"] ?? "")] + (try await personalSettings)
+        let first = max(0, inherited["GIT_CONFIG_COUNT"].flatMap { Int($0) } ?? 0)
+        environment["GIT_CONFIG_COUNT"] = String(first + settings.count)
+        // A caller that replaces the whole environment needs the entries that the count includes.
+        environment.merge(inherited.filter { $0.key.hasPrefix("GIT_CONFIG_KEY_") || $0.key.hasPrefix("GIT_CONFIG_VALUE_") }) { $1 }
+        for (index, setting) in zip(first..., settings) {
             environment["GIT_CONFIG_KEY_\(index)"] = setting.key
             environment["GIT_CONFIG_VALUE_\(index)"] = setting.value
         }
         return environment
     }
 
+    private static func hasNetworkOrigin(at directory: String, using runner: CLIRunner, timeout: Duration?) async -> Bool {
+        guard let output = try? await runner.capture(command: "git", args: ["remote", "get-url", "origin"], at: directory, timeout: timeout),
+              output.exitCode == 0, !output.stdout.hasPrefix("file://") else { return false }
+        // Git reads an address as a path unless a colon comes before the first slash.
+        return output.stdout.first { $0 == ":" || $0 == "/" } == ":"
+    }
+
     private static let fixedSettings: [PersonalGitSettings.Setting] = {
         // An empty value clears a list. The user's own entries follow these.
         var settings = [
-            ("credential.helper", ""), ("core.askPass", ""), ("gc.recentObjectsHook", ""),
+            ("credential.helper", ""),
+            // Maintenance runs every `gc.recentObjectsHook`, and an empty value does not clear that list.
+            ("maintenance.auto", "false"),
+            // What Git does without this setting.
+            ("core.alternateRefsCommand", #"f() { git --git-dir="$1" for-each-ref --format="%(objectname)"; }; f"#),
             ("gpg.program", "gpg"), ("gpg.x509.program", "gpgsm"), ("gpg.ssh.program", "ssh-keygen"), ("gpg.ssh.defaultKeyCommand", ""),
             ("alias.remote-graftty", relayCommand),
         ]
         // `remote.<name>.vcs` can name any allowed protocol, and Git looks for an alias when it has no such helper.
-        settings += ["file", "http", "https", "ssh"].map { ("alias.remote-" + $0, "!false") }
-        // Newer Git versions also read hooks from configuration, which core.hooksPath does not disable.
+        settings += ["file", "git", "http", "https", "ssh"].map { ("alias.remote-" + $0, "!false") }
+        // Git 2.54 and later also read hooks from configuration, which core.hooksPath does not disable.
+        // These settings need Git 2.55. Git 2.54 can only disable a hook by the name that the repository chose.
         settings += hookEvents.map { ("hook.\($0).enabled", "false") }
         return settings.map { .init(key: $0.0, value: $0.1) }
     }()
@@ -75,15 +108,16 @@ actor PersonalGitSettings {
 
     /// Reads from the repository's directory, because the user's configuration can depend on it.
     /// Polling runs several commands per repository, so a result is reused briefly.
-    func read(at directory: String, using runner: CLIRunner, timeout: Duration?) async -> [Setting] {
+    /// Throws when Git does not answer, because the command would then fail for lack of a sign-in.
+    func read(at directory: String, using runner: CLIRunner, timeout: Duration?) async throws -> [Setting] {
         let key = Key(directory: directory, environment: runner.environment)
         let now = ContinuousClock.now
         if let entry = entries[key], entry.expires > now { return entry.settings }
-        let pattern = #"^(credential\.(.*\.)?helper|core\.askpass|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook)$"#
+        let pattern = #"^(credential\.(.*\.)?helper|core\.askpass|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand)$"#
         // Git exits with 1 when nothing matches.
-        guard let output = try? await runner.capture(command: "git",
-                args: ["config", "--null", "--show-scope", "--get-regexp", pattern], at: directory, timeout: min(timeout ?? .seconds(5), .seconds(5))),
-              output.exitCode <= 1 else { return [] }
+        let output = try await runner.capture(command: "git", args: ["config", "--null", "--show-scope", "--get-regexp", pattern],
+                                              at: directory, timeout: timeout)
+        guard output.exitCode <= 1 else { return [] }
         let fields = output.stdout.split(separator: "\0", omittingEmptySubsequences: false).dropLast()
         var settings: [Setting] = []
         for index in stride(from: 0, to: fields.count - 1, by: 2) where !["local", "worktree"].contains(fields[index]) {

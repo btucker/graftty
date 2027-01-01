@@ -16,6 +16,8 @@ public struct CLIRunner: CLIExecutor {
     private let resolver: ExecutablePathResolver
     /// Added to the enriched environment of every command.
     var environment: [String: String] = [:]
+    /// Commands otherwise inherit the app's own input.
+    var standardInput: URL?
 
     public init(terminatesOnCancellation: Bool = false) {
         self.init(scheduler: .dispatch, resolver: .default, terminatesOnCancellation: terminatesOnCancellation)
@@ -162,6 +164,7 @@ public struct CLIRunner: CLIExecutor {
                 terminatesOnCancellation: terminatesOnCancellation
             )
             launch.scheduler = scheduler
+            launch.standardInput = standardInput
             if !environment.isEmpty {
                 launch.environment = Self.defaultEnvironment.merging(environment) { $1 }
             }

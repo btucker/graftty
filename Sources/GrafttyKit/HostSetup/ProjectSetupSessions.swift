@@ -632,7 +632,7 @@ extension ProjectSetupSessions {
             let mounted = try await GitWorktreeDiscovery.discover(repoPath: repo).first { !$0.isPrunable && $0.branch == info.branch }
             let runner = CLIRunner(terminatesOnCancellation: true)
             @discardableResult func git(_ args: [String], at path: String) async throws -> String {
-                try await runner.run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_NO_LAZY_FETCH=1",
+                try await GitRunner.isolatedRunner(runner, for: args, at: path).run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_NO_LAZY_FETCH=1",
                     "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "git"]
                     + GitRunner.arguments(["-c", "submodule.recurse=false"] + args), at: path, timeout: .seconds(600)).stdout
             }
@@ -657,7 +657,7 @@ extension ProjectSetupSessions {
                         .filter { !$0.isEmpty } ?? []
                     var needed: [String] = []
                     for oid in incoming where !existing.contains(oid) {
-                        let parentsProbe = try await runner.capture(command: "git", args: GitRunner.arguments(["log", "-1", "--format=%P", oid]), at: repo, timeout: .seconds(15))
+                        let parentsProbe = try await GitRunner.capture(args: ["log", "-1", "--format=%P", oid], at: repo, timeout: .seconds(15), using: runner)
                         if parentsProbe.exitCode != 0 {
                             needed.append(oid)
                             continue
@@ -665,7 +665,7 @@ extension ProjectSetupSessions {
                         let parents = parentsProbe.stdout.split(whereSeparator: { $0.isWhitespace }).map(String.init)
                         var missingParent = false
                         for parent in parents {
-                            let parentProbe = try await runner.capture(command: "git", args: GitRunner.arguments(["cat-file", "-e", "\(parent)^{commit}"]), at: repo, timeout: .seconds(15))
+                            let parentProbe = try await GitRunner.capture(args: ["cat-file", "-e", "\(parent)^{commit}"], at: repo, timeout: .seconds(15), using: runner)
                             if parentProbe.exitCode != 0 {
                                 missingParent = true
                                 break
