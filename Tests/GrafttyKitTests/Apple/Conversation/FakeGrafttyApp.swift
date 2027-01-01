@@ -81,6 +81,7 @@ struct FakeGrafttyApp {
     /// Arguments: how to behave, the socket, the request, the program to
     /// turn into and the file by which that program says that it runs.
     private static let clientSource = #"""
+    #include <fcntl.h>
     #include <poll.h>
     #include <signal.h>
     #include <stddef.h>
@@ -94,15 +95,26 @@ struct FakeGrafttyApp {
 
     int variant = VARIANT;
 
-    static int open_socket(const char *path) {
+    static int connect_socket(int fd, const char *path) {
         char storage[256] = {0};
         struct sockaddr_un *address = (struct sockaddr_un *)storage;
         size_t length = offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1;
         address->sun_family = AF_UNIX;
         address->sun_len = (unsigned char)length;
         strcpy(address->sun_path, path);
+        return connect(fd, (struct sockaddr *)address, (socklen_t)length);
+    }
+
+    static int open_socket(const char *path) {
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (connect(fd, (struct sockaddr *)address, (socklen_t)length) != 0) { perror("connect"); exit(1); }
+        if (connect_socket(fd, path) != 0) { perror("connect"); exit(1); }
+        return fd;
+    }
+
+    static int open_second_socket(const char *path) {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        if (connect_socket(fd, path) != 0) { perror("connect again"); exit(1); }
         return fd;
     }
 
@@ -140,7 +152,7 @@ struct FakeGrafttyApp {
     // Without a greeting, the first connection is all there is to ask on.
     static int connect_again(int fd, const char *path) {
         char again[512];
-        return read_second_path(fd, path, again, sizeof again) ? open_socket(again) : fd;
+        return read_second_path(fd, path, again, sizeof again) ? open_second_socket(again) : fd;
     }
 
     static void greet_and_ask(int fd, const char *path, const char *request) {
@@ -183,13 +195,13 @@ struct FakeGrafttyApp {
             pid_t child = fork();
             if (child == 0) {
                 alarm(60); // A fork clears it.
-                int connection = open_socket(again);
+                int connection = open_second_socket(again);
                 send_line(connection, "from the child");
                 print_until_closed(connection);
                 return 0;
             }
             waitpid(child, NULL, 0);
-            int connection = open_socket(again);
+            int connection = open_second_socket(again);
             send_line(connection, argv[3]);
             print_until_closed(connection);
         } else if (strcmp(argv[1], "ask-at-once") == 0) {
@@ -224,13 +236,41 @@ struct FakeGrafttyApp {
             }
             dup2(fd, STDERR_FILENO);
             execl(argv[4], argv[4], argv[5], NULL);
+        } else if (strcmp(argv[1], "become-and-log-to-the-second") == 0) {
+            pid_t app = getpid();
+            int second = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (fork() == 0) {
+                alarm(60); // A fork clears it.
+                fcntl(second, F_SETFD, FD_CLOEXEC); // Marks only this process's descriptor.
+                while (access(argv[5], F_OK) != 0) usleep(1000);
+                // The app must log right after the request, and never before it.
+                kill(app, SIGSTOP);
+                sleep(2);
+                char again[512];
+                if (read_second_path(fd, argv[2], again, sizeof again)) {
+                    // Others in the queue give the app time to log.
+                    for (int others = 0; others < 12; others++) connect_socket(socket(AF_UNIX, SOCK_STREAM, 0), again);
+                    connect_socket(second, again);
+                    send_line(second, argv[3]);
+                }
+                kill(app, SIGCONT);
+                print_until_closed(second);
+                return 0;
+            }
+            dup2(second, STDERR_FILENO);
+            execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "ask-then-become") == 0) {
             send_line(fd, "a guess at the greeting");
             send_line(fd, argv[3]);
             execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "greet-then-become") == 0) {
             char number[16];
-            snprintf(number, sizeof number, "%d", connect_again(fd, argv[2]));
+            char byte;
+            int connection = connect_again(fd, argv[2]);
+            // The helper closes the first connection when it accepts the second.
+            while (read(fd, &byte, 1) > 0) {}
+            fcntl(connection, F_SETFD, 0);
+            snprintf(number, sizeof number, "%d", connection);
             execl(argv[4], argv[4], "ask-through", number, argv[3], NULL);
         }
         return 0;

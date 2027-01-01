@@ -6520,7 +6520,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.1** If a process other than the Graftty app connects to the helper, then the helper shall close the connection without reading a request.
 
-**CHAT-2.2** If a copy of the Graftty app was changed in any way, then the helper shall refuse it, even when the copy was signed again.
+**CHAT-2.2** If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
 
 **CHAT-2.3** If a process connects to the helper and then turns into the Graftty app, then the helper shall ignore every request made through that connection.
 

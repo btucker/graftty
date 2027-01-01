@@ -59,8 +59,11 @@ public final class HelperSocket: @unchecked Sendable {
             try FileManager.default.createDirectory(
                 atPath: directory,
                 withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let fd = try LocalIPC.makeUnixListener(path: path, backlog: 16)
-            socketFileNumber = currentSocketFileNumber()
+            let fd = try withSocketFileLocked {
+                let fd = try LocalIPC.makeUnixListener(path: path, backlog: 16)
+                socketFileNumber = currentSocketFileNumber()
+                return fd
+            }
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
             source.setEventHandler { [weak self] in self?.accept(from: fd) }
             source.setCancelHandler { Darwin.close(fd) }
@@ -74,14 +77,23 @@ public final class HelperSocket: @unchecked Sendable {
             guard let listener else { return [] }
             listener.cancel()
             self.listener = nil
-            let wasReplaced = currentSocketFileNumber() != socketFileNumber
-            if !wasReplaced { unlink(path) }
+            try? withSocketFileLocked {
+                let wasReplaced = currentSocketFileNumber() != socketFileNumber
+                if !wasReplaced { unlink(path) }
+            }
             return Array(connections.values)
         }
         for connection in open { connection.close() }
     }
 
     private var directory: String { (path as NSString).deletingLastPathComponent }
+
+    /// Without this, a helper that stops can remove the socket of one that
+    /// replaces it at the same moment.
+    private func withSocketFileLocked<T>(_ body: () throws -> T) throws -> T {
+        let fileLock = try ExclusiveFileLock(url: URL(fileURLWithPath: directory + ".lock"))
+        return try withExtendedLifetime(fileLock, body)
+    }
 
     private func currentSocketFileNumber() -> UInt64? {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.systemFileNumber] as? UInt64
@@ -130,7 +142,9 @@ enum HelperSocketGreeting {
 
 /// The app's side of the greeting.
 enum HelperSocketClient {
-    /// Blocks while the helper checks this process.
+    /// Blocks while the helper checks this process. Keep the connection open
+    /// until the helper answers: it drops what it reads after the sender left,
+    /// because the kernel no longer says who sent it.
     static func connect(to path: String, patience: Duration = .seconds(30)) throws -> Int32 {
         let first = try open(path)
         defer { Darwin.close(first) }
@@ -142,9 +156,8 @@ enum HelperSocketClient {
 
     private static func open(_ path: String) throws -> Int32 {
         var address = try LocalIPC.unixAddress(path)
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw LocalIPC.posixError() }
-        let isConnected = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && GrafttyPOSIX.configureNoSigPipe(fd) == 0
+        let fd = try unsharedSocket()
+        let isConnected = GrafttyPOSIX.configureNoSigPipe(fd) == 0
             && withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -156,6 +169,28 @@ enum HelperSocketClient {
             throw error
         }
         return fd
+    }
+
+    /// macOS can't create a socket that is close-on-exec from the start. A
+    /// program that starts before it is marked inherits it, and could speak as
+    /// the app once it is connected.
+    static func unsharedSocket(
+        create: () -> Int32 = { Darwin.socket(AF_UNIX, SOCK_STREAM, 0) }
+    ) throws -> Int32 {
+        for _ in 0..<1_000 {
+            let fd = create()
+            guard fd >= 0 else { throw LocalIPC.posixError() }
+            // The helper refuses a socket that isn't close-on-exec.
+            if fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, isHeldOnlyHere(fd) { return fd }
+            Darwin.close(fd)
+            usleep(1_000)
+        }
+        throw POSIXError(.EBUSY)
+    }
+
+    private static func isHeldOnlyHere(_ fd: Int32) -> Bool {
+        guard let socket = DarwinLibprocSocketScanner.socket(ofPID: getpid(), descriptor: fd) else { return false }
+        return socket.pfi.fi_status & UInt32(PROC_FP_SHARED) == 0
     }
 
     private static func readLine(_ fd: Int32) -> Data {
@@ -233,7 +268,8 @@ public final class HelperSocketConnection: @unchecked Sendable {
 
     /// A process can leave this connection to a child and turn into the app,
     /// whose log may go to it. The kernel then names the app as the sender of
-    /// what the child wrote. Only the app itself can connect after the check.
+    /// what the child wrote. So requests come over a second connection, which
+    /// only a socket that the app made itself can open.
     private func greet(directory: String) {
         let name = HelperSocketGreeting.randomReturnSocket()
         let path = (directory as NSString).appendingPathComponent(name)
@@ -252,7 +288,8 @@ public final class HelperSocketConnection: @unchecked Sendable {
 
     private func acceptReturn(from listeningFD: Int32) {
         guard let returned = Self.accept(from: listeningFD) else { return }
-        guard case .greeted = phase, let sender = Self.peerToken(returned), Self.isSameProcess(sender, peer) else {
+        guard case .greeted = phase, Self.isOtherEnd(of: returned, madeBy: pid_t(bitPattern: peer.val.5)),
+              let sender = Self.peerToken(returned), Self.isSameProcess(sender, peer) else {
             Darwin.close(returned)
             return
         }
@@ -333,6 +370,17 @@ public final class HelperSocketConnection: @unchecked Sendable {
         guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0,
               size == MemoryLayout.size(ofValue: token) else { return nil }
         return token
+    }
+
+    /// A process can also leave an unconnected socket to a child and turn into
+    /// the app. Once the child connects it, the app's log vouches for the child.
+    /// Turning into the app closes every close-on-exec descriptor, so a socket
+    /// that the app holds only through such descriptors is its own.
+    static func isOtherEnd(of fd: Int32, madeBy pid: pid_t) -> Bool {
+        guard let end = DarwinLibprocSocketScanner.socket(ofPID: getpid(), descriptor: fd) else { return false }
+        let descriptors = DarwinLibprocSocketScanner.sockets(ofPID: pid)
+            .filter { $0.psi.soi_so == end.psi.soi_proto.pri_un.unsi_conn_so }
+        return !descriptors.isEmpty && descriptors.allSatisfy { $0.pfi.fi_status & UInt32(PROC_FP_CLEXEC) != 0 }
     }
 
     private static func isSameProcess(_ one: audit_token_t, _ other: audit_token_t) -> Bool {

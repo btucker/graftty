@@ -23,7 +23,7 @@ struct GrafttyAppIdentityTests {
         }
     }
 
-    @Test("@spec CHAT-2.2: If a copy of the Graftty app was changed in any way, then the helper shall refuse it, even when the copy was signed again.")
+    @Test("@spec CHAT-2.2: If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.")
     func changedCopiesAreRefused() async throws {
         try await withHelper { helper in
             let changedPage = try helper.app.copy(to: helper.directory.appendingPathComponent("Page.app"))
@@ -64,6 +64,17 @@ struct GrafttyAppIdentityTests {
         }
     }
 
+    @Test("A socket that was made before its process became the app doesn't let another process in.")
+    func aSocketOlderThanTheAppVouchesForNobody() async throws {
+        try await withHelper { helper in
+            // The kernel names the last writer, so each attempt is a race.
+            let replies = try await helper.turnIntoTheApp(Array(repeating: "become-and-log-to-the-second", count: 12))
+            #expect(replies.allSatisfy { !$0.contains("heard") })
+            #expect(helper.heard == [])
+            #expect(helper.connectionCount == 0)
+        }
+    }
+
     @Test("@spec CHAT-2.7: If the Graftty app connects to the helper and another program then runs in its process, then the helper shall ignore every request that program makes.")
     func theAppsConnectionIsNotPassedOn() async throws {
         try await withHelper { helper in
@@ -71,6 +82,7 @@ struct GrafttyAppIdentityTests {
                 "greet-then-become", helper.path, "passed on", helper.app.commandLineTool.path])
             #expect(reply == "")
             #expect(helper.heard == [])
+            #expect(await helper.hasConnected())
         }
     }
 
@@ -124,6 +136,49 @@ struct GrafttyAppIdentityTests {
         #expect(firstFlags.value == [FD_CLOEXEC, FD_CLOEXEC])
         #expect(fcntl(connection, F_GETFD) == FD_CLOEXEC)
         #expect(fcntl(returned, F_GETFD) == FD_CLOEXEC)
+    }
+
+    @Test func onlyASocketThatTheProcessMadeItselfCounts() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("s.sock").path
+        let listener = try LocalIPC.makeUnixListener(path: path, backlog: 1)
+        defer { Darwin.close(listener) }
+        var address = try LocalIPC.unixAddress(path)
+        let own = try HelperSocketClient.unsharedSocket()
+        defer { Darwin.close(own) }
+        try #require(withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(own, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        } == 0)
+        let accepted = try #require(HelperSocketConnection.accept(from: listener))
+        defer { Darwin.close(accepted) }
+        #expect(HelperSocketConnection.isOtherEnd(of: accepted, madeBy: getpid()))
+
+        let bystander = Process()
+        bystander.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        bystander.arguments = ["60"]
+        try bystander.run()
+        defer { bystander.terminate() }
+        #expect(!HelperSocketConnection.isOtherEnd(of: accepted, madeBy: bystander.processIdentifier), "it doesn't hold the socket")
+        let launchd: pid_t = 1
+        #expect(!HelperSocketConnection.isOtherEnd(of: accepted, madeBy: launchd), "its details can't be read")
+
+        let survivesExec = dup(own)
+        defer { Darwin.close(survivesExec) }
+        #expect(!HelperSocketConnection.isOtherEnd(of: accepted, madeBy: getpid()), "one of two descriptors isn't close-on-exec")
+    }
+
+    @Test func theAppConnectsNoSocketThatAnotherProgramInherited() throws {
+        let inherited = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let otherHolder = dup(inherited)
+        defer { Darwin.close(otherHolder) }
+        var sockets = [inherited]
+        let socket = try HelperSocketClient.unsharedSocket { sockets.popLast() ?? Darwin.socket(AF_UNIX, SOCK_STREAM, 0) }
+        defer { Darwin.close(socket) }
+        func identity(_ fd: Int32) -> UInt64? { DarwinLibprocSocketScanner.socket(ofPID: getpid(), descriptor: fd)?.psi.soi_so }
+        let connectable = try #require(identity(socket))
+        #expect(connectable != identity(otherHolder))
+        #expect(fcntl(socket, F_GETFD) == FD_CLOEXEC)
     }
 
     @Test("The greeting can't change, because running helpers outlive app updates.")
@@ -216,6 +271,25 @@ struct GrafttyAppIdentityTests {
             replacement.stop()
             #expect(!FileManager.default.fileExists(atPath: helper.path))
         }
+    }
+
+    @Test func aHelperThatStopsWhileItsReplacementStartsLeavesTheNewSocket() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = HelperSocket.path(sessionID: "s", stateDirectory: directory)
+        var lostSockets = 0
+        for _ in 0..<500 {
+            let sockets = (0..<2).map { _ in
+                HelperSocket(sessionID: "s", helperBundle: directory, stateDirectory: directory, helperSignature: .noTeam) { _ in }
+            }
+            try sockets[0].start()
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                if index == 0 { sockets[0].stop() } else { try? sockets[1].start() }
+            }
+            if !FileManager.default.fileExists(atPath: path) { lostSockets += 1 }
+            sockets[1].stop()
+        }
+        #expect(lostSockets == 0)
     }
 
     @Test("@spec CHAT-2.9: If the helper cannot read its own code signature, then the helper shall report it instead of starting.")
@@ -322,6 +396,12 @@ private final class RunningHelper: Sendable {
             }
         }
         try socket.start()
+    }
+
+    func hasConnected() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while connectionCount == 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        return connectionCount == 1
     }
 
     /// The helper looks at each process only after it became the app.
