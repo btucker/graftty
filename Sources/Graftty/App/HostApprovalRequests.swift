@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyKit
 import GrafttyProtocol
 import Observation
 
@@ -8,9 +9,9 @@ final class HostApprovalRequests {
     typealias Decision = SocketApprovalPrompt.Decision
 
     /// What makes a later command the same request.
-    struct Key: Hashable {
+    struct Key: Equatable {
         let worktree: UUID
-        let request: Data
+        let request: NotificationMessage
         /// The pane, agent or project behind a path or index that could come to mean something else.
         let target: String?
     }
@@ -153,7 +154,7 @@ final class HostApprovalRequests {
         if case .answer(let id, let choice) = request {
             guard let entry = entries.first(where: { $0.id == id }),
                   answer(id, with: Decision(choice, offersRemember: entry.prompt.offersRemember)) else {
-                return .error(code: HostApprovalRequest.goneCode, message: "This request expired or was already answered.",
+                return .error(code: HostApprovalRequest.goneCode, message: HostApprovalRequest.goneMessage,
                               forceAllowed: false, shortStatus: nil)
             }
         }
@@ -171,7 +172,7 @@ final class HostApprovalRequests {
                           expires: now() + Self.lifetime, phase: .unattended)
         entries.append(entry)
         cardsChanged()
-        announce(card(entry, reason: prompt.reason))
+        announce(card(entry, reason: prompt.reason.brief))
         Task { [weak self] in
             try? await Task.sleep(for: Self.lifetime)
             self?.removeExpired()
@@ -231,8 +232,8 @@ final class HostApprovalRequests {
     }
 
     private func card(_ entry: Entry) -> HostApprovalCard {
-        let whole = entry.prompt.wholeReason.flatMap { $0.utf8.count <= Self.maximumReasonBytes ? $0 : nil }
-        return card(entry, reason: whole ?? entry.prompt.reason)
+        let reason = entry.prompt.reason
+        return card(entry, reason: reason.whole.utf8.count <= Self.maximumReasonBytes ? reason.whole : reason.brief)
     }
 
     private func card(_ entry: Entry, reason: String) -> HostApprovalCard {

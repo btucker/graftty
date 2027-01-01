@@ -15,9 +15,22 @@ struct MobileApprovalNotificationRoute: Equatable {
 @MainActor @Observable
 final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = MobileAgentNotifications()
-    private(set) var pendingRoute: MobileStopNotificationRoute?
-    private(set) var pendingPush: RemoteNotificationEvent?
-    private(set) var pendingApproval: MobileApprovalNotificationRoute?
+    private enum Pending {
+        case route(MobileStopNotificationRoute)
+        case push(RemoteNotificationEvent)
+        case approval(MobileApprovalNotificationRoute)
+    }
+
+    private var pending: Pending?
+    var pendingRoute: MobileStopNotificationRoute? {
+        if case .route(let route) = pending { route } else { nil }
+    }
+    var pendingPush: RemoteNotificationEvent? {
+        if case .push(let event) = pending { event } else { nil }
+    }
+    var pendingApproval: MobileApprovalNotificationRoute? {
+        if case .approval(let route) = pending { route } else { nil }
+    }
     private var center: UNUserNotificationCenter?
     private let defaults: UserDefaults
     private let prepareRequest: (UNNotificationRequest) -> UNNotificationRequest
@@ -102,25 +115,25 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
     }
 
     func consume(_ route: MobileStopNotificationRoute) {
-        if pendingRoute == route { pendingRoute = nil }
+        if pendingRoute == route { pending = nil }
     }
 
     func consume(_ route: MobileApprovalNotificationRoute) {
-        if pendingApproval == route { pendingApproval = nil }
+        if pendingApproval == route { pending = nil }
     }
 
     func restorePush(_ event: RemoteNotificationEvent, hostID: UUID?) {
         guard pendingPush == event else { return }
-        pendingPush = nil
+        pending = nil
         guard let hostID else { return }
         if event.kind == .hostApproval {
-            pendingApproval = .init(hostID: hostID, cardID: event.id, originDeviceID: event.origin.deviceID,
-                                    originFingerprint: event.originFingerprint)
+            pending = .approval(.init(hostID: hostID, cardID: event.id, originDeviceID: event.origin.deviceID,
+                                      originFingerprint: event.originFingerprint))
             return
         }
-        pendingRoute = .init(hostID: hostID, worktreePath: "", worktreeID: event.worktreeID,
+        pending = .route(.init(hostID: hostID, worktreePath: "", worktreeID: event.worktreeID,
             originDeviceID: event.origin.deviceID, paneID: nil, paneSlotID: event.paneID,
-            originFingerprint: event.originFingerprint)
+            originFingerprint: event.originFingerprint))
     }
 
     /// Routes a tapped notification. RootView opens it once the app is unlocked.
@@ -129,9 +142,7 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
            let encoded = request.content.userInfo["route"] as? String,
            let data = Data(base64Encoded: encoded),
            let route = try? JSONDecoder().decode(MobileStopNotificationRoute.self, from: data) {
-            pendingPush = nil
-            pendingApproval = nil
-            pendingRoute = route
+            pending = .route(route)
             didReceiveResponse?(request.identifier, route)
         } else if let event = MobilePushNotifications.open(request.content.userInfo) {
             openPush(event)
@@ -139,14 +150,11 @@ final class MobileAgentNotifications: NSObject, UNUserNotificationCenterDelegate
     }
 
     func openPush(_ tapped: RemoteNotificationEvent) {
-        pendingRoute = nil
-        pendingApproval = nil
-        pendingPush = tapped
+        pending = .push(tapped)
     }
 
     func discardPendingPush() {
-        pendingPush = nil
-        pendingApproval = nil
+        if pendingRoute == nil { pending = nil }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

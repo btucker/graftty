@@ -62,7 +62,7 @@ enum MacPushNotifications {
 
     static func recipientKeys(in peers: [TrustedPeer], for kind: RemoteNotificationEvent.Kind) -> Set<Data> {
         Set(peers.filter { peer in
-            kind == .hostApproval ? peer.canAnswerApprovals : peer.kind == .iphone || peer.kind == .ipad
+            kind == .hostApproval ? peer.canAnswerApprovals : peer.isPhoneOrTablet
         }.map(\.publicKey.rawRepresentation))
     }
 }

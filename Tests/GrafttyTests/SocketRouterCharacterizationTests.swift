@@ -5,6 +5,7 @@ import Testing
 @testable import Graftty
 @testable import GrafttyKit
 import GrafttyProtocol
+import GrafttyTestSupport
 
 /// Characterization tests that pin the control-socket router's current
 /// behavior so it can be moved and restructured without regressions
@@ -340,7 +341,7 @@ struct SocketRouterCharacterizationTests {
         let router = fixture.router(for: box)
         var reasons = [String]()
         router.confirmSocketAction = { prompt in
-            reasons.append(prompt.scope ?? prompt.reason)
+            reasons.append(prompt.scope ?? prompt.reason.brief)
             return prompt.rememberByDefault ? .remember : .once
         }
         let host = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
@@ -444,7 +445,7 @@ struct SocketRouterCharacterizationTests {
     @Test("@spec ATTN-2.46: When a verified control request goes unanswered, the Mac shall keep it open to paired phones for 15 minutes, and shall let one later request with the same content, worktree and target through after a late approval.")
     func lateApprovalCoversOneRetry() async throws {
         try await withPhoneApprover { router, requests, _, _ in
-            let isActive = SendableFlag(true)
+            let isActive = MutableBox(true)
             await SocketServer.$requestIsActive.withValue({ isActive.value }) {
                 // The command is killed while its prompt is open, and the phone answers afterwards.
                 router.confirmSocketAction = { _ in
@@ -519,16 +520,16 @@ struct SocketRouterCharacterizationTests {
             requests.announce = { announced = $0.reason }
             router.confirmSocketAction = { prompt in
                 #expect(requests.cards[0].reason.contains(task))
-                #expect(prompt.reason.contains("(first 240 of \(task.count) Unicode scalars)"))
-                #expect(prompt.reason.hasSuffix(" in new worktree \"\" from \"/other\"."))
-                #expect(announced == prompt.reason)
+                #expect(prompt.reason.brief.contains("(first 240 of \(task.count) Unicode scalars)"))
+                #expect(prompt.reason.brief.hasSuffix(" in new worktree \"\" from \"/other\"."))
+                #expect(announced == prompt.reason.brief)
                 return .deny
             }
             _ = await router.handleRequest(Self.launchElsewhere(prompt: task, operation: "1"))
 
             let oversized = String(repeating: "x", count: HostApprovalRequests.maximumReasonBytes)
             router.confirmSocketAction = { prompt in
-                #expect(requests.cards[0].reason == prompt.reason)
+                #expect(requests.cards[0].reason == prompt.reason.brief)
                 return .deny
             }
             _ = await router.handleRequest(Self.launchElsewhere(prompt: oversized, operation: "2"))
@@ -571,16 +572,6 @@ struct SocketRouterCharacterizationTests {
             router.confirmSocketAction = { _ in asked = true; return .deny }
             _ = await router.handleRequest(send)
             #expect(asked)
-        }
-    }
-
-    private final class SendableFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: Bool
-        init(_ value: Bool) { stored = value }
-        var value: Bool {
-            get { lock.withLock { stored } }
-            set { lock.withLock { stored = newValue } }
         }
     }
 
@@ -878,7 +869,7 @@ struct SocketRouterCharacterizationTests {
         let (box, slots, _) = Self.fixture()
         let router = try RequestRouter().router(for: box)
         router.confirmSocketAction = { prompt in
-            #expect(prompt.reason.contains("print fixture"))
+            #expect(prompt.reason.brief.contains("print fixture"))
             box.state.repos[0].worktrees[0].paneSessions[slots[0]] = PaneSessionID()
             return .once
         }

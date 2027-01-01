@@ -243,7 +243,7 @@ struct AttentionControlCLITests {
         // Read-only queries never prompt.
         var promptReasons: [String] = []
         router.confirmSocketAction = { prompt in
-            promptReasons.append(prompt.reason)
+            promptReasons.append(prompt.reason.brief)
             return .deny
         }
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
@@ -269,7 +269,7 @@ struct AttentionControlCLITests {
         // Allowing semantic approval executes inner sendPane WITHOUT prompting a second time!
         promptReasons.removeAll()
         router.confirmSocketAction = { prompt in
-            promptReasons.append(prompt.reason)
+            promptReasons.append(prompt.reason.brief)
             return .once
         }
         await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
@@ -686,7 +686,7 @@ struct AttentionControlCLITests {
         // 2. Remote rename of BOTH host display label AND worktree displayName during consent
         //    must still execute dismiss --all-notices on the exact originally bound (macA, /studio/repo/.worktrees/alpha).
         router.confirmSocketAction = { prompt in
-            #expect(prompt.reason.contains("/studio/repo/.worktrees/alpha"))
+            #expect(prompt.reason.brief.contains("/studio/repo/.worktrees/alpha"))
             // Swap remote host display labels and rename rowA's displayName mid-approval!
             var renamedA = macA; renamedA.label = "OldStudio"
             var renamedB = macB; renamedB.label = "Studio"
@@ -736,7 +736,7 @@ struct AttentionControlCLITests {
         // 4. Local worktree display-name swap during consent still delivers to originally bound canonical path.
         let localToken = AttentionOccurrenceToken.id(for: localStop1.occurrence)
         router.confirmSocketAction = { prompt in
-            #expect(prompt.reason.contains("/local/.worktrees/one"))
+            #expect(prompt.reason.brief.contains("/local/.worktrees/one"))
             state.repos[0].worktrees[0].customName = "renamed-one"
             state.repos[0].worktrees[1].customName = "mutable-name"
             return .once

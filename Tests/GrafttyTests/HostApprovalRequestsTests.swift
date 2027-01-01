@@ -19,7 +19,7 @@ struct HostApprovalRequestsTests {
     }
 
     private func requester(_ name: String = "a", worktree: UUID = UUID()) -> HostApprovalRequests.Requester {
-        .init(key: .init(worktree: worktree, request: Data(name.utf8), target: nil), source: "app / fix")
+        .init(key: .init(worktree: worktree, request: .addProject(path: name), target: nil), source: "app / fix")
     }
 
     private func ask(_ requester: HostApprovalRequests.Requester?, timeout: Duration = .seconds(30), isActive: Bool = true,

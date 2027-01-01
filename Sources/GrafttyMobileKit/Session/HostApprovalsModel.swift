@@ -36,6 +36,9 @@ public final class HostApprovalsModel {
         var card: HostApprovalCard?
         var phase: Phase
         var id: Entry.ID { Entry.ID(hostID: host.id, cardID: cardID) }
+        var canAnswer: Bool {
+            if case .ready = phase { true } else { false }
+        }
         var isAnswering: Bool {
             switch phase {
             case .authenticating, .sending: true
@@ -48,8 +51,6 @@ public final class HostApprovalsModel {
         let id = UUID()
         var wakesHost: Bool
     }
-
-    static let goneMessage = "This request expired or was already answered."
 
     private(set) var presented: Presentation?
     private var hosts: [Host] = []
@@ -144,7 +145,7 @@ public final class HostApprovalsModel {
     // MARK: Answering
 
     func approve(_ id: Entry.ID, remember: Bool) async {
-        guard let current = presented, current.id == id, case .ready = current.phase else { return }
+        guard let current = presented, current.id == id, current.canAnswer else { return }
         let attempt = UUID()
         presented?.phase = .authenticating(attempt: attempt)
         let result = await authenticate("Approve a request from \(current.host.label)")
@@ -159,7 +160,7 @@ public final class HostApprovalsModel {
     }
 
     func deny(_ id: Entry.ID) async {
-        guard let current = presented, current.id == id, case .ready = current.phase else { return }
+        guard let current = presented, current.id == id, current.canAnswer else { return }
         await answer(.deny, for: current)
     }
 
@@ -174,7 +175,7 @@ public final class HostApprovalsModel {
                 return
             case .error(HostApprovalRequest.goneCode, _, _, _):
                 remove(request.id, from: request.host)
-                if presented?.id == request.id { presented?.phase = .closed(Self.goneMessage) }
+                if presented?.id == request.id { presented?.phase = .closed(HostApprovalRequest.goneMessage) }
                 return
             case .error(HostApprovalRequest.forbiddenCode, _, _, _):
                 problem = Self.forbiddenMessage(request.host)
@@ -207,10 +208,9 @@ public final class HostApprovalsModel {
     }
 
     private func run(_ listing: Listing, on host: Host) async {
-        var wakesHost = listing.wakesHost
-        while listings[host.id]?.id == listing.id {
+        while let current = listings[host.id], current.id == listing.id {
             do {
-                let response = try await send(.list, host, wakesHost)
+                let response = try await send(.list, host, current.wakesHost)
                 guard listings[host.id]?.id == listing.id else { return }
                 listings[host.id] = nil
                 if case .hostApprovals(let open) = response {
@@ -223,7 +223,7 @@ public final class HostApprovalsModel {
                 return
             } catch {
                 guard listings[host.id]?.id == listing.id else { return }
-                if wakesHost {
+                if current.wakesHost {
                     closeUnanswered(on: host.id, because: "Couldn't reconnect to \(host.label). Open the host and try again.")
                 }
                 // Without a revision nothing says this host is connected, and its next one lists again.
@@ -231,7 +231,6 @@ public final class HostApprovalsModel {
                     listings[host.id] = nil
                     return
                 }
-                wakesHost = false
                 listings[host.id]?.wakesHost = false
                 await retryDelay()
             }
@@ -253,7 +252,7 @@ public final class HostApprovalsModel {
                     current.card = card
                     if current.phase == .loading { current.phase = .ready(problem: nil) }
                 } else {
-                    current.phase = .closed(Self.goneMessage)
+                    current.phase = .closed(HostApprovalRequest.goneMessage)
                 }
             } else {
                 current.phase = .loading

@@ -128,7 +128,7 @@ struct HostApprovalsModelTests {
         await host.reply(.error(code: HostApprovalRequest.goneCode, message: "", forceAllowed: false, shortStatus: nil))
         await denial.value
         #expect(host.model.entries.isEmpty)
-        #expect(host.model.presented?.phase == .closed(HostApprovalsModel.goneMessage))
+        #expect(host.model.presented?.phase == .closed(HostApprovalRequest.goneMessage))
 
         let second = await host.show(Self.card())
         let approval = Task { await host.model.approve(second.id, remember: false) }
@@ -136,7 +136,7 @@ struct HostApprovalsModelTests {
         let other = Self.card()
         host.model.receive(revision: UUID(), from: host.studio)
         await host.reply(.hostApprovals([other]))
-        #expect(host.model.presented?.phase == .closed(HostApprovalsModel.goneMessage))
+        #expect(host.model.presented?.phase == .closed(HostApprovalRequest.goneMessage))
         host.finishAuthentication(.success(()))
         await approval.value
         await host.model.approve(Self.id(other, on: host.studio), remember: false)
@@ -188,7 +188,7 @@ struct HostApprovalsModelTests {
 
         host.model.open(cardID: UUID(), on: host.studio)
         await host.reply(.hostApprovals([card]))
-        #expect(host.model.presented?.phase == .closed(HostApprovalsModel.goneMessage))
+        #expect(host.model.presented?.phase == .closed(HostApprovalRequest.goneMessage))
 
         host.model.open(cardID: card.id, on: host.studio)
         await host.fail()

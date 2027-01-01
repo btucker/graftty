@@ -158,16 +158,11 @@ private struct HostApprovalSheet: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityHint("Asks for Face ID, Touch ID or your passcode")
             }
-            .disabled(!canAnswer)
+            .disabled(!request.canAnswer)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .background(.bar)
-    }
-
-    private var canAnswer: Bool {
-        if case .ready = request.phase { return true }
-        return false
     }
 
     @ViewBuilder

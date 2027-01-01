@@ -24,9 +24,7 @@ struct SocketApprovalPrompt {
         + "iPhone or iPad. Run the same command again within 15 minutes. It goes through once they approve it."
     static let worktreeHint = " A command run in a Graftty pane needs no approval for that pane's own worktree. Other worktrees need it."
 
-    /// Long text is shortened to fit the Mac's dialogs.
-    let reason: String
-    var wholeReason: String?
+    let reason: ApprovalText
     var scope: String?
     var rememberByDefault = false
     var computeTitle: String?
@@ -45,7 +43,7 @@ struct SocketApprovalPrompt {
     func makeAlert(context: LAContext, scope: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = computeTitle ?? title
-        alert.informativeText = "\(reason)\n\n\(scope)"
+        alert.informativeText = "\(reason.brief)\n\n\(scope)"
         alert.showsSuppressionButton = computeTitle == nil
         alert.suppressionButton?.title = "Remember until Graftty quits"
         alert.suppressionButton?.state = rememberByDefault ? .on : .off
@@ -68,7 +66,7 @@ struct SocketApprovalPrompt {
     func present() async -> Decision {
         let deadline = ContinuousClock.now + Self.timeout
         guard let scope, let window = SheetAlert.readyHostWindow(), !window.isMiniaturized else {
-            let request = computeTitle == nil ? reason : [reason, scope].compactMap { $0 }.joined(separator: " ")
+            let request = computeTitle == nil ? reason.brief : [reason.brief, scope].compactMap { $0 }.joined(separator: " ")
             return await systemApproval(request, deadline: deadline)
         }
 
@@ -83,7 +81,7 @@ struct SocketApprovalPrompt {
         // must never authorize an operation.
         let authentication = Task { @MainActor () -> Decision in
             guard alert.accessoryView != nil, sheet.sheetParent === window else { return .unanswered }
-            let decision = await Self.authenticate(context, .deviceOwnerAuthenticationWithBiometrics, reason: reason)
+            let decision = await Self.authenticate(context, .deviceOwnerAuthenticationWithBiometrics, reason: reason.brief)
             guard !Task.isCancelled, sheet.sheetParent === window else { return .unanswered }
             let remember = alert.suppressionButton?.state == .on
             window.endSheet(sheet, returnCode: decision.isApproval ? .OK : .cancel)
@@ -108,7 +106,7 @@ struct SocketApprovalPrompt {
         if response == .OK || response == .cancel { return await authentication.value }
         guard response == .alertFirstButtonReturn else { return .deny }
         let remember = alert.suppressionButton?.state == .on
-        let detail = remember ? "\(scope) \(reason)" : reason
+        let detail = remember ? "\(scope) \(reason.brief)" : reason.brief
         let decision = await systemApproval(detail, deadline: deadline)
         return decision == .once && remember ? .remember : decision
     }

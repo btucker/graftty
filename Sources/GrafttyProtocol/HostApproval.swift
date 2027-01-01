@@ -37,5 +37,6 @@ public enum HostApprovalRequest: Codable, Sendable, Equatable {
 
     /// The card expired, or someone already answered it.
     public static let goneCode = "approval-gone"
+    public static let goneMessage = "This request expired or was already answered."
     public static let forbiddenCode = "approval-forbidden"
 }
