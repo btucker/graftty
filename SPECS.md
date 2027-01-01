@@ -3842,6 +3842,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.63** The approval card shall draw the whole text of a request, including one of the longest size a host sends.
 
+**IOS-13.64** While another sheet or an alert is open, when an approval card opens, the application shall show it above them and below the app lock, and when the card closes it shall leave them open.
+
 ## IPAD — iPad Layout
 
 ### IPAD-1.x — Root Layout and Sidebar
