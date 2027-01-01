@@ -6516,6 +6516,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-1.32** While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and no turn shall take it.
 
+### CHAT-2.x
+
+**CHAT-2.1** If a process other than the Graftty app connects to the helper, then the helper shall close the connection without reading a request.
+
+**CHAT-2.2** If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
+
+**CHAT-2.3** If a process connects to the helper and then turns into the Graftty app, then the helper shall ignore every request made through that connection.
+
+**CHAT-2.4** When the helper decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.
+
+**CHAT-2.5** While the helper belongs to a build signed by a team, the helper shall refuse an app that the team did not sign.
+
+**CHAT-2.6** While the helper runs, its socket shall be readable and writable only by its user, in a folder only that user can open.
+
+**CHAT-2.7** If the Graftty app connects to the helper and another program then runs in its process, then the helper shall ignore every request that program makes.
+
+**CHAT-2.8** If the path of the helper's socket is too long for the system, then the helper shall report the length instead of starting.
+
+**CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
