@@ -210,7 +210,7 @@ struct SSHHostSessionConfiguration: Sendable {
                                 let allowed: @Sendable () -> Bool = {
                                     peerBox.deviceID == deviceID && currentPeer() != nil
                                 }
-                                return AgentChatConnection(
+                                var guarded = AgentChatConnection(
                                     teamInbox: { request in
                                         guard allowed() else { return .unavailable }
                                         let reply = await connection.teamInbox(request)
@@ -237,6 +237,24 @@ struct SSHHostSessionConfiguration: Sendable {
                                     },
                                     interrupt: { allowed() ? await connection.interrupt($0) : false }
                                 )
+                                guarded.conversation = connection.conversation.map { conversation in
+                                    let refusal = "This device may no longer use Chat on the host that runs this agent."
+                                    return ConversationClient(
+                                        open: { allowed() ? await conversation.open($0) : .unavailable(refusal) },
+                                        perform: { allowed() ? await conversation.perform($0) : .refused(refusal) },
+                                        earlier: { token in
+                                            guard allowed() else { return nil }
+                                            let page = await conversation.earlier(token)
+                                            return allowed() ? page : nil
+                                        },
+                                        detail: { recordID, offset in
+                                            guard allowed() else { return nil }
+                                            let data = await conversation.detail(recordID, offset)
+                                            return allowed() ? data : nil
+                                        }
+                                    )
+                                }
+                                return guarded
                             }
                         },
                         ownershipStore: ownershipStore,

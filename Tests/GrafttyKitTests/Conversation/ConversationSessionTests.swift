@@ -1,0 +1,345 @@
+import Foundation
+import GrafttyProtocol
+import Testing
+@testable import GrafttyKit
+
+@Suite(.timeLimit(.minutes(1)))
+struct ConversationSessionTests {
+    private let time = ManualSleep()
+
+    /// A session that has loaded its history, and gathers changes until the test ends the 50 ms.
+    private func session(_ connection: ScriptedConnection) async throws -> ConversationSession {
+        let session = ConversationSession(binding: Sample.binding, connection: connection, sleep: { [time] in await time($0) })
+        try await session.start()
+        return session
+    }
+
+    /// Waits until the session has taken everything the connection emitted so far.
+    private func settle(_ session: ConversationSession, pending count: Int) async {
+        while await session.pendingEvents < count { await Task.yield() }
+    }
+
+    // MARK: Gathering
+
+    @Test("@spec CHAT-3.1: While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.")
+    func changesAreGathered() async throws {
+        let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
+        let session = try await session(connection)
+        var device = try #require(Device(await session.subscribe(nil)))
+
+        connection.emit(.textDelta(id: "a1", delta: "One"))
+        #expect(await device.follow())
+        #expect(device.text(of: "a1") == "One")
+
+        connection.emit(.textDelta(id: "a1", delta: " two"), .textDelta(id: "a1", delta: " three"))
+        await settle(session, pending: 2)
+        await time.end(ConversationSession.gathering)
+        #expect(await device.follow())
+        #expect(device.text(of: "a1") == "One two three")
+        #expect(device.received.count == 2)
+
+        // Nothing came during this pause, so the next text does not wait.
+        await time.end(ConversationSession.gathering)
+        while await session.isGathering { await Task.yield() }
+        connection.emit(.textDelta(id: "a1", delta: " four"))
+        #expect(await device.follow())
+        #expect(device.text(of: "a1") == "One two three four")
+    }
+
+    @Test func historyIsInTheFirstPageAndNotSentAsUpdates() async throws {
+        let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...3)))
+        let device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.map(\.id) == ["u1", "u2", "u3"])
+        #expect(device.cursor.sequence == 1)
+    }
+
+    @Test("@spec CHAT-3.9: If an agent's connection does not say within 2 seconds that the history is complete, then the application shall show what there is and send the rest as updates.")
+    func aPageDoesNotWaitLongForHistory() async throws {
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...2), isLoaded: false)
+        let session = ConversationSession(binding: Sample.binding, connection: connection, sleep: { [time] in await time($0) })
+        async let started: Void = session.start()
+        await settle(session, pending: 8)
+        await time.end(ConversationSession.historyDeadline)
+        try await started
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.map(\.id) == ["u1", "u2"])
+        time.skip(ConversationSession.gathering)
+        connection.emit(Sample.you("u3"), .historyLoaded)
+        #expect(await device.follow())
+        #expect(device.view.requests.map(\.id) == ["u1", "u2", "u3"])
+    }
+
+    @Test func aDeviceThatOpensDuringAPauseMissesNothing() async throws {
+        let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
+        let session = try await session(connection)
+        connection.emit(.textDelta(id: "a1", delta: "One"))
+        while await !session.isGathering { await Task.yield() }
+        connection.emit(.textDelta(id: "a1", delta: " two"))
+        await settle(session, pending: 1)
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.text(of: "a1") == "One two")
+        connection.emit(.textDelta(id: "a1", delta: " three"))
+        await settle(session, pending: 1)
+        await time.end(ConversationSession.gathering)
+        #expect(await device.follow())
+        #expect(device.text(of: "a1") == "One two three")
+    }
+
+    // MARK: Resuming
+
+    @Test("@spec CHAT-3.2: When a device returns and the host still holds every update it missed, the application shall send only those updates. Otherwise it shall send the newest part of the conversation again.")
+    func aKeptCursorResumes() async throws {
+        let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        connection.emit(.textDelta(id: "a1", delta: "0"))
+        #expect(await device.follow())
+        let held = device.cursor
+
+        for index in 1...3 {
+            connection.emit(.textDelta(id: "a1", delta: " \(index)"))
+            await session.waitForSequence(held.sequence + index)
+        }
+        #expect(device.resume(await session.subscribe(held)))
+        for _ in 1...3 { #expect(await device.follow()) }
+        #expect(device.text(of: "a1") == "0 1 2 3")
+
+        let limit = ConversationSession.keptUpdates
+        for index in 1...(limit + 300) {
+            connection.emit(.textDelta(id: "a1", delta: "."))
+            await session.waitForSequence(held.sequence + 3 + index)
+        }
+        let fresh = try #require(Device(await session.subscribe(held)))
+        #expect(fresh.text(of: "a1")?.hasSuffix("...") == true)
+        for unknown in ["", "other/0", held.token + "1"] {
+            let cursor = ConversationCursor(binding: held.binding, sequence: held.sequence, token: unknown)
+            #expect(Device(await session.subscribe(cursor)) != nil)
+        }
+        let ahead = ConversationCursor(binding: held.binding, sequence: 1_000_000, token: held.token)
+        #expect(Device(await session.subscribe(ahead)) != nil)
+    }
+
+    // MARK: Pages
+
+    private func encodedBytes(_ page: some Encodable) throws -> Int { try JSONEncoder().encode(page).count }
+
+    private func page(_ feed: ConversationFeed) throws -> ConversationPage {
+        guard case .attached(let page, _) = feed else { throw AgentChatHostError.sessionReplaced }
+        return page
+    }
+
+    @Test("@spec CHAT-3.3: When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, and load earlier ones on demand.")
+    func aPageHoldsTheNewestRequests() async throws {
+        let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...70)))
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.map(\.id) == (41...70).map { "u\($0)" })
+        #expect(device.view.moments.count == 70)
+
+        let secondToken = try #require(device.earlier)
+        let second = try #require(await session.earlier(secondToken))
+        #expect(second.view.requests.map(\.id) == (11...40).map { "u\($0)" })
+        device.add(second)
+        let nextToken = try #require(device.earlier)
+        device.add(try #require(await session.earlier(nextToken)))
+        #expect(device.earlier == nil)
+        #expect(device.view == (await session.view))
+    }
+
+    @Test func aLargeConversationComesInPagesOfAtMostOneMegabyte() async throws {
+        let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...5).map { event in
+            guard case .record(var record) = event, record.actor == .agent, case .message(var message) = record.body else { return event }
+            message.text = String(repeating: "x", count: 300_000)
+            record.body = .message(message)
+            return .record(record)
+        }))
+        let first = try page(await session.subscribe(nil))
+        #expect(first.view.requests.map(\.id) == ["u3", "u4", "u5"])
+        #expect(try encodedBytes(first) <= 1_000_000)
+        let secondToken = try #require(first.earlier)
+        let second = try #require(await session.earlier(secondToken))
+        #expect(second.view.requests.map(\.id) == ["u1", "u2"])
+        #expect(second.earlier == nil)
+    }
+
+    @Test func oneRequestLargerThanAPageArrivesAsItsNewestRows() async throws {
+        let texts = (1...30).map { Sample.says("a\($0)", String(repeating: "x", count: 99_000) + "?", turn: "t1") }
+        let connection = ScriptedConnection(history: Sample.finishedRequests(91...92) + [Sample.you("u1"), Sample.start("t1")] + texts)
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        let first = try page(await session.subscribe(nil))
+        #expect(first.view.requests.map(\.id) == ["u1"])
+        #expect(first.view.requests[0].rows.first?.id == "a22")
+        #expect(try encodedBytes(first) <= 1_000_000)
+
+        var device = try #require(Device(await session.subscribe(nil)))
+        while let token = device.earlier {
+            let page = try #require(await session.earlier(token))
+            #expect(try encodedBytes(page) <= 1_000_000)
+            device.add(page)
+        }
+        #expect(device.view == (await session.view))
+    }
+
+    @Test("@spec CHAT-3.4: While a device holds only the newest part of a conversation, the application shall send it only the changes to that part.")
+    func aDeviceReceivesChangesOnlyToWhatItHolds() async throws {
+        let big = (1...30).map { Sample.says("a\($0)", String(repeating: "x", count: 99_000) + "?", turn: "t1") }
+        let connection = ScriptedConnection(history: Sample.finishedRequests(91...92) + [Sample.you("u1"), Sample.start("t1")] + big)
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        let sequence = await session.sequence
+
+        // To a request it does not hold, to a row it does not hold, and to the newest row.
+        connection.emit(Sample.says("a91", "Changed.", turn: "t91"))
+        await session.waitForSequence(sequence + 1)
+        connection.emit(Sample.says("a1", "Changed too.", turn: "t1"))
+        await session.waitForSequence(sequence + 2)
+        connection.emit(Sample.says("a31", "The newest.", turn: "t1"))
+        #expect(await device.follow())
+        #expect(device.view.requests.map(\.id) == ["u1"])
+        #expect(device.view.requests[0].rows.first?.id == "a22")
+        #expect(device.view.requests[0].rows.last?.id == "a31")
+
+        // What it loads later is complete, and stays up to date.
+        while let token = device.earlier { device.add(try #require(await session.earlier(token))) }
+        #expect(device.view == (await session.view))
+        connection.emit(Sample.says("a91", "Changed again.", turn: "t91"))
+        #expect(await device.follow())
+        #expect(device.text(of: "a91") == "Changed again.")
+        #expect(device.view == (await session.view))
+    }
+
+    @Test func aLostEarlierPageIsNotTakenAsHeld() async throws {
+        let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...40)))
+        let device = try #require(Device(await session.subscribe(nil)))
+        _ = await session.earlier(try #require(device.earlier))
+        #expect(Device(await session.subscribe(device.cursor)) != nil)
+        #expect(await session.earlier("nonsense") == nil)
+    }
+
+    @Test("@spec CHAT-3.5: When an earlier request that a device does not hold begins to wait for the user, the application shall make the device load the conversation again with that request in it.")
+    func aQuestionInAnEarlierRequestReachesTheDevice() async throws {
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...40))
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        connection.emit(Sample.start("late", cause: "a2", actor: .graftty), Sample.question("ask", turn: "late"))
+        while await device.follow() {}
+        let again = try #require(Device(await session.subscribe(device.cursor)))
+        #expect(again.view.requests.first?.id == "u2")
+        #expect(again.view.requests.first?.state == .needsYou)
+    }
+
+    // MARK: Viewers
+
+    @Test("@spec CHAT-3.6: While one device reads a conversation slowly, the application shall send updates to the others without delay.")
+    func aSlowDeviceDoesNotDelayAnother() async throws {
+        let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var slow = try #require(Device(await session.subscribe(nil)))
+        var quick = try #require(Device(await session.subscribe(nil)))
+        let count = ConversationSession.unreadUpdates + 20
+        for _ in 1...count {
+            connection.emit(.textDelta(id: "a1", delta: "."))
+            #expect(await quick.follow())
+        }
+        #expect(quick.text(of: "a1")?.count == count)
+
+        // It is cut off in time to still continue from what it read.
+        while await slow.follow() {}
+        #expect(slow.text(of: "a1")?.count == ConversationSession.unreadUpdates)
+        #expect(slow.resume(await session.subscribe(slow.cursor)))
+        while slow.text(of: "a1")?.count != count { #expect(await slow.follow()) }
+        #expect(slow.view == quick.view)
+    }
+
+    // MARK: Ending
+
+    @Test func aLostConnectionEndsTheUpdatesAndAnEndedAgentDoesNot() async throws {
+        let lost = ScriptedConnection(history: [Sample.you("u1")])
+        let session = try await session(lost)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        lost.disconnect()
+        #expect(await !device.follow())
+        #expect(await !session.canReuse)
+        guard case .refused = await session.perform(.stop) else { Issue.record("a lost agent took a command"); return }
+
+        let ended = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
+        let other = try await self.session(ended)
+        var viewer = try #require(Device(await other.subscribe(nil)))
+        ended.emit(.ended(reason: "Claude exited."))
+        ended.disconnect()
+        #expect(await viewer.follow())
+        #expect(viewer.view.requests[0].state == .stopped)
+        #expect(await !other.canReuse)
+        #expect(Device(await other.subscribe(nil))?.view == viewer.view)
+    }
+
+    // MARK: Commands
+
+    @Test("@spec CHAT-3.7: When a device sends the same message again, the application shall give it the outcome of the first and not send it to the agent twice.")
+    func aMessageIsSentOnce() async throws {
+        let attempts = Counter()
+        let connection = ScriptedConnection(outcome: { _ in attempts.next() == 1 ? .refused("Busy.") : .accepted })
+        let session = try await session(connection)
+        let message = ConversationCommand.send(id: "m1", text: "Hi", files: [], images: [], afterThisTurn: false)
+        #expect(await session.perform(message) == .refused("Busy."))
+        async let first = session.perform(message)
+        async let second = session.perform(message)
+        #expect(await [first, second] == [.accepted, .accepted])
+        #expect(await session.perform(message) == .accepted)
+        #expect(await connection.performed.count == 2)
+        guard case .refused = await session.perform(.unknown("dance")) else { Issue.record("an unknown command was taken"); return }
+        #expect(await connection.performed.count == 2)
+    }
+
+    @Test func detailComesInPartsThatFitAFrame() async throws {
+        let output = Data((0..<1_200_000).map { UInt8(truncatingIfNeeded: $0) })
+        let session = try await session(ScriptedConnection(details: ["s1": output]))
+        var loaded = Data()
+        while let part = await session.detail("s1", offset: loaded.count), !part.isEmpty {
+            #expect(part.count <= 524_288)
+            loaded += part
+        }
+        #expect(loaded == output)
+        #expect(await session.detail("s1", offset: -1) == nil)
+    }
+
+    @Test("@spec CHAT-3.20: When a device asks for the details of a request's results, the application shall send the newest diff of all files that the request changed.")
+    func theResultsRowGivesTheNewestDiff() async throws {
+        func files(_ id: String, _ paths: String, turn: String) -> ConversationEvent {
+            Sample.record(id, .result(.init(kind: .files, title: "Files", target: paths)), turn: turn)
+        }
+        func link(_ id: String, turn: String) -> ConversationEvent {
+            Sample.record(id, .result(.init(kind: .link, title: "Docs", target: "https://example.com")), turn: turn)
+        }
+        let connection = ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"), files("f1", "a.swift", turn: "t1"), files("f2", "a.swift\nb.swift", turn: "t1"),
+            link("l1", turn: "t1"), Sample.end("t1"),
+            Sample.you("u2"), Sample.start("t2"), link("l2", turn: "t2"), Sample.end("t2"),
+            Sample.you("u3"), Sample.start("t3"), files("f3", "c.swift", turn: "t3"), Sample.end("t3"),
+        ], details: ["f1": Data("old".utf8), "f2": Data("new diff".utf8), "f3": Data("other".utf8)])
+        let session = try await session(connection)
+        #expect(await session.detail("u1-results", offset: 0) == Data("new diff".utf8))
+        #expect(await session.detail("u1-results", offset: 4) == Data("diff".utf8))
+        #expect(await session.detail("u3-results", offset: 0) == Data("other".utf8))
+        #expect(await session.detail("u2-results", offset: 0) == nil)
+        #expect(await session.detail("u9-results", offset: 0) == nil)
+    }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.withLock { value } }
+    func next() -> Int { lock.withLock { value += 1; return value } }
+}
+
+private extension ConversationSession {
+    func waitForSequence(_ target: Int) async {
+        while sequence < target { await Task.yield() }
+    }
+}

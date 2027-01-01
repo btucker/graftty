@@ -652,6 +652,8 @@ public struct AgentChatConnection: Sendable {
     public var teamInbox: @Sendable (CloudTeamRequest) async -> CloudTeamResponse = { _ in .unavailable }
     public var preview: @Sendable (CloudPreviewRequest) async -> CloudPreviewResponse = { _ in .unavailable }
     public var interrupt: @Sendable (AgentChatBinding) async -> Bool
+    /// The new Chat. Nil when this reaches only today's.
+    public var conversation: ConversationClient?
 
     public init(
         open: @escaping @Sendable () async -> AgentChatFeed,

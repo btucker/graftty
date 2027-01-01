@@ -43,6 +43,15 @@ public struct ConversationDeriver: Sendable {
         return publish()
     }
 
+    /// The newest record of the files that a request changed, by its results row. Nil when nothing is changed.
+    public func filesRecordID(ofResultsRow rowID: String) -> String? {
+        let request = requests.last { $0.shown != nil && $0.resultsRowID == rowID }
+        let newest = request?.entries.last { entry in
+            if case .result(let result) = entry.record.body { result.kind == .files } else { false }
+        }
+        return newest?.isVisible == true ? newest?.record.id : nil
+    }
+
     // MARK: Turns
 
     private mutating func apply(_ event: ConversationTurn, _ record: ConversationRecord) {
@@ -450,6 +459,7 @@ private struct DerivedRequest {
     private(set) var origin: ConversationActor
     /// Its answer shows where the user asked Why, and not in the conversation.
     let isWhy: Bool
+    var resultsRowID: String { id + "-results" }
     var entries: [DerivedEntry] = []
     /// In the order they began to work on this request.
     var turns: [String] = []
@@ -617,7 +627,7 @@ private extension DerivedRequest {
             request.rows[request.rows.count - 1].content = .steps(group)
         }
         let results = latestResults()
-        let resultsRow = id + "-results"
+        let resultsRow = resultsRowID
         if !results.isEmpty { request.rows.append(.init(id: resultsRow, content: .results(results.map(\.result)))) }
         return Drawn(request: request, moments: moments(state, results, rows: request.rows, resultsRow: resultsRow),
                      results: results.map(\.result))
