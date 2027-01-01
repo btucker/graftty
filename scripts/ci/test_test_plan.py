@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Check test selection against inventories, including overlapping suite names."""
-from collections import Counter
 import importlib.util
 import json
 import os
@@ -77,9 +76,7 @@ class MacRunnerTests(unittest.TestCase):
                 if str(helper) in command:
                     binary = Path(command[command.index("--test-bundle-path") + 1])
                     self.assertEqual(binary, binaries[binary.name])
-                    self.assertNotIn("--no-parallel", command)
-                    self.assertEqual(command[command.index("--experimental-maximum-parallelization-width") + 1],
-                                     str(mac_runner.PARALLEL_WIDTH))
+                    self.assertIn("--no-parallel", command)
                     expected_environment = {
                         "DYLD_FRAMEWORK_PATH": ":".join(("caller-frameworks", str(platform / "Developer/Library/Frameworks"),
                                                         str(platform / "Developer/Library/PrivateFrameworks"))),
@@ -138,30 +135,22 @@ class MacRunnerTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
-    def test_isolated_suites_run_one_test_at_a_time(self):
-        self.assertEqual(mac_runner.parallelism("screen"), ["--no-parallel"])
-        self.assertEqual(mac_runner.parallelism(None),
-                         ["--experimental-maximum-parallelization-width", str(mac_runner.PARALLEL_WIDTH)])
-
-    def test_pool_drains_before_lanes_and_runs_one_job_per_lane(self):
-        lanes = {"a": None, "b": None, "c": None, "screen1": "screen", "screen2": "screen",
-                 "native1": "native", "native2": "native"}
-        running, polls, overlaps, completed = set(), Counter(), set(), []
+    def test_pool_overlaps_regular_jobs_but_drains_before_isolation(self):
+        running = set()
+        peak = 0
+        completed = []
 
         def start(command, **kwargs):
+            nonlocal peak
             name, = command
-            for other in running:
-                self.assertEqual(lanes[name] is None, lanes[other] is None, (name, other))
-                self.assertTrue(lanes[name] is None or lanes[name] != lanes[other], (name, other))
-                overlaps.add(frozenset((name, other)))
+            if name.startswith("isolated"):
+                self.assertFalse(running)
+            self.assertFalse(any(other.startswith("isolated") for other in running))
             running.add(name)
-            self.assertLessEqual(len(running), 2)
+            peak = max(peak, len(running))
             kwargs["stdout"].write((name + "\n").encode())
 
             def poll():
-                polls[name] += 1
-                if polls[name] < (4 if name == "screen1" else 2):
-                    return None
                 running.remove(name)
                 completed.append(name)
                 return 0
@@ -169,21 +158,20 @@ class MacRunnerTests(unittest.TestCase):
             return mock.Mock(poll=poll)
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(mac_runner.subprocess, "Popen", start):
-            jobs = [mac_runner.SwiftBatch(name, [name], lane) for name, lane in lanes.items()]
+            names = ["a", "b", "c", "isolated1", "isolated2"]
+            jobs = [mac_runner.SwiftBatch(name, [name], name.startswith("isolated")) for name in names]
             mac_runner.run_batches(jobs, Path(directory), max_workers=2)
-            for name in lanes:
+            for name in names:
                 self.assertEqual((Path(directory) / f"{name}.log").read_text(), name + "\n")
-        self.assertIn(frozenset(("a", "b")), overlaps)
-        self.assertIn(frozenset(("screen1", "native1")), overlaps)
-        self.assertIn(frozenset(("screen1", "native2")), overlaps)
-        self.assertCountEqual(completed, lanes)
+        self.assertEqual(peak, 2)
+        self.assertCountEqual(completed, names)
 
     def test_batch_failure_stops_queue_and_reaps_running_siblings(self):
         failed = mock.Mock(poll=mock.Mock(return_value=7))
         sibling = mock.Mock(poll=mock.Mock(return_value=None))
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
                 mac_runner.subprocess, "Popen", side_effect=[failed, sibling]) as launch:
-            jobs = [mac_runner.SwiftBatch(name, [name], None) for name in ("bad", "slow", "pending")]
+            jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("bad", "slow", "pending")]
             with self.assertRaises(subprocess.CalledProcessError) as caught:
                 mac_runner.run_batches(jobs, Path(directory), max_workers=2)
         self.assertEqual(caught.exception.returncode, 7)
@@ -195,7 +183,7 @@ class MacRunnerTests(unittest.TestCase):
         ready = [mock.Mock(poll=mock.Mock(return_value=status)) for status in (0, 7)]
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
                 mac_runner.subprocess, "Popen", side_effect=ready) as launch:
-            jobs = [mac_runner.SwiftBatch(name, [name], None) for name in ("done", "bad", "pending")]
+            jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "bad", "pending")]
             with self.assertRaises(subprocess.CalledProcessError):
                 mac_runner.run_batches(jobs, Path(directory), max_workers=2)
         self.assertEqual(launch.call_count, 2)
@@ -217,7 +205,7 @@ class MacRunnerTests(unittest.TestCase):
     def test_sigterm_interrupts_log_replay_and_stops_sibling(self):
         done = mock.Mock(poll=mock.Mock(return_value=0))
         slow = mock.Mock(poll=mock.Mock(return_value=None))
-        jobs = [mac_runner.SwiftBatch(name, [name], None) for name in ("done", "slow")]
+        jobs = [mac_runner.SwiftBatch(name, [name], False) for name in ("done", "slow")]
 
         def interrupted_write(*args):
             signal.raise_signal(signal.SIGTERM)
@@ -374,7 +362,7 @@ class MacPlanTests(unittest.TestCase):
             "KitTests.DedicatedChromeBackendTests/chrome()",
         ]
         batches = test_plan.mac_batches(tests, batch_size=20)
-        self.assertEqual([batch.lane for batch in batches], [None, None, None, None, "screen"])
+        self.assertEqual([batch.isolated for batch in batches], [False, False, False, False, True])
         self.assertTrue(re.search(batches[0].pattern, "KitTests.LinuxHostPackagingTests/packaging()"))
         self.assertFalse(re.search(batches[0].pattern, "KitTests.AlphaTests/test()"))
         self.assertTrue(re.search(batches[1].pattern, "MacTests.RendererBuildTests/renderer()"))
@@ -387,8 +375,7 @@ class MacPlanTests(unittest.TestCase):
                  "MacPagedOutputDeadlockTests", "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
         ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
         batches = test_plan.mac_batches(ids)
-        self.assertEqual({name: batch.lane for name in names for batch in batches if re.search(batch.pattern, f"MacTests.{name}/test()")},
-                         dict(zip(names, ["screen", "screen", "screen", "screen", "native", "native"])))
+        self.assertEqual([batch.isolated for batch in batches], [False] + [True] * len(names))
         for batch in batches:
             self.assertEqual(sum(bool(re.search(batch.pattern, test)) for test in ids), 1)
 
@@ -404,7 +391,7 @@ class MacPlanTests(unittest.TestCase):
         tests = ["MacTests.VoiceDictationTests/test()", "MacTests.WebAccessSettingsTests/test()",
                  "MacTests.IsolatedSuiteTests/first()",
                  "MacTests.IsolatedSuiteTests/second()"]
-        with mock.patch.object(test_plan, "MAC_LANES", {"screen": {"IsolatedSuiteTests"}}):
+        with mock.patch.object(test_plan, "MAC_ISOLATED_SUITES", {"IsolatedSuiteTests"}):
             patterns = test_plan.mac_filters(tests)
         selected = [[test for test in tests if re.search(pattern, test)] for pattern in patterns]
         self.assertIn(tests[2:], selected)
