@@ -51,7 +51,7 @@ public enum ConversationCommand: Codable, Sendable, Equatable {
     case send(id: String, text: String, files: [AgentChatDocument], images: [Data], afterThisTurn: Bool)
     case edit(id: String, text: String)
     case takeBack(id: String)
-    case answer(askID: String, answerID: String, decision: AgentChatDecision, note: String?)
+    case answer(askID: String, answerID: String, decision: AgentChatDecision, mode: String?, note: String?)
     case stop, forceStop
     case stopTask(id: String)
     case setModel(String), setEffort(String), setMode(String)

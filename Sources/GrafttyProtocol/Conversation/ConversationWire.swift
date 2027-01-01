@@ -166,6 +166,7 @@ extension ConversationMessage.Delivery: ConversationWireEnum {
         case "queued": .queued
         case "sent": .sent
         case "seen": .seen
+        case "held": .held
         case "failed": .failed(retrySafe: try wire.field("retrySafe"))
         case "uncertain": .uncertain
         default: nil
@@ -177,6 +178,7 @@ extension ConversationMessage.Delivery: ConversationWireEnum {
         case .queued: .name("queued")
         case .sent: .name("sent")
         case .seen: .name("seen")
+        case .held: .name("held")
         case .failed(let retrySafe): .fields("failed", ["retrySafe": retrySafe])
         case .uncertain: .name("uncertain")
         case .unknown(let name): .name(name)
@@ -324,6 +326,7 @@ extension ConversationEvent: ConversationWireEnum {
         case "textDelta": .textDelta(id: try wire.field("id"), delta: try wire.field("delta"))
         case "settings": .settings(try wire.content())
         case "ended": .ended(reason: try wire.field("reason"))
+        case "historyLoaded": .historyLoaded
         default: nil
         }
     }
@@ -334,6 +337,7 @@ extension ConversationEvent: ConversationWireEnum {
         case .textDelta(let id, let delta): .fields("textDelta", ["id": id, "delta": delta])
         case .settings(let settings): .content("settings", settings)
         case .ended(let reason): .fields("ended", ["reason": reason])
+        case .historyLoaded: .name("historyLoaded")
         case .unknown(let kind): .name(kind)
         }
     }
@@ -429,7 +433,7 @@ extension ConversationCommand: ConversationWireEnum {
         case "takeBack": .takeBack(id: try wire.field("id"))
         case "answer":
             .answer(askID: try wire.field("askID"), answerID: try wire.field("answerID"),
-                    decision: try wire.field("decision"), note: try wire.optional("note"))
+                    decision: try wire.field("decision"), mode: try wire.optional("mode"), note: try wire.optional("note"))
         case "stop": .stop
         case "forceStop": .forceStop
         case "stopTask": .stopTask(id: try wire.field("id"))
@@ -448,8 +452,8 @@ extension ConversationCommand: ConversationWireEnum {
             .fields("send", ["id": id, "text": text, "files": files, "images": images, "afterThisTurn": afterThisTurn])
         case .edit(let id, let text): .fields("edit", ["id": id, "text": text])
         case .takeBack(let id): .fields("takeBack", ["id": id])
-        case .answer(let askID, let answerID, let decision, let note):
-            .fields("answer", ["askID": askID, "answerID": answerID, "decision": decision, "note": note])
+        case .answer(let askID, let answerID, let decision, let mode, let note):
+            .fields("answer", ["askID": askID, "answerID": answerID, "decision": decision, "mode": mode, "note": note])
         case .stop: .name("stop")
         case .forceStop: .name("forceStop")
         case .stopTask(let id): .fields("stopTask", ["id": id])

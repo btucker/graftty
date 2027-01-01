@@ -388,6 +388,13 @@ struct ConversationDeriverTests {
         #expect(view.moments.map(\.title) == ["You asked", "Pull request merged"])
     }
 
+    @Test func theEndOfTheHistoryChangesNothing() {
+        var deriver = ConversationDeriver()
+        let changes = [[.historyLoaded], Self.working, [.historyLoaded]].map { deriver.apply($0) }
+        #expect(changes[0] == ConversationChange())
+        #expect(changes[2] == ConversationChange())
+    }
+
     @Test func unknownContentShows() {
         let view = Self.view([Self.you("u1"), Self.record("x", .unknown(kind: "hologram")), .unknown(kind: "pulse")])
         #expect(view.requests.first?.rows.dropFirst().map(\.content) == [.unknown(kind: "hologram"), .unknown(kind: "pulse")])
@@ -594,6 +601,135 @@ struct ConversationDeriverTests {
         #expect(deriver.view.requests.map(\.origin) == [.user, .agent])
     }
 
+    private static func unsent(_ id: String, _ delivery: ConversationMessage.Delivery = .held, text: String = "Then the docs",
+                               turn: String? = nil) -> ConversationEvent {
+        record(id, .message(.init(text: text, submissionID: id, delivery: delivery)), turn: turn, actor: .user)
+    }
+
+    @Test("@spec CHAT-1.32: While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and no turn shall take it.")
+    func aMessageThatWaitsToBeSentAgainTakesNoTurn() {
+        let waiting = Self.working + [Self.unsent("m"), Self.end("t1")]
+        for turn in [Self.start("t2"), Self.start("t2", cause: "m"), Self.start("t2", actor: .graftty)] {
+            let view = Self.view(waiting + [turn, Self.says("a2", "Something else.", turn: "t2"), Self.end("t2")])
+            let held = view.requests.first { Self.texts($0) == ["Then the docs"] }
+            #expect(held?.state == .waitingToStart)
+            #expect(held?.rows.count == 1)
+        }
+        #expect(Self.view(Self.working + [Self.unsent("m", turn: "t1")]).requests.map(\.state) == [.working, .waitingToStart])
+    }
+
+    private static let beforeSendingAgain = working + [end("t1"), unsent("m"), you("u2", "And the guide"), start("t2")]
+
+    @Test func whatTheUserSendsNowGoesBeforeTheMessagesThatWait() {
+        let view = Self.view(Self.beforeSendingAgain + [Self.says("a2", "Done.", turn: "t2"), Self.end("t2")])
+        #expect(view.requests.map { Self.texts($0) }.suffix(2) == [["Then the docs"], ["And the guide", "Done."]])
+        #expect(view.requests.suffix(2).map(\.state) == [.waitingToStart, .done])
+    }
+
+    @Test(arguments: [nil, "t3"])
+    func aMessageSentAgainIsTheNewestRequest(turn: String?) {
+        let view = Self.view(Self.beforeSendingAgain + [
+            Self.end("t2"), Self.unsent("m", .queued), Self.start("t3"), Self.unsent("m", .seen, turn: turn),
+            Self.says("a3", "Docs done.", turn: "t3"), Self.end("t3"),
+        ])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["And the guide"], ["Then the docs", "Docs done."]])
+        #expect(view.requests.map(\.state) == [.done, .done, .done])
+    }
+
+    @Test(arguments: [nil, "t2"])
+    func aMessageSentAgainDuringATurnJoinsItsRequest(turn: String?) {
+        let view = Self.view(Self.beforeSendingAgain + [
+            Self.unsent("m", .queued), Self.unsent("m", .seen, turn: turn), Self.says("a2", "Both done.", turn: "t2"), Self.end("t2"),
+            Self.you("u3", "Thanks"), Self.start("t3"), Self.says("a3", "Sure.", turn: "t3"),
+        ])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["And the guide", "Then the docs", "Both done."], ["Thanks", "Sure."]])
+    }
+
+    @Test func aMessageSentAgainForLaterWaitsBehindTheOnesQueuedBeforeIt() {
+        let view = Self.view(Self.working + [
+            Self.unsent("m"), Self.held("u2", "And the guide"),
+            Self.record("m", .message(.init(text: "Then the docs", delivery: .queued, startsNextTurn: true)), actor: .user),
+            Self.end("t1"), Self.start("t2"), Self.says("a2", "Guide done.", turn: "t2"), Self.end("t2"),
+            Self.start("t3"), Self.says("a3", "Docs done.", turn: "t3"),
+        ])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["And the guide", "Guide done."], ["Then the docs", "Docs done."]])
+    }
+
+    @Test func aMessageThatCouldNotBeSentAgainDoesNotTakeANewerMessagesTurn() {
+        let view = Self.view(Self.beforeSendingAgain + [
+            Self.end("t2"), Self.unsent("m", .failed(retrySafe: true)), Self.held("u3", "Thanks"), Self.unsent("m"), Self.unsent("m", .failed(retrySafe: true)),
+            Self.start("t3"), Self.says("a3", "Sure.", turn: "t3"),
+        ])
+        #expect(view.requests.contains { Self.texts($0) == ["Thanks", "Sure."] })
+    }
+
+    @Test func aTurnCausedByAMessageThatStillWaitsGoesToNoOtherMessage() {
+        let view = Self.view(Self.working + [
+            Self.end("t1"), Self.unsent("m"), Self.you("u2", "And the guide"), Self.start("t2", cause: "m"), Self.unsent("m", .seen, turn: "t2"),
+            Self.says("a2", "Docs done.", turn: "t2"), Self.end("t2"), Self.start("t3"),
+            Self.you("u2", "And the guide", turn: "t3"), Self.says("a3", "Guide done.", turn: "t3"),
+        ])
+        #expect(Set(view.requests.map { Self.texts($0) }) == [["Fix the test"], ["Then the docs", "Docs done."], ["And the guide", "Guide done."]])
+    }
+
+    @Test func messagesQueuedDuringATurnLeaveItsRequestWhenTheyWaitToBeSentAgain() {
+        let queued = Self.working + [Self.unsent("m", .queued), Self.unsent("n", .queued, text: "And the guide")]
+        #expect(Self.view(queued).requests.count == 1)
+        let view = Self.view(queued + [Self.end("t1", .cutOff), Self.unsent("m"), Self.unsent("n", text: "And the guide")])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the docs"], ["And the guide"]])
+        #expect(view.requests.map(\.state) == [.stopped, .waitingToStart, .waitingToStart])
+    }
+
+    @Test func aMessageThatSharedARequestWithAWaitingOneIsNotStuck() {
+        let view = Self.view([Self.unsent("m", .queued), Self.you("u2", "And the guide"), Self.unsent("m"), Self.start("t1"),
+                              Self.says("a1", "Guide done.", turn: "t1")])
+        #expect(view.requests.map { Self.texts($0) } == [["And the guide", "Guide done."], ["Then the docs"]])
+    }
+
+    @Test func aMessageWhoseTurnBrokeOffLeavesNoEmptyRequest() {
+        let view = Self.view([Self.unsent("m", .queued), Self.start("t1"), Self.end("t1", .cutOff), Self.unsent("m")])
+        #expect(view.requests.map { Self.texts($0) } == [["Then the docs"]])
+        #expect(view.requests.map(\.state) == [.waitingToStart])
+    }
+
+    @Test func aWaitingMessageDoesNotJoinTheRequestOfItsCause() {
+        let message = Self.record("m", .message(.init(text: "Then the docs", delivery: .held)), cause: "u1", actor: .user)
+        let view = Self.view(Self.working + [Self.end("t1"), message, Self.record("s2", .step(.init(tool: "Bash", state: .finished)), cause: "m")])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the docs"]])
+        #expect(view.requests.last?.rows.count == 1)
+    }
+
+    @Test func allSendersOfAMessageWaitTogether() {
+        let input = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
+        let waiting = Self.working + [Self.unsent("m", .queued, text: input), Self.end("t1"), Self.unsent("m", text: input)]
+        let other = [Self.start("t2"), Self.says("a2", "Hm.", turn: "t2"), Self.end("t2")]
+        #expect(Self.view(waiting + other).requests.contains { Self.texts($0) == ["Then the docs", "Review this"] && $0.state == .waitingToStart })
+        let sent = Self.view(waiting + [Self.unsent("m", .queued, text: input), Self.start("t2"), Self.says("a2", "Done.", turn: "t2")])
+        #expect(sent.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the docs", "Review this", "Done."]])
+    }
+
+    @Test func aMessageFromGrafttyShowsWhileItWaits() {
+        func graftty(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+            Self.record("g", .message(.init(text: "Set up the worktree", delivery: delivery)), actor: .graftty)
+        }
+        #expect(Self.texts(Self.view([graftty(.queued), graftty(.held)]).requests.first) == ["Set up the worktree"])
+        let sent = Self.view([graftty(.queued), graftty(.held), graftty(.queued)])
+        #expect(sent.requests.map(\.rows.count) == [1])
+        #expect(sent.requests.first?.rows.first?.content == .notice(.init(text: "Started by Graftty", technicalDetail: "Set up the worktree")))
+    }
+
+    @Test func theEndOfTheAgentShowsBesideAWaitingMessage() {
+        let view = Self.view([Self.unsent("m"), .ended(reason: "The agent exited."), .ended(reason: "The agent exited.")])
+        #expect(view.requests.first?.state == .waitingToStart)
+        #expect(view.requests.dropFirst().flatMap(\.rows).map(\.content) == [.notice(.init(text: "The agent exited."))])
+    }
+
+    @Test(arguments: [ConversationMessage.Delivery.sent, .seen, .uncertain])
+    func anOlderStateDoesNotHoldAMessageThatWasDelivered(delivery: ConversationMessage.Delivery) {
+        let delivered = Self.working + [Self.unsent("m", delivery, turn: "t1")]
+        #expect(Self.view(delivered + [Self.unsent("m")]) == Self.view(delivered))
+    }
+
     @Test func aMessageTakenBackCanBeSentAgain() {
         let again = Self.view(Self.working + [Self.held("h1"), .removed(id: "h1"), Self.held("h1", "Then the guide")])
         #expect(again.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the guide"]])
@@ -614,7 +750,7 @@ struct ConversationDeriverTests {
         let cause = Int.random(in: 0..<4, using: &dice) == 0 ? "\(["b", "s", "m\(ConversationActor.user)"].randomElement(using: &dice)!)r\(Int.random(in: 0..<25, using: &dice))" : nil
         let actor: ConversationActor = [.agent, .agent, .agent, .user, .user, .graftty, .peer(name: "p"), .subagent(id: "s", name: nil)].randomElement(using: &dice)!
         let flag = Bool.random(using: &dice)
-        switch Int.random(in: 0..<16, using: &dice) {
+        switch Int.random(in: 0..<17, using: &dice) {
         case 0...2: return record("m\(actor)" + id, .message(.init(text: flag ? "Looking." : "A longer reply?", isComplete: Bool.random(using: &dice))), turn: turnID, cause: cause, actor: actor)
         case 3, 4: return step("s" + id, turn: turnID, state: flag ? .running : .failed)
         case 5: return step("own-" + id, "graftty context update --stdin", turn: turnID)
@@ -626,6 +762,7 @@ struct ConversationDeriverTests {
         case 12: return .textDelta(id: "m\(ConversationActor.agent)" + id, delta: "é more")
         case 13: return .removed(id: "m\(actor)" + id)
         case 14: return record("m\(ConversationActor.user)" + id, .message(.init(text: "Later", startsNextTurn: true)), turn: turnID, actor: .user)
+        case 15: return unsent("m\(ConversationActor.user)" + id, flag ? .held : .queued, turn: turnID)
         default: return flag ? .ended(reason: "Gone") : .unknown(kind: "pulse")
         }
     }

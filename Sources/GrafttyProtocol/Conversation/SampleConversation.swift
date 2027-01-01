@@ -274,7 +274,7 @@ private actor SampleHost {
             switch event {
             case .record(let record): records[record.id] = record
             case .removed(let id): records[id] = nil
-            case .textDelta, .settings, .ended, .unknown: break
+            case .textDelta, .settings, .ended, .historyLoaded, .unknown: break
             }
         }
         let change = deriver.apply(events)
@@ -304,7 +304,7 @@ private actor SampleHost {
         case .takeBack(let id):
             guard case .message(let message)? = records[id]?.body, message.startsNextTurn else { return Self.alreadySeen }
             publish([.removed(id: id)])
-        case .answer(let askID, _, let decision, let note):
+        case .answer(let askID, _, let decision, _, let note):
             guard let record = records[askID], case .ask(var ask) = record.body else { return .refused("This question is gone.") }
             if case .answered(let summary) = ask.state { return .alreadyAnswered(summary: summary) }
             ask.state = .answered(summary: Self.summary(decision, note: note))

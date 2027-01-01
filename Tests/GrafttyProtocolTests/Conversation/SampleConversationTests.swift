@@ -101,8 +101,8 @@ struct SampleConversationTests {
         let ask = try #require(page.view.requests.last?.rows.compactMap { if case .ask(let record) = $0.content { record } else { nil } }.last)
         guard case .ask(let content) = ask.body, let question = content.questions.first, let option = question.options.first else { throw CancellationError() }
         let decision = AgentChatDecision.answers([question.id: [option.label]])
-        #expect(await client.perform(.answer(askID: ask.id, answerID: "1", decision: decision, note: nil)) == .accepted)
-        #expect(await client.perform(.answer(askID: ask.id, answerID: "2", decision: decision, note: nil)) == .alreadyAnswered(summary: option.label))
+        #expect(await client.perform(.answer(askID: ask.id, answerID: "1", decision: decision, mode: nil, note: nil)) == .accepted)
+        #expect(await client.perform(.answer(askID: ask.id, answerID: "2", decision: decision, mode: nil, note: nil)) == .alreadyAnswered(summary: option.label))
         var iterator = updates.makeAsyncIterator()
         let update = try #require(await iterator.next())
         #expect(update.sequence == page.cursor.sequence + 1)
