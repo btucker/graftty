@@ -120,7 +120,7 @@ struct MultiPaneDetailView: View {
                 VStack(spacing: 0) {
                     if let visible = currentWorkspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                         render(visible, at: .root)
-                            .worktreeHeaderWatermarkOverflow()
+                            .worktreeHeaderWatermarkOverflowAroundControls()
                     } else if !currentWorkspace.drawerFillsStage {
                         emptyWorkspace
                     }
@@ -327,7 +327,8 @@ struct MultiPaneDetailView: View {
     private func terminalVisitStrip(_ session: String) -> AnyView? {
         guard let visit = agentViews.state.shownVisit(agentTab(session),
                                                       chatAvailable: worktree.offersChat(session, in: currentWorkspace)) else { return nil }
-        return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) })
+        return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) }
+            .anchorPreference(key: RowsAboveWatermark.self, value: .bounds) { [$0] })
     }
     /// The keyboard follows the focused agent into its new view. It stays put
     /// for a change elsewhere, and while the drawer has it. Every window hears
@@ -570,6 +571,30 @@ private struct MultiPaneLeafView: View {
         .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct RowsAboveWatermark: PreferenceKey {
+    static let defaultValue: [Anchor<CGRect>] = []
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) { value += nextValue() }
+}
+
+private extension View {
+    func worktreeHeaderWatermarkOverflowAroundControls() -> some View {
+        overlayPreferenceValue(RowsAboveWatermark.self) { rows in
+            GeometryReader { geometry in
+                Color.clear
+                    .worktreeHeaderWatermarkOverflow()
+                    .mask {
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: geometry.size))
+                            for row in rows { path.addRect(geometry[row]) }
+                        }
+                        .fill(style: FillStyle(eoFill: true))
+                    }
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 #endif

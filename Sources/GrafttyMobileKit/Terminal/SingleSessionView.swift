@@ -354,6 +354,9 @@ struct SingleSessionView: View {
             terminalBackground
             SessionLayer { sessionView }
         }
+        // SwiftUI centers content that overflows the page. That moves the header and changes the
+        // safe area measured below, which pads Chat and so changes the overflow again, without end.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         // Keep the compact floating header strictly inside the top safe area
         // (outside FullScreenChrome's ignoresSafeArea) so pills never ride up
         // into the Dynamic Island or status bar.
@@ -746,6 +749,8 @@ struct SingleSessionView: View {
                     ),
                     attentionContext: paneWorktreeContext,
                     showTerminal: showTerminal)
+                    .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+                    .clipped()
                     .padding(.top, compactContentTopInset)
                     // The terminal reports its own touches. Chat selects its pane here.
                     .simultaneousGesture(TapGesture().onEnded { _ in onPaneInteraction?() })

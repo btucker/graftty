@@ -1342,7 +1342,7 @@ struct RemoteBrowserButtonTests {
         }
 
         /// `followsWindow` takes the width from the window, as the app does, so that `setWidth` can change it.
-        func mount(_ content: some View, iPad: Bool, width: CGFloat? = nil,
+        func mount(_ content: some View, iPad: Bool, width: CGFloat? = nil, height: CGFloat? = nil,
                    coordinator: RemoteConnectionCoordinator? = nil, followsWindow: Bool = false) throws {
             gate.savedHostsChanged(.empty)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1351,6 +1351,7 @@ struct RemoteBrowserButtonTests {
             let window = UIWindow(windowScene: scene)
             window.frame = scene.coordinateSpace.bounds
             if let width { window.frame.size.width = width }
+            if let height { window.frame.size.height = height }
             self.window = window
             if followsWindow { setWidth(iPad ? .regular : .compact) }
             window.rootViewController = UIHostingController(rootView: content
@@ -1604,9 +1605,12 @@ struct RemoteBrowserButtonTests {
         private let items: [AgentChatItem]
         private var isAsking = false
 
+        private let emoji: String?
+
         init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false,
-             items: [AgentChatItem] = [], clock: VisitClock? = nil) throws {
+             items: [AgentChatItem] = [], clock: VisitClock? = nil, emoji: String? = nil) throws {
             self.connects = connects
+            self.emoji = emoji
             self.items = items
             let panes = try LinkPanes()
             self.panes = panes
@@ -1632,12 +1636,13 @@ struct RemoteBrowserButtonTests {
                                          chatAvailable: chatAvailable)
             let row = WorktreePanes(path: "/agents", displayName: "Agents", repoDisplayName: "App", displayBranch: "agents",
                 state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
-                layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("agent", asking: asking), right: leaf("shell")), agents: [agent])
+                layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("agent", asking: asking), right: leaf("shell")),
+                sidebar: emoji.map { .init(id: "agents", projectID: "app", emoji: $0) }, agents: [agent])
             panes.report(row)
             state.latestWorktrees = [row]
         }
 
-        func mount() throws {
+        func mount(width: CGFloat = 1000) throws {
             try panes.mount(NavigationStack {
                 IPadDetailColumn(host: panes.host, appState: state, paneEnvironment: .empty, previewTheme: .fallback,
                     ghosttyCommandContext: .init(keybindingSet: .loading, perform: { _ in }, isEnabled: { _ in false }),
@@ -1649,8 +1654,36 @@ struct RemoteBrowserButtonTests {
             }
             .modifier(AgentStage(window: state, tabs: { [state] in state.tabsOnStage }, sizeClass: .regular))
             .environment(\.mobileChatModels, chats)
-            .environment(\.mobileAgentChatConnection, connects ? suppliedChat(asking: isAsking, items: items) : nil), iPad: true, width: 1000)
+            .environment(\.mobileAgentChatConnection, connects ? suppliedChat(asking: isAsking, items: items) : nil), iPad: true, width: width)
         }
+    }
+
+    @Test("@spec IPAD-1.50: While an iPad worktree with an emoji or drawing shows an agent's terminal during a visit, the application shall keep the header's watermark off the row with Back to Chat, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.", .timeLimit(.minutes(1)), arguments: [600.0, 834, 1000, 1366])
+    func theWatermarkLeavesBackToChatReadable(width: Double) async throws {
+        var rows: [Data] = [], below: [Data] = []
+        for emoji in [nil, "\u{1F511}"] as [String?] {
+            let page = try AgentPage(mode: .chat, emoji: emoji)
+            defer { page.panes.close() }
+            try page.mount(width: width)
+            page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false)
+            try await waitUntil("the strip") { backToChat(in: page) != nil && !page.terminals.isEmpty }
+            try await Task.sleep(for: .milliseconds(700))
+            let view = page.panes.controller.view!
+            let back = try #require(backToChat(in: page)).accessibilityFrame
+            let row = CGRect(x: 0, y: back.minY, width: width, height: back.height)
+            func pixels(_ area: CGRect) throws -> Data {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let image = UIGraphicsImageRenderer(size: area.size, format: format).image { _ in
+                    view.drawHierarchy(in: view.bounds.offsetBy(dx: -area.minX, dy: -area.minY), afterScreenUpdates: true)
+                }
+                return try #require(image.cgImage?.dataProvider?.data) as Data
+            }
+            rows.append(try pixels(row))
+            below.append(try pixels(row.offsetBy(dx: 0, dy: back.height + 8)))
+        }
+        #expect(rows[0] == rows[1], "The watermark covers the row at \(width) points")
+        #expect(below[0] != below[1], "No watermark was drawn at \(width) points")
     }
 
     private func trailingButtons(in view: UIView) -> [UIBarButtonItem] {
@@ -2004,6 +2037,7 @@ struct RemoteBrowserButtonTests {
         var agentViews: AgentViewStore { state.agentViews }
         @ObservationIgnored private(set) var clients: [String: SessionClient] = [:]
         var agentClient: SessionClient { clients["agent"]! }
+        @ObservationIgnored private(set) var chatBuilds = 0
         /// How often the page listed the worktree's previews.
         @ObservationIgnored private(set) var lists = 0
         /// Whether Chat reaches the agent. Without it Chat has no message field.
@@ -2062,8 +2096,17 @@ struct RemoteBrowserButtonTests {
             } ?? [])
         }
 
-        func mount(width: CGFloat? = nil, coordinator: RemoteConnectionCoordinator? = nil) throws {
-            try panes.mount(Screen(page: self), iPad: false, width: width, coordinator: coordinator)
+        func mount(width: CGFloat? = nil, height: CGFloat? = nil, textSize: DynamicTypeSize = .large,
+                   coordinator: RemoteConnectionCoordinator? = nil) throws {
+            try panes.mount(Screen(page: self).environment(\.dynamicTypeSize, textSize), iPad: false, width: width, height: height,
+                            coordinator: coordinator)
+        }
+
+        private func connection(_ agent: AgentSessionInfo) -> AgentChatConnection {
+            chatBuilds += 1
+            // Nothing else can stop an endless layout: it never gives up the main thread.
+            if chatBuilds > 5000 { fatalError("The iPhone's session page keeps laying itself out") }
+            return suppliedChat(asking: isAsking, items: items)(agent)
         }
 
         private func listing() -> WorktreeManagementResponse {
@@ -2083,7 +2126,7 @@ struct RemoteBrowserButtonTests {
                     }
                 }
                 .environment(\.mobileChatModels, page.chats)
-                .environment(\.mobileAgentChatConnection, page.connects ? suppliedChat(asking: page.isAsking, items: page.items) : nil)
+                .environment(\.mobileAgentChatConnection, page.connects ? { [page, isAsking = page.isAsking] in _ = isAsking; return page.connection($0) } : nil)
                 .environment(\.scenePhase, page.scenePhase)
             }
         }
@@ -2188,6 +2231,75 @@ struct RemoteBrowserButtonTests {
             button("agent, sample-worktree · mini", in: page) != nil && !page.terminals.isEmpty
         }
         #expect(page.agentViews.state.visits.isEmpty)
+    }
+
+    struct ShortPage: CustomTestStringConvertible {
+        var width: CGFloat = 375, height: CGFloat = 667
+        var asking = false
+        var textSize = DynamicTypeSize.large
+        let heightsAboveKeyboard: [CGFloat]
+        var testDescription: String { "\(Int(width))x\(Int(height))\(asking ? " asking" : "") \(textSize)" }
+    }
+
+    private func raiseKeyboard(leaving room: CGFloat, in page: PhonePage) throws {
+        let window = try #require(page.panes.controller.view.window), screen = UIScreen.main.bounds
+        let height = window.bounds.height - window.safeAreaInsets.top - room
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: screen.maxY - height, width: screen.width, height: height))])
+    }
+
+    @Test("@spec IOS-4.87: While an agent is open on iPhone, the application shall keep its header just below the status bar and the message field above the keyboard, however little height the keyboard, a waiting question and the text size leave.", .timeLimit(.minutes(1)), arguments: [
+        ShortPage(heightsAboveKeyboard: [170, 150]), ShortPage(asking: true, heightsAboveKeyboard: [320, 250, 190]),
+        ShortPage(asking: true, textSize: .accessibility3, heightsAboveKeyboard: [400, 250]),
+        ShortPage(width: 440, height: 956, asking: true, heightsAboveKeyboard: [320, 300]), ShortPage(width: 667, height: 375, asking: true, heightsAboveKeyboard: [190]),
+    ])
+    func theHeaderStaysBelowTheStatusBar(shape: ShortPage) async throws {
+        let page = try PhonePage(mode: .chat)
+        defer { page.panes.close() }
+        page.show(asking: shape.asking)
+        page.open("agent")
+        try page.mount(width: shape.width, height: shape.height, textSize: shape.textSize)
+        try await waitUntil("Chat") { !page.find(UITextView.self).isEmpty && agentViewSwitch(in: page) != nil }
+        let statusBar = try #require(page.panes.controller.view.window).safeAreaInsets.top
+        for room in shape.heightsAboveKeyboard {
+            try raiseKeyboard(leaving: room, in: page)
+            try await Task.sleep(for: .milliseconds(500))
+            let control = try #require(agentViewSwitch(in: page)).accessibilityFrame
+            #expect(control.minY >= statusBar && control.minY <= statusBar + 16, "\(room) points: \(control)")
+            if shape.textSize == .large {
+                let field = try #require(page.find(UITextView.self).first)
+                let frame = field.convert(field.bounds, to: nil)
+                #expect(frame.minY >= control.maxY && frame.maxY <= statusBar + room + 0.5, "\(room) points: \(frame)")
+            }
+        }
+    }
+
+    @Test("@spec AGENT-6.545: When the user returns from Terminal to Chat on iPhone while the keyboard is up, the application shall show Chat and the switch's new position without laying the page out again and again, even where Chat does not fit above the keyboard.", .timeLimit(.minutes(1)), arguments: [
+        ShortPage(heightsAboveKeyboard: [170]), ShortPage(asking: true, heightsAboveKeyboard: [320]), ShortPage(asking: true, heightsAboveKeyboard: [300]), ShortPage(width: 440, height: 956, asking: true, heightsAboveKeyboard: [300]),
+    ])
+    func returningToChatSettles(shape: ShortPage) async throws {
+        let page = try PhonePage(mode: .chat)
+        defer { page.panes.close() }
+        page.offers = [RemoteOpenOffer(id: UUID(), filename: "plan.png", byteCount: 10, previewKind: "image")]
+        page.show(asking: shape.asking)
+        page.open("agent")
+        try page.mount(width: shape.width, height: shape.height)
+        try await waitUntil("Chat with Preview") { !page.find(UITextView.self).isEmpty && button("Preview", in: page) != nil }
+        page.agentChat.draft = "Half a thought"
+        for room in shape.heightsAboveKeyboard {
+            for _ in 0..<3 {
+                try flip(page)
+                try await waitUntil("the terminal") { !page.terminals.isEmpty }
+                try raiseKeyboard(leaving: room, in: page)
+                try await Task.sleep(for: .milliseconds(300))
+                let before = page.chatBuilds
+                try flip(page)
+                try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+                try await Task.sleep(for: .milliseconds(400))
+                #expect(page.chatBuilds - before <= 20, "\(room) points: built \(page.chatBuilds - before) times")
+                #expect(agentViewSwitch(in: page)?.accessibilityValue == "Chat")
+            }
+        }
     }
 
     enum PhoneStage: CaseIterable { case agent, agentWithoutChat, finishedAgent, shell }

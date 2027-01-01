@@ -3372,6 +3372,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.86** When the terminal shows after this device gained control of it while it was hidden, the application shall send the terminal's size before any input typed since. When the host already has the size, input shall leave at once and no resize shall follow.
 
+**IOS-4.87** While an agent is open on iPhone, the application shall keep its header just below the status bar and the message field above the keyboard, however little height the keyboard, a waiting question and the text size leave.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -3927,6 +3929,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer Preview, Browser and the terminal drawer in one More menu instead of the toolbar, even when the panes cannot be split, and each shall open what its toolbar button opens. While the workspace is wider, the application shall keep those three in the toolbar with a single More menu beside them.
 
 **IPAD-1.49** While a worktree is open on iPad, the application shall show in the toolbar's terminal drawer button whether the drawer is open.
+
+**IPAD-1.50** While an iPad worktree with an emoji or drawing shows an agent's terminal during a visit, the application shall keep the header's watermark off the row with Back to Chat, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -7917,6 +7921,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.543** While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.
 
 **AGENT-6.544** While the application is in Chat mode, when a person starts an agent in a shell of a worktree that iPhone has already opened, the iPhone application shall keep showing its terminal, as the terminal drawer does on Mac and iPad. When Graftty launched the agent itself, the application shall show its Chat.
+
+**AGENT-6.545** When the user returns from Terminal to Chat on iPhone while the keyboard is up, the application shall show Chat and the switch's new position without laying the page out again and again, even where Chat does not fit above the keyboard.
 
 ## CLI — CLI
 
