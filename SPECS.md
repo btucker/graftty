@@ -6520,11 +6520,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.1** If a process other than the Graftty app connects to the helper, then the helper shall close the connection without reading a request.
 
-**CHAT-2.2** If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
+**CHAT-2.2** While the helper belongs to a release build, if the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
 
 **CHAT-2.3** If a process connects to the helper and then turns into the Graftty app, then the helper shall ignore every request made through that connection.
 
-**CHAT-2.4** When the helper decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.
+**CHAT-2.4** While the helper belongs to a release build, when it decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.
 
 **CHAT-2.5** While the helper belongs to a build signed by a team, the helper shall refuse an app that the team did not sign.
 
@@ -6535,6 +6535,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-2.8** If the path of the helper's socket is too long for the system, then the helper shall report the length instead of starting.
 
 **CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
+
+**CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
 ### CHAT-4.x
 
