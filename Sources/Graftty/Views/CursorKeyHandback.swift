@@ -38,14 +38,14 @@ enum CursorKeyHandback {
         triggeredBy event: NSEvent?,
         in window: NSWindow?,
         isStepping: Bool,
-        otherwise navigate: () -> Void
+        otherwise navigate: (_ isRepeat: Bool) -> Void
     ) {
-        if event?.type == .keyDown {
-            // Nothing a sheet has no use for may reach the worktrees behind it (KBD-6.10).
-            let isInSheet = window?.isSheet == true
-            if perform(command, in: window, isStepping: isStepping && !isInSheet) || isInSheet { return }
-        }
-        navigate()
+        // Only a key event may be asked whether it is a repeat.
+        guard let event, event.type == .keyDown else { return navigate(false) }
+        // Nothing a sheet has no use for may reach the worktrees behind it (KBD-6.10).
+        let isInSheet = window?.isSheet == true
+        if perform(command, in: window, isStepping: isStepping && !isInSheet) || isInSheet { return }
+        navigate(event.isARepeat)
     }
 
     /// The document cursor commands do nothing on a page that is only being read,

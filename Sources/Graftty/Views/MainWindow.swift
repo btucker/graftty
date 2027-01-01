@@ -741,19 +741,19 @@ struct MainWindow: View {
         }
     }
 
-    private func performArrowCommand(_ command: WorktreeArrowCommand) {
+    private func performArrowCommand(_ command: WorktreeArrowCommand, isRepeat: Bool) {
         switch command {
         case .back: navigateWorktreeHistory(forward: false)
         case .forward: navigateWorktreeHistory(forward: true)
-        case .previous: stepThroughWorktrees(forward: false)
-        case .next: stepThroughWorktrees(forward: true)
+        case .previous: stepThroughWorktrees(forward: false, isRepeat: isRepeat)
+        case .next: stepThroughWorktrees(forward: true, isRepeat: isRepeat)
         }
     }
 
-    private func stepThroughWorktrees(forward: Bool) {
+    private func stepThroughWorktrees(forward: Bool, isRepeat: Bool) {
         // Search results are not the worktree list.
         if !sidebarNavigation.query.isEmpty { sidebarNavigation.query = "" }
-        stepController.step(forward: forward)
+        stepController.step(forward: forward, isRepeat: isRepeat)
     }
 
     /// The user opened something else, so neither a stepped-to row waiting to
@@ -1535,6 +1535,8 @@ struct MainWindow: View {
             } else { selectRemoteWorktree(remoteMac, worktreePath: known.path) }
             return
         }
+        // A stepped-to row that opened while this connects would drop the notification.
+        supersedePendingOpens()
         pendingRemoteNotificationActivation = event
         Task { @MainActor in
             do {

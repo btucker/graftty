@@ -115,7 +115,7 @@ extension FocusedValues {
 struct WorktreeArrowAction {
     /// True from a step until two seconds after the last one.
     let isStepping: () -> Bool
-    let perform: (WorktreeArrowCommand) -> Void
+    let perform: (_ command: WorktreeArrowCommand, _ isRepeat: Bool) -> Void
 }
 
 struct WorktreeArrowActionKey: FocusedValueKey {
@@ -155,8 +155,8 @@ struct WorktreeNavCommandButtons: View {
     private func arrowButton(_ command: WorktreeArrowCommand) -> some View {
         Button(command.label) {
             CursorKeyHandback.route(command, triggeredBy: NSApp.currentEvent, in: NSApp.keyWindow,
-                                    isStepping: arrowAction?.isStepping() ?? false) {
-                arrowAction?.perform(command)
+                                    isStepping: arrowAction?.isStepping() ?? false) { isRepeat in
+                arrowAction?.perform(command, isRepeat)
             }
         }
         .keyboardShortcut(KeyboardShortcutFromChord.shortcut(from: command.chord))

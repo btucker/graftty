@@ -61,7 +61,7 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         #expect(stepper.press(forward: false, ids: ids, selectedID: ids[2], at: at(2000)) == .open(ids[1]))
     }
 
-    @Test("@spec KBD-6.4: While the user presses Command+Down or Command+Up less than 0.3 seconds apart, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.")
+    @Test("@spec KBD-6.4: While the user presses Command+Down or Command+Up less than 0.3 seconds apart, or holds either one down on Mac, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.")
     func quickPressesOnlyHighlight() {
         let ids = ["a", "b", "c", "d"]
         var stepper = WorktreeStepper()
@@ -119,7 +119,8 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         let asleep = hosted("mac", availability: .wakeable), server = hosted("server")
         let single = row(worktree("S", pinned: true))
         #expect(pileStops(asleep, server, single: single) == [server.id, single.id])
-        #expect(pileStops(asleep, server, single: single, selected: asleep) == [server.id, single.id])
+        // Open while its host disconnected, it is where the next press starts.
+        #expect(pileStops(asleep, server, single: single, selected: asleep) == [asleep.id, server.id, single.id])
         let offline = hosted("server", availability: .wakeable)
         #expect(pileStops(asleep, offline, single: single) == [single.id])
     }
@@ -218,6 +219,32 @@ struct WorktreeStepperTests: WorktreeRowBuilders {
         #expect(backward.press(forward: false, ids: ids, selectedID: selectedID, at: at(0)) == .open("c"))
         var empty = WorktreeStepper()
         #expect(empty.press(forward: true, ids: [], selectedID: selectedID, at: at(0)) == .stay)
+    }
+
+    /// A worktree can be open while it is being created or deleted, or after its host disconnects.
+    enum Stuck: CaseIterable { case creating, deleting, disconnected }
+
+    @Test(arguments: Stuck.allCases)
+    func steppingStartsAtAnOpenRowThatNothingCanStepOnto(_ stuck: Stuck) {
+        let open = switch stuck {
+        case .creating: row(worktree("open", state: .creating))
+        case .deleting: row(worktree("open", state: .deleting))
+        case .disconnected: row(worktree("open"), availability: .wakeable)
+        }
+        let first = row(worktree("first", busy: true)), before = row(worktree("before", busy: true))
+        let after = row(worktree("after")), last = row(worktree("last"))
+        let sections = sections(temporary: [first, before, open, after, last])
+        func press(forward: Bool, from selected: MergedWorktreeRow) -> WorktreeStepper.Outcome {
+            let ids = sections.stepRows(projectID: "p", disclosure: .init(), expandedPileID: nil, selectedRowID: selected.id,
+                                        localDeviceID: nil, dirty: { _ in false }).map(\.row.id)
+            var stepper = WorktreeStepper()
+            return stepper.press(forward: forward, ids: ids, selectedID: selected.id, at: at(0))
+        }
+        #expect(press(forward: true, from: open) == .open(after.id))
+        #expect(press(forward: false, from: open) == .open(before.id))
+        // Coming from a neighbor still passes over it.
+        #expect(press(forward: true, from: before) == .open(after.id))
+        #expect(press(forward: false, from: after) == .open(before.id))
     }
 
     @Test func heldOrderSurvivesClearedAttention() {

@@ -64,6 +64,18 @@ struct SidebarStepControllerTests: WorktreeRowBuilders {
         #expect(sidebar.controller.highlightedID == nil)
     }
 
+    /// macOS waits longer before repeating a held key than a quick press takes.
+    @Test func heldKeyOpensOnlyTheRowItStopsOn() async throws {
+        let sidebar = sidebar()
+        sidebar.controller.step(forward: true)
+        try await sidebar.clock.advance(417)
+        for _ in 0..<2 { sidebar.controller.step(forward: true, isRepeat: true) }
+        #expect(sidebar.opened == ["b"])
+        #expect(sidebar.highlighted == ["c", "d"])
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b", "d"])
+    }
+
     @Test func cancelPreventsPendingOpen() async throws {
         let sidebar = sidebar()
         for _ in 0..<2 { sidebar.controller.step(forward: true) }
@@ -81,6 +93,15 @@ struct SidebarStepControllerTests: WorktreeRowBuilders {
         try await sidebar.clock.advance(300)
         #expect(sidebar.opened == ["b"])
         #expect(sidebar.controller.highlightedID == nil)
+        #expect(sidebar.returnedTo == ["b"])
+    }
+
+    @Test func pendingRowWhoseHostDisconnectsDoesNotOpen() async throws {
+        let sidebar = sidebar()
+        for _ in 0..<2 { sidebar.controller.step(forward: true) }
+        sidebar.rows[2] = WorktreeStepRow(projectID: "p", row: row(worktree("c"), availability: .wakeable))
+        try await sidebar.clock.advance(300)
+        #expect(sidebar.opened == ["b"])
         #expect(sidebar.returnedTo == ["b"])
     }
 

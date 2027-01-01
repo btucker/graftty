@@ -1256,7 +1256,7 @@ final class SidebarSteppingTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: hosted.window.windowNumber,
             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         CursorKeyHandback.route(.next, triggeredBy: event, in: hosted.window,
-                                isStepping: hosted.harness.stepController.isStepping) { press(in: hosted) }
+                                isStepping: hosted.harness.stepController.isStepping) { _ in press(in: hosted) }
     }
 
     /// The same main checkout on two Macs shares one pile.

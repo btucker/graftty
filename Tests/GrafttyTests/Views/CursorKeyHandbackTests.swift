@@ -165,18 +165,31 @@ struct CursorKeyHandbackTests {
         let press = try keyPress()
 
         var navigations = 0
-        CursorKeyHandback.route(.back, triggeredBy: click, in: window, isStepping: false) { navigations += 1 }
+        CursorKeyHandback.route(.back, triggeredBy: click, in: window, isStepping: false) { _ in navigations += 1 }
         #expect(navigations == 1)
         #expect(textView.selectedRange().location == 7)
-        CursorKeyHandback.route(.back, triggeredBy: press, in: window, isStepping: false) { navigations += 1 }
+        CursorKeyHandback.route(.back, triggeredBy: press, in: window, isStepping: false) { _ in navigations += 1 }
         #expect(navigations == 1)
         #expect(textView.selectedRange().location == 0)
     }
 
-    private func keyPress() throws -> NSEvent {
+    @Test func onlyAHeldKeyIsARepeat() throws {
+        let window = hostWindow(FocusableView())
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+        var repeats: [Bool] = []
+        for event in [click, try keyPress(), try keyPress(isRepeat: true), nil] {
+            CursorKeyHandback.route(.next, triggeredBy: event, in: window, isStepping: false) { repeats.append($0) }
+        }
+        #expect(repeats == [false, false, true, false])
+    }
+
+    private func keyPress(isRepeat: Bool = false) throws -> NSEvent {
         try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
-            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: isRepeat, keyCode: 123
         ))
     }
 
@@ -185,7 +198,7 @@ struct CursorKeyHandbackTests {
         let press = try keyPress()
         return WorktreeArrowCommand.allCases.filter { command in
             var navigated = false
-            CursorKeyHandback.route(command, triggeredBy: press, in: window, isStepping: isStepping) { navigated = true }
+            CursorKeyHandback.route(command, triggeredBy: press, in: window, isStepping: isStepping) { _ in navigated = true }
             return navigated
         }
     }

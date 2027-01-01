@@ -4,18 +4,22 @@ import GrafttyProtocol
 public struct WorktreeStepRow: Equatable {
     public let projectID: String
     public let row: MergedWorktreeRow
+
+    /// False while the worktree is being created or deleted, or its host is not connected.
+    public var canOpen: Bool { Self.canOpen(row) }
+    static func canOpen(_ row: MergedWorktreeRow) -> Bool {
+        !row.row.state.isInFlight && row.availability == .reachable
+    }
 }
 
 extension WorktreeActivitySections {
     /// Displayed order: pinned as the shelf draws it, needsYou, working, recent, blocked, archived.
     /// A collapsed pile gives one stop or none, never a host listed in Needs you.
-    /// First occurrence of an id wins.
+    /// The selected row is listed even if it cannot open, because the next press
+    /// starts there. First occurrence of an id wins.
     public func stepRows(projectID: String, disclosure: WorktreeQueueDisclosure, expandedPileID: String?,
                          selectedRowID: String?, localDeviceID: RemoteDeviceID?,
                          dirty: (MergedWorktreeRow) -> Bool) -> [WorktreeStepRow] {
-        func canOpen(_ row: MergedWorktreeRow) -> Bool {
-            !row.row.state.isInFlight && row.availability == .reachable
-        }
         let asking = Set(needsYou.map(\.id))
         var rows = PinnedTilePile.items(from: pinned, localDeviceID: localDeviceID).flatMap { item in
             switch item {
@@ -24,8 +28,10 @@ extension WorktreeActivitySections {
                 if pile.id == expandedPileID { return pile.rows }
                 // Waiting hosts have their own rows in Needs you. Stopping on one here
                 // would move the pile's stop as it was selected, looping or skipping.
-                let preferred = pile.rows.filter { $0.id == selectedRowID } + pile.rows
-                return preferred.first { canOpen($0) && !asking.contains($0.id) }.map { [$0] } ?? []
+                let hosts = pile.rows.filter { !asking.contains($0.id) }
+                let selected = hosts.filter { $0.id == selectedRowID }
+                if selected.contains(where: WorktreeStepRow.canOpen) { return selected }
+                return selected + hosts.filter(WorktreeStepRow.canOpen).prefix(1)
             }
         }
         rows += needsYou + working + recent
@@ -35,7 +41,7 @@ extension WorktreeActivitySections {
         }
         var seen: Set<String> = []
         return rows
-            .filter { canOpen($0) && seen.insert($0.id).inserted }
+            .filter { (WorktreeStepRow.canOpen($0) || $0.id == selectedRowID) && seen.insert($0.id).inserted }
             .map { WorktreeStepRow(projectID: projectID, row: $0) }
     }
 }
@@ -52,9 +58,11 @@ public struct WorktreeStepper {
 
     public init() {}
 
-    public mutating func press(forward: Bool, ids: [String], selectedID: String?,
+    /// `isRepeat` marks a press that a held key made. The first of those comes
+    /// later than a quick press would, after a delay the user sets.
+    public mutating func press(forward: Bool, isRepeat: Bool = false, ids: [String], selectedID: String?,
                                at now: ContinuousClock.Instant) -> Outcome {
-        let isQuick = lastPress.map { $0.duration(to: now) < Self.settleDelay } ?? false
+        let isQuick = isRepeat || lastPress.map { $0.duration(to: now) < Self.settleDelay } ?? false
         lastPress = now
         let next: Int
         if let current = (pendingID ?? selectedID).flatMap(ids.firstIndex(of:)) {

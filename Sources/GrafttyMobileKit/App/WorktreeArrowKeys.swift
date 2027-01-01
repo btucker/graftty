@@ -14,6 +14,12 @@ struct WorktreeArrowKeys {
         weak var splitView: UIViewController?
 
         var focusedResponder: UIResponder? { splitView?.viewIfLoaded?.window?.focusedResponder }
+
+        /// Whether a sheet or alert covers the layout. A popover and an active search do not.
+        var isBehindSheet: Bool {
+            guard let presented = splitView?.presentedViewController, !presented.isBeingDismissed else { return false }
+            return presented.modalPresentationStyle != .popover && !(presented is UISearchController)
+        }
     }
 
     let window: Window
@@ -34,7 +40,8 @@ struct WorktreeArrowKeys {
     }
 
     func keyCommands(over responder: UIResponder?, action: Selector) -> [UIKeyCommand] {
-        Self.commands(over: responder, isStepping: isStepping()).compactMap { command in
+        // Text in a sheet keeps its keys even just after a step (KBD-6.10).
+        Self.commands(over: responder, isStepping: isStepping() && !window.isBehindSheet).compactMap { command in
             guard let input = UIKeyCommandInputFromChord.input(from: command.chord) else { return nil }
             let key = UIKeyCommand(title: command.label, action: action, input: input,
                                    modifierFlags: UIKeyModifierFlags(command.chord.modifiers), propertyList: command.rawValue)

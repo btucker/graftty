@@ -267,7 +267,8 @@ struct IPadRootLayoutSettlingTests {
     /// claims priority, so what the split view publishes decides who gets the key.
     @Test("Focused text gives up the arrow shortcuts it has no use for, and Back and Forward change the worktree", .timeLimit(.minutes(1)))
     func arrowShortcutsFollowFocusedText() async throws {
-        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: true)
+        // A host that cannot be reached would report no rows at any moment, which clears the selection.
+        let fixture = try SplitLayoutFixture(sidebarShown: true, hasHost: false)
         defer { fixture.cleanUp() }
         await fixture.unlock()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
@@ -298,6 +299,7 @@ struct IPadRootLayoutSettlingTests {
             WorktreePanes(path: path, displayName: path, repoDisplayName: "repo", displayBranch: "main", state: .running,
                           isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil)
         }
+        state.latestWorktrees = worktrees
         func select(_ path: String) async throws {
             state.select(hostID: state.selectedHostId, worktreePath: path, paneID: nil)
             try await awaitCommittedLayout("\(path) is in Back history") { state.worktreeHistory.recentTargets.contains(path) }
@@ -307,8 +309,6 @@ struct IPadRootLayoutSettlingTests {
         for (command, path) in [(WorktreeArrowCommand.back, "/repo/a"), (.forward, "/repo/b")] {
             try #require(field.becomeFirstResponder())
             let key = try #require(split.keyCommands?.first { $0.propertyList as? String == command.rawValue })
-            // The unreachable host has no rows of its own, and selecting reads them again.
-            state.latestWorktrees = worktrees
             split.performArrowCommand(key)
             #expect(state.selectedWorktreePath == path)
         }
@@ -344,9 +344,13 @@ struct IPadRootLayoutSettlingTests {
         #expect(controller.highlightedID == rows[2].row.id)
 
         let route = MobileStopNotificationRoute(hostID: UUID(), worktreePath: "/repo/d", worktreeID: nil, originDeviceID: nil, paneID: nil)
-        fixture.notifications.open(MobileAgentNotifications.request(for: MobileStopNotification(identifier: "stop", pushDelivery: nil,
-            timestamp: Date(), title: "", subtitle: "", body: "", route: route)))
-        for _ in 0..<200 where controller.highlightedID != nil { try await Task.sleep(for: .milliseconds(20)) }
+        let tap = MobileAgentNotifications.request(for: MobileStopNotification(identifier: "stop", pushDelivery: nil,
+            timestamp: Date(), title: "", subtitle: "", body: "", route: route))
+        for _ in 0..<200 where controller.highlightedID != nil {
+            // With no host to open, the app's check at launch can discard a tap before the view sees it.
+            fixture.notifications.open(tap)
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(controller.highlightedID == nil)
         #expect(controller.hold == nil)
     }

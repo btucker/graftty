@@ -75,11 +75,11 @@ public final class SidebarStepController {
         return selected
     }
 
-    public func step(forward: Bool) {
+    public func step(forward: Bool, isRepeat: Bool = false) {
         guard let source else { return }
         if hold == nil { hold = source.currentHold() }
         let rows = source.rows()
-        let outcome = stepper.press(forward: forward, ids: rows.map(\.row.id), selectedID: currentID, at: now())
+        let outcome = stepper.press(forward: forward, isRepeat: isRepeat, ids: rows.map(\.row.id), selectedID: currentID, at: now())
         switch outcome {
         case .open(let id):
             open(id, in: rows)
@@ -128,8 +128,8 @@ public final class SidebarStepController {
     private func open(_ id: String, in rows: [WorktreeStepRow]) {
         highlightedID = nil
         guard let source else { return }
-        guard let row = rows.first(where: { $0.row.id == id }) else {
-            // The highlighted row left the sidebar during the pause.
+        guard let row = rows.first(where: { $0.row.id == id && $0.canOpen }) else {
+            // The highlighted row left the sidebar during the pause, or can no longer open.
             if let currentID { source.returnTo(currentID) }
             return
         }

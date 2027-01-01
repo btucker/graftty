@@ -473,8 +473,11 @@ public struct IPadRootLayout: View {
     }
 
     private func performArrowCommand(_ command: WorktreeArrowCommand) {
-        if command.isKept(byEmptyText: false, isStepping: stepController.isStepping),
+        let isBehindSheet = arrowKeyWindow.isBehindSheet
+        if command.isKept(byEmptyText: false, isStepping: stepController.isStepping && !isBehindSheet),
            WorktreeArrowKeys.scrollPage(command, focused: arrowKeyWindow.focusedResponder) { return }
+        // Nothing a sheet has no use for may reach the worktrees behind it (KBD-6.10).
+        if isBehindSheet { return }
         switch command {
         case .back: navigateHistory(forward: false)
         case .forward: navigateHistory(forward: true)

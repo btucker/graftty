@@ -1335,13 +1335,17 @@ struct WorktreeListContentTests {
             #expect(controller.highlightedID == rows[2].row.id)
         }
 
-        func press(_ command: WorktreeArrowCommand) throws {
-            func splitView(in controller: UIViewController) -> RegularSplitViewController? {
-                (controller as? RegularSplitViewController) ?? controller.children.lazy.compactMap { splitView(in: $0) }.first
+        func splitView() throws -> RegularSplitViewController {
+            func find(in controller: UIViewController) -> RegularSplitViewController? {
+                (controller as? RegularSplitViewController) ?? controller.children.lazy.compactMap { find(in: $0) }.first
             }
-            let split = try #require(window.rootViewController.flatMap { splitView(in: $0) })
-            split.performArrowCommand(UIKeyCommand(title: "", action: #selector(RegularSplitViewController.performArrowCommand(_:)),
-                                                   input: UIKeyCommand.inputLeftArrow, modifierFlags: .command, propertyList: command.rawValue))
+            return try #require(window.rootViewController.flatMap { find(in: $0) })
+        }
+
+        func press(_ command: WorktreeArrowCommand) throws {
+            try splitView().performArrowCommand(
+                UIKeyCommand(title: "", action: #selector(RegularSplitViewController.performArrowCommand(_:)),
+                             input: UIKeyCommand.inputLeftArrow, modifierFlags: .command, propertyList: command.rawValue))
         }
 
         func tearDown() {
@@ -1449,6 +1453,52 @@ struct WorktreeListContentTests {
         #expect(second.state.selectedWorktreePath == worktrees[1].path)
         try first.press(.back)
         #expect(first.state.selectedWorktreePath == worktrees[0].path)
+    }
+
+    @Test("A sheet keeps the arrow shortcuts from the worktrees behind it", .timeLimit(.minutes(1)))
+    func sheetKeepsArrowShortcutsFromTheWorktreesBehindIt() async throws {
+        let worktrees = (0..<3).map { activityWorktree("row-\($0)") }
+        let layout = try await steppingLayout(worktrees)
+        defer { layout.tearDown() }
+        try await layout.select(worktrees[1])
+        try layout.press(.back)
+        #expect(layout.state.selectedWorktreePath == worktrees[0].path)
+
+        // The app's own sheets are presented from a column like this one.
+        let sidebar = try #require(layout.splitView().viewController(for: .primary))
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .formSheet
+        sidebar.present(sheet, animated: false)
+        for command in WorktreeArrowCommand.allCases {
+            try layout.press(command)
+            #expect(layout.controller.hold == nil)
+            #expect(layout.state.selectedWorktreePath == worktrees[0].path)
+        }
+
+        // Just after a step, text behind no sheet gives up two of the keys. Text in a sheet keeps them all.
+        let field = UITextField()
+        field.text = "one"
+        for (split, offered) in [(try layout.splitView(), 0), (RegularSplitViewController(style: .doubleColumn), 2)] {
+            let window = WorktreeArrowKeys.Window()
+            window.splitView = split
+            let keys = WorktreeArrowKeys(window: window, isStepping: { true }, perform: { _ in })
+            #expect(keys.keyCommands(over: field, action: #selector(RegularSplitViewController.performArrowCommand(_:))).count == offered)
+        }
+    }
+
+    /// UIKit presents an active search as it does a sheet.
+    @Test("An active sidebar search leaves the arrow shortcuts working", .timeLimit(.minutes(1)))
+    func activeSearchLeavesArrowShortcutsWorking() async throws {
+        let layout = try await steppingLayout((0..<2).map { activityWorktree("row-\($0)") })
+        defer { layout.tearDown() }
+        func searchController(in controller: UIViewController) -> UISearchController? {
+            controller.navigationItem.searchController ?? controller.children.lazy.compactMap { searchController(in: $0) }.first
+        }
+        let search = try #require(layout.window.rootViewController.flatMap { searchController(in: $0) })
+        search.isActive = true
+        try await layout.waitUntil { search.presentingViewController != nil }
+        try layout.press(.next)
+        #expect(layout.controller.hold != nil)
     }
 
     @Test("A highlight that opens nothing returns the sidebar to the open project", .timeLimit(.minutes(1)), arguments: [false, true])
