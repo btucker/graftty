@@ -388,6 +388,8 @@ private struct DerivedEntry {
     /// The text that started the session, which Graftty wrote.
     let isLaunch: Bool
     private(set) var isVisible = false
+    /// What the agent reported as decided with this step, which the conversation does not show.
+    private(set) var decision: String?
     /// The agent left before this finished. Any newer state of it counts again.
     private(set) var isAbandoned = false
 
@@ -409,6 +411,7 @@ private struct DerivedEntry {
             }
         case .step(var step):
             isVisible = !GrafttyReportCommand.matches(step)
+            decision = GrafttyReportCommand.decision(in: step)
             if step.state != .running, !step.outputTail.isEmpty {
                 step.outputTail = ""
                 record.body = .step(step)
@@ -616,7 +619,7 @@ private extension DerivedRequest {
         let results = latestResults()
         let resultsRow = id + "-results"
         if !results.isEmpty { request.rows.append(.init(id: resultsRow, content: .results(results.map(\.result)))) }
-        return Drawn(request: request, moments: moments(state, results, resultsRow: resultsRow, lastRow: request.rows.last?.id ?? id),
+        return Drawn(request: request, moments: moments(state, results, rows: request.rows, resultsRow: resultsRow),
                      results: results.map(\.result))
     }
 
@@ -777,8 +780,16 @@ private extension DerivedRequest {
         return results
     }
 
-    private func moments(_ state: ConversationRequestState, _ results: [DatedResult], resultsRow: String, lastRow: String) -> [ConversationMoment] {
+    private func moments(_ state: ConversationRequestState, _ results: [DatedResult], rows: [ConversationRow], resultsRow: String) -> [ConversationMoment] {
         var moments: [ConversationMoment] = []
+        let lastRow = rows.last?.id ?? id
+        /// The row that shows the nearest entry before this one.
+        func row(before index: Int) -> String {
+            for entry in entries[..<index].reversed() {
+                if let row = rows.first(where: { $0.shows(entry.record.id) }) { return row.id }
+            }
+            return rows.first?.id ?? id
+        }
         func add(_ record: ConversationRecord, _ title: String, row: String? = nil) {
             moments.append(.init(id: record.id + "-moment", rowID: row ?? record.id, at: record.at, title: title))
         }
@@ -806,11 +817,20 @@ private extension DerivedRequest {
                 case "closed": add(record, "Pull request closed", row: resultsRow)
                 default: add(record, "Pull request opened", row: resultsRow)
                 }
+            case .step:
+                if let decision = entry.decision { add(record, decision, row: row(before: index)) }
             default: break
             }
         }
         if case .failed = state { moments.append(.init(id: id + "-failed", rowID: lastRow, at: entries.last?.record.at, title: "Failed")) }
         return moments
+    }
+}
+
+private extension ConversationRow {
+    func shows(_ recordID: String) -> Bool {
+        if case .steps(let group) = content { return group.steps.contains { $0.id == recordID } || group.notes.contains { $0.id == recordID } }
+        return id == recordID
     }
 }
 

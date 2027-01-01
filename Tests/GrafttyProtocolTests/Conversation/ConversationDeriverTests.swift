@@ -333,6 +333,41 @@ struct ConversationDeriverTests {
         #expect(older.requests.map { Self.texts($0) } == [[]])
     }
 
+    private static let decides = "graftty context update --stdin <<'E'\n{\"now\":{\"summary\":\"x\"},\"historyEntry\":{\"headline\":\"Keep the cache\",\"detail\":\"It is faster\"}}\nE"
+
+    @Test("""
+    @spec CHAT-4.40: When an agent reports an entry for the history to Graftty, the application shall add its headline to the conversation's key moments, at the row before it.
+    """, arguments: [
+        decides, "cd /w && \(decides)", "/bin/zsh -lc \"graftty context update --stdin <<'E'\n{\\\"historyEntry\\\":{\\\"headline\\\":\\\"Keep the cache\\\"}}\nE\"",
+        "echo '{\"historyEntry\":{\"headline\":\"Keep the cache\"}}' | graftty context update --stdin",
+    ])
+    func decisionsAreMoments(command: String) {
+        let view = Self.view([Self.you("m"), Self.start("t", cause: "m"), Self.step("s1", turn: "t"), Self.says("a", "I keep the cache because it is faster.", turn: "t"),
+                              Self.step("d", command, turn: "t"), Self.step("s2", turn: "t"), Self.end("t")])
+        #expect(view.moments.map(\.title) == ["You asked", "Keep the cache"])
+        #expect(view.moments.last?.rowID == "a")
+        #expect(!Self.groups(view.requests.first).flatMap(\.steps).contains { $0.id == "d" })
+    }
+
+    @Test func aDecisionAmongStepsLeadsToTheirRow() {
+        let view = Self.view([Self.you("m"), Self.start("t", cause: "m"), Self.step("s1", turn: "t"), Self.step("d", Self.decides, turn: "t"), Self.step("s2", turn: "t")])
+        let steps = view.requests[0].rows.first { if case .steps = $0.content { true } else { false } }
+        #expect(view.moments.last?.rowID == steps?.id)
+    }
+
+    @Test(arguments: [ConversationStep.State.running, .failed, .stopped])
+    func aReportThatDidNotArriveIsNoMoment(state: ConversationStep.State) {
+        let view = Self.view([Self.you("m"), Self.start("t", cause: "m"), Self.step("d", Self.decides, turn: "t", state: state)])
+        #expect(view.moments.map(\.title) == ["You asked"])
+    }
+
+    @Test(arguments: ["graftty context update --stdin <<'E'\n{\"now\":{\"summary\":\"x\"}}\nE", "git commit -m '{\"historyEntry\":{\"headline\":\"No\"}}'",
+                      "graftty context update --stdin <<'E'\n{\"historyEntry\":{\"headline\":\"  \"}}\nE", "graftty context update --stdin <<'E'\nnot JSON\nE"])
+    func otherCommandsAreNoMoments(command: String) {
+        let view = Self.view([Self.you("m"), Self.start("t", cause: "m"), Self.step("d", command, turn: "t")])
+        #expect(view.moments.map(\.title) == ["You asked"])
+    }
+
     @Test(arguments: [("graftty context update --stdin <<'E'\n{\"now\":1}\nE", false), ("graftty attention report --stdin", false),
                       ("/Applications/Graftty.app/Contents/Helpers/graftty context update --stdin", false),
                       ("cd /w && graftty context update --stdin <<'E'\ngit push\nE\n", false), ("echo '{}' | graftty context update --stdin", false),
