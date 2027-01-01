@@ -8,7 +8,7 @@ import Testing
 
 /// Draws each state of the box, for a comparison by eye.
 @MainActor struct MessageBoxPictures {
-    private static let directory = ProcessInfo.processInfo.environment["GRAFTTY_TEST_SCREENSHOT_DIR"]
+    private nonisolated static let directory = ProcessInfo.processInfo.environment["GRAFTTY_TEST_SCREENSHOT_DIR"]
 
     @MainActor private struct Picture {
         let name: String
