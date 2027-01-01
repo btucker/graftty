@@ -6550,6 +6550,38 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
+**CHAT-2.20** When the helper starts again, it shall hold every message that it had not given to Claude until the user sends it.
+
+**CHAT-2.21** If the helper stopped after it gave a message to Claude and before Claude confirmed it, then the helper shall report the outcome as unknown.
+
+**CHAT-2.22** If a held message had files or images, or the user did not write it, then the helper shall say why it cannot be sent.
+
+**CHAT-2.23** When Graftty connects again to a Claude that runs in Chat, the helper shall send each event after the last one that Graftty has exactly once, while Claude keeps working.
+
+**CHAT-2.24** When Graftty sends a message that the helper already knows and does not hold, the helper shall not give it to Claude again, also after the helper starts again.
+
+**CHAT-2.25** When the user sends a held message, the helper shall give Claude the text of that command, and report that it was sent before its turn starts.
+
+**CHAT-2.26** When the user takes back a message that Claude has not read, the helper shall report it as removed only after Claude confirms that it dropped the message.
+
+**CHAT-2.27** If Claude's process ends during a turn, then the helper shall report within 5 seconds that the turn was cut off.
+
+**CHAT-2.28** When the user forces Claude to stop, the helper shall end Claude and everything it started, and then resume the session.
+
+**CHAT-2.29** When the helper ends, no process of Claude's group shall keep running.
+
+**CHAT-2.30** When the helper starts and a Claude of its session still runs, the helper shall end that Claude first, and leave any other process with the same number alone.
+
+**CHAT-2.31** If Claude cannot start, then the helper shall hold the messages for it and show what Claude said.
+
+**CHAT-2.32** When the user allows a command for the session, the helper shall give Claude the offered rule for that session only, and never one that stays.
+
+**CHAT-2.33** If an answer names a permission mode that Claude did not offer, then the helper shall refuse the answer.
+
+**CHAT-2.34** While Claude runs in Chat, what is typed in its pane shall reach neither Claude nor the shell.
+
+**CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
