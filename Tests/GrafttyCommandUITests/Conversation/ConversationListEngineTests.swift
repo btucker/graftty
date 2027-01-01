@@ -13,6 +13,17 @@ private struct Growing: View {
     var body: some View { Color.red.frame(height: box.height) }
 }
 
+@MainActor private final class Lives { var started = 0 }
+
+/// Counts how often SwiftUI builds it from nothing.
+private struct Living: View {
+    @MainActor private final class Life { init(_ lives: Lives) { lives.started += 1 } }
+    let text: String
+    let lives: Lives
+    @State private var life: Life?
+    var body: some View { Text(text).onAppear { if life == nil { life = Life(lives) } } }
+}
+
 @MainActor
 struct ConversationListEngineTests {
     @MainActor private final class Redraws { var counts: [String: Int] = [:] }
@@ -287,6 +298,32 @@ struct ConversationListEngineTests {
         }
         #expect(fixture.topOnScreen("r200") == 0)
         #expect(fixture.topOnScreen("r201") == 170)
+    }
+
+    @Test func aMessageThatOutgrowsOnePartKeepsItsFirstView() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        let lives = Lives(), plain = fixture.engine.render
+        fixture.engine.render = { part in
+            guard part.place.rowID == "new", part.place.index == 0, case .message(let record) = part.row.content,
+                  case .message(let message) = record.body else { return plain(part) }
+            return AnyView(Living(text: message.text, lives: lives))
+        }
+        let paragraph = String(repeating: "word ", count: 60)
+        func write(_ paragraphs: Int) {
+            let text = Array(repeating: paragraph, count: paragraphs).joined(separator: "\n\n")
+            fixture.rows.removeAll { $0.id == "new" }
+            fixture.rows.append(.init(id: "new", content: .message(.init(id: "new", actor: .agent, body: .message(.init(text: text, isComplete: false))))))
+            fixture.show()
+        }
+        write(1)
+        let row = fixture.engine.parts.count - 1
+        let first = try #require(fixture.engine.shownView(at: row))
+        #expect(lives.started == 1)
+        for count in 2 ... 6 { write(count) }
+        #expect(fixture.engine.parts.count > row + 1)
+        #expect(fixture.engine.shownView(at: row) === first)
+        #expect(lives.started == 1)
     }
 
     @Test func openingARowWhileFollowingKeepsThatRowInPlace() throws {
