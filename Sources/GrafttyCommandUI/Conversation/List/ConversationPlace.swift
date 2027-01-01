@@ -63,10 +63,13 @@ import Observation
     }
 
     /// The list came back to where the reader left it.
-    func restored(in moments: [ConversationMoment]) { if arrival == nil { findMoment(in: moments) } else { arrived() } }
+    func restored(in moments: [ConversationMoment]) {
+        guard arrival == nil else { return arrived() }
+        if chosenMomentID == nil { findMoment(in: moments) }
+    }
 
-    /// The reader went elsewhere before the page got there.
-    func jumpStopped() {
+    /// The page is not at the chosen moment, or will not get there.
+    func wentElsewhere() {
         arrival = nil
         chosenMomentID = nil
     }

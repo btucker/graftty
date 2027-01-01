@@ -197,7 +197,10 @@ private struct ConversationListHost {
             if !host.requests.isEmpty, !hasOpened {
                 hasOpened = true
                 newRowID = firstNew(host)
-                if host.model.follow == .latest, let newRowID { engine.restore(rowID: newRowID, offset: 0) }
+                if host.model.follow == .latest, let newRowID {
+                    host.place.wentElsewhere()
+                    engine.restore(rowID: newRowID, offset: 0)
+                }
             }
             let requests = hold.requests(host.requests, isOnScreen: engine.isOnScreen)
             var next: [String: Split] = [:]
@@ -267,7 +270,7 @@ private struct ConversationListHost {
             show(host, in: view)
         }
 
-        func jumpStopped() { host?.place.jumpStopped() }
+        func jumpStopped() { host?.place.wentElsewhere() }
         func restored() { if let host { host.place.restored(in: host.model.view.moments) } }
 
         /// What was kept open under the reader's eyes folds once it is off screen.

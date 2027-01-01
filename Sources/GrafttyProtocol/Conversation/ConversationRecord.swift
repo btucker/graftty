@@ -105,7 +105,7 @@ public struct ConversationStep: Codable, Sendable, Equatable {
     public static let maximumOutputTailBytes = 4096
 
     public let tool: String
-    /// The agent's own description.
+    /// The agent's own description. For Graftty's `context_update`, the headline of its history entry, if it has one.
     public var summary: String?
     public var command: String?
     public var folder: String?

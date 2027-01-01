@@ -41,7 +41,7 @@ struct ConversationListMotion {
     var spokenText: (ConversationPart) -> String = { _ in "" }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
-    /// Called when the reader stops a jump before it arrives.
+    /// Called when a jump ends before it arrives.
     var jumpStopped: () -> Void = {}
     /// Called once the page is where `restore` wanted it.
     var restored: () -> Void = {}
@@ -228,7 +228,15 @@ struct ConversationListMotion {
     /// Where the top edge ends up. The ends of the page can keep the row from getting there.
     private func goal(_ row: Int, _ offset: CGFloat) -> CGFloat { min(max(0, placement.tops[row] + offset), endOffset) }
 
-    func scrollToStart() { if let first = parts.first { scroll(to: first.id, animated: true) } }
+    func scrollToStart() {
+        readerTouched()
+        if let first = parts.first { scroll(to: first.id, animated: true) }
+    }
+
+    func voiceOverReached(_ id: String) {
+        readerTouched()
+        scroll(to: id, animated: false)
+    }
 
     func glide(now: Double) {
         guard let glide else { return surface.stopGliding() }
@@ -329,7 +337,7 @@ struct ConversationListMotion {
         let isMissingRow = wanted.map { find($0.rowID, offset: 0) == nil } ?? false
         guard surface.viewport.minY < surface.viewport.height || isMissingRow else { return askedAbove = nil }
         guard let loadEarlier else {
-            if isMissingRow { wanted = nil }
+            if isMissingRow { wanted = nil; jumpStopped() }
             return
         }
         guard let first = parts.first?.id, first != askedAbove else { return }

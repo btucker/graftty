@@ -11,7 +11,7 @@ enum GrafttyReportCommand {
         step.tool.contains("graftty") && step.tool.hasSuffix("context_update")
     }
 
-    /// The headline of the history entry that the step reported. An agent's connection gives the tool's as the summary.
+    /// The headline of the history entry that the step reported.
     static func decision(in step: ConversationStep) -> String? {
         guard step.state == .finished else { return nil }
         let headlines = isReportTool(step) ? [step.summary] : step.command.map(Self.headlines) ?? []

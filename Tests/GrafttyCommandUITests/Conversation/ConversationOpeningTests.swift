@@ -142,7 +142,7 @@ struct ConversationOpeningTests {
 
         place.step(1, in: moments)
         #expect(place.chosenMomentID == "b-moment")
-        place.jumpStopped()
+        place.wentElsewhere()
         #expect(place.chosenMomentID == nil)
     }
 

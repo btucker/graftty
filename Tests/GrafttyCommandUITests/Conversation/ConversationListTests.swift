@@ -191,10 +191,14 @@ struct ConversationListTests {
     private func hostWithMoments(_ place: ConversationPlace, readRowID: String? = nil) async throws -> (window: NSWindow, list: ConversationListView, moments: [ConversationMoment]) {
         let moments = ["a10", "a50", "a90"].map { ConversationMoment(id: $0 + "-moment", rowID: $0, at: nil, title: $0) }
         let model = await model((0 ..< 100).map { text("a\($0)") }, moments: moments, readRowID: readRowID).model
-        let (window, list) = try host(ConversationList(model: model, place: place, isRead: { Int($0.dropFirst())! < 40 }, isUsed: { _ in false }) { part, _ in
+        let (window, list) = try host(model, place)
+        return (window, list, moments)
+    }
+
+    private func host(_ model: ConversationModel, _ place: ConversationPlace) throws -> (window: NSWindow, list: ConversationListView) {
+        try host(ConversationList(model: model, place: place, isRead: { Int($0.dropFirst())! < 40 }, isUsed: { _ in false }) { part, _ in
             AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
         })
-        return (window, list, moments)
     }
 
     @Test func openingAtWhatIsNewShowsTheMomentThere() async throws {
@@ -231,6 +235,65 @@ struct ConversationListTests {
         #expect(place.chosenMomentID == "a50-moment", "A folding question or a smaller window is no scroll")
         list.contentView.scroll(to: .init(x: 0, y: list.contentView.bounds.minY + 5))
         #expect(place.momentID == "a50-moment")
+        #expect(place.chosenMomentID == nil)
+    }
+
+    @Test func goingElsewhereDuringAJumpEndsTheChoice() async throws {
+        let leaves: [(ConversationListView) throws -> Void] = [
+            { $0.engine.scrollToStart() },
+            { try #require($0.documentView?.accessibilityChildren()?[20] as? NSAccessibilityElement).setAccessibilityFocused(true) },
+        ]
+        for leave in leaves {
+            let place = ConversationPlace()
+            let (window, list, moments) = try await hostWithMoments(place)
+            defer { close(window) }
+            list.engine.reduceMotion = false
+            place.go(to: moments[1])
+            #expect(list.engine.isGliding)
+            try leave(list)
+            list.engine.finishGlide()
+            #expect(place.chosenMomentID == nil)
+            #expect(place.markedRowID == nil)
+            #expect(place.momentID == "a10-moment")
+        }
+    }
+
+    @Test func aMomentWhoseRowCannotBeLoadedIsNotShown() async throws {
+        let place = ConversationPlace()
+        let (window, list, _) = try await hostWithMoments(place)
+        defer { close(window) }
+        place.go(to: .init(id: "gone-moment", rowID: "gone", at: nil, title: "gone"))
+        #expect(place.chosenMomentID == nil)
+        list.contentView.scroll(to: .init(x: 0, y: 3_200))
+        #expect(place.markedRowID == nil)
+        #expect(place.momentID == "a50-moment")
+    }
+
+    @Test func comingBackToTheChosenMomentKeepsTheChoice() async throws {
+        let place = ConversationPlace(), moments = ["a50", "a51"].map { ConversationMoment(id: $0 + "-moment", rowID: $0, at: nil, title: $0) }
+        let model = await model((0 ..< 100).map { text("a\($0)") }, moments: moments).model
+        let first = try host(model, place)
+        first.list.engine.reduceMotion = true
+        place.go(to: moments[0])
+        close(first.window)
+        let second = try host(model, place)
+        defer { close(second.window) }
+        #expect(second.list.engine.distanceFromTop(of: "a50") == ConversationMetrics.roomAboveMoment)
+        #expect(place.chosenMomentID == "a50-moment")
+        #expect(place.momentID == "a50-moment", "The next moment is just below")
+    }
+
+    @Test func openingAtWhatIsNewEndsAnEarlierChoice() async throws {
+        let place = ConversationPlace()
+        let first = try await hostWithMoments(place)
+        first.list.engine.reduceMotion = true
+        place.go(to: first.moments[0])
+        #expect(place.chosenMomentID == "a10-moment")
+        close(first.window)
+        let second = try await hostWithMoments(place, readRowID: "a39")
+        defer { close(second.window) }
+        #expect(second.list.engine.readingLine?.rowID == "a40")
+        #expect(place.momentID == "a10-moment")
         #expect(place.chosenMomentID == nil)
     }
 
