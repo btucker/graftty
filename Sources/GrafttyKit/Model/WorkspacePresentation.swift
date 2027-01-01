@@ -45,7 +45,7 @@ public extension WorktreeEntry {
 
     /// The pane's key in this device's `AgentViewState`.
     func agentTab(_ slot: PaneSlotID) -> AgentTabKey {
-        AgentTabKey(host: nil, worktreePath: path, session: slot.id.uuidString)
+        AgentTabKey(worktreePath: path, slot: slot)
     }
 
     /// The pane's agent can show Chat. The drawer shows only terminals, so an
@@ -233,5 +233,12 @@ public extension WorkspaceLayout {
             }
         }
         if let resized = tree.root.flatMap(tab) { updateDrawerTab(resized) }
+    }
+}
+
+public extension AgentTabKey {
+    /// A pane on this Mac.
+    init(worktreePath: String, slot: PaneSlotID) {
+        self.init(host: nil, worktreePath: worktreePath, session: slot.id.uuidString)
     }
 }

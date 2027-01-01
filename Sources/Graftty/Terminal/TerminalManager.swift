@@ -1452,7 +1452,7 @@ final class TerminalManager: ObservableObject {
         if let tab = remoteAgentTabs[terminalID] {
             agentViews.typed(in: tab)
         } else if let path = paneWorktreePaths[terminalID], !remoteViewerPaneSlots.contains(terminalID) {
-            agentViews.typed(in: AgentTabKey(host: nil, worktreePath: path, session: terminalID.id.uuidString))
+            agentViews.typed(in: AgentTabKey(worktreePath: path, slot: terminalID))
         }
     }
 
