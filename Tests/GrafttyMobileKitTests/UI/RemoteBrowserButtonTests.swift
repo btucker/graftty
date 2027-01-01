@@ -2005,15 +2005,16 @@ struct RemoteBrowserButtonTests {
 
         func tab(_ session: String) -> AgentTabKey { .init(hostID: panes.host.id, worktreePath: Self.path, session: session) }
 
-        /// `agents` false leaves only the shell in the worktree.
-        func show(title: String = "agent", chatAvailable: Bool = true, asking: Bool = false, agents: Bool = true) {
+        /// `agents` false leaves only the shell in the worktree. `shellAgent` is an agent in that shell.
+        func show(title: String = "agent", chatAvailable: Bool = true, asking: Bool = false, agents: Bool = true, shellAgent: ShellAgent? = nil) {
             isAsking = asking
             func leaf(_ name: String, title: String, asking: Bool = false) -> PaneLayoutNode {
                 .leaf(sessionName: name, title: title, attentionText: asking ? "Pick a color?" : nil, isBusy: false,
                       attentionSource: asking ? .agentStop : nil)
             }
-            func agent(_ name: String, title: String) -> AgentSessionInfo {
-                AgentSessionInfo(id: name, name: title, provider: "codex", status: "running", sessionName: name, chatAvailable: chatAvailable)
+            func agent(_ name: String, title: String, launched: Bool? = nil) -> AgentSessionInfo {
+                AgentSessionInfo(id: name, name: title, provider: "codex", status: "running", sessionName: name,
+                                 launched: launched, chatAvailable: chatAvailable)
             }
             let shell = leaf("shell", title: "shell")
             let finished = AgentSessionInfo(id: "done", name: "done", provider: "codex", status: "closed", sessionName: nil,
@@ -2022,7 +2023,8 @@ struct RemoteBrowserButtonTests {
                 state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
                 layout: !agents ? shell : .split(direction: .horizontal, ratio: 0.5, left: leaf("agent", title: title, asking: asking),
                     right: .split(direction: .horizontal, ratio: 0.5, left: leaf("other", title: "other"), right: shell)),
-                agents: agents ? [agent("agent", title: title), agent("other", title: "other"), finished] : [])]
+                agents: (agents ? [agent("agent", title: title), agent("other", title: "other"), finished] : [])
+                    + (shellAgent.map { [agent("shell", title: "shell", launched: $0 == .launchedByGraftty)] } ?? []))]
             panes.report(rows[0])
         }
 
@@ -2069,6 +2071,33 @@ struct RemoteBrowserButtonTests {
         try await change()
         try await Task.sleep(for: .milliseconds(400))
         return Array(socket.sent.dropFirst(before))
+    }
+
+    @Test("@spec AGENT-6.544: While the application is in Chat mode, when a person starts an agent in a shell of a worktree that iPhone has already opened, the iPhone application shall keep showing its terminal, as the terminal drawer does on Mac and iPad. When Graftty launched the agent itself, the application shall show its Chat.",
+          .timeLimit(.minutes(1)), arguments: ShellAgent.allCases)
+    func anAgentStartedInAPhoneShellStaysATerminal(_ agent: ShellAgent) async throws {
+        let page = try PhonePage(mode: .chat)
+        defer { page.panes.close() }
+        page.show(agents: false)
+        page.open("shell")
+        try page.mount()
+        try await waitUntil("the shell") { !page.terminals.isEmpty }
+        for hasOtherAgents in [false, true] {
+            page.show(agents: hasOtherAgents, shellAgent: agent)
+            if agent == .launchedByGraftty {
+                try await waitUntil("its Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+            } else {
+                try await waitUntil("its terminal") { !page.terminals.isEmpty }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(!page.terminals.isEmpty && page.find(UITextView.self).isEmpty && backToChat(in: page) == nil)
+            }
+            // It is the same when opened again.
+            page.open(nil)
+            try await waitUntil("the list") { page.terminals.isEmpty && button("Agents and context", in: page) == nil }
+            page.open("shell")
+        }
+        page.open("agent")
+        try await waitUntil("another agent's Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
     }
 
     enum TerminalOwner: CaseIterable { case thisDevice, anotherDevice, nobody }

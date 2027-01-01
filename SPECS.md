@@ -7910,6 +7910,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.543** While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.
 
+**AGENT-6.544** While the application is in Chat mode, when a person starts an agent in a shell of a worktree that iPhone has already opened, the iPhone application shall keep showing its terminal, as the terminal drawer does on Mac and iPad. When Graftty launched the agent itself, the application shall show its Chat.
+
 ## CLI — CLI
 
 ### CLI-1.x

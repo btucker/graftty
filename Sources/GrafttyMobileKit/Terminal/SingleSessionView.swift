@@ -528,8 +528,9 @@ struct SingleSessionView: View {
         guard !isTerminalSheet else { return nil }
         // An iPad pane doesn't follow its host's rows. The worktree view says when it shows Chat.
         if isEmbeddedPane { return embeddedChatAgent }
-        return (attentionWorktrees.first { $0.path == step.worktreePath } ?? terminalSheetWorktree)?
-            .chatAgent(session: step.sessionName)
+        guard let row = attentionWorktrees.first(where: { $0.path == step.worktreePath }) ?? terminalSheetWorktree else { return nil }
+        let layout = appState?.workspaceStore.sidebarLayout(hostID: step.host.id, worktree: row) ?? .initial(for: row)
+        return row.offersChat(step.sessionName, in: layout) ? row.chatAgent(session: step.sessionName) : nil
     }
     private var explainSelection: ((String) -> Void)? {
         guard let agent = chatAgent, let conversation = agent.chatConversationID,
@@ -1467,7 +1468,13 @@ struct SingleSessionView: View {
         guard !rows.isEmpty else { return }
         let projects = multiHostFeed?.state.snapshot(of: step.host.id)?.projects ?? SidebarProjection.projects(rows)
         recentPaneActions?.history.reconcile(hostID: step.host.id, worktrees: rows, projects: projects)
-        if let current = rows.first(where: { $0.path == step.worktreePath }) { terminalSheetWorktree = current }
+        if let current = rows.first(where: { $0.path == step.worktreePath }) {
+            terminalSheetWorktree = current
+            // AGENT-6.544: remembers which sessions are shells, for when an agent starts in one.
+            if current.layout != nil {
+                appState?.workspaceStore.synchronize(hostID: step.host.id, worktree: current, focused: nil, revealFocused: false)
+            }
+        }
         recordRecentVisit()
     }
 
