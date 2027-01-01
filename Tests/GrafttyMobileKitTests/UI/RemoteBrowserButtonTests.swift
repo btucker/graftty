@@ -2418,22 +2418,32 @@ struct RemoteBrowserButtonTests {
         }
     }
 
-    @Test("@spec IPAD-2.34: When an iPad window changes between regular and compact width while its agent shows the terminal, the application shall show the same terminal in the new layout, where it can take the keyboard.", .timeLimit(.minutes(1)))
+    @Test("@spec IPAD-2.34: When an iPad window changes between regular and compact width while its agent shows the terminal, the application shall show the same terminal in the new layout, where it can take the keyboard.", .timeLimit(.minutes(2)))
     func theTerminalSurvivesAChangeOfWidth() async throws {
-        let page = try WindowPage(mode: .terminal, sizeClass: .regular)
+        let page = try WindowPage(mode: .terminal, sizeClass: .regular, reportsControl: true)
         defer { page.close() }
+        let client = try #require(page.clients["agent"]), socket = page.panes.sockets[0]
+        try await reportOwner(.thisDevice, of: client, over: socket)
         try await page.mount()
-        try await waitUntil("the terminal") { layout(of: page) == .regular && shownTerminal(in: page) != nil }
+        try await waitUntil("the iPad layout") { layout(of: page) == .regular && shownTerminal(in: page) != nil }
         let terminal = try #require(shownTerminal(in: page))
-        for sizeClass in [UserInterfaceSizeClass.compact, .regular, .compact, .regular] {
+        // Hiding a terminal drops unsent typing and cancels an upload, so no crossing may hide it.
+        let hidden = client.droppedInputCount, sizesBefore = socket.resizes.count
+        for sizeClass in (0..<12).map({ $0.isMultiple(of: 2) ? UserInterfaceSizeClass.compact : .regular }) {
+            let before = socket.sent.count
             page.panes.setWidth(sizeClass)
             try await waitUntil("the other layout") { layout(of: page) == sizeClass }
             // The layout that left can still take the terminal with it.
             try await Task.sleep(for: .milliseconds(500))
-            #expect(Bool(shownTerminal(in: page) === terminal), "\(sizeClass)")
+            let sent = socket.sent.dropFirst(before)
+            #expect(!sent.contains(.visibility(.hidden)) && client.droppedInputCount == hidden, "\(sizeClass)")
+            #expect(try #require(shownTerminal(in: page)) === terminal, "\(sizeClass)")
             // The next change comes while the terminal has the keyboard.
             #expect(terminal.terminalView.becomeFirstResponder(), "\(sizeClass)")
         }
+        // One size for each layout, and none for a layout on its way in or out.
+        let sizes = Array(socket.resizes.dropFirst(sizesBefore))
+        #expect(client.isOwner && !sizes.isEmpty && sizes.count <= 12 && Set(sizes).count == 2, "\(sizes)")
     }
 
     @Test("@spec IPAD-2.35: When an iPad window becomes compact before its terminal has taken the keyboard that the user asked for, the application shall give the terminal the keyboard once the window is wide again.", .timeLimit(.minutes(1)))
@@ -2985,7 +2995,7 @@ private func suppliedChat(asking: Bool, items: [AgentChatItem] = []) -> (AgentSe
     }
 }
 
-private struct TerminalSize: Equatable { let cols, rows: Int }
+private struct TerminalSize: Hashable { let cols, rows: Int }
 
 private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable {
     /// One thing this device told the host about the terminal.

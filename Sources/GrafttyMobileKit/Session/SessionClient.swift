@@ -232,7 +232,7 @@ public final class SessionClient {
     private var terminalWriteGeneration: UInt64 = 0
     /// Counts the times that hiding the terminal dropped unsent input (IOS-4.85).
     @ObservationIgnored
-    private var droppedInputCount = 0
+    private(set) var droppedInputCount = 0
     private var stopped = false
     /// Invalidates async work from an earlier transport lifetime. A WebSocket
     /// factory or receive operation is allowed to ignore task cancellation;
