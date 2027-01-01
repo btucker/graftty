@@ -62,7 +62,8 @@ struct ConversationWireTests {
         let document = AgentChatDocument(name: "a.txt", data: Data([1]))
         let commands: [ConversationCommand] = [
             .send(id: "m", text: "Hi", files: [document], images: [Data([2])], afterThisTurn: true), .edit(id: "m", text: "Ho"), .takeBack(id: "m"),
-            .answer(askID: "q", answerID: "n", decision: .answers(["q": ["A"]]), note: "Soon"), .answer(askID: "q", answerID: "n", decision: .accept, note: nil),
+            .answer(askID: "q", answerID: "n", decision: .answers(["q": ["A"]]), mode: nil, note: "Soon"),
+            .answer(askID: "q", answerID: "n", decision: .accept, mode: "acceptEdits", note: nil),
             .stop, .forceStop, .stopTask(id: "t"), .setModel("opus"), .setEffort("high"), .setMode("plan"), .read(rowID: "1"), .runInChat,
             .openInTerminal(.whenIdle), .openInTerminal(.stopNow), .unknown("dance"),
         ]
@@ -74,13 +75,46 @@ struct ConversationWireTests {
             .upsert(Self.page.view.requests[0].rows[0], after: nil), .upsert(Self.page.view.requests[0].rows[1], after: "1"),
             .appendText(rowID: "1", utf16Offset: 2, text: "!"), .steps(rowID: "2", upserted: [], group: .init(steps: [])),
             .remove(rowID: "3"), .unknown("fold"),
-        ])], removed: ["x"], moments: [], results: [], settings: .init())
+        ])], removed: ["x"], moments: [], results: [], settings: .init(), readRowID: "1")
         let server = outcomes.map { AgentChatServerMessage.conversation(.performed(id: id, outcome: $0)) } + [
             .conversation(.attached(Self.page)), .conversation(.resumed), .conversation(.update(.init(sequence: 5, change: change))),
             .conversation(.earlier(id: id, page: Self.page)), .conversation(.earlier(id: id, page: nil)),
             .conversation(.detail(id: id, data: Data([3]))), .conversation(.detail(id: id, data: nil)),
         ]
         #expect(try Self.roundTrip(server) == server)
+    }
+
+    @Test func theNewNamesDecodeAndOlderMessagesStillDo() throws {
+        func decode<T: Decodable>(_ json: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
+        #expect(try decode(#"{"held":{}}"#) as ConversationMessage.Delivery == .held(blocked: nil))
+        #expect(try decode(#"{"held":{"blocked":"Why"}}"#) as ConversationMessage.Delivery == .held(blocked: "Why"))
+        #expect(try decode(#""historyLoaded""#) as ConversationEvent == .historyLoaded)
+        #expect(try Self.roundTrip(ConversationEvent.historyLoaded) == .historyLoaded)
+        #expect(try decode(#"{"answer":{"askID":"q","answerID":"n","decision":"accept","mode":"acceptEdits"}}"#) as ConversationCommand
+            == .answer(askID: "q", answerID: "n", decision: .accept, mode: "acceptEdits", note: nil))
+        #expect(try decode(#"{"answer":{"askID":"q","answerID":"n","decision":"accept","note":"Soon"}}"#) as ConversationCommand
+            == .answer(askID: "q", answerID: "n", decision: .accept, mode: nil, note: "Soon"))
+        #expect(try decode(#"{"requests":[],"removed":[],"readRowID":"1"}"#) as ConversationChange == .init(readRowID: "1"))
+        let step = #""tool":"Bash","paths":[],"outputBytes":0,"outputTail":"","state":"running""#
+        #expect(try decode("{\(step),\"approvedBy\":\"Reviewer\"}") as ConversationStep == .init(tool: "Bash", state: .running, approvedBy: "Reviewer"))
+        #expect(try decode("{\(step)}") as ConversationStep == .init(tool: "Bash", state: .running))
+        #expect(try decode(#"{"requests":[],"removed":["x"]}"#) as ConversationChange == .init(removed: ["x"]))
+    }
+
+    @Test func aChangeOfOnlyTheReadRowIsNotEmptyAndKeepsTheView() {
+        let change = ConversationChange(readRowID: "1")
+        var view = Self.page.view
+        #expect(change != ConversationChange())
+        let fits = view.apply(change)
+        #expect(fits)
+        #expect(view == Self.page.view)
+    }
+
+    @Test func aHeldMessageTravelsWithTheReasonThatBlocksIt() throws {
+        for (blocked, wire) in [(nil, #""delivery":{"held":{}}"#), ("Why", #""delivery":{"held":{"blocked":"Why"}}"#)] as [(String?, String)] {
+            let held = ConversationRecord(id: "m", actor: .user, body: .message(.init(text: "Hi", submissionID: "m", delivery: .held(blocked: blocked))))
+            #expect(String(decoding: try JSONEncoder().encode(held), as: UTF8.self).contains(wire))
+        }
     }
 
     @Test func aMessageWithFilesMayUseTheLargerFrame() {

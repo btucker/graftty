@@ -8,5 +8,7 @@ public enum ConversationEvent: Codable, Sendable, Equatable {
     case textDelta(id: String, delta: String)
     case settings(ConversationSettings)
     case ended(reason: String)
+    /// Sent once, after the history, also when there is none.
+    case historyLoaded
     case unknown(kind: String)
 }
