@@ -12,7 +12,7 @@ esac
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 # Never send a checkout, home directory, or credentials to the image builder.
-cp "$recipe/Dockerfile" "$recipe/supervisor.py" "$context/"
+cp "$recipe/Dockerfile" "$recipe/install-packages.sh" "$recipe/supervisor.py" "$context/"
 cp "$archive" "$context/graftty-linux.tar.gz"
 options=(--platform "$platform" --tag "$image")
 # Releases reuse unchanged layers from the previous image, so upgrades do not
