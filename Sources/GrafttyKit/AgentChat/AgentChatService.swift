@@ -32,7 +32,7 @@ public final class AgentChatService {
     public func connection(
         worktreePath: String, agentID: String, features: AgentChatFeatures
     ) -> AgentChatConnection {
-        AgentChatConnection(
+        var connection = AgentChatConnection(
             openResuming: { [weak self] resume in
                 await self?.open(worktreePath: worktreePath, agentID: agentID, features: features, resume: resume)
                     ?? .unavailable("Chat is unavailable on this host.")
@@ -80,6 +80,34 @@ public final class AgentChatService {
                 return await self.host.interrupt(binding: binding, current: current)
             }
         )
+        if features.contains(.conversation) { connection.conversation = conversation(worktreePath: worktreePath, agentID: agentID) }
+        return connection
+    }
+
+    /// The new Chat for one device.
+    public func conversation(worktreePath: String, agentID: String) -> ConversationClient {
+        ConversationViewer(host: host.conversations, resolve: { [weak self] in
+            await self?.resolve(worktreePath: worktreePath, agentID: agentID) ?? .unavailable("Chat is unavailable on this host.")
+        }).client
+    }
+
+    /// Answers a request of the new Chat, whether or not a device shows it.
+    public func answer(
+        worktreePath: String, agentID: String, askID: String, answerID: String, decision: AgentChatDecision,
+        mode: String? = nil, note: String? = nil
+    ) async -> ConversationOutcome {
+        switch await resolve(worktreePath: worktreePath, agentID: agentID) {
+        case .unavailable(let reason): return .refused(reason)
+        case .endpoint(let endpoint):
+            do {
+                guard let session = try await host.conversations.session(for: endpoint) else {
+                    return .refused("The new Chat is not available for this agent.")
+                }
+                return await session.perform(.answer(askID: askID, answerID: answerID, decision: decision, mode: mode, note: note))
+            } catch {
+                return .refused("Chat could not connect to this agent. The terminal is still available.")
+            }
+        }
     }
 
     public func open(

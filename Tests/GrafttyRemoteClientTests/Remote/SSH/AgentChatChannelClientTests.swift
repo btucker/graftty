@@ -28,6 +28,7 @@ struct AgentChatChannelClientTests {
         var resumeSequence: Int?
         var closesAfterReply = false
         var snapshot = AgentChatSnapshot(binding: AgentChatChannelClientTests.binding)
+        var conversation: ConversationPage?
 
         var received: [AgentChatClientMessage] { lock.withLock { _received } }
 
@@ -50,6 +51,10 @@ struct AgentChatChannelClientTests {
             for channel in lock.withLock({ channels }) { write(.update(update), on: channel) }
         }
 
+        func push(_ update: ConversationUpdate) {
+            for channel in lock.withLock({ channels }) { write(.conversation(.update(update)), on: channel) }
+        }
+
         fileprivate func write(_ message: AgentChatServerMessage, on channel: Channel) {
             guard let body = try? JSONEncoder().encode(message) else { return }
             // The testing event loop defers `execute` from its own thread
@@ -65,7 +70,9 @@ struct AgentChatChannelClientTests {
                     write(.unavailable(reason: unavailable), on: channel)
                 } else {
                     lock.withLock { channels.append(channel) }
-                    if let resumeSequence {
+                    if let conversation {
+                        write(.conversation(.attached(conversation)), on: channel)
+                    } else if let resumeSequence {
                         write(.resumed(binding: snapshot.binding, sequence: resumeSequence, updates: [],
                                        sessionToken: snapshot.sessionToken), on: channel)
                     } else {
@@ -461,6 +468,31 @@ struct AgentChatChannelClientTests {
         }
         #expect(received == Array(1...16))
         #expect(await connection.submit(submission("next")) == .accepted)
+        await link.close()
+    }
+
+    @Test func aConversationWhoseEarlierPageNeverCameHasToBeOpenedAgain() async throws {
+        let host = Host()
+        host.conversation = .init(view: .init(), cursor: .init(binding: Self.binding, sequence: 0, token: "k"), earlier: "k")
+        let link = try await InMemorySSHLink.make(serverChild: { try host.install($0) })
+        let clock = ManualReplyDeadline()
+        let client = ConversationClient.remote(worktreePath: "/repo/wt", agentID: "codex-1") {
+            AgentChatChannelClient(parentChannel: link.client, parentHandler: link.clientHandler,
+                                   subsystemReplyTimeout: .seconds(30), deadline: clock.deadline)
+        }
+        guard case .attached(_, let updates) = await client.open(nil) else {
+            Issue.record("Expected the conversation")
+            return
+        }
+        async let page = client.earlier("k")
+        while host.received.count < 2 { await Task.yield() }
+        await clock.waitUntilArmed()
+        clock.fire()
+        #expect(await page == nil)
+        // The host counts the page as held, so it would also send changes to rows that never came.
+        host.push(.init(sequence: 1, change: .init(removed: ["u"])))
+        var iterator = updates.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
         await link.close()
     }
 
