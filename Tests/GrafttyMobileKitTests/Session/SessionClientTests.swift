@@ -2459,12 +2459,13 @@ struct SessionClientTests {
         #expect(uploadBegins(ws).isEmpty)
     }
 
-    private func imageCommitID(_ ws: FakeWS) -> UUID? {
+    private func imageCommitID(_ ws: FakeWS) -> UUID? { imageCommits(ws).first }
+    private func imageCommits(_ ws: FakeWS) -> [UUID] {
         ws.sent.compactMap { frame -> UUID? in
             guard case .text(let text) = frame,
                   case .imagePaste(.commit(let id)) = try? WebControlEnvelope.parse(Data(text.utf8)) else { return nil }
             return id
-        }.first
+        }
     }
 
     @Test
@@ -3444,6 +3445,48 @@ struct SessionClientTests {
         #expect(!envelopes(ws).contains { if case .imagePaste(.cancel) = $0 { true } else { false } })
         client.sendSoftwareKeyboardText("n")
         try await waitUntil("new typing") { binaryFrames(ws).last == Data("n".utf8) }
+    }
+
+    enum RefusedPaste: CaseIterable { case image, oneFile, twoFiles }
+
+    @Test("When the host refuses a sent paste after the terminal is hidden, the notice says that the person left and counts every file",
+          .timeLimit(.minutes(1)), arguments: RefusedPaste.allCases)
+    func aHiddenTerminalCountsARefusedPaste(_ paste: RefusedPaste) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.available).encoded())
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        func refuse() throws {
+            let id = try #require(uploadBegins(ws).last?.id)
+            client.handleTextFrame(WebControlEnvelope.imagePaste(.result(id: id, error: "The host refused.")).encoded())
+        }
+        let contents = ["a.pdf": Data("one".utf8), "b.txt": Data("two".utf8)]
+        switch paste {
+        case .image: client.sendImagePaste(Data([1, 2, 3]))
+        case .oneFile: client.sendFilePaste(try stagedFiles(["a.pdf": Data("one".utf8)]))
+        case .twoFiles: client.sendFilePaste(try stagedFiles(contents))
+        }
+        client.sendSoftwareKeyboardText("y")
+        try await waitUntil("the upload") { imageCommitID(ws) != nil }
+        client.setVisibility(.hidden)
+        try refuse()
+        #expect(client.imagePasteProgress == nil)
+        let notice = switch paste {
+        case .image: "The image was not pasted because you left the terminal."
+        case .oneFile: "1 file was not pasted because you left the terminal."
+        case .twoFiles: "2 files were not pasted because you left the terminal."
+        }
+        #expect(client.imagePasteError == notice)
+
+        // A later paste that fails while the terminal shows gives the host's reason.
+        client.setVisibility(.visible)
+        client.sendFilePaste(try stagedFiles(["c.txt": Data("three".utf8)]))
+        try await waitUntil("a new paste") { imageCommits(ws).count == 2 }
+        try refuse()
+        #expect(client.imagePasteError == "The host refused.")
     }
 
     @Test("@spec IOS-4.84: When the terminal shows again after the host got a size from this device, and its layout changes within about a second, the application shall send the new size only once the layout has stayed unchanged for half a second, so that the keyboard that comes back with the terminal does not resize it on the way.",

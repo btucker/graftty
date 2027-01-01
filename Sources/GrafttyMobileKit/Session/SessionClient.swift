@@ -77,6 +77,8 @@ public final class SessionClient {
     /// Nothing of this paste is left to send, so the host may type it.
     @ObservationIgnored
     private var imagePasteIsSent = false
+    /// The files dropped behind a sent paste when its terminal was hidden, or nil if it was not.
+    private var filesDroppedByHiding: Int?
     @ObservationIgnored
     internal var imagePasteboard: UIPasteboard = .general
 
@@ -1383,6 +1385,7 @@ public final class SessionClient {
         let uploadName = fileName ?? (isLinuxHost ? ImagePasteMessage.clipboardFileName : nil)
         imagePasteID = id
         imagePasteIsSent = false
+        filesDroppedByHiding = nil
         imagePasteIsFile = fileName != nil
         imagePasteProgress = 0
         recordActivity()
@@ -1619,11 +1622,27 @@ public final class SessionClient {
             return
         }
         imagePasteInput.clear()
-        guard !pendingFileUploads.isEmpty else { return }
         let count = pendingFileUploads.count
+        filesDroppedByHiding = (filesDroppedByHiding ?? 0) + count
+        guard count > 0 else { return }
         Self.discardFiles(pendingFileUploads)
         pendingFileUploads = []
-        imagePasteError = "\(count) \(count == 1 ? "file was" : "files were") not pasted because you left the terminal."
+        imagePasteError = Self.filesNotPasted(count)
+    }
+
+    private nonisolated static func filesNotPasted(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "file was" : "files were") not pasted because you left the terminal."
+    }
+
+    /// The host's answer to a paste. A paste refused after its terminal was
+    /// hidden counts with the files dropped behind it.
+    private func finishImagePaste(id: UUID, hostError: String?) {
+        guard hostError != nil, imagePasteID == id, let dropped = filesDroppedByHiding else {
+            finishImagePaste(id: id, error: hostError)
+            return
+        }
+        finishImagePaste(id: id, error: imagePasteIsFile ? Self.filesNotPasted(dropped + 1)
+            : "The image was not pasted because you left the terminal.")
     }
 
     private func reportVisibility(_ visibility: TerminalVisibility) {
@@ -2057,7 +2076,7 @@ public final class SessionClient {
         case .imagePaste(.fileAvailable):
             supportsFilePaste = true
         case .imagePaste(.result(let id, let error)):
-            finishImagePaste(id: id, error: error)
+            finishImagePaste(id: id, hostError: error)
         case .imagePaste:
             break
         case let .grid(cols, rows):
