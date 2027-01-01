@@ -209,6 +209,7 @@ struct ConversationListTests {
         let place = ConversationPlace()
         let (window, list, moments) = try await hostWithMoments(place)
         defer { close(window) }
+        list.engine.reduceMotion = false
         place.go(to: moments[0])
         #expect(list.engine.isGliding)
         list.contentView.scroll(to: .init(x: 0, y: 3_200))
