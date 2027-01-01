@@ -154,7 +154,7 @@ struct IOSTestShardRunnerTests {
           arguments: ["shutdown", "delete"])
     func limitsStalledSimulatorCleanup(operation: String) throws {
         let status: Int32 = operation == "shutdown" ? 0 : 65
-        let result = try runFixture(firstExitCode: status, removeSimulator: false, stalledCleanup: operation)
+        let result = try runFixture(firstExitCode: status, removeSimulator: false, startDelay: 1.5, stalledCleanup: operation)
         #expect(result.exitCode == status)
         #expect(result.xcodebuildAttempts == 1)
         #expect(result.cleanupTimedOut)
@@ -167,6 +167,14 @@ struct IOSTestShardRunnerTests {
         #expect(result.attemptLogs == ["attempt 1\n", "attempt 2\n"])
     }
 
+    @Test("does not take a slow start of xcodebuild for a stall", arguments: [0, 1])
+    func allowsSlowStarts(silentAttempts: Int) throws {
+        let result = try runFixture(firstExitCode: 70, removeSimulator: true, silentAttempts: silentAttempts, startDelay: 1.5)
+        #expect(result.exitCode == 0)
+        #expect(result.resultBundles == ["batch-1-attempt-1.xcresult", "batch-1-attempt-2.xcresult"])
+        #expect(result.attemptLogs.last == "attempt 2\n")
+    }
+
     private func runFixture(
         firstExitCode: Int32,
         removeSimulator: Bool,
@@ -176,6 +184,7 @@ struct IOSTestShardRunnerTests {
         minimumDestinationTimeout: Int = 0,
         secondExitCode: Int32 = 0,
         silentAttempts: Int = 0,
+        startDelay: Double = 0,
         launchOutput: String = "",
         stalledCleanup: String = "",
         existingResults: Bool = false,
@@ -220,6 +229,10 @@ struct IOSTestShardRunnerTests {
             to: fakeBin.appendingPathComponent("xcodebuild"),
             contents: Self.fakeXcodebuild
         )
+        try writeExecutable(
+            to: fakeBin.appendingPathComponent("python3"),
+            contents: Self.fakePython
+        )
 
         let process = Process()
         process.executableURL = Self.scriptURL
@@ -236,15 +249,13 @@ struct IOSTestShardRunnerTests {
         environment["FAKE_AVAILABLE_TRAILING_LINES"] = String(availableTrailingLines)
         environment["FAKE_MINIMUM_DESTINATION_TIMEOUT"] = String(minimumDestinationTimeout)
         environment["FAKE_SILENT_ATTEMPTS"] = String(silentAttempts)
+        environment["FAKE_START_DELAY"] = String(startDelay)
         environment["FAKE_LAUNCH_OUTPUT"] = launchOutput
-        if !launchOutput.isEmpty {
-            environment["IOS_XCODEBUILD_TEST_START_TIMEOUT_SECONDS"] = "1"
-        }
         environment["FAKE_STALLED_CLEANUP"] = stalledCleanup
         if !stalledCleanup.isEmpty {
-            environment["IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS"] = "1"
+            // The deadline also covers the operation that does not stall, which can start slowly.
+            environment["IOS_SIMCTL_CLEANUP_TIMEOUT_SECONDS"] = "10"
         }
-        environment["IOS_XCODEBUILD_STARTUP_TIMEOUT_SECONDS"] = "1"
         environment["GITHUB_ENV"] = root.appendingPathComponent("github-env").path
         environment["SHARD_NAME"] = "fixture"
         environment["SIMULATOR_UDID"] = "sim-1"
@@ -305,7 +316,7 @@ struct IOSTestShardRunnerTests {
     #!/bin/bash
     set -euo pipefail
     if [[ "$1" == simctl && "$2" == "$FAKE_STALLED_CLEANUP" ]]; then
-      sleep 3
+      sleep 60
     fi
     case "${1:-} ${2:-}" in
       "--sdk iphonesimulator")
@@ -351,8 +362,10 @@ struct IOSTestShardRunnerTests {
       "simctl boot"|"simctl bootstatus")
         ;;
       "simctl shutdown")
+        sleep "$FAKE_START_DELAY"
         ;;
       "simctl delete")
+        sleep "$FAKE_START_DELAY"
         current="${3:-}"
         rm -f "$FAKE_STATE/device-$current"
         rm -f "$FAKE_STATE/unavailable-$current"
@@ -364,15 +377,38 @@ struct IOSTestShardRunnerTests {
     esac
     """#
 
+    /// Records each attempt before its deadline starts, and gives only an attempt that
+    /// stalls on purpose a short deadline. A busy machine can take seconds to start the others.
+    private static let fakePython = #"""
+    #!/bin/bash
+    set -euo pipefail
+    # A version manager's python3 looks itself up in PATH and would find this script again.
+    python="$(PATH="${PATH#*:}" python3 -c 'import sys; print(sys.executable)')"
+    if [[ "$*" == *"/run-ios-xcodebuild.py xcodebuild "* ]]; then
+      count=1
+      if [[ -e "$FAKE_STATE/xcodebuild-count" ]]; then
+        count="$(( $(cat "$FAKE_STATE/xcodebuild-count") + 1 ))"
+      fi
+      echo "$count" > "$FAKE_STATE/xcodebuild-count"
+      previous=''
+      for argument in "$@"; do
+        [[ "$previous" != "-resultBundlePath" ]] || printf '%s\n' "$argument" >> "$FAKE_STATE/result-bundles"
+        previous="$argument"
+      done
+      if [[ "$count" -le "$FAKE_SILENT_ATTEMPTS" ]]; then
+        export IOS_XCODEBUILD_STARTUP_TIMEOUT_SECONDS=1
+      elif [[ "$count" -eq 1 && -n "$FAKE_LAUNCH_OUTPUT" ]]; then
+        export IOS_XCODEBUILD_TEST_START_TIMEOUT_SECONDS=1
+      fi
+    fi
+    exec "$python" "$@"
+    """#
+
     private static let fakeXcodebuild = #"""
     #!/bin/bash
     set -euo pipefail
-    count=0
-    if [[ -e "$FAKE_STATE/xcodebuild-count" ]]; then
-      count="$(cat "$FAKE_STATE/xcodebuild-count")"
-    fi
-    count="$((count + 1))"
-    echo "$count" > "$FAKE_STATE/xcodebuild-count"
+    sleep "$FAKE_START_DELAY"
+    count="$(cat "$FAKE_STATE/xcodebuild-count")"
     destination_timeout=0
     result_bundle=''
     while [[ "$#" -gt 0 ]]; do
@@ -389,14 +425,13 @@ struct IOSTestShardRunnerTests {
     # Xcode refuses to overwrite a result bundle, including after a failed
     # destination attempt. Verify both attempts retain distinct evidence.
     [[ "$result_bundle" == .ci-results/ios/* && "${result_bundle##*/}" == batch-*-attempt-*.xcresult ]] || exit 71
-    printf '%s\n' "$result_bundle" >> "$FAKE_STATE/result-bundles"
     mkdir "$result_bundle" || exit 72
     if [[ "$destination_timeout" -lt "$FAKE_MINIMUM_DESTINATION_TIMEOUT" ]]; then
       echo "xcodebuild: error: Unable to find a device matching the provided destination specifier:" >&2
       exit 70
     fi
     if [[ "$count" -le "$FAKE_SILENT_ATTEMPTS" ]]; then
-      sleep 3
+      sleep 60
       exit 0
     fi
     if [[ "$count" -eq 1 && -n "$FAKE_LAUNCH_OUTPUT" ]]; then
