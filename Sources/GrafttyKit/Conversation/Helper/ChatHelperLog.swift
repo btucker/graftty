@@ -3,7 +3,7 @@ import GrafttyProtocol
 
 /// The newest events of one Claude, so that Graftty can read what it missed.
 struct ChatHelperLog {
-    struct Entry: Codable, Equatable {
+    struct Entry: Codable, Sendable, Equatable {
         let number: Int
         let event: ConversationEvent
     }
@@ -63,6 +63,11 @@ struct ChatHelperLog {
     func entries(after number: Int) -> [Entry]? {
         guard (droppedThrough...lastNumber).contains(number) else { return nil }
         return lines.filter { $0.number > number }.compactMap(Self.entry)
+    }
+
+    func latest(_ recordID: String) -> ConversationRecord? {
+        guard let line = lines.last(where: { $0.key == recordID }), case .record(let record) = Self.entry(line)?.event else { return nil }
+        return record
     }
 
     /// Ends what Claude was doing when it went away. Messages that wait stay.

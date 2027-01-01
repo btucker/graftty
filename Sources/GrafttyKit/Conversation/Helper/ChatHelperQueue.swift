@@ -4,7 +4,7 @@ import GrafttyProtocol
 /// The messages for one Claude, and what became of each. Other programs can change the file, so nothing in it is ever
 /// ready to send.
 struct ChatHelperQueue {
-    enum Author: Codable, Equatable { case user, graftty, agent(String) }
+    enum Author: Codable, Sendable, Equatable { case user, graftty, agent(String) }
 
     enum State: String, Codable {
         case waiting, given, seen, takenBack, held, uncertain
