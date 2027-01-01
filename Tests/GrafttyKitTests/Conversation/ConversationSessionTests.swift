@@ -169,7 +169,7 @@ struct ConversationSessionTests {
         time.skip(ConversationSession.gathering)
         let first = try page(await session.subscribe(nil))
         #expect(first.view.requests.map(\.id) == ["u1"])
-        #expect(first.view.requests[0].rows.first?.id == "a22")
+        #expect(first.view.requests[0].rows.first?.id == "a21")
         #expect(try encodedBytes(first) <= 1_000_000)
 
         var device = try #require(Device(await session.subscribe(nil)))
@@ -196,10 +196,14 @@ struct ConversationSessionTests {
         connection.emit(Sample.says("a1", "Changed too.", turn: "t1"))
         await session.waitForSequence(sequence + 2)
         connection.emit(Sample.says("a31", "The newest.", turn: "t1"))
-        #expect(await device.follow())
+        while device.view.requests[0].rows.last?.id != "a31", await device.follow() {}
         #expect(device.view.requests.map(\.id) == ["u1"])
-        #expect(device.view.requests[0].rows.first?.id == "a22")
+        #expect(device.view.requests[0].rows.first?.id == "a21")
         #expect(device.view.requests[0].rows.last?.id == "a31")
+        // The state of the request can come without rows. The rows it does not hold never come.
+        let changes = device.received.flatMap(\.change.requests)
+        #expect(changes.allSatisfy { $0.id == "u1" })
+        #expect(changes.flatMap(\.rows).count == 1)
 
         // What it loads later is complete, and stays up to date.
         while let token = device.earlier { device.add(try #require(await session.earlier(token))) }

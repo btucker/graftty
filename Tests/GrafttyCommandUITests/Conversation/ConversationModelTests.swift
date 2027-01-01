@@ -178,7 +178,7 @@ struct ConversationModelTests {
         let again = Task { await model.loadEarlier() }
         feed.yield(Self.append("!", at: 2, sequence: 4))
         for _ in 0..<200 { await Task.yield() }
-        reply??.resume(returning: Self.earlierPage(sequence: 5))
+        reply?.resume(returning: Self.earlierPage(sequence: 5))
         for _ in 0..<200 { await Task.yield() }
         #expect(model.view.requests.map(\.id) == ["u"])
         feed.yield(Self.append("?", at: 3, sequence: 5))
@@ -202,7 +202,7 @@ struct ConversationModelTests {
         feed.finish()
         await until { model.connection == .lost }
         await model.open()
-        reply??.resume(returning: Self.earlierPage(sequence: 4))
+        reply?.resume(returning: Self.earlierPage(sequence: 4))
         await load.value
         #expect(model.view.requests.map(\.id) == ["u"])
         #expect(text(model) == "Hi there")
@@ -216,7 +216,7 @@ struct ConversationModelTests {
         feed.yield(Self.append("!", at: 2, sequence: 4))
         for _ in 0..<200 { await Task.yield() }
         #expect(text(model) == "Hi")
-        reply??.resume(returning: nil)
+        reply?.resume(returning: nil)
         await load.value
         #expect(text(model) == "Hi!")
     }
