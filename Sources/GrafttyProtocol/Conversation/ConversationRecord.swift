@@ -50,7 +50,8 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
     public enum Delivery: Codable, Sendable, Equatable {
         case sending, queued, sent, seen
         /// It waits until the user sends it again, and has no `turnID`. When
-        /// that can't be done, `blocked` tells the user why.
+        /// that can't be done, `blocked` tells the user why. A connection
+        /// reports that it was sent before the turn that takes it starts.
         case held(blocked: String?)
         case failed(retrySafe: Bool)
         case uncertain
