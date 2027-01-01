@@ -71,7 +71,6 @@ struct FakeGrafttyApp {
     /// Arguments: how to behave, the socket, the request, the program to
     /// turn into and the file by which that program says that it runs.
     private static let clientSource = #"""
-    #include <poll.h>
     #include <signal.h>
     #include <stddef.h>
     #include <stdio.h>
@@ -143,9 +142,10 @@ struct FakeGrafttyApp {
             print_until_closed(fd);
         } else if (strcmp(argv[1], "become") == 0) {
             if (fork() == 0) {
-                // Reading at once would already name this process as the peer.
-                struct pollfd greeting = { fd, POLLIN, 0 };
-                poll(&greeting, 1, -1);
+                // Even polling the socket would name this process as the peer,
+                // so give the helper time to check the app and greet it.
+                for (int tries = 0; access(argv[5], F_OK) != 0 && tries < 300; tries++) usleep(100000);
+                sleep(2);
                 greet_and_ask(fd, argv[3]);
                 print_until_closed(fd);
                 return 0;
