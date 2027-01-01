@@ -257,7 +257,8 @@ it. Answers from the Watch and from notifications keep working, for the same req
 - **A subagent's request** appears in its parent's conversation.
 - **Each request is asked once.** In Chat mode the plugin's permission hook stands aside.
 - If sending fails, the choice and note stay, and it says whether sending again is safe.
-  After a second failure the button offers to restart the agent and send.
+  After a second failure a question offers to restart the agent and send the answer as a
+  message. A plan or an approval offers the terminal instead.
 
 An agent that can't take an answer through Chat says so, and offers its terminal. That is
 the case for Codex's "implement this plan?" today.
