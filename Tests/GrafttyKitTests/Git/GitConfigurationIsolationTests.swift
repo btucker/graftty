@@ -145,4 +145,24 @@ struct GitConfigurationIsolationTests {
                                            at: fixture.repository, allowSSH: true)
         #expect(!fixture.commandRan)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func readingPersonalSettingsCountsTowardTheCallersTimeout() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = root.appendingPathComponent("git")
+        let started = root.appendingPathComponent("started").path
+        try Data("""
+        #!/bin/sh
+        case "$*" in *--show-scope*) exec sleep 20 ;; esac
+        touch '\(started)'
+        """.utf8).write(to: git)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+        let runner = CLIRunner(resolver: ExecutablePathResolver(path: root.path))
+        await #expect(throws: CLIError.self) {
+            try await GitRunner.run(args: ["status"], at: root.path, timeout: .milliseconds(500), using: runner)
+        }
+        #expect(!FileManager.default.fileExists(atPath: started))
+    }
 }

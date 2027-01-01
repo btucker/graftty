@@ -20,15 +20,22 @@ public enum GitRunner {
         ] + GitIsolation.arguments(args)
     }
 
-    /// Adds the protections that arguments cannot express. Test executors run nothing, so they stay as they are.
-    static func isolated(_ executor: CLIExecutor?, for args: [String], at directory: String) async -> CLIExecutor {
-        if let executor, !(executor is CLIRunner) { return executor }
-        return await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory)
+    /// Adds the protections that arguments cannot express and returns the time left to run the command.
+    /// Test executors run nothing, so they stay as they are.
+    private static func isolated(
+        _ executor: CLIExecutor?, for args: [String], at directory: String, timeout: Duration?
+    ) async throws -> (executor: CLIExecutor, timeout: Duration?) {
+        if let executor, !(executor is CLIRunner) { return (executor, timeout) }
+        let deadline = timeout.map(GitCommandDeadline.init(timeout:))
+        let runner = await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory, timeout: timeout)
+        return (runner, try deadline?.remaining())
     }
 
-    static func isolatedRunner(_ runner: CLIRunner = CLIRunner(), for args: [String], at directory: String) async -> CLIRunner {
+    static func isolatedRunner(
+        _ runner: CLIRunner = CLIRunner(), for args: [String], at directory: String, timeout: Duration? = nil
+    ) async -> CLIRunner {
         var runner = runner
-        runner.environment.merge(await GitIsolation.environment(for: args, at: directory, using: runner)) { $1 }
+        runner.environment.merge(await GitIsolation.environment(for: args, at: directory, using: runner, timeout: timeout)) { $1 }
         return runner
     }
 
@@ -47,11 +54,12 @@ public enum GitRunner {
         allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> String {
-        let out = try await isolated(executor, for: args, at: directory).run(
+        let isolated = try await isolated(executor, for: args, at: directory, timeout: timeout)
+        let out = try await isolated.executor.run(
             command: "git",
             args: arguments(args, allowSSH: allowSSH),
             at: directory,
-            timeout: timeout
+            timeout: isolated.timeout
         )
         return out.stdout
     }
@@ -64,11 +72,12 @@ public enum GitRunner {
         timeout: Duration? = nil,
         using executor: CLIExecutor? = nil
     ) async throws -> (stdout: String, exitCode: Int32) {
-        let out = try await isolated(executor, for: args, at: directory).capture(
+        let isolated = try await isolated(executor, for: args, at: directory, timeout: timeout)
+        let out = try await isolated.executor.capture(
             command: "git",
             args: arguments(args),
             at: directory,
-            timeout: timeout
+            timeout: isolated.timeout
         )
         return (stdout: out.stdout, exitCode: out.exitCode)
     }
@@ -82,11 +91,12 @@ public enum GitRunner {
         allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> CLIOutput {
-        try await isolated(executor, for: args, at: directory).capture(
+        let isolated = try await isolated(executor, for: args, at: directory, timeout: timeout)
+        return try await isolated.executor.capture(
             command: "git",
             args: arguments(args, allowSSH: allowSSH),
             at: directory,
-            timeout: timeout
+            timeout: isolated.timeout
         )
     }
 }
