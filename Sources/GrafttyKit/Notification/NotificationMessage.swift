@@ -162,7 +162,7 @@ public extension NotificationMessage {
         switch self {
         case .compute: return 120
         case .hostFile(_, .openSource), .hostFile(_, .openDestination), .mcpConnection(.start), .mcpConnection(.stop), .completeLinuxSetup, .addInvitedRunner, .addPane, .sendPane,
-             .createWorktree, .remoteWorktree(_, .create), .remoteWorktree(_, .createDefaultAgent), .remoteWorktree(_, .createWithSelection), .answerAttention:
+             .createWorktree, .answerAttention:
             return 75
         case .dismissAttention(let target, let remote, _, _, _) where remote != nil || target.hasPrefix(WorktreeReference.remotePrefix):
             return 75

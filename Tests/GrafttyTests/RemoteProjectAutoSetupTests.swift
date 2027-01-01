@@ -22,11 +22,9 @@ struct RemoteProjectAutoSetupTests {
         router.register(deviceID: device, connectionID: UUID(), label: "Studio") { try await host.answer($0) }
     }
 
-    private func create(_ router: RemoteTeamRouter, _ creation: RemoteWorktreeCreation,
-                        authorize: (@MainActor () -> ResponseMessage?)? = nil) async -> ResponseMessage {
+    private func create(_ router: RemoteTeamRouter, _ creation: RemoteWorktreeCreation) async -> ResponseMessage {
         await router.worktree(target: "Studio", request: .create(creation), repos: [repo],
-            readOrigin: { _ in Host.projectOrigin },
-            authorize: authorize.map { check in { _, _, _, _ in check() } })
+            readOrigin: { _ in Host.projectOrigin })
     }
 
     private func settled(_ poll: () async -> ResponseMessage) async throws -> ResponseMessage {
@@ -38,7 +36,7 @@ struct RemoteProjectAutoSetupTests {
         throw URLError(.timedOut)
     }
 
-    @Test("@spec AGENT-5.44: When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile and requesting approval once.")
+    @Test("@spec AGENT-5.44: When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile.")
     func setsUpMissingProject() async throws {
         let router = RemoteTeamRouter()
         let host = Host()
@@ -50,20 +48,18 @@ struct RemoteProjectAutoSetupTests {
             await gate.wait()
             return "/host/projects/app"
         }
-        var approvals = 0
         let request = creation("op-1")
         for _ in 0..<3 {
-            let response = await create(router, request) { approvals += 1; return nil }
+            let response = await create(router, request)
             #expect(response == .worktreeCreateRetry(operationID: "op-1"))
         }
         let polled = await router.worktree(target: "Studio", request: .status(operationID: "op-1"), repos: [repo])
         #expect(polled == .worktreeCreateRetry(operationID: "op-1"))
         await gate.open()
-        let response = try await settled { await create(router, request) { approvals += 1; return nil } }
+        let response = try await settled { await create(router, request) }
         guard case .worktreeCreate(let status) = response else { Issue.record("Unexpected \(response)"); return }
         #expect(status.worktreePath == "/host/projects/app/.worktrees/op-1")
         #expect(RemoteTeamAddress(rawValue: status.messageAddress)?.deviceID == device)
-        #expect(approvals == 1)
         #expect(setups.count == 1)
         #expect(setups.first?.0 == device && setups.first?.1 == "/local" && setups.first?.2 == [.codex])
         let creations = host.requests.compactMap(\.creation)
@@ -91,18 +87,17 @@ struct RemoteProjectAutoSetupTests {
             if setups == 1 { throw RemoteWorktreeError("The host needs more free space") }
             return "/host/projects/app"
         }
-        var approvals = 0
         let request = creation("op-1")
-        let response = try await settled { await create(router, request) { approvals += 1; return nil } }
+        let response = try await settled { await create(router, request) }
         guard case .error(let message) = response else { Issue.record("Unexpected \(response)"); return }
         #expect(message.contains("The host needs more free space"))
         #expect(host.statuses.isEmpty)
 
         #expect(await router.worktree(target: "Studio", request: .status(operationID: "op-1"), repos: [repo]) == response)
         #expect(setups == 1)
-        let retried = try await settled { await create(router, request) { approvals += 1; return nil } }
+        let retried = try await settled { await create(router, request) }
         guard case .worktreeCreate = retried else { Issue.record("Unexpected \(retried)"); return }
-        #expect(setups == 2 && approvals == 2)
+        #expect(setups == 2)
     }
 
     @Test("@spec AGENT-5.46: While one automatic project setup runs on a host, the application shall hold later setups for that host and later launches of that project until it ends, so parallel launches of a new project share one configured checkout.")
@@ -205,15 +200,14 @@ struct RemoteProjectAutoSetupTests {
         #expect(agents == [[], [.codex]])
     }
 
-    @Test("An explicit project, a refusal or an ambiguous origin never starts setup")
-    func setupNeedsAnApprovedOriginMatch() async throws {
+    @Test("An explicit project or an ambiguous origin never starts setup")
+    func setupNeedsAnOriginMatch() async throws {
         let router = RemoteTeamRouter()
         registerHost(router, Host())
         router.setUpProject = { _, _, _ in Issue.record("Started setup"); return "/host" }
         guard case .error = await create(router, creation("op-1", project: "missing")) else {
             Issue.record("Accepted an unknown project"); return
         }
-        #expect(await create(router, creation("op-2")) { .error("Denied") } == .error("Denied"))
         router.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
             try JSONEncoder().encode(RemoteTeamResponse.error("Ambiguous destination Git origin. Use --project"))
         }

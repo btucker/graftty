@@ -10,7 +10,7 @@ import NIOSSL
 import NIOWebSocket
 import GrafttyProtocol
 
-/// HTTPS and terminal WebSocket server for the configured Tailscale host.
+/// HTTPS and terminal WebSocket server for a selected Web Access address.
 public final class WebServer {
 
     public enum Status: Equatable {
@@ -335,7 +335,6 @@ public final class WebServer {
     public let tlsProvider: WebTLSContextProvider
     public let browserApproval: WebBrowserApproval?
     public let browsers: WebBrowserConnections
-    private var externalPort: Int?
 
     /// Test-only hook: when non-nil, applied as `SO_SNDBUF` on every child
     /// (accepted) channel. Exists to simulate buffer-constrained network
@@ -372,19 +371,6 @@ public final class WebServer {
         self.browsers = browsers
     }
 
-    /// A separate TLS endpoint. The transport is loopback only. Only the
-    /// browser grant authorizes data, regardless of forwarded headers.
-    public func temporaryGateway(externalPort: Int, browsers: WebBrowserConnections = .init()) -> WebServer? {
-        guard self.externalPort == nil, [443, 8443, 10000].contains(externalPort),
-              externalPort != config.port else { return nil }
-        if case let .listening(_, port) = status, port == externalPort { return nil }
-        let gateway = WebServer(config: config, auth: .init { $0 == "127.0.0.1" },
-                                bindAddresses: ["127.0.0.1"], tlsProvider: tlsProvider,
-                                localApproval: WebBrowserApproval(), browsers: browsers)
-        gateway.externalPort = externalPort
-        return gateway
-    }
-
     /// Synchronous compatibility entry point for non-async clients. App
     /// lifecycle code uses startAsync/stopAsync and never waits on NIO.
     public func start() throws {
@@ -411,7 +397,8 @@ public final class WebServer {
             throw Status.tailscaleUnavailable.asError
         }
         let expectedHost = config.expectedHost.lowercased()
-        guard !expectedHost.isEmpty, expectedHost.utf8.allSatisfy(Self.isDNSCharacter) else {
+        guard !expectedHost.isEmpty, expectedHost.utf8.allSatisfy(Self.isDNSCharacter)
+                || (try? SocketAddress(ipAddress: expectedHost, port: 0)) != nil else {
             status = .magicDNSDisabled
             throw Status.magicDNSDisabled.asError
         }
@@ -423,9 +410,7 @@ public final class WebServer {
         let capturedAuth = auth
         let capturedTLS = tlsProvider
         let approval = browserApproval
-        let externalPort = self.externalPort
         let browsers = self.browsers
-        let localAddresses = Set(bindAddresses.compactMap { try? SocketAddress(ipAddress: $0, port: 0).ipAddress })
         let credential = WebSocketCredential()
         let connections = connectionLimitForTests ?? ConnectionLimit(maximum: 128, pendingPerPeer: 16)
         let preAuthDeadline = preAuthDeadlineForTests ?? .seconds(20)
@@ -449,17 +434,13 @@ public final class WebServer {
                     return channel.eventLoop.makeFailedFuture(ConnectionLimitReached())
                 }
                 channel.closeFuture.whenComplete { _ in connections.release(id) }
-                // A proxy on this Mac can pass whois as the owner. Require the
-                // separate private grant as well for any connection from self.
-                let local = localAddresses.contains(peer) || peer == "127.0.0.1" || peer == "::1"
-                let gate = externalPort != nil || local ? approval : nil
                 let handler = HTTPHandler(
                     config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost, credential: credential,
-                    approval: gate, externalPort: externalPort
+                    approval: approval
                 )
                 let upgrader = Self.makeWSUpgrader(
                     config: capturedConfig, auth: capturedAuth, expectedHost: expectedHost,
-                    credential: credential, approval: gate, externalPort: externalPort, browsers: browsers,
+                    credential: credential, approval: approval, browsers: browsers,
                     eventLoop: channel.eventLoop
                 )
                 // After a successful WebSocket upgrade, the HTTP encoder/decoder
@@ -514,7 +495,7 @@ public final class WebServer {
             bound = bound.flatMap {
                 let ready = self.beforeBindForTests?() ?? loop.makeSucceededVoidFuture()
                 return ready.hop(to: loop).flatMap {
-                    configuredBootstrap.bind(host: address, port: externalPort == nil ? self.config.port : 0).hop(to: loop)
+                    configuredBootstrap.bind(host: address, port: self.channels.first?.localAddress?.port ?? self.config.port).hop(to: loop)
                 }.map { channel in
                     self.channels.append(channel)
                 }
@@ -592,7 +573,7 @@ public final class WebServer {
 
     private static func makeWSUpgrader(
         config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential,
-        approval: WebBrowserApproval?, externalPort: Int?, browsers: WebBrowserConnections,
+        approval: WebBrowserApproval?, browsers: WebBrowserConnections,
         eventLoop: EventLoop
     ) -> NIOWebSocketServerUpgrader {
         let attachment = NIOLoopBoundBox<AuthorizedAttachment?>(nil, eventLoop: eventLoop)
@@ -602,7 +583,7 @@ public final class WebServer {
             shouldUpgrade: { channel, head in
                 guard head.method == .GET,
                       let target = webSocketTarget(in: head.uri),
-                      let origin = requestOrigin(host: expectedHost, channel: channel, externalPort: externalPort),
+                      let origin = requestOrigin(host: expectedHost, channel: channel),
                       origin.matchesHost(in: head.headers), origin.matchesOrigin(in: head.headers),
                       approval?.authorizeUpgrade(head.headers, channel: channel)
                         ?? credential.matchesProtocol(in: head.headers) else {
@@ -742,8 +723,8 @@ public final class WebServer {
         (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 46
     }
 
-    private static func requestOrigin(host: String, channel: Channel, externalPort: Int?) -> RequestOrigin? {
-        (externalPort ?? channel.localAddress?.port).map { RequestOrigin(host: host, port: $0) }
+    private static func requestOrigin(host: String, channel: Channel) -> RequestOrigin? {
+        (channel.localAddress?.port).map { RequestOrigin(host: host, port: $0) }
     }
 
     struct RequestOrigin {
@@ -751,13 +732,14 @@ public final class WebServer {
 
         let host: String
         let port: Int
-        private var authority: String { port == 443 ? host : "\(host):\(port)" }
+        private var hostname: String { host.contains(":") ? "[\(host)]" : host }
+        private var authority: String { port == 443 ? hostname : WebURLComposer.authority(host: host, port: port) }
         var webSocketSource: String { "wss://\(authority)" }
         var httpsSource: String { "https://\(authority)" }
 
         func matchesHost(in headers: HTTPHeaders) -> Bool {
             let hostHeader = Self.asciiLowercasedHeader("Host", in: headers)
-            return hostHeader == authority || (port == 443 && hostHeader == "\(host):443")
+            return hostHeader == authority || (port == 443 && hostHeader == "\(hostname):443")
         }
 
         func matchesOrigin(in headers: HTTPHeaders) -> Bool {
@@ -939,7 +921,6 @@ public final class WebServer {
         let expectedHost: String
         let credential: WebSocketCredential
         let approval: WebBrowserApproval?
-        let externalPort: Int?
         var currentRequestHead: HTTPRequestHead?
         /// Accumulated request body for the current in-flight request.
         /// Cleared on `.end`. Short-circuited to "body too large" once
@@ -952,9 +933,8 @@ public final class WebServer {
         private var isAuthorized = false
 
         init(config: Config, auth: AuthPolicy, expectedHost: String, credential: WebSocketCredential,
-             approval: WebBrowserApproval? = nil, externalPort: Int? = nil) {
+             approval: WebBrowserApproval? = nil) {
             self.approval = approval
-            self.externalPort = externalPort
             self.config = config
             self.auth = auth
             self.expectedHost = expectedHost
@@ -1030,7 +1010,7 @@ public final class WebServer {
                 guard let self, context.channel.isActive else { return }
                 if (try? result.get()) == true {
                     // Do not lift the body limit or absolute timeout for
-                    // anonymous gateway traffic, even though it is local.
+                    // unpaired browsers.
                     guard browserAllowed else { return }
                     isAuthorized = true
                     PreAuthTimeout.endDeadline(on: context.channel)
@@ -1084,9 +1064,40 @@ public final class WebServer {
                               contentType: index.contentType, clientOrigin: origin)
         }
 
+        private func servePairing(_ context: ChannelHandlerContext, path: String, body: Data,
+                                  approval: WebBrowserApproval) {
+            struct Start: Decodable { let key: Data; let invite: String? }
+            struct Proof: Decodable { let message: Data; let signature: Data; let name: String }
+            let denied = RESTResponse.error(.forbidden, "pairing required")
+            let decoder = JSONDecoder()
+            if path == "/browser/challenge", let start = try? decoder.decode(Start.self, from: body),
+               let challenge = approval.challenge(key: start.key, invite: start.invite) {
+                Self.respond(context: context, .json(challenge))
+                return
+            }
+            guard path == "/browser/authenticate", let proof = try? decoder.decode(Proof.self, from: body) else {
+                Self.respond(context: context, denied)
+                return
+            }
+            let channel = context.channel
+            let promise = context.eventLoop.makePromise(of: RESTResponse.self)
+            promise.futureResult.whenSuccess { response in
+                if channel.isActive { Self.respond(context: context, response) }
+            }
+            let task = Task {
+                let session = await approval.authenticate(challenge: proof.message, signature: proof.signature,
+                                                          name: proof.name) {
+                    // Only a valid, consumed invitation can wait for a human.
+                    channel.eventLoop.execute { PreAuthTimeout.remove(from: channel) }
+                }
+                promise.succeed(session.map { .json($0) } ?? denied)
+            }
+            channel.closeFuture.whenComplete { _ in task.cancel() }
+        }
+
         private func serveRequest(context: ChannelHandlerContext, head: HTTPRequestHead, body: Data) {
             let path = head.uri.split(separator: "?").first.map(String.init) ?? "/"
-            let origin = WebServer.requestOrigin(host: expectedHost, channel: context.channel, externalPort: externalPort)
+            let origin = WebServer.requestOrigin(host: expectedHost, channel: context.channel)
             if let approval {
                 guard let origin, origin.matchesHost(in: head.headers),
                       !head.headers.contains(name: "Origin") || origin.matchesOrigin(in: head.headers) else {
@@ -1097,29 +1108,24 @@ public final class WebServer {
                     Self.approvalPage(context: context, origin: origin)
                     return
                 }
-                if head.method == .POST, head.uri == "/browser/redeem" {
+                if head.method == .POST, head.uri.hasPrefix("/browser/") {
                     guard origin.permitsMutation(head.headers), RequestOrigin.isJSON(head.headers),
-                          body.count <= 128, let code = try? JSONDecoder().decode(String.self, from: body),
-                          let session = approval.redeem(code) else {
-                        Self.respond(context: context, .text("forbidden", status: .forbidden))
+                          body.count <= 1024 else {
+                        Self.respond(context: context, .error(.forbidden, "forbidden"))
                         return
                     }
-                    Self.respond(context: context, .json(session))
+                    servePairing(context, path: head.uri, body: body, approval: approval)
                     return
                 }
                 // The preview iframe is an empty sandbox. All file bytes
                 // come from authenticated POSTs in the parent document.
                 let bundled = head.method == .GET && ["/app.js", "/app.css", WebPreviewFrame.path].contains(path)
                 if !bundled {
-                    guard let session = approval.session(head.headers, channel: context.channel) else {
+                    guard approval.accepts(head.headers, channel: context.channel) else {
                         Self.respond(context: context, .text("approval required", status: .unauthorized))
                         return
                     }
                     PreAuthTimeout.remove(from: context.channel)
-                    if head.method == .GET, head.uri == "/browser/session" {
-                        Self.respond(context: context, .json(["expires": session.expires, "remaining": session.remaining]))
-                        return
-                    }
                 }
             }
             if head.method == .POST {

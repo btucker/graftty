@@ -239,7 +239,7 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.30: While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
+    @Test("@spec ATTN-2.30: While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.")
     func socketMutationsRequireAuthority() async throws {
         let fixture = try RequestRouter()
         let (box, _, sessions) = Self.fixture()
@@ -247,10 +247,6 @@ struct SocketRouterCharacterizationTests {
         var confirmations = 0
         router.confirmSocketAction = { _ in confirmations += 1; return .deny }
         let target = Self.worktreePath
-        fixture.remoteTeamRouter.register(deviceID: .init(value: "remote"), connectionID: UUID(), label: "Remote") { _ in
-            Issue.record("Dispatched without approval")
-            throw URLError(.cancelled)
-        }
         let fileHost = RemoteMacConnectionSummary.ID(deviceID: .init(value: "worker"),
             fingerprint: try .init(rawBytes: Data(repeating: 9, count: 32)))
         let enrolled = LinuxHostIdentity(deviceID: "runner", displayName: "Runner", publicKey: "key", port: 8801)
@@ -260,10 +256,6 @@ struct SocketRouterCharacterizationTests {
             .createWorktree(.init(callerWorktree: target, worktreeName: "new", branchName: "new", existing: false, base: nil,
                                   command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: nil)),
             .agent(.init(action: .add, callerWorktree: target, name: "new", provider: .codex)),
-            .remoteWorktree(target: "remote", request: .create(.init(callerWorktree: target, project: "app", worktreeName: "new",
-                branchName: "new", existing: false, base: nil, command: "fixture", agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
-            .remoteWorktree(target: "remote", request: .createDefaultAgent(.init(callerWorktree: target, project: "app", worktreeName: "new",
-                branchName: "new", existing: false, base: nil, command: nil, agentRuntime: nil, agentPrompt: nil, operationID: "op"))),
             .hostFile(host: fileHost, request: .openSource(path: "/source")),
             .hostFile(host: fileHost, request: .openDestination(path: "/target", filename: "source", size: 64)),
             .completeLinuxSetup(setup),
@@ -373,115 +365,31 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
-    @Test("@spec ATTN-2.32: When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.")
-    func remoteLaunchApprovals() async throws {
+    @Test("@spec ATTN-2.32: When a local socket client creates a worktree on a paired host, the Mac shall send the request without asking for host-user confirmation.")
+    func remoteLaunchesNeedNoApproval() async throws {
         let fixture = try RequestRouter()
-        fixture.remoteMacsModel.socketApprovals.rememberByDefault = true
-        let (box, slots, _) = Self.fixture()
-        let listing = try ZmxListFixture()
-        defer { listing.remove() }
-        let session = try #require(box.worktree.paneSessions[slots[0]])
-        try listing.setListing([session: getppid()])
-        fixture.terminalManager.zmxLauncher = listing.launcher
+        let (box, _, _) = Self.fixture()
         let router = fixture.router(for: box)
-        let device = RemoteDeviceID(value: "remote")
-        fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
+        router.confirmSocketAction = { _ in Issue.record("Asked to approve a remote launch"); return .deny }
+        fixture.remoteTeamRouter.register(deviceID: .init(value: "remote"), connectionID: UUID(), label: "Studio") { _ in
             try JSONEncoder().encode(RemoteTeamResponse.error("dispatched"))
         }
-        var confirmations = 0
-        router.confirmSocketAction = { prompt in
-            confirmations += 1
-            return prompt.rememberByDefault ? .remember : .once
-        }
-        func launch(_ command: String = "codex", prompt: String = "build", project: String = "app",
-                    caller: String = Self.worktreePath, runtime: TeamHookRuntime = .codex,
-                    defaultAgent: Bool = false) async {
-            let name = UUID().uuidString
-            let request = RemoteWorktreeCreation(callerWorktree: caller, project: project, worktreeName: name,
-                branchName: name, existing: false, base: nil, command: command, agentRuntime: runtime,
-                agentPrompt: prompt, operationID: name)
-            let action: RemoteWorktreeRequest = defaultAgent ? .createDefaultAgent(request) : .create(request)
-            let response = await router.handleRequest(.remoteWorktree(target: "Studio", request: action))
-            #expect(response == .error("dispatched"))
-        }
-        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
-        await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
-            await launch()
-            await launch()
-            #expect(confirmations == 1)
-            // The CLI sends an empty caller with --remote and --project.
-            await launch(caller: "")
-            #expect(confirmations == 1)
-            await launch("other")
-            await launch(prompt: "deploy")
-            await launch(project: "other")
-            await launch(caller: "/other")
-            await launch(caller: "/other")
-            #expect(confirmations == 6)
-            await launch(runtime: .claude)
-            await launch(defaultAgent: true)
-            let prefix = String(repeating: "x", count: 250)
-            await launch(prompt: prefix + "a")
-            await launch(prompt: prefix + "b")
-            #expect(confirmations == 10)
-            fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
-                try JSONEncoder().encode(RemoteTeamResponse.error("dispatched"))
+        let creation = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: "app", worktreeName: "new",
+            branchName: "new", existing: false, base: nil, command: "fixture", agentRuntime: .codex,
+            agentPrompt: "build", operationID: "op")
+        let selection = try #require(AgentLaunchSelection(model: "default", effort: nil, role: nil))
+        let launches: [RemoteWorktreeRequest] = [
+            .create(creation),
+            .createDefaultAgent(creation),
+            .createWithSelection(creation, selection),
+        ]
+        for launch in launches {
+            let message = NotificationMessage.remoteWorktree(target: "Studio", request: launch)
+            #expect(message.hostConfirmationTimeoutSeconds == nil)
+            await SocketServer.$requestPeer.withValue(.init(pid: nil, startTime: nil)) {
+                #expect(await router.handleRequest(message) == .error("dispatched"))
             }
-            await launch()
-            await launch()
-            #expect(confirmations == 11)
-
-            let grantsBeforeReplacement = fixture.remoteMacsModel.socketApprovals.grants
-            router.confirmSocketAction = { _ in
-                fixture.remoteTeamRouter.register(deviceID: device, connectionID: UUID(), label: "Studio") { _ in
-                    Issue.record("Dispatched on a replacement connection")
-                    return Data()
-                }
-                return .remember
-            }
-            let request = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: "test", worktreeName: "new",
-                branchName: "new", existing: false, base: nil, command: "other", agentRuntime: nil, agentPrompt: nil,
-                operationID: "replaced")
-            let result = await router.handleRequest(.remoteWorktree(target: "Studio", request: .create(request)))
-            #expect(result == .error("The destination connection changed. Retry the request."))
-            #expect(fixture.remoteMacsModel.socketApprovals.grants == grantsBeforeReplacement)
         }
-    }
-
-    @Test func launchApprovalNamesEverythingProjectSetupCopies() {
-        func notice(_ agent: TeamHookRuntime?, project: String? = nil) -> String {
-            SocketRequestRouter.projectSetupNotice(for: .init(callerWorktree: Self.worktreePath, project: project,
-                worktreeName: "new", branchName: "new", existing: false, base: nil, command: agent?.rawValue,
-                agentRuntime: agent, agentPrompt: nil, operationID: "one"))
-        }
-        #expect(notice(.claude).contains("CLAUDE.md"))
-        #expect(notice(.codex).contains("unpushed commits") && !notice(.codex).contains("CLAUDE.md"))
-        #expect(notice(.claude, project: "app").isEmpty)
-    }
-
-    @Test func launchApprovalNamesSharedGitAccess() {
-        func notice(project: String?) -> String {
-            SocketRequestRouter.gitRelayNotice(for: .init(callerWorktree: Self.worktreePath, project: project,
-                worktreeName: "new", branchName: "topic", existing: false, base: nil, command: nil,
-                agentRuntime: .codex, agentPrompt: nil, operationID: "one"))
-        }
-        #expect(notice(project: nil).contains("push branch") && notice(project: nil).contains("topic"))
-        #expect(notice(project: "app").isEmpty)
-    }
-
-    @Test func launchApprovalDistinguishesAbsoluteAndHomeRelativeSSHOrigins() throws {
-        let connection = UUID()
-        func operation(_ url: String) throws -> RemoteSocketApprovals.Operation {
-            var creation = RemoteWorktreeCreation(callerWorktree: Self.worktreePath, project: nil, worktreeName: "new",
-                branchName: "new", existing: false, base: nil, command: "build", agentRuntime: nil,
-                agentPrompt: nil, operationID: "one")
-            creation.origin = GitRepositoryOrigin.parse(url)
-            try #require(creation.origin != nil)
-            return .launch(device: .init(value: "remote"), connection: connection, creation: creation, defaultAgent: false)
-        }
-        let relative = try operation("git@example.org:team/app")
-        let absolute = try operation("git@example.org:/team/app")
-        #expect(relative != absolute)
     }
 
     @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.")

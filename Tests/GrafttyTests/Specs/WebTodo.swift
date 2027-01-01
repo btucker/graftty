@@ -9,37 +9,17 @@ import Testing
 @Suite("WEB — pending specs")
 struct WebTodo {
     @Test("""
-@spec WEB-1.1: When private Web Access is enabled, the application shall bind its private HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The private listener shall not bind to `127.0.0.1`.
-""", .disabled("not yet implemented"))
-    func web_1_1() async throws { }
-
-    @Test("""
 @spec WEB-1.2: The application shall not bind to `0.0.0.0`.
 """, .disabled("not yet implemented"))
     func web_1_2() async throws { }
 
     @Test("""
-@spec WEB-1.3: If no Tailscale addresses are available, the application shall not bind the server and shall surface a "Tailscale unavailable" status in the Settings pane.
-""", .disabled("not yet implemented"))
-    func web_1_3() async throws { }
-
-    @Test("""
-@spec WEB-1.8: The diagnostic "Listening on …" row in the Settings pane shall bracket IPv6 hosts per RFC 3986 authority syntax (e.g., `[fd7a:115c::5]:8799`). Copyable URLs (Settings Base URL, sidebar "Copy web URL") no longer contain IP literals — they use the MagicDNS FQDN (WEB-8.1) — so this bracketing rule applies only to the diagnostic list. `WebURLComposer.authority(host:port:)` owns the bracket logic.
-""", .disabled("not yet implemented"))
-    func web_1_8() async throws { }
-
-    @Test("""
-@spec WEB-1.12: While the server is listening, the Settings pane shall render a **Base URL** row distinct from the diagnostic "Listening on" row. The Base URL is the HTTPS URL composed from the machine's MagicDNS FQDN (WEB-8.1) and the listening port — the URL a user copies to open the web client. It renders as a clickable `Link` opening the default browser, plus a copy button (`doc.on.doc`, accessible label "Copy URL") that writes to `NSPasteboard.general`. The "Listening on" row below is informational (which sockets are actually up) and must not be conflated with the Base URL. Plain selectable text is not sufficient for the Base URL — users were expected to triple-click, copy, then switch apps and paste (four steps for one ask).
-""", .disabled("not yet implemented"))
-    func web_1_12() async throws { }
-
-    @Test("""
-@spec WEB-2.1: While serving private Web Access, the application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
+@spec WEB-2.1: While serving Web Access over Tailscale, the application shall resolve each incoming peer through Tailscale whois before serving content.
 """, .disabled("not yet implemented"))
     func web_2_1() async throws { }
 
     @Test("""
-@spec WEB-2.2: While serving private Web Access, the application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
+@spec WEB-2.2: While serving Web Access over Tailscale, the application shall require the peer and the Mac to have the same Tailscale login.
 """, .disabled("not yet implemented"))
     func web_2_2() async throws { }
 
@@ -49,14 +29,9 @@ struct WebTodo {
     func web_2_3() async throws { }
 
     @Test("""
-@spec WEB-2.4: When Tailscale is not running, the application shall refuse all incoming connections (the server is not bound; connections are refused at TCP).
+@spec WEB-2.4: When Tailscale is unavailable, the application shall refuse to start a Tailscale listener.
 """, .disabled("not yet implemented"))
     func web_2_4() async throws { }
-
-    @Test("""
-@spec WEB-2.5: _(Removed; superseded by WEB-1.1.)_ The prior loopback-bypass carve-out existed because `WEB-1.1` bound `127.0.0.1`; with that bind gone, local connections now arrive as Tailscale peers via the MagicDNS hostname (WEB-8.1) and are accepted under the normal `WEB-2.2` same-user check.
-""", .disabled("not yet implemented"))
-    func web_2_5() async throws { }
 
     @Test("""
 @spec WEB-3.4: WebSocket binary frames shall carry raw PTY bytes in both directions.
@@ -74,7 +49,7 @@ struct WebTodo {
     func web_3_6() async throws { }
 
     @Test("""
-@spec WEB-4.1: When the user enables web access in Settings, the application shall probe Tailscale, bind, and transition status to `.listening(...)` or an error status.
+@spec WEB-4.1: When the user enables Web Access, the application shall start the selected listeners and report their status.
 """, .disabled("not yet implemented"))
     func web_4_1() async throws { }
 
@@ -85,7 +60,7 @@ struct WebTodo {
 
 
     @Test("""
-@spec WEB-6.1: The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
+@spec WEB-6.1: While serving Web Access, the application shall require HTTPS with a local address certificate or the Tailscale MagicDNS certificate.
 """, .disabled("not yet implemented"))
     func web_6_1() async throws { }
 
@@ -110,7 +85,7 @@ struct WebTodo {
     func web_7_5() async throws { }
 
     @Test("""
-@spec WEB-8.1: When binding the HTTPS server, the application shall read `Self.DNSName` from Tailscale LocalAPI `/status`, strip the trailing dot, and use the resulting FQDN as the TLS SNI name and as the hostname in every composed Base URL / session URL. If `DNSName` is absent or empty, the application shall enter `.magicDNSDisabled` status and not bind. Settings shall render a "MagicDNS must be enabled on your tailnet" message plus a link to `https://login.tailscale.com/admin/dns`.
+@spec WEB-8.1: When binding a Tailscale listener, the application shall use the MagicDNS hostname for all its links and refuse startup when the name is unavailable.
 """, .disabled("not yet implemented"))
     func web_8_1() async throws { }
 
