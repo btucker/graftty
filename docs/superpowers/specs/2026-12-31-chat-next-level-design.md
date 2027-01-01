@@ -1,8 +1,7 @@
 # Chat, next level: design
 
-Date: 2026-12-31. Status: reopened by the user on 2026-12-31. It leans
-too much on the prototype. Do not build from it, or from the stage 1a plan, until it is
-revised and approved again.
+Date: 2026-12-31. Status: replaced by
+`2026-12-31-new-chat-design.md`. Kept for its trial evidence. Do not build from it.
 Applies to Mac, GrafttyMobile and the web client, with Claude Code, Codex and Antigravity.
 
 ## Intent
