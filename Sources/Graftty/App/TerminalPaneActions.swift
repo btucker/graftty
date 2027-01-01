@@ -1,4 +1,5 @@
 import SwiftUI
+import GrafttyCommandUI
 import GrafttyKit
 
 /// The local handlers behind `TerminalManager`'s pane callbacks: splits,
@@ -53,6 +54,7 @@ enum TerminalPaneActions {
                 PaneCommands.reassignPaneByPWD(
                     appState: appState,
                     terminalManager: tm,
+                    views: AgentViewStore.shared.state,
                     terminalID: terminalID,
                     newPWD: destinationPath
                 )

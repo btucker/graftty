@@ -256,6 +256,7 @@ enum PaneCommands {
     static func reassignPaneByPWD(
         appState: Binding<AppState>,
         terminalManager: TerminalManager,
+        views: AgentViewState,
         terminalID: PaneSlotID,
         newPWD: String
     ) {
@@ -408,7 +409,7 @@ enum PaneCommands {
         if follow {
             appState.wrappedValue.selectedWorktreePath = targetPath
             if appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx]
-                .showsNonTerminalContent(in: terminalID, views: AgentViewStore.shared.state) { terminalManager.clearFocus() }
+                .showsNonTerminalContent(in: terminalID, views: views) { terminalManager.clearFocus() }
             else { terminalManager.setFocus(terminalID) }
         }
     }
