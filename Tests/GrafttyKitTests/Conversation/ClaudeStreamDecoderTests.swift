@@ -290,6 +290,27 @@ struct ClaudeStreamDecoderTests {
         try check(decode(begin + [started, launched, finished, json(["type": "system", "subtype": "background_tasks_changed", "tasks": []])]))
     }
 
+    /// The request can come before the step that it is about.
+    @Test func aSubagentsEarlyRequestEndsWithTheSubagent() throws {
+        func early(_ id: String, agent: String) -> Data {
+            json(["type": "control_request", "request_id": id, "request": [
+                "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "tool-\(id)", "agent_id": agent, "input": ["command": "make"],
+            ]])
+        }
+        func state(_ id: String, _ events: [ConversationEvent]) -> ConversationAsk.State? {
+            ask(records(events).filter { $0.id == "tool-\(id)-approval" }.suffix(1).map { $0 })?.state
+        }
+        let begin = [prompt("p1", "Hello"), uses("m1", "t1", "Agent", ["description": "Look around"]), uses("m2", "t2", "Agent", ["description": "Build"]),
+                     uses("m3", "t3", "Bash", ["command": "ls"], parent: "t1", agent: "a")]
+        #expect(state("r1", decode(begin + [early("r1", agent: "a"), stopped])) == .interrupted)
+        #expect(state("r1", decode([prompt("p1", "Hello"), early("r1", agent: "new"), stopped])) == .interrupted)
+        let oneReturned = decode(begin + [early("r1", agent: "a"), early("r2", agent: "b"), returned("t1", "Done", isError: false)])
+        #expect(state("r1", oneReturned) == .interrupted)
+        #expect(state("r2", oneReturned) == .open)
+        let inBackground = json(["type": "system", "subtype": "task_started", "task_id": "a", "tool_use_id": "t1", "is_backgrounded": true])
+        #expect(state("r1", decode(begin + [inBackground, early("r1", agent: "a"), stopped])) == .open)
+    }
+
     // MARK: What doesn't begin or stay as it seems
 
     /// Claude returns a message that it already had without working on it, and returns each message of a group before their one turn.

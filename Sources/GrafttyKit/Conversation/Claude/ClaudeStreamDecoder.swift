@@ -19,7 +19,7 @@ struct ClaudeStreamDecoder {
         var step: ConversationStep
         var isOpen = true
         var isDenied = false
-        var startedSubagent = false
+        var subagent: ConversationActor?
 
         func record(_ body: ConversationBody, at: Date?) -> ConversationRecord {
             .init(id: recordID, turnID: turnID, causeID: causeID, actor: actor, at: at, body: body)
@@ -146,6 +146,11 @@ struct ClaudeStreamDecoder {
         guard let turnID else { return takeCommandOutput() + failure(message, at: at) }
         var events = finishText() + settleRequests(as: .interrupted) { !$0.record.actor.isSubagent }
         events += stopCalls(at: at) { !$0.actor.isSubagent }
+        let background = Set(tasks.filter(\.value.isRunningTask).keys)
+        events += settleRequests(as: .interrupted) { [calls] in
+            guard case .subagent(let id, _) = $0.record.actor else { return false }
+            return calls[$0.callID] == nil && !background.contains(id)
+        }
         self.turnID = nil
         lastTurnID = turnID
         events.append(.record(.init(id: turnID + "-ended", turnID: turnID, actor: .agent, at: at, body: .turn(.ended(Self.reason(message))))))
@@ -179,8 +184,9 @@ struct ClaudeStreamDecoder {
 
     private mutating func stopSubagent(of call: Call, at: Date?) -> [ConversationEvent] {
         let runsInBackground = tasks.values.contains { $0.causeID == call.recordID && $0.isRunningTask }
-        guard call.startedSubagent, !runsInBackground else { return [] }
-        return stopCalls(at: at) { $0.causeID == call.recordID }
+        guard case .subagent(let id, _) = call.subagent, !runsInBackground else { return [] }
+        return settleRequests(as: .interrupted) { if case .subagent(id, _) = $0.record.actor { true } else { false } }
+            + stopCalls(at: at) { $0.causeID == call.recordID }
     }
 
     private static func reason(_ message: JSON) -> ConversationTurn.Reason {
@@ -310,9 +316,9 @@ struct ClaudeStreamDecoder {
     private mutating func assistant(_ message: JSON, at: Date?) -> [ConversationEvent] {
         guard let body = message["message"] as? JSON, let id = body["id"] as? String else { return [] }
         let parentID = message["parent_tool_use_id"] as? String, parent = parentID.flatMap { calls[$0] }
-        if let parentID { calls[parentID]?.startedSubagent = true }
         let place = parent.map { $0.input["isolation"] is String ? nil : $0.folder } ?? folder
         let actor = Self.isFromSubagent(message) ? subagent(message["agent_id"] as? String, parent: parent) : .agent
+        if let parentID { calls[parentID]?.subagent = actor }
         let isCommandOutput = !actor.isSubagent && turnID == nil && earlyMessages.isEmpty
             && body["model"] as? String == "<synthetic>" && message["error"] == nil
         var events = takeBack(message["supersedes"])
