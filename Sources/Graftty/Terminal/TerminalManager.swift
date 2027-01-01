@@ -1449,6 +1449,8 @@ final class TerminalManager: ObservableObject {
 
     /// The user typed, pasted, dictated or dropped into this pane's terminal.
     func noteUserInput(in terminalID: PaneSlotID) {
+        // Typing matters only to a visit, and those exist only in Chat mode.
+        guard agentViews.state.mode == .chat else { return }
         if let tab = remoteAgentTabs[terminalID] {
             agentViews.typed(in: tab)
         } else if let path = paneWorktreePaths[terminalID], !remoteViewerPaneSlots.contains(terminalID) {

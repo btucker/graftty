@@ -49,7 +49,8 @@ final class WorktreePreviewLibrary {
     }
 
     fileprivate func list(_ offers: [RemoteOpenOffer], from source: MobilePreviewSource) {
-        listed = (source.pollKey, offers)
+        // Each poll reports, and an unchanged write would still redraw the buttons.
+        if listed?.pollKey != source.pollKey || listed?.offers != offers { listed = (source.pollKey, offers) }
         refreshPresented(from: source)
     }
 

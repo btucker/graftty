@@ -545,9 +545,11 @@ struct SingleSessionView: View {
     /// The agent that this tab can show in Chat. One that a person started in a shell stays a terminal.
     private var chatAgent: AgentSessionInfo? {
         guard let agent = conversationAgent else { return nil }
-        guard !isEmbeddedPane, let row = phoneRow else { return agent }
-        let layout = appState?.workspaceStore.sidebarLayout(hostID: step.host.id, worktree: row) ?? .initial(for: row)
-        return row.offersChat(step.sessionName, in: layout) ? agent : nil
+        // Reconciling with the host's rows moves agents out of the terminals and never into
+        // them, so the saved layout settles most reads.
+        guard !isEmbeddedPane, let row = phoneRow, let store = appState?.workspaceStore,
+              store.layout(hostID: step.host.id, worktree: row).terminals.contains(step.sessionName) else { return agent }
+        return row.offersChat(step.sessionName, in: store.sidebarLayout(hostID: step.host.id, worktree: row)) ? agent : nil
     }
     private var explainSelection: ((String) -> Void)? {
         guard let agent = conversationAgent, let conversation = agent.chatConversationID,
