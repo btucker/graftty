@@ -3,6 +3,8 @@ import CryptoKit
 import Darwin
 import Foundation
 
+public enum HelperSocketError: Error { case signatureUnreadable, refusedByHelper }
+
 /// Carries newline-delimited messages between a helper and the Graftty app.
 public final class HelperSocket: @unchecked Sendable {
     public typealias ConnectionHandler = @Sendable (HelperSocketConnection) async -> Void
@@ -11,21 +13,35 @@ public final class HelperSocket: @unchecked Sendable {
 
     private let path: String
     private let helperBundle: URL
-    private let helperSignature = GrafttyAppIdentity.ownSignature()
+    private let helperSignature: GrafttyAppIdentity.HelperSignature
     private let onConnection: ConnectionHandler
     let acceptQueue = DispatchQueue(label: "com.graftty.chat-helper.accept")
     private let lock = NSLock()
     private var listener: DispatchSourceRead?
+    private var socketFileNumber: UInt64?
     private var connections: [ObjectIdentifier: HelperSocketConnection] = [:]
 
-    public init(
+    public convenience init(
         sessionID: String,
         helperBundle: URL,
         stateDirectory: URL = AppState.defaultDirectory,
         onConnection: @escaping ConnectionHandler
     ) {
+        self.init(
+            sessionID: sessionID, helperBundle: helperBundle, stateDirectory: stateDirectory,
+            helperSignature: GrafttyAppIdentity.ownSignature(), onConnection: onConnection)
+    }
+
+    init(
+        sessionID: String,
+        helperBundle: URL,
+        stateDirectory: URL,
+        helperSignature: GrafttyAppIdentity.HelperSignature,
+        onConnection: @escaping ConnectionHandler
+    ) {
         path = Self.path(sessionID: sessionID, stateDirectory: stateDirectory)
         self.helperBundle = helperBundle
+        self.helperSignature = helperSignature
         self.onConnection = onConnection
     }
 
@@ -37,12 +53,14 @@ public final class HelperSocket: @unchecked Sendable {
     }
 
     public func start() throws {
+        guard helperSignature != .unreadable else { throw HelperSocketError.signatureUnreadable }
         try lock.withLock {
             guard listener == nil else { return }
             try FileManager.default.createDirectory(
-                atPath: (path as NSString).deletingLastPathComponent,
+                atPath: directory,
                 withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let fd = try LocalIPC.makeUnixListener(path: path, backlog: 16)
+            socketFileNumber = currentSocketFileNumber()
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
             source.setEventHandler { [weak self] in self?.accept(from: fd) }
             source.setCancelHandler { Darwin.close(fd) }
@@ -56,20 +74,21 @@ public final class HelperSocket: @unchecked Sendable {
             guard let listener else { return [] }
             listener.cancel()
             self.listener = nil
-            unlink(path)
+            let wasReplaced = currentSocketFileNumber() != socketFileNumber
+            if !wasReplaced { unlink(path) }
             return Array(connections.values)
         }
         for connection in open { connection.close() }
     }
 
+    private var directory: String { (path as NSString).deletingLastPathComponent }
+
+    private func currentSocketFileNumber() -> UInt64? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.systemFileNumber] as? UInt64
+    }
+
     private func accept(from listeningFD: Int32) {
-        let fd = Darwin.accept(listeningFD, nil, nil)
-        guard fd >= 0 else { return }
-        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, GrafttyPOSIX.configureNoSigPipe(fd) == 0,
-              GrafttyPOSIX.peerUserID(fd) == geteuid() else {
-            Darwin.close(fd)
-            return
-        }
+        guard let fd = HelperSocketConnection.accept(from: listeningFD) else { return }
         let connection = HelperSocketConnection(fd: fd) { [weak self] in self?.forget($0) }
         let isAdmitted = lock.withLock { () -> Bool in
             guard listener != nil, connections.count < Self.maxConnections else { return false }
@@ -78,6 +97,7 @@ public final class HelperSocket: @unchecked Sendable {
         }
         guard isAdmitted else { return connection.close() }
         connection.start(
+            directory: directory,
             isGrafttyApp: { [helperBundle, helperSignature] in
                 GrafttyAppIdentity.isGrafttyApp($0, helperBundle: helperBundle, helperSignature: helperSignature)
             },
@@ -89,15 +109,60 @@ public final class HelperSocket: @unchecked Sendable {
     }
 }
 
-/// The first line in each direction. Only a process that reads the connection
-/// after it was checked can return it, so nothing sent earlier counts.
+/// The only line on the first connection. It names a socket in the same folder,
+/// where the app must connect again to be heard.
 enum HelperSocketGreeting {
-    static func line(nonce: [UInt8]) -> Data {
-        Data("graftty-chat-helper 1 \(nonce.map { String(format: "%02x", $0) }.joined())".utf8)
+    private static let prefix = "graftty-chat-helper 1 "
+
+    static func line(returnSocket: String) -> Data { Data((prefix + returnSocket).utf8) }
+
+    static func returnSocket(in line: Data) -> String? {
+        let text = String(decoding: line, as: UTF8.self)
+        guard text.hasPrefix(prefix) else { return nil }
+        let name = String(text.dropFirst(prefix.count))
+        return name.wholeMatch(of: #/[0-9a-f]{16}\.sock/#) == nil ? nil : name
     }
 
-    static func random() -> Data {
-        line(nonce: (0..<32).map { _ in UInt8.random(in: .min ... .max) })
+    static func randomReturnSocket() -> String {
+        (0..<8).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined() + ".sock"
+    }
+}
+
+/// The app's side of the greeting.
+enum HelperSocketClient {
+    /// Blocks while the helper checks this process.
+    static func connect(to path: String, patience: Duration = .seconds(30)) throws -> Int32 {
+        let first = try open(path)
+        defer { Darwin.close(first) }
+        var timeout = timeval(tv_sec: Int(patience.components.seconds), tv_usec: 0)
+        setsockopt(first, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        guard let name = HelperSocketGreeting.returnSocket(in: readLine(first)) else { throw HelperSocketError.refusedByHelper }
+        return try open(((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(name))
+    }
+
+    private static func open(_ path: String) throws -> Int32 {
+        var address = try LocalIPC.unixAddress(path)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw LocalIPC.posixError() }
+        let isConnected = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && GrafttyPOSIX.configureNoSigPipe(fd) == 0
+            && withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            } == 0
+        guard isConnected else {
+            let error = LocalIPC.posixError()
+            Darwin.close(fd)
+            throw error
+        }
+        return fd
+    }
+
+    private static func readLine(_ fd: Int32) -> Data {
+        var line = Data()
+        var byte: UInt8 = 0
+        while line.count < 128, Darwin.recv(fd, &byte, 1, 0) == 1, byte != 10 { line.append(byte) }
+        return line
     }
 }
 
@@ -110,15 +175,16 @@ public final class HelperSocketConnection: @unchecked Sendable {
     /// Ends when the connection closes.
     public let requests: AsyncStream<Data>
 
-    private enum Phase { case accepted, greeting(Data), open, closed }
+    private enum Phase { case accepted, greeted, open, closed }
 
-    private let fd: Int32
+    private var fd: Int32
     private let queue = DispatchQueue(label: "com.graftty.chat-helper.connection")
     private let continuation: AsyncStream<Data>.Continuation
     private let onClosed: @Sendable (HelperSocketConnection) -> Void
     private var onGreeted: (@Sendable (HelperSocketConnection) -> Void)?
     private var phase = Phase.accepted
     private var source: DispatchSourceRead?
+    private var returnListener: DispatchSourceRead?
     private var peer = audit_token_t()
     private var pending = Data()
 
@@ -137,7 +203,19 @@ public final class HelperSocketConnection: @unchecked Sendable {
         queue.async { self.finish() }
     }
 
+    static func accept(from listeningFD: Int32) -> Int32? {
+        let fd = Darwin.accept(listeningFD, nil, nil)
+        guard fd >= 0 else { return nil }
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, GrafttyPOSIX.configureNoSigPipe(fd) == 0,
+              GrafttyPOSIX.peerUserID(fd) == geteuid() else {
+            Darwin.close(fd)
+            return nil
+        }
+        return fd
+    }
+
     fileprivate func start(
+        directory: String,
         isGrafttyApp: @escaping @Sendable (audit_token_t) -> Bool,
         onGreeted: @escaping @Sendable (HelperSocketConnection) -> Void
     ) {
@@ -146,14 +224,46 @@ public final class HelperSocketConnection: @unchecked Sendable {
             guard let peer = Self.peerToken(self.fd), isGrafttyApp(peer) else { return self.finish() }
             self.peer = peer
             self.onGreeted = onGreeted
-            self.beginReading()
-            let greeting = HelperSocketGreeting.random()
-            self.phase = .greeting(greeting)
-            self.write(greeting)
+            self.greet(directory: directory)
             self.queue.asyncAfter(deadline: .now() + Self.greetingTimeout) {
-                if case .greeting = self.phase { self.finish() }
+                if case .greeted = self.phase { self.finish() }
             }
         }
+    }
+
+    /// A process can leave this connection to a child and turn into the app,
+    /// whose log may go to it. The kernel then names the app as the sender of
+    /// what the child wrote. Only the app itself can connect after the check.
+    private func greet(directory: String) {
+        let name = HelperSocketGreeting.randomReturnSocket()
+        let path = (directory as NSString).appendingPathComponent(name)
+        guard let listeningFD = try? LocalIPC.makeUnixListener(path: path, backlog: 16) else { return finish() }
+        let listener = DispatchSource.makeReadSource(fileDescriptor: listeningFD, queue: queue)
+        listener.setEventHandler { [weak self] in self?.acceptReturn(from: listeningFD) }
+        listener.setCancelHandler {
+            Darwin.close(listeningFD)
+            unlink(path)
+        }
+        returnListener = listener
+        listener.resume()
+        phase = .greeted
+        write(HelperSocketGreeting.line(returnSocket: name))
+    }
+
+    private func acceptReturn(from listeningFD: Int32) {
+        guard let returned = Self.accept(from: listeningFD) else { return }
+        guard case .greeted = phase, let sender = Self.peerToken(returned), Self.isSameProcess(sender, peer) else {
+            Darwin.close(returned)
+            return
+        }
+        Darwin.close(fd)
+        fd = returned
+        returnListener?.cancel()
+        returnListener = nil
+        beginReading()
+        phase = .open
+        onGreeted?(self)
+        onGreeted = nil
     }
 
     private func beginReading() {
@@ -173,32 +283,17 @@ public final class HelperSocketConnection: @unchecked Sendable {
         while let newline = unread.firstIndex(of: 10) {
             pending.append(contentsOf: unread[..<newline])
             unread = unread[(newline + 1)...]
-            let line = pending
+            continuation.yield(pending)
             pending = Data()
-            receive(line)
         }
         pending.append(contentsOf: unread)
         if pending.count > Self.maxRequestBytes { finish() }
     }
 
-    private func receive(_ line: Data) {
-        switch phase {
-        case .greeting(let greeting):
-            guard line == greeting else { return finish() }
-            phase = .open
-            onGreeted?(self)
-            onGreeted = nil
-        case .open:
-            continuation.yield(line)
-        case .accepted, .closed:
-            break
-        }
-    }
-
     private func write(_ message: Data) {
         switch phase {
         case .accepted, .closed: return
-        case .greeting, .open: break
+        case .greeted, .open: break
         }
         let line = message + [10]
         do {
@@ -218,6 +313,8 @@ public final class HelperSocketConnection: @unchecked Sendable {
         onGreeted = nil
         pending = Data()
         continuation.finish()
+        returnListener?.cancel()
+        returnListener = nil
         if let source {
             source.cancel()
         } else {

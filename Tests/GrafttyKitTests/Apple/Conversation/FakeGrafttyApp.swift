@@ -8,6 +8,16 @@ struct FakeGrafttyApp {
     var commandLineTool: URL { bundle.appendingPathComponent("Contents/Helpers/graftty") }
     var resource: URL { bundle.appendingPathComponent("Contents/Resources/page.html") }
 
+    /// Never delete an app that ran. macOS scans it in the background, and when
+    /// it vanishes meanwhile, syspolicyd crashes and every program that is
+    /// starting hangs. macOS clears this folder itself.
+    static func makeDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graftty-app-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
     static func make(in directory: URL, name: String = "Graftty.app", variant: Int = 0) async throws -> Self {
         let app = Self(bundle: directory.appendingPathComponent(name, isDirectory: true))
         let files = FileManager.default
@@ -71,6 +81,7 @@ struct FakeGrafttyApp {
     /// Arguments: how to behave, the socket, the request, the program to
     /// turn into and the file by which that program says that it runs.
     private static let clientSource = #"""
+    #include <poll.h>
     #include <signal.h>
     #include <stddef.h>
     #include <stdio.h>
@@ -78,6 +89,7 @@ struct FakeGrafttyApp {
     #include <string.h>
     #include <sys/socket.h>
     #include <sys/un.h>
+    #include <sys/wait.h>
     #include <unistd.h>
 
     int variant = VARIANT;
@@ -106,17 +118,35 @@ struct FakeGrafttyApp {
         fflush(stdout);
     }
 
-    static void return_greeting(int fd) {
-        char byte;
-        do {
-            if (read(fd, &byte, 1) != 1) return;
-            write(fd, &byte, 1);
-        } while (byte != '\n');
+    static size_t read_line(int fd, char *line, size_t capacity) {
+        size_t length = 0;
+        while (length < capacity && read(fd, line + length, 1) == 1 && line[length++] != '\n') {}
+        return length;
     }
 
-    static void greet_and_ask(int fd, const char *request) {
-        return_greeting(fd);
-        send_line(fd, request);
+    static int read_second_path(int fd, const char *path, char *again, size_t capacity) {
+        char greeting[128] = {0};
+        char folder[256];
+        read_line(fd, greeting, sizeof greeting - 1);
+        greeting[strcspn(greeting, "\n")] = 0;
+        const char *name = strrchr(greeting, ' ');
+        if (name == NULL) return 0;
+        strlcpy(folder, path, sizeof folder);
+        *strrchr(folder, '/') = 0;
+        snprintf(again, capacity, "%s/%s", folder, name + 1);
+        return 1;
+    }
+
+    // Without a greeting, the first connection is all there is to ask on.
+    static int connect_again(int fd, const char *path) {
+        char again[512];
+        return read_second_path(fd, path, again, sizeof again) ? open_socket(again) : fd;
+    }
+
+    static void greet_and_ask(int fd, const char *path, const char *request) {
+        int connection = connect_again(fd, path);
+        send_line(connection, request);
+        print_until_closed(connection);
     }
 
     int main(int argc, char **argv) {
@@ -124,7 +154,10 @@ struct FakeGrafttyApp {
         alarm(60);
         if (argc < 4) {
             if (argc == 2) fclose(fopen(argv[1], "w"));
-            sleep(5);
+            for (int logs = 0; logs < 10; logs++) {
+                usleep(500000);
+                send_line(STDERR_FILENO, "a log message");
+            }
             return 0;
         }
         if (strcmp(argv[1], "ask-through") == 0) {
@@ -135,8 +168,30 @@ struct FakeGrafttyApp {
         }
         int fd = open_socket(argv[2]);
         if (strcmp(argv[1], "ask") == 0) {
-            greet_and_ask(fd, argv[3]);
+            greet_and_ask(fd, argv[2], argv[3]);
+        } else if (strcmp(argv[1], "never-connect-again") == 0) {
+            char again[512];
+            if (!read_second_path(fd, argv[2], again, sizeof again)) return 1;
+            printf(access(again, F_OK) == 0 ? "there, " : "missing, ");
+            fflush(stdout);
             print_until_closed(fd);
+            for (int tries = 0; access(again, F_OK) == 0 && tries < 200; tries++) usleep(10000);
+            printf(access(again, F_OK) == 0 ? "left" : "gone");
+        } else if (strcmp(argv[1], "ask-after-child") == 0) {
+            char again[512];
+            if (!read_second_path(fd, argv[2], again, sizeof again)) return 1;
+            pid_t child = fork();
+            if (child == 0) {
+                alarm(60); // A fork clears it.
+                int connection = open_socket(again);
+                send_line(connection, "from the child");
+                print_until_closed(connection);
+                return 0;
+            }
+            waitpid(child, NULL, 0);
+            int connection = open_socket(again);
+            send_line(connection, argv[3]);
+            print_until_closed(connection);
         } else if (strcmp(argv[1], "ask-at-once") == 0) {
             send_line(fd, argv[3]);
             print_until_closed(fd);
@@ -146,10 +201,28 @@ struct FakeGrafttyApp {
                 // so give the helper time to check the app and greet it.
                 for (int tries = 0; access(argv[5], F_OK) != 0 && tries < 300; tries++) usleep(100000);
                 sleep(2);
-                greet_and_ask(fd, argv[3]);
+                greet_and_ask(fd, argv[2], argv[3]);
+                return 0;
+            }
+            execl(argv[4], argv[4], argv[5], NULL);
+        } else if (strcmp(argv[1], "become-and-log") == 0) {
+            pid_t app = getpid();
+            if (fork() == 0) {
+                alarm(60); // A fork clears it.
+                while (access(argv[5], F_OK) != 0) usleep(1000);
+                // The app must log right after the request, and never before it.
+                kill(app, SIGSTOP);
+                sleep(2);
+                char message[512];
+                struct pollfd greeting = {fd, POLLIN, 0};
+                size_t length = poll(&greeting, 1, 30000) == 1 ? read_line(fd, message, 128) : 0;
+                length += (size_t)snprintf(message + length, sizeof message - length, "%s\n", argv[3]);
+                write(fd, message, length);
+                kill(app, SIGCONT);
                 print_until_closed(fd);
                 return 0;
             }
+            dup2(fd, STDERR_FILENO);
             execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "ask-then-become") == 0) {
             send_line(fd, "a guess at the greeting");
@@ -157,8 +230,7 @@ struct FakeGrafttyApp {
             execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "greet-then-become") == 0) {
             char number[16];
-            snprintf(number, sizeof number, "%d", fd);
-            return_greeting(fd);
+            snprintf(number, sizeof number, "%d", connect_again(fd, argv[2]));
             execl(argv[4], argv[4], "ask-through", number, argv[3], NULL);
         }
         return 0;
