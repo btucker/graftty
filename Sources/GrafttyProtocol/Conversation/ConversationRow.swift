@@ -91,12 +91,15 @@ public struct ConversationView: Codable, Sendable, Equatable {
     /// Newest first.
     public var results: [ConversationResult]
     public var settings: ConversationSettings
+    /// The agent is in a turn, also when it waits for an answer there or when no request shows the turn.
+    public var isTurnRunning: Bool
 
     public init(requests: [ConversationRequest] = [], moments: [ConversationMoment] = [],
-                results: [ConversationResult] = [], settings: ConversationSettings = .init()) {
+                results: [ConversationResult] = [], settings: ConversationSettings = .init(), isTurnRunning: Bool = false) {
         self.requests = requests
         self.moments = moments
         self.results = results
         self.settings = settings
+        self.isTurnRunning = isTurnRunning
     }
 }

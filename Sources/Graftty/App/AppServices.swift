@@ -87,7 +87,10 @@ final class AppServices {
     lazy var agentChatService = AgentChatService(
         host: AgentChatHost(
             claudePermissions: claudeChatPermissions,
-            zmx: ZmxLauncher(executable: ZmxPaths.executable, zmxDir: ZmxPaths.directory)
+            zmx: ZmxLauncher(executable: ZmxPaths.executable, zmxDir: ZmxPaths.directory),
+            conversations: ConversationHost(
+                reads: ConversationReadStore(file: AppState.defaultDirectory.appendingPathComponent("conversation-reading.json"))
+            )
         ),
         storage: CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
         presence: TeamPresenceStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),

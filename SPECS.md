@@ -6538,6 +6538,64 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
+### CHAT-3.x
+
+**CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
+
+**CHAT-3.2** When a device returns and the host still holds every update it missed, the application shall send only those updates. Otherwise it shall send the newest part of the conversation again.
+
+**CHAT-3.3** When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, but always everything since the first open question when that takes at most 4 MB. It shall load earlier ones on demand.
+
+**CHAT-3.4** While a device holds only the newest part of a conversation, the application shall send it only the changes to that part.
+
+**CHAT-3.5** When an earlier request that a device does not hold begins to wait for the user, the application shall make the device load the conversation again with that request in it.
+
+**CHAT-3.6** While one device reads a conversation slowly, the application shall send updates to the others without delay.
+
+**CHAT-3.7** When a device sends the same message again, the application shall give it the outcome of the first and not send it to the agent twice.
+
+**CHAT-3.8** When several devices open one agent's conversation, the application shall serve them all from one connection to that agent.
+
+**CHAT-3.9** If an agent's connection does not say within 2 seconds that the history is complete, then the application shall show what there is and send the rest as updates.
+
+**CHAT-3.10** When two devices answer one request, the application shall send the first answer to the agent and show the other device which answer was used.
+
+**CHAT-3.11** If an answer allows more than the agent's request offers, then the application shall refuse it and not send it to the agent.
+
+**CHAT-3.12** When a device reports how far the user has read, the application shall keep the furthest position on the Mac that runs the agent and show it on every device.
+
+**CHAT-3.13** While an agent is connected through the new Chat, the application shall show viewers of today's Chat the same messages, steps and requests in their own numbering.
+
+**CHAT-3.14** While a request has its reply and only background work is left, the application shall let viewers of today's Chat send the next message as if the agent were idle.
+
+**CHAT-3.15** When the user answers a request on a device that has only today's Chat, the application shall apply the answer to the same request that the new Chat shows.
+
+**CHAT-3.16** When the user scrolls to the start of what a device holds, the application shall add the earlier part without losing or repeating a change that arrives while it loads.
+
+**CHAT-3.17** When a paired Mac and an iPhone open one agent's conversation, the application shall show both the same conversation and its changes, and send what either does to the agent.
+
+**CHAT-3.18** If a device is no longer paired, then the application shall let it neither open the conversation nor act on it nor load earlier parts or details, also over a channel that is still open.
+
+**CHAT-3.19** While no device shows an agent's conversation, the application shall still send an answer to one of its requests to the agent, and count only the first answer.
+
+**CHAT-3.20** When a device asks for the details of a request's results, the application shall send the diffs of all changed files that the results show, oldest first and as one text.
+
+**CHAT-3.21** While a message is held until the user sends it again, the application shall pass that send to the agent once, also when two devices send it at the same time.
+
+**CHAT-3.22** When the user has read down to the results of a request, the application shall not count what the agent writes in that request afterwards as read.
+
+**CHAT-3.23** When the agent asks something while it answers a Why, the application shall show that work as a request that needs the user, without the Why's instructions, and shall keep it after the answer.
+
+**CHAT-3.24** When the user approves a plan, the application shall accept the mode that asks before each action, also when the plan does not offer it.
+
+**CHAT-3.25** While the agent is in a turn, the application shall count it as working, also while it waits for an answer, answers a Why, or began the turn before Graftty connected.
+
+**CHAT-3.26** While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.
+
+**CHAT-3.27** When the user sends files or images with a message, the application shall name them with the message on every device, also after the message was held and sent again.
+
+**CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
