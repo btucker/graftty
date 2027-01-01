@@ -15,8 +15,9 @@ enum ClaudeInputBox: Equatable, Sendable {
 
 /// Reads the input box from a screen dump. The box is the region between two
 /// full-width `─` rules: a `❯` line, then continuation lines indented by two
-/// columns. Claude wraps at word boundaries, so a break is a soft wrap when
-/// the next line's first word could not have fit on the line before it.
+/// columns. In a named session the upper rule contains the name. Claude wraps
+/// at word boundaries, so a break is a soft wrap when the next line's first
+/// word could not have fit on the line before it.
 enum ClaudeInputBoxParser {
     static func parse(vt: String) -> ClaudeInputBox {
         parse(TerminalScreenRows(vt: vt))
@@ -31,9 +32,10 @@ enum ClaudeInputBoxParser {
             return .clipped(texts[..<bottom].joined(separator: "\n"))
         }
         guard let bottom = rules.last,
-              let top = rules.last(where: { $0 < bottom - 1 }), rules.allSatisfy({ $0 <= top || $0 == bottom }),
+              let top = texts.indices.last(where: { $0 < bottom - 1 && (isRule(texts[$0]) || isNamedRule(texts[$0])) }),
+              rules.allSatisfy({ $0 <= top || $0 == bottom }),
               texts[top + 1].hasPrefix("❯") else { return .unreadable }
-        let width = texts[top].count - 2
+        let width = texts[bottom].count - 2
         let lines = (top + 1..<bottom).map { index -> (text: String, cells: ArraySlice<TerminalScreenRows.Cell>) in
             let cells = screen.rows[index].dropFirst(2)
             var text = String(texts[index].dropFirst(2))
@@ -78,6 +80,12 @@ enum ClaudeInputBoxParser {
 
     private static func isRule(_ text: String) -> Bool {
         text.count >= 20 && text.allSatisfy { $0 == "─" }
+    }
+
+    /// The box's top border in a named session, such as `──── fix-login ─`.
+    /// A name about as wide as the pane leaves no dashes before it.
+    private static func isNamedRule(_ text: String) -> Bool {
+        text.range(of: #"^─* \S.* ─+$"#, options: .regularExpression) != nil
     }
 }
 

@@ -44,6 +44,26 @@ struct ClaudeInputBoxParserTests {
         #expect(!ClaudeInputBoxParser.isPastedTextToken("[Image #1]"))
     }
 
+    /// Claude Code 2.1.358 draws a named session's name in the box's top border.
+    @Test func aNamedSessionsBoxReads() {
+        let rule = String(repeating: "─", count: 60)
+        let named = String(repeating: "─", count: 36) + " add-next-low-function ─"
+        func parse(_ input: String) -> ClaudeInputBox {
+            ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n\r\n\(named)\r\n\(input)\r\n\(rule)\r\n  status")
+        }
+        #expect(parse("❯\u{A0}\u{1B}[2myes, commit src and test\u{1B}[0m") == .empty)
+        #expect(parse("❯\u{A0}fix the login bug") == .draft("fix the login bug"))
+    }
+
+    /// A name about as wide as the pane leaves one dash before it, or none.
+    @Test(arguments: ["─ fix-login-restore ─", " fix-login-restore ─", " this is a very long session name tha… ─"])
+    func aBoxWhoseNameFillsItsBorderReads(_ named: String) {
+        let rule = String(repeating: "─", count: named.count)
+        #expect(ClaudeInputBoxParser.parse(vt: "\(named)\r\n❯\u{A0}fix it\r\n\(rule)") == .draft("fix it"))
+        // A draft can quote such a border.
+        #expect(ClaudeInputBoxParser.parse(vt: "\(named)\r\n❯\u{A0}── a ─\r\n  ── b ─\r\n  c\r\n\(rule)") == .draft("── a ─\n── b ─\nc"))
+    }
+
     @Test func aBoxTallerThanTheScreenShowsItsEnd() {
         let rule = String(repeating: "─", count: 40)
         #expect(ClaudeInputBoxParser.parse(vt: "  second line\r\n\r\n  last line\r\n\(rule)\r\n  status") == .clipped("  second line\n\n  last line"))
