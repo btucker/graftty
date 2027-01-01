@@ -230,9 +230,47 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
     }
 
     func hasOpenPrompt(in pane: PaneSlotID, ownedBy sessionKey: String) -> Bool {
-        [paneAttention[pane], dismissedPrompts?[pane]].compactMap { $0 }.flatMap(\.openItems).contains {
+        !openPrompts(in: pane, ownedBy: sessionKey).isEmpty
+    }
+
+    /// Includes dismissed prompts, which still own the pane's input.
+    func openPrompts(in pane: PaneSlotID, ownedBy sessionKey: String) -> [Attention] {
+        [paneAttention[pane], dismissedPrompts?[pane]].compactMap { $0 }.flatMap(\.openItems).filter {
             $0.source == .agentStop && $0.providerSessionKey == sessionKey
         }
+    }
+
+    /// A question's hook runs before Codex opens the dialog, and Codex waits up to two seconds for that hook.
+    private static let codexHookSettles: TimeInterval = 5
+
+    /// Ends the pane's Codex prompts whose conversations no longer wait (AGENT-3.75, AGENT-3.77, AGENT-3.78).
+    mutating func endCodexPrompts(in pane: PaneSlotID, stillWaiting: Set<String>, readAt: Date) -> Bool {
+        endCodexPrompts(in: pane, reportedBefore: readAt, askedByHookBefore: readAt - Self.codexHookSettles) { key in
+            AgentHookAttentionIdentity.codexThreadID(of: key).map { !stillWaiting.contains($0) } ?? stillWaiting.isEmpty
+        }
+    }
+
+    mutating func endCodexServerPrompts(in pane: PaneSlotID) -> Bool {
+        endCodexPrompts(in: pane, reportedBefore: .distantFuture, askedByHookBefore: .distantPast) { _ in true }
+    }
+
+    private mutating func endCodexPrompts(in pane: PaneSlotID, reportedBefore: Date, askedByHookBefore: Date,
+                                          where isOver: (String) -> Bool) -> Bool {
+        func isOverCodexPrompt(_ prompt: Attention) -> Bool {
+            prompt.providerSessionKey.map { AgentHookAttentionIdentity.isCodexKey($0) && isOver($0) } == true
+        }
+        func remaining(_ attention: Attention) -> Attention? {
+            attention
+                .ending(.toolCall(Attention.codexServerCall), of: isOverCodexPrompt, at: reportedBefore)?
+                .ending(.all, of: { $0.isSubagentPrompt && isOverCodexPrompt($0) }, at: reportedBefore)?
+                .ending(.all, of: isOverCodexPrompt, at: askedByHookBefore)
+        }
+        let (shown, dismissed) = (paneAttention[pane], dismissedPrompts?[pane])
+        let (shownLeft, dismissedLeft) = (shown.flatMap(remaining), dismissed.flatMap(remaining))
+        guard shownLeft != shown || dismissedLeft != dismissed else { return false }
+        paneAttention[pane] = shownLeft
+        dismissedPrompts?[pane] = dismissedLeft
+        return true
     }
 
     private mutating func rememberDismissed(_ attention: Attention, in pane: PaneSlotID) {
