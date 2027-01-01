@@ -6536,6 +6536,50 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
 
+### CHAT-6.x
+
+**CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
+
+**CHAT-6.2** When the user picks the picked choice again, the application shall clear the pick.
+
+**CHAT-6.3** When a question arrives, the application shall preselect a choice only if the agent suggested it and declared an effect that is reversible, removes nothing and has no limits.
+
+**CHAT-6.4** The application shall let the user send a note as the answer without picking a choice.
+
+**CHAT-6.5** When a question arrives while the user is typing, the application shall keep the draft and shall not send an answer on the next Return.
+
+**CHAT-6.6** When the user chooses to write a message instead of answering, the application shall fold the question to one line and give the message box back without answering.
+
+**CHAT-6.7** If an answer cannot be sent, then the application shall keep the choice and the note, and shall say whether sending again is safe.
+
+**CHAT-6.8** If sending an answer to a question fails twice and the agent can be restarted, then the application shall offer to restart it and send the answer as a message.
+
+**CHAT-6.9** While a choice that deletes something is picked, the application shall show what goes, what stays and what was not checked.
+
+**CHAT-6.10** While the limits of a picked choice need more room than the question has, the application shall let them scroll, keep the send button on screen, and leave a third of the height to the conversation.
+
+**CHAT-6.11** After the user answers, the application shall offer the next agent that needs the user until the user opens it, writes a message or dismisses it.
+
+**CHAT-6.12** When the user sends the same answer again after its outcome was unknown, the application shall send it with the same ID, and shall give a changed answer a new one.
+
+**CHAT-6.20** When a plan waits for approval beside a side panel that is free, the application shall open the whole plan there once, and shall not replace what the user opened.
+
+**CHAT-6.21** The application shall offer every mode the agent offers for a plan except bypassPermissions, and shall always offer to ask for changes.
+
+**CHAT-6.22** While an approval is open, the application shall show its reason, its command or diff, and its folder, with Approve and Decline.
+
+**CHAT-6.23** The application shall offer to allow an approval for the session only while the agent names the exact rule, and shall show that rule.
+
+**CHAT-6.24** If an ask cannot be answered in Chat, then the application shall say so and offer the agent's terminal.
+
+**CHAT-6.30** The application shall give the question's sheet four heights: only its title, low at no more than two thirds of the space under the header, full, and typing.
+
+**CHAT-6.31** When the user reads back more than 60 points while the question's sheet is low, the application shall drop the sheet to its title.
+
+**CHAT-6.32** While the question is a sheet over the conversation, the application shall leave room for the covered height under the conversation's last text.
+
+**CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
