@@ -1,7 +1,6 @@
 import GrafttyProtocol
 import SwiftUI
 
-/// What the work produced.
 struct ResultsRow: View {
     let results: [ConversationResult]
     let rowID: String

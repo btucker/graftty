@@ -82,6 +82,31 @@ struct ConversationPartsTests {
         }
     }
 
+    @Test func aLineThatOnlyLooksLikeALinkDefinitionIsShownOnce() {
+        let body = (0 ..< 30).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }.joined(separator: "\n\n")
+        let parts = split(message("[Note]: the build is slow today\n\n" + body))
+        #expect(parts.count > 1)
+        #expect(texts(parts).filter { $0.contains("the build is slow today") }.count == 1)
+    }
+
+    @Test func aTableRightBelowTextStillSplits() {
+        let source = (0 ..< 30).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }.joined(separator: "\n\n")
+            + "\n\nThe results:\n" + table(rows: 100) + "\n\nThat is all."
+        let parts = split(message(source))
+        #expect(parts.count > 10)
+        let blocks = texts(parts).flatMap(AgentChatMarkdown.blocks)
+        #expect(blocks.filter { String($0.text.characters) == "The results:" }.count == 1)
+        #expect(blocks.flatMap { $0.tableRows.dropFirst() }.map { String($0[0].characters) } == (0 ..< 100).map { "row \($0)" })
+    }
+
+    @Test func aPartOfACodeBlockKnowsTheWholeBlock() {
+        let code = ((0 ..< 60).map { "line \($0)" } + ["}"]).joined(separator: "\n")
+        let source = "Close it with }\n\n```\n\(code)\n```"
+        let parts = split(message(source))
+        #expect(parts.count == 3)
+        for index in 1 ... 2 { #expect(ConversationMarkdownParts.wholeCode(at: index, in: source) == code) }
+    }
+
     @Test func aGrowingMessageKeepsTheEarlierPartsUnchanged() {
         let paragraphs = (0 ..< 40).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }
         let before = split(message(paragraphs[..<30].joined(separator: "\n\n")))

@@ -152,6 +152,7 @@ private struct DeliveryLine: View {
     let isWorking: Bool
     let context: ConversationRowContext
     @State private var refusal: String?
+    @State private var isWaiting = false
 
     var body: some View {
         if let (text, actions) = ConversationDeliveryText.words(message, isWorking: isWorking) {
@@ -161,6 +162,7 @@ private struct DeliveryLine: View {
             }
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
+            .onChange(of: delivery) { refusal = nil }
         }
     }
 
@@ -180,8 +182,13 @@ private struct DeliveryLine: View {
     }
 
     private func perform(_ command: ConversationCommand, then: @escaping @MainActor () -> Void = {}) {
+        guard !isWaiting else { return }
+        isWaiting = true
         Task { @MainActor in
-            switch await context.model.perform(command) {
+            let outcome = await context.model.perform(command)
+            isWaiting = false
+            refusal = nil
+            switch outcome {
             case .accepted: then()
             case .refused(let reason): refusal = reason
             case .uncertain, .alreadyAnswered, .unknown: refusal = "It’s not known whether that worked."

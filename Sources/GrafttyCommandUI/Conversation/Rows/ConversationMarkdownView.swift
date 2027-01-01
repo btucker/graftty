@@ -128,7 +128,7 @@ private struct ConversationCodeBlock: View {
     /// All of the block, also when this is only a part of it.
     private var whole: String {
         guard part.place.join != .none, let message = context.open.wholeText(of: part.place.rowID) else { return code }
-        return AgentChatMarkdown.blocks(message).lazy.map { String($0.text.characters) }.first { $0.contains(code) } ?? code
+        return ConversationMarkdownParts.wholeCode(at: part.place.index, in: message) ?? code
     }
 
     var body: some View {

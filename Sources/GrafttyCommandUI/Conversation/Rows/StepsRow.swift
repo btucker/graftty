@@ -97,7 +97,6 @@ private struct StepLine: View {
     }
 }
 
-/// How many lines were added and removed.
 struct ChangedLines: View {
     let added: Int?
     let removed: Int?

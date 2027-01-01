@@ -1,7 +1,6 @@
 import Foundation
 import GrafttyProtocol
 
-/// The words for steps.
 enum ConversationStepText {
     static func summary(_ group: ConversationStepGroup) -> String {
         var parts = [group.steps.count == 1 ? "1 step" : "\(group.steps.count) steps"]

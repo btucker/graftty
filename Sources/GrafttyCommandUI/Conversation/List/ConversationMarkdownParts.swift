@@ -51,6 +51,16 @@ enum ConversationMarkdownParts {
         }
     }
 
+    /// All lines of the code block that the piece at `index` is a part of.
+    static func wholeCode(at index: Int, in source: String) -> String? {
+        let pieces = split(source)
+        guard pieces.indices.contains(index), case .code = pieces[index].join,
+              let first = pieces[...index].lastIndex(where: { if case .code(above: false, _) = $0.join { true } else { false } }),
+              let last = pieces[index...].firstIndex(where: { if case .code(_, below: false) = $0.join { true } else { false } }) else { return nil }
+        // Each piece has a fence above and below its lines.
+        return pieces[first ... last].flatMap { $0.text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().dropLast() }.joined(separator: "\n")
+    }
+
     private struct Block {
         enum Kind { case code(info: String, literal: String), table(cellSizes: [[Int]]), other }
         /// Counted from zero.
@@ -103,12 +113,13 @@ enum ConversationMarkdownParts {
         return longest
     }
 
-    /// The parser resolves link definitions and leaves no node for them, so they are lines outside every block's code.
+    /// The parser resolves link definitions and leaves no node for them, so alone they have no block.
     private static func linkDefinitions(in lines: [String], blocks: [Block]) -> [String] {
         var code = IndexSet()
         for block in blocks { if case .code = block.kind { code.insert(integersIn: block.start ..< max(block.start + 1, block.end)) } }
         return lines.indices.filter { index in
             !code.contains(index) && lines[index].range(of: #"^ {0,3}\[[^\]^][^\]]*\]:\s*\S"#, options: .regularExpression) != nil
+                && parse(lines[index], lineCount: 1).isEmpty
         }.map { lines[$0] }
     }
 
@@ -127,9 +138,17 @@ enum ConversationMarkdownParts {
         defer { cmark_node_free(root) }
         var blocks: [Block] = []
         for node in children(of: root) {
-            let start = Int(cmark_node_get_start_line(node)) - 1, end = Int(cmark_node_get_end_line(node))
+            let type = String(cString: cmark_node_get_type_string(node)), end = Int(cmark_node_get_end_line(node))
+            var start = Int(cmark_node_get_start_line(node)) - 1
+            // When text stands right above a table, the parser gives the table the line of the text, and the text none.
+            if type == "table" {
+                let body = children(of: node).dropFirst().first.map { Int(cmark_node_get_start_line($0)) } ?? end + 1
+                start = body - 3
+            } else if start < 0, let table = cmark_node_next(node) {
+                start = Int(cmark_node_get_start_line(table)) - 1
+            }
             guard start >= blocks.last?.start ?? 0, start < lineCount else { return [] }
-            let kind: Block.Kind = switch String(cString: cmark_node_get_type_string(node)) {
+            let kind: Block.Kind = switch type {
             case "code_block":
                 .code(info: cmark_node_get_fence_info(node).map { String(cString: $0) } ?? "",
                       literal: cmark_node_get_literal(node).map { String(cString: $0) } ?? "")

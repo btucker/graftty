@@ -9,22 +9,17 @@ struct AskRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ConversationMetrics.blockSpacing) {
+            let outcome = ConversationAskText.outcome(ask)
             switch ask.state {
-            case .open: quiet(ConversationAskText.open)
-            case .answered(let summary):
+            case .open: quiet(outcome)
+            case .answered:
                 question
                 ConversationBubble(context: context) {
-                    Text(verbatim: summary.isEmpty ? "Answered" : summary).conversationText(context.metrics.body).textSelection(.enabled)
+                    Text(verbatim: outcome).conversationText(context.metrics.body).textSelection(.enabled)
                 }
-            case .withdrawn:
+            case .withdrawn, .interrupted, .unknown:
                 question
-                quiet("No longer needed")
-            case .interrupted:
-                question
-                quiet("Stopped before you answered")
-            case .unknown:
-                question
-                quiet(UnknownRow.words)
+                quiet(outcome)
             }
         }
     }
@@ -53,7 +48,15 @@ struct AskRow: View {
 }
 
 enum ConversationAskText {
-    static let open = "Asked you"
+    static func outcome(_ ask: ConversationAsk) -> String {
+        switch ask.state {
+        case .open: "Asked you"
+        case .answered(let summary): summary.isEmpty ? "Answered" : summary
+        case .withdrawn: "No longer needed"
+        case .interrupted: "Stopped before you answered"
+        case .unknown: UnknownRow.words
+        }
+    }
 
     static func questions(_ ask: ConversationAsk) -> [String] {
         switch ask.kind {

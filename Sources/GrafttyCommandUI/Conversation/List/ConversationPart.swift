@@ -105,7 +105,7 @@ struct ConversationRowSetting: Equatable {
     var workingSince: Date?
 
     static func all(in request: ConversationRequest) -> [Self] {
-        let isWorking = request.state == .working
+        let isWorking = request.state == .working, goesOn = isWorking || request.state == .needsYou
         var since: Date?
         return request.rows.enumerated().map { index, row in
             var setting = Self()
@@ -117,7 +117,7 @@ struct ConversationRowSetting: Equatable {
                     setting.isAdded = isAdded(row, at: index)
                     setting.isWorking = isWorking
                 } else {
-                    setting.wasCutOff = !message.isComplete && !isWorking
+                    setting.wasCutOff = !message.isComplete && !goesOn
                 }
             case .steps(let group) where group.isCurrent: setting.workingSince = since ?? group.steps.first?.at
             default: break

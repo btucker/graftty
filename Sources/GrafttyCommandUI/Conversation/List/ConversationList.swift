@@ -56,6 +56,7 @@ public struct ConversationList: View {
         return ConversationListHost(model: model, requests: model.view.requests, render: render, look: look, open: open,
                                     openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset,
                                     loadEarlier: loadEarlier, place: place ?? ownPlace, isRead: isRead, isUsed: isUsed)
+            .id(ObjectIdentifier(model))
     }
 }
 
@@ -74,7 +75,10 @@ struct ConversationListLook: Equatable {
     private(set) var outputs: [String: ConversationStepOutput] = [:]
     @ObservationIgnored fileprivate var rows: [String: ConversationRow] = [:]
     @ObservationIgnored private var lastToggled: String?
+    @ObservationIgnored private var lastLoaded: String?
     @ObservationIgnored private var loading: [String: Task<Void, Never>] = [:]
+    /// Steps opened while they ran. Until they end, their records hold what they print.
+    @ObservationIgnored private var running: [String: (partID: String, load: Detail)] = [:]
     private static let mostBytes = 4_000_000
 
     /// The part that holds what was clicked stays where it is.
@@ -87,27 +91,41 @@ struct ConversationListLook: Equatable {
         guard case .step(let step) = record.body else { return }
         lastToggled = partID
         if outputs.removeValue(forKey: record.id) != nil {
+            running[record.id] = nil
             loading.removeValue(forKey: record.id)?.cancel()
             return
         }
         outputs[record.id] = .loading
-        loading[record.id] = Task {
+        if step.state == .running { running[record.id] = (partID, load) } else { loadOutput(of: step, record.id, in: partID, load) }
+    }
+
+    fileprivate func loadWhatEnded(in group: ConversationStepGroup) {
+        guard !running.isEmpty else { return }
+        for record in group.steps {
+            guard case .step(let step) = record.body, step.state != .running, let (partID, load) = running.removeValue(forKey: record.id) else { continue }
+            loadOutput(of: step, record.id, in: partID, load)
+        }
+    }
+
+    private func loadOutput(of step: ConversationStep, _ id: String, in partID: String, _ load: @escaping Detail) {
+        loading[id] = Task {
             var whole = Data()
             while whole.count < Self.mostBytes {
-                guard let part = await load(record.id, whole.count) else {
-                    if whole.isEmpty { return finish(record.id, step.outputBytes == 0 ? .text([]) : .missing) }
+                guard let part = await load(id, whole.count) else {
+                    if whole.isEmpty { return finish(id, step.outputBytes == 0 ? .text([]) : .missing, in: partID) }
                     break
                 }
                 if part.isEmpty || Task.isCancelled { break }
                 whole.append(part)
             }
             let output = await Task.detached { [whole] in ConversationStepOutput(whole, of: step) }.value
-            finish(record.id, output)
+            finish(id, output, in: partID)
         }
     }
 
-    private func finish(_ id: String, _ output: ConversationStepOutput) {
+    private func finish(_ id: String, _ output: ConversationStepOutput, in partID: String) {
         guard !Task.isCancelled, outputs[id] != nil else { return }
+        lastLoaded = partID
         outputs[id] = output
         loading[id] = nil
     }
@@ -117,9 +135,10 @@ struct ConversationListLook: Equatable {
         return message.text
     }
 
-    fileprivate func takeLastToggled() -> String? {
-        defer { lastToggled = nil }
-        return lastToggled
+    /// What stays where it is: the part someone just clicked in, also when its output comes later and they have not moved on.
+    fileprivate func takeHeld(touchedID: String?) -> String? {
+        defer { (lastToggled, lastLoaded) = (nil, nil) }
+        return lastToggled ?? (lastLoaded == touchedID ? lastLoaded : nil)
     }
 }
 
@@ -195,7 +214,7 @@ private struct ConversationListHost {
             }
             split = next
             host.open.rows = next.mapValues(\.row)
-            engine.show(parts, holding: host.open.takeLastToggled())
+            engine.show(parts, holding: host.open.takeHeld(touchedID: engine.touchedID))
         }
 
         // MARK: What the user has read
@@ -247,6 +266,9 @@ private struct ConversationListHost {
             show(host, in: view)
         }
 
+        func jumpStopped() { host?.place.jumpStopped() }
+        func restored() { if let host { host.place.placeChanged(in: host.model.view.moments) } }
+
         /// What was kept open under the reader's eyes folds once it is off screen.
         func placeChanged(in view: ConversationListView) {
             guard let host else { return }
@@ -258,6 +280,7 @@ private struct ConversationListHost {
             let isOpen = host.openIDs.contains(row.id)
             var outputs: [String: ConversationStepOutput] = [:]
             if isOpen, !host.outputs.isEmpty, case .steps(let group) = row.content {
+                host.open.loadWhatEnded(in: group)
                 for step in group.steps { outputs[step.id] = host.outputs[step.id] }
             }
             if let known = split[row.id], known.isOpen == isOpen, known.setting == setting, known.outputs == outputs, known.row == row { return known }
@@ -273,6 +296,8 @@ private struct ConversationListHost {
         if case .reading(let rowID, let offset) = model.follow { view.engine.restore(rowID: rowID, offset: offset) }
         view.isShownChanged = { [weak coordinator, weak view] isShown in if let view { coordinator?.isShownChanged(isShown, view) } }
         view.engine.rowsShown = { [weak coordinator, weak view] in if let view { coordinator?.saw(view) } }
+        view.engine.jumpStopped = { [weak coordinator] in coordinator?.jumpStopped() }
+        view.engine.restored = { [weak coordinator] in coordinator?.restored() }
         view.engine.placeChanged = { [weak model, weak coordinator, weak view] in
             guard let model, let view else { return }
             let engine = view.engine!

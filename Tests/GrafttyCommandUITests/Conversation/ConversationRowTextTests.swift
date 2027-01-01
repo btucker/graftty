@@ -104,6 +104,8 @@ struct ConversationOwnTextTests {
         let paste = try #require(ConversationOwnText.beginning(of: String(repeating: "word ", count: 4_000)))
         #expect(paste.count <= 600 && paste.hasSuffix("word"))
         #expect(ConversationOwnText.beginning(of: String(repeating: "x", count: 4_000))?.count == 600)
+        #expect(ConversationOwnText.beginning(of: "Look: " + String(repeating: "長", count: 4_000))?.count == 600, "The only space is near the start")
+        #expect(ConversationOwnText.beginning(of: String(repeating: "👩‍👩‍👧", count: 100)) == nil, "Nothing would be left to show")
     }
 }
 

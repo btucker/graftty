@@ -41,6 +41,10 @@ struct ConversationListMotion {
     var spokenText: (ConversationPart) -> String = { _ in "" }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
+    /// Called when the reader stops a jump before it arrives.
+    var jumpStopped: () -> Void = {}
+    /// Called once the page is where `restore` wanted it.
+    var restored: () -> Void = {}
     /// Called when other rows can be on screen, and the page is where it should be.
     var rowsShown: () -> Void = {}
     /// Nil when everything is loaded.
@@ -68,7 +72,7 @@ struct ConversationListMotion {
     /// The first row when earlier rows were last asked for.
     private var askedAbove: String?
     /// The part someone just opened or closed something in. It may still grow.
-    private var touchedID: String?
+    private(set) var touchedID: String?
 
     private static let overscan: CGFloat = 300
     private static let mostSpareCells = 8
@@ -132,9 +136,8 @@ struct ConversationListMotion {
     func viewportChanged() {
         guard !isMoving else { return }
         if surface.viewport.size != size { return resized() }
-        touchedID = nil
         // A list without a size or rows also says that it moved.
-        if size.width > 0, !parts.isEmpty { wanted = nil }
+        guard size.width > 0, !parts.isEmpty else { return }
         readerTouched()
         trimSlack()
         noteWhetherAtEnd()
@@ -146,6 +149,11 @@ struct ConversationListMotion {
 
     /// A finger on the page stops it, before it has moved.
     func readerTouched() {
+        if !parts.isEmpty {
+            if glide != nil || wanted != nil { jumpStopped() }
+            wanted = nil
+        }
+        touchedID = nil
         glide = nil
         surface.stopGliding()
     }
@@ -171,13 +179,23 @@ struct ConversationListMotion {
     }
 
     private func restoreWhenPossible() {
-        guard let place = wanted, index[place.rowID] != nil, surface.viewport.width > 0 else { return }
+        guard let place = wanted, isPlaced, surface.viewport.width > 0, let found = find(place.rowID, offset: place.offset) else { return }
         wanted = nil
-        if place.animated { return scroll(to: place.rowID, offset: place.offset, animated: true) }
+        if place.animated { return scroll(to: found.id, offset: found.offset, animated: true) }
         isFollowing = false
-        settle(keeping: .init(id: place.rowID, top: -place.offset))
+        settle(keeping: .init(id: found.id, top: -found.offset))
         noteWhetherAtEnd()
+        restored()
     }
+
+    /// Since someone noted the row, it can have folded into a steps line.
+    private func find(_ rowID: String, offset: CGFloat) -> (id: String, offset: CGFloat)? {
+        if index[rowID] != nil { return (rowID, offset) }
+        return parts.first { $0.place.index == 0 && $0.row.shows(rowID) }.map { ($0.id, min(0, offset)) }
+    }
+
+    /// False while the list has rows that it could not place, because it has no width.
+    private var isPlaced: Bool { placement.count == parts.count }
 
     var isGliding: Bool { glide != nil }
 
@@ -185,25 +203,30 @@ struct ConversationListMotion {
     func scroll(to rowID: String, offset: CGFloat, animated: Bool) { scroll(to: rowID, offset: offset, animated: animated, now: CACurrentMediaTime()) }
 
     func scrollToEnd(animated: Bool) {
+        wanted = nil
+        touchedID = nil
+        if !isPlaced { isFollowing = true }
         guard let last = parts.indices.last, !isFollowing else { return placeChanged() }
         scroll(to: parts[last].id, offset: endOffset - placement.tops[last], animated: animated, isToEnd: true)
     }
 
     func scroll(to rowID: String, offset: CGFloat = 0, animated: Bool, now: Double = CACurrentMediaTime(), isToEnd: Bool = false) {
-        guard let row = index[rowID] else {
+        guard isPlaced, let (id, offset) = find(rowID, offset: offset), let row = index[id] else {
             wanted = (rowID, offset, animated)
             return askForEarlierRows()
         }
         wanted = nil
+        touchedID = nil
         isFollowing = false
-        // The ends of the page can keep the row from getting there.
-        let target = min(max(0, placement.tops[row] + offset), endOffset)
-        let away = surface.viewport.minY - target
+        let away = surface.viewport.minY - goal(row, offset)
         let distance = animated && !reduceMotion ? min(max(away, -motion.longJump), motion.longJump) : 0
-        glide = distance != 0 ? .init(target: rowID, offset: offset, distance: distance, start: now, isToEnd: isToEnd) : nil
-        settle(keeping: .init(id: rowID, top: -offset - distance))
+        glide = distance != 0 ? .init(target: id, offset: offset, distance: distance, start: now, isToEnd: isToEnd) : nil
+        settle(keeping: .init(id: id, top: glide == nil ? -offset : placement.tops[row] - goal(row, offset) - distance))
         if glide == nil { surface.stopGliding(); arrive(isToEnd: isToEnd) } else { surface.startGliding() }
     }
+
+    /// Where the top edge ends up. The ends of the page can keep the row from getting there.
+    private func goal(_ row: Int, _ offset: CGFloat) -> CGFloat { min(max(0, placement.tops[row] + offset), endOffset) }
 
     func scrollToStart() { if let first = parts.first { scroll(to: first.id, animated: true) } }
 
@@ -211,8 +234,10 @@ struct ConversationListMotion {
         guard let glide else { return surface.stopGliding() }
         let progress = min(1, max(0, (now - glide.start) / motion.duration))
         let left = glide.distance * pow(1 - progress, 3)
-        settle(keeping: .init(id: glide.target, top: -glide.offset - left))
-        if progress >= 1 {
+        if progress < 1, let row = index[glide.target] {
+            settle(keeping: .init(id: glide.target, top: placement.tops[row] - goal(row, glide.offset) - left))
+        } else {
+            settle(keeping: .init(id: glide.target, top: -glide.offset))
             self.glide = nil
             surface.stopGliding()
             arrive(isToEnd: glide.isToEnd)
@@ -257,8 +282,9 @@ struct ConversationListMotion {
     }
 
     private func anchor(evenWhenFollowing: Bool = false) -> Anchor? {
+        guard isPlaced else { return nil }
         if let glide, let row = index[glide.target] { return .init(id: glide.target, top: placement.tops[row] - surface.viewport.minY) }
-        guard evenWhenFollowing || !isFollowing, placement.count == parts.count else { return nil }
+        guard evenWhenFollowing || !isFollowing else { return nil }
         let top = surface.viewport.minY
         let visible = placement.rows(from: top, to: surface.viewport.maxY).filter { measured.contains(parts[$0].id) }
         // A row cut by the top edge can wrap anew above it. The first one whose top shows cannot move unseen.
@@ -268,7 +294,7 @@ struct ConversationListMotion {
     }
 
     private func anchor(on rowID: String) -> Anchor? {
-        index[rowID].map { .init(id: rowID, top: placement.tops[$0] - surface.viewport.minY) }
+        distanceFromTop(of: rowID).map { .init(id: rowID, top: $0) }
     }
 
     // MARK: Layout
@@ -297,7 +323,7 @@ struct ConversationListMotion {
 
     private func askForEarlierRows() {
         guard !parts.isEmpty else { return }
-        let isMissingRow = wanted.map { index[$0.rowID] == nil } ?? false
+        let isMissingRow = wanted.map { find($0.rowID, offset: 0) == nil } ?? false
         guard surface.viewport.minY < surface.viewport.height || isMissingRow else { return askedAbove = nil }
         guard let loadEarlier else {
             if isMissingRow { wanted = nil }
@@ -374,27 +400,34 @@ struct ConversationListMotion {
 
     /// Whether the reader can see any of the row now.
     func isOnScreen(_ rowID: String) -> Bool {
-        placement.count == parts.count && !isCovered
+        isPlaced && !isCovered
             && placement.rows(from: surface.viewport.minY, to: surface.viewport.maxY - bottomInset).contains { parts[$0].place.rowID == rowID }
     }
     /// The rows whose end the reader can see.
     var seenRowIDs: [String] {
-        guard placement.count == parts.count, !isCovered else { return [] }
+        guard isPlaced, !isCovered else { return [] }
         let end = surface.viewport.maxY - bottomInset
         return placement.rows(from: surface.viewport.minY, to: end).filter { parts[$0].place.isLast && placement.frame(of: $0, width: size.width).maxY <= end + 1 }
             .map { parts[$0].place.rowID }
     }
-    func distanceFromTop(of rowID: String) -> CGFloat? { index[rowID].map { placement.tops[$0] - surface.viewport.minY } }
+    func distanceFromTop(of rowID: String) -> CGFloat? { isPlaced ? index[rowID].map { placement.tops[$0] - surface.viewport.minY } : nil }
     private var isCovered: Bool { surface.viewport.height <= bottomInset }
 
     var shownIDs: [String] { shown.keys.sorted { index[$0]! < index[$1]! } }
     var keptCells: Int { shown.count + spare.count }
     func shownView(at row: Int) -> PlatformListView? { shown[parts[row].id]?.cell.view }
-    func frame(at row: Int) -> CGRect { placement.frame(of: row, width: size.width) }
+    func frame(at row: Int) -> CGRect { isPlaced ? placement.frame(of: row, width: size.width) : .zero }
     func row(of view: PlatformListView) -> Int? { shown.first { $0.value.cell.view === view }.flatMap { index[$0.key] } }
     func cellFrame(_ id: String) -> CGRect? { shown[id]?.cell.view.frame }
     var cellBottomOfLastRow: CGFloat { placement.height }
     func topOfRow(_ id: String) -> CGFloat? { index[id].map { placement.tops[$0] } }
 
     func spokenText(at row: Int) -> String { spokenText(parts[row]) }
+}
+
+private extension ConversationRow {
+    func shows(_ recordID: String) -> Bool {
+        if case .steps(let group) = content { return group.steps.contains { $0.id == recordID } || group.notes.contains { $0.id == recordID } }
+        return id == recordID
+    }
 }

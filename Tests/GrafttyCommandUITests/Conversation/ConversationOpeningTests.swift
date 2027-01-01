@@ -57,6 +57,21 @@ struct ConversationOpeningTests {
         #expect(reading.newlyRead(in: all, neverRead: false) { _ in false }.isEmpty)
     }
 
+    @Test func theFirstReadingOnlyMovesForward() {
+        let all = requests([row("a"), row("b"), row("c"), row("d"), row("e")])
+        var reading = ConversationReading(), read: Set<String> = []
+        func position(seeing id: String) -> String? {
+            reading.saw([id], isUsed: true)
+            let rows = reading.newlyRead(in: all, neverRead: true, isRead: read.contains)
+            read.formUnion(rows)
+            return rows.last
+        }
+        #expect(position(seeing: "b") == "b")
+        #expect(position(seeing: "a") == nil, "The position is already after a")
+        #expect(position(seeing: "d") == nil, "c was passed over")
+        #expect(position(seeing: "c") == "d")
+    }
+
     // MARK: Key moments
 
     private final class List: ConversationListControl {

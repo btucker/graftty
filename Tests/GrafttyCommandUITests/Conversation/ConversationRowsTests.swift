@@ -28,7 +28,7 @@ struct ConversationRowsTests {
     private func part(_ content: ConversationRow.Content) -> ConversationPart { ConversationPart.parts(of: .init(id: "r", content: content), isOpen: false)[0] }
 
     /// Hosts the view for a check of what it says, once `words` are there.
-    private func whenItSays(_ words: String, _ view: some View, width: CGFloat = 600, _ check: (NSView) throws -> Void = { _ in }) async throws {
+    private func whenItSays(_ words: String, _ view: some View, width: CGFloat = 600, _ check: @MainActor (NSView) async throws -> Void = { _ in }) async throws {
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: width, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
@@ -40,7 +40,7 @@ struct ConversationRowsTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(accessibilityContainsText(words, in: host))
-        try check(host)
+        try await check(host)
     }
 
     @Test("""
@@ -114,6 +114,17 @@ struct ConversationRowsTests {
             }
         }
         return count
+    }
+
+    @Test func aDeletedFileHasItsName() {
+        let diff = "diff --git a/old.swift b/old.swift\ndeleted file mode 100644\n--- a/old.swift\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n"
+        let output = ConversationStepOutput(Data(diff.utf8), of: .init(tool: "Bash", state: .finished))
+        #expect(output == .diff([.init(kind: .heading, text: "old.swift"), .init(kind: .heading, text: "@@ -1 +0,0 @@"), .init(kind: .removed, text: "gone")]))
+    }
+
+    @Test func aChangeWithoutLinesIsShownAsItCame() {
+        let diff = "diff --git a/a.png b/b.png\nsimilarity index 100%\nrename from a.png\nrename to b.png"
+        #expect(ConversationStepOutput(Data(diff.utf8), of: .init(tool: "Bash", state: .finished)).copyText == diff)
     }
 
     @Test func aChangedFileIsNamedOnce() {
@@ -199,6 +210,7 @@ struct ConversationRowsTests {
             #expect(accessibilityContainsText("Ship it now?", in: $0) == showsQuestion)
             #expect(accessibilityContainsText("The order matters.", in: $0) == showsQuestion)
         }
+        #expect(ConversationSpokenText.text(row, agentName: "Claude").contains(words))
     }
 
     @Test("""
@@ -215,6 +227,37 @@ struct ConversationRowsTests {
         #expect(words(.uncertain)?.1 == [], "It may have arrived")
         #expect(words(.seen)?.0 == "Seen")
         #expect(words(.seen, working: false) == nil)
+    }
+
+    @Test func aSecondTryReplacesWhatTheFirstOneSaid() async throws {
+        let attempts = Attempts()
+        let model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { _ in await attempts.next() }))
+        let record = ConversationRecord(id: "r", actor: .user, body: .message(.init(text: "Hi", delivery: .failed(retrySafe: true))))
+        try await whenItSays("Send again", ConversationRowView(part: part(.message(record)), context: context(model))) { host in
+            #expect(accessibilityPress(label: "Send again", in: host))
+            #expect(accessibilityPress(label: "Send again", in: host))
+            @MainActor func waits(for words: String, isShown: Bool) async throws {
+                for _ in 0 ..< 200 where accessibilityContainsText(words, in: host) != isShown {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(accessibilityContainsText(words, in: host) == isShown)
+            }
+            try await waits(for: "Not now.", isShown: true)
+            #expect(await attempts.count == 1, "The second press came before the answer")
+            #expect(accessibilityPress(label: "Send again", in: host))
+            try await waits(for: "Not now.", isShown: false)
+        }
+    }
+
+    private actor Attempts {
+        private(set) var count = 0
+        func next() async -> ConversationOutcome {
+            count += 1
+            let isFirst = count == 1
+            try? await Task.sleep(for: .milliseconds(50))
+            return isFirst ? .refused("Not now.") : .accepted
+        }
     }
 
     @Test("""
@@ -243,6 +286,8 @@ struct ConversationRowsTests {
         #expect(working.map(\.isAdded) == [false, false, true, false])
         #expect(working[3].workingSince == at(3))
         #expect(!working[1].wasCutOff)
+        request.state = .needsYou
+        #expect(!ConversationRowSetting.all(in: request)[1].wasCutOff, "Another part of the work asks")
         request.state = .stopped
         #expect(ConversationRowSetting.all(in: request)[1].wasCutOff)
     }

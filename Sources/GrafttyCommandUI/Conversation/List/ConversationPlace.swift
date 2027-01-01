@@ -49,6 +49,9 @@ import Observation
     /// Called whenever the page came to rest or the reader moved it.
     func placeChanged(in moments: [ConversationMoment]) { if arrival == nil { readerMoved(in: moments) } else { arrived() } }
 
+    /// The reader went elsewhere before the page got there.
+    func jumpStopped() { arrival = nil }
+
     func arrived() {
         if case .row(let rowID) = arrival { mark(rowID) }
         arrival = nil

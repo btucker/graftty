@@ -11,7 +11,9 @@ enum ConversationStepOutput: Equatable, Sendable {
     init(_ data: Data, of step: ConversationStep) {
         if Self.isImage(data) { self = .image(data); return }
         let text = String(decoding: data, as: UTF8.self)
-        self = ConversationDiffLine.isDiff(text, of: step) ? .diff(ConversationDiffLine.lines(text)) : .text(ConversationTerminalText.lines(text))
+        let changes = ConversationDiffLine.isDiff(text, of: step) ? ConversationDiffLine.lines(text) : []
+        // A file that was only renamed, or is not text, has no lines.
+        self = changes.isEmpty ? .text(ConversationTerminalText.lines(text)) : .diff(changes)
     }
 
     private static func isImage(_ data: Data) -> Bool {
@@ -59,11 +61,16 @@ struct ConversationDiffLine: Equatable, Sendable {
         var lines = diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         // Before the first change, +++ and --- name files. After it, they are text.
-        var isInFile = !diff.contains("@@")
+        var isInFile = !diff.contains("@@"), before = ""
         return lines.compactMap { line in
             if line.hasPrefix("diff --git ") { isInFile = false }
             if line.hasPrefix("@@") { isInFile = true; return .init(kind: .heading, text: String(line)) }
-            guard isInFile else { return line.hasPrefix("+++ ") ? .init(kind: .heading, text: path(line)) : nil }
+            guard isInFile else {
+                if line.hasPrefix("--- ") { before = path(line, side: "a/") }
+                guard line.hasPrefix("+++ ") else { return nil }
+                let after = path(line, side: "b/")
+                return .init(kind: .heading, text: after == "/dev/null" ? before : after)
+            }
             switch line.first {
             case "+": return .init(kind: .added, text: String(line.dropFirst()))
             case "-": return .init(kind: .removed, text: String(line.dropFirst()))
@@ -73,9 +80,9 @@ struct ConversationDiffLine: Equatable, Sendable {
         }
     }
 
-    private static func path(_ line: Substring) -> String {
+    private static func path(_ line: Substring, side: String) -> String {
         let path = line.dropFirst(4)
-        return String(path.hasPrefix("b/") ? path.dropFirst(2) : path)
+        return String(path.hasPrefix(side) ? path.dropFirst(side.count) : path)
     }
 }
 

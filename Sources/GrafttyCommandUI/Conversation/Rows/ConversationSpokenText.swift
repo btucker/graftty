@@ -26,8 +26,9 @@ enum ConversationSpokenText {
             guard case .message(let message) = record.body else { return "" }
             return part.place.index == 0 ? sender(record, in: part, agentName: agentName) + ". " + message.text : message.text
         case .ask(let record):
-            guard case .ask(let ask) = record.body, ask.state != .open else { return ConversationAskText.open }
-            return (ConversationAskText.questions(ask) + [ask.why, ask.command].compactMap { $0 }).joined(separator: ". ")
+            guard case .ask(let ask) = record.body else { return "" }
+            let question = ask.state == .open ? [] : ConversationAskText.questions(ask) + [ask.why, ask.command].compactMap { $0 }
+            return (question + [ConversationAskText.outcome(ask)]).joined(separator: ". ")
         case .steps(let group):
             if let detail = part.place.detail { return text(detail) }
             if part.place.index > 0 { return group.entries.compactMap(name).joined(separator: ". ") }

@@ -247,6 +247,45 @@ struct ConversationListEngineTests {
         #expect(fixture.topOnScreen("r200") == start)
     }
 
+    @Test func aGlideToARowThatCannotReachTheTopMovesTheWholeWay() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        fixture.read(to: fixture.end - 300)
+        fixture.engine.scroll(to: "r399", animated: true, now: 10)
+        #expect(abs(fixture.top - (fixture.end - 300)) < 1)
+        fixture.engine.glide(now: 10.1)
+        #expect(fixture.top > fixture.end - 300 && fixture.top < fixture.end - 1)
+        fixture.engine.glide(now: 10.21)
+        #expect(fixture.top == fixture.end)
+    }
+
+    @Test func aJumpToARowThatIsNotLoadedEndsWhenTheReaderGoesElsewhere() throws {
+        let leaves: [(Fixture) throws -> Void] = [{ try $0.press(.pageUp) }, { $0.engine.scrollToEnd(animated: false) }, { $0.read(to: $0.top - 40) }]
+        for leave in leaves {
+            let fixture = Fixture()
+            defer { fixture.close() }
+            fixture.engine.loadEarlier = {}
+            fixture.engine.scroll(to: "earlier3", animated: true)
+            try leave(fixture)
+            let id = fixture.middleRow, before = try #require(fixture.topOnScreen(id))
+            fixture.rows = (0 ..< 50).map { Fixture.row("earlier\($0)", words: 90) } + fixture.rows
+            fixture.show()
+            #expect(fixture.topOnScreen(id) == before)
+            #expect(!fixture.engine.isGliding)
+        }
+    }
+
+    @Test func aJumpBeforeTheListHasASizeHappensOnceItHas() throws {
+        let fixture = Fixture(400, width: 0)
+        defer { fixture.close() }
+        #expect(fixture.engine.distanceFromTop(of: "r200") == nil)
+        #expect(fixture.list.documentView?.accessibilityChildren()?.count == 400)
+        fixture.engine.scroll(to: "r200", animated: false)
+        fixture.window.setContentSize(.init(width: 600, height: 800))
+        fixture.settle()
+        #expect(fixture.topOnScreen("r200") == 0)
+    }
+
     @Test func aNewGlideStartsFromWhereThePageIs() throws {
         let fixture = Fixture()
         defer { fixture.close() }
