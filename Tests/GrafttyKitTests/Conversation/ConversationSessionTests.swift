@@ -366,6 +366,27 @@ struct ConversationSessionTests {
 
     // MARK: Commands
 
+    @Test("@spec CHAT-3.34: If an agent cannot continue by itself or it is not known when its usage limit resets, then the application shall refuse to plan a continuation.")
+    func aContinuationNeedsAnAgentThatCanAndAKnownReset() async throws {
+        func outcome(_ cause: ConversationFailureCause?, capabilities: Set<String> = [ConversationSettings.continueAfterLimit],
+                     then more: [ConversationEvent] = [], isPlanned: Bool = true) async throws -> (ConversationOutcome, [ConversationCommand]) {
+            let end = ConversationEvent.record(.init(id: "e", turnID: "t1", actor: .agent, failureCause: cause, body: .turn(.ended(.failed("No.")))))
+            let connection = ScriptedConnection(history: [.settings(.init(capabilities: capabilities)), Sample.you("u1"), Sample.start("t1"), end] + more)
+            let session = try await session(connection)
+            return (await session.perform(.continueAfterLimit(isPlanned)), await connection.performed)
+        }
+        let limit = ConversationFailureCause.usageLimit(resetsAt: .distantFuture)
+        #expect(try await outcome(limit) == (.accepted, [.continueAfterLimit(true)]))
+        #expect(try await outcome(limit, then: [Sample.record("m", .message(.init(text: "Hi", delivery: .held(blocked: nil))), actor: .user)]).0 == .accepted)
+        for cause in [nil, .signedOut, .usageLimit(resetsAt: nil), .usageLimit(resetsAt: .distantPast)] as [ConversationFailureCause?] {
+            let (outcome, performed) = try await outcome(cause)
+            guard case .refused = outcome else { Issue.record("\(String(describing: cause)) gave \(outcome)"); continue }
+            #expect(performed.isEmpty)
+        }
+        guard case .refused = try await outcome(limit, capabilities: ["stop"]).0 else { Issue.record("not refused"); return }
+        #expect(try await outcome(nil, isPlanned: false) == (.accepted, [.continueAfterLimit(false)]))
+    }
+
     @Test("@spec CHAT-3.7: When a device sends the same message again, the application shall give it the outcome of the first and not send it to the agent twice.")
     func aMessageIsSentOnce() async throws {
         let attempts = Counter()

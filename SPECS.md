@@ -6596,6 +6596,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
 
+**CHAT-3.29** When a usage limit resets and the user planned to continue, the application shall send the agent one message to go on, and only once.
+
+**CHAT-3.30** If it is not known when a usage limit resets, then the application shall refuse to plan a continuation and shall not hold a message for it.
+
+**CHAT-3.31** While a usage limit with a known reset time lasts, the application shall hold what the user sends until the reset, and shall then send it once, in place of a planned continuation.
+
+**CHAT-3.32** When a turn fails or is cut off for a reason that the agent reports, the application shall give its request that reason as well as its state.
+
+**CHAT-3.33** When Claude reports that a usage limit or a missing sign-in ended a turn, the application shall take the reason and the reset time from that report, never from the words of an answer.
+
+**CHAT-3.34** If an agent cannot continue by itself or it is not known when its usage limit resets, then the application shall refuse to plan a continuation.
+
 **CHAT-3.35** When the user takes a message back and then sends it again, the application shall pass it to the agent again.
 
 ### CHAT-4.x

@@ -286,6 +286,11 @@ public actor ConversationSession {
             return await answer(command, askID: askID, answerID: answerID, decision: decision, mode: mode, note: note)
         case .takeBack(let id): return await takeBack(command, id: id)
         case .setMode(Self.unguardedMode): return .refused("Graftty doesn't offer this mode.")
+        case .continueAfterLimit(let isPlanned):
+            publish()
+            guard view.settings.capabilities.contains(ConversationSettings.continueAfterLimit) else { return .refused("This agent can't continue by itself.") }
+            guard !isPlanned || view.isAtLimitThatResets(after: Date()) else { return .refused("It isn't known when the usage limit resets.") }
+            return await connection.perform(command)
         case .unknown: return .refused("The Mac that runs this agent needs a newer version of Graftty for that.")
         default: return await connection.perform(command)
         }
@@ -467,6 +472,14 @@ private extension ConversationMessage {
         case .failed(retrySafe: true): .failed
         case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: nil
         }
+    }
+}
+
+private extension ConversationView {
+    func isAtLimitThatResets(after now: Date) -> Bool {
+        let newest = requests.last { $0.state != .waitingToStart }
+        guard case .usageLimit(let resetsAt?)? = newest?.failureCause else { return false }
+        return resetsAt > now
     }
 }
 
