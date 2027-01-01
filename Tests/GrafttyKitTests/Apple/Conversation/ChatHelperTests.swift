@@ -95,7 +95,7 @@ struct ChatHelperTests {
             app.sendLine(#"{"answer":{"answerID":"n","askID":"call-r-approval","decision":"decline"}}"#)
             try await eventually { app.states.count == 2 }
             #expect(app.states[1].openAsks == [])
-            #expect(claude.answer(to: "r")?["subtype"] as? String == "success")
+            try await eventually { claude.answer(to: "r")?["subtype"] as? String == "success" }
             app.sendLine(#"{"fromTheFuture":{"x":1}}"#)
             app.sendLine("not even JSON")
             try await eventually { app.replies.filter { $0.isUnsupported == true }.count == 2 }
