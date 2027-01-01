@@ -1,4 +1,12 @@
 package enum TrackedProjectLookup {
+    static let originSelector = "Git origin"
+
+    /// Whether a host's reply says it has no checkout of the requested origin.
+    /// Hosts report this as text, so released versions depend on this wording.
+    package static func isUnknownOrigin(_ message: String) -> Bool {
+        message.hasPrefix("Unknown destination \(originSelector).")
+    }
+
     package static func resolve(_ project: String, in repos: [RepoEntry]) throws -> RepoEntry {
         let matches = repos.filter {
             project.hasPrefix("/") ? $0.path == project : $0.displayName == project

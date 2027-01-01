@@ -84,4 +84,15 @@ struct AddWorktreeHostChoiceTests {
         let labels = AddWorktreeHostChoice.labeled([choice("a", host: "box", path: "/srv/one"), choice("b", host: "box", path: "/srv/two"), choice("c", host: "mini", path: "/srv/one")])
         #expect(labels.map(\.label) == ["box · /srv/one", "box · /srv/two", "mini"])
     }
+    @Test("@spec REMOTE-13.102: While the user has not chosen a configuration source, mobile Add Worktree shall copy configuration only to a runner, and only from the project's sole other reachable checkout.")
+    func onlyRunnersReceiveConfigurationByDefault() {
+        var mac = RemoteRepositoryInfo(id: "/repo", displayName: "app", origin: nil, defaultBranchStatus: nil, branches: [])
+        mac.supportsRunnerEnvironment = true
+        var runner = mac
+        runner.supportsRunnerClaudeProfile = true
+        #expect(AddWorktreeHostChoice.defaultConfigurationSource([choice("a")], for: mac) == nil)
+        #expect(AddWorktreeHostChoice.defaultConfigurationSource([choice("a")], for: runner)?.id == "a")
+        #expect(AddWorktreeHostChoice.defaultConfigurationSource([choice("a", .wakeable)], for: runner) == nil)
+        #expect(AddWorktreeHostChoice.defaultConfigurationSource([choice("a"), choice("b")], for: runner) == nil)
+    }
 }

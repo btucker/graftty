@@ -29,6 +29,7 @@ struct MainWindow: View {
     @ObservedObject private var previewWindows = FilePreviewWindows.shared
     let remoteMacsModel: RemoteMacsModel
 
+    @EnvironmentObject private var webController: WebServerController
     @EnvironmentObject private var updaterController: UpdaterController
     @Environment(\.agentWorkspaceRequest) private var agentWorkspaceRequest
     @Environment(\.agentChatService) private var chatService
@@ -845,7 +846,8 @@ struct MainWindow: View {
             showsContext: agentsColumn.isShown(preferred: showsWorktreeContext),
             hostLabel: cloud?.origin?.deviceLabel ?? headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
-            onOpenPort: remotePortOpener(mac: mac, row: remote)
+            onOpenPort: remotePortOpener(mac: mac, row: remote),
+            webActivity: webController.activity
         )
     }
     private func previewCatalogRequest(identity: RemoteMacIdentity?, snapshot: WorktreePanes?) -> ((RemoteOpenRequest) async throws -> RemoteOpenResponse)? {
@@ -1412,25 +1414,30 @@ struct MainWindow: View {
     ) {
         if worktree.state != .stale {
             guard let host = workspaceWindow.window else { return }
-            let config = DeleteWorktreeConfirmation.configuration(WorktreeDeletionPrompt(row: worktree))
-            SheetAlert.present(config, on: host) { response in
-                guard response == .secondary else { return }
-                performDeleteRemoteWorktree(remoteMac, worktree: worktree)
+            DeleteWorktreeConfirmation.present(worktreePath: worktree.path, on: host, prompt: {
+                let preview = await WorktreeDeletionPreview.fetch(worktreeID: worktree.path) {
+                    try await remoteMacsModel.sendWorktreeManagement(identity: RemoteMacIdentity(remoteMac), request: $0)
+                }
+                return WorktreeDeletionPrompt(row: worktree, preview: preview)
+            }) { _, _, processes in
+                performDeleteRemoteWorktree(remoteMac, worktree: worktree, endProcesses: processes)
             }
             return
         }
-        performDeleteRemoteWorktree(remoteMac, worktree: worktree)
+        performDeleteRemoteWorktree(remoteMac, worktree: worktree, endProcesses: [])
     }
 
     private func performDeleteRemoteWorktree(
         _ remoteMac: RemoteMac,
-        worktree: WorktreePanes
+        worktree: WorktreePanes,
+        endProcesses: [DetachedProcess]
     ) {
         Task { @MainActor in
             let response = await remoteMacsModel.deleteWorktree(
                 on: remoteMac,
                 worktreePath: worktree.path,
-                force: false
+                force: false,
+                endProcesses: endProcesses
             )
             guard case let .error(_, message, forceAllowed, shortStatus) = response
             else { return }
@@ -1447,7 +1454,8 @@ struct MainWindow: View {
                 let forced = await remoteMacsModel.deleteWorktree(
                     on: remoteMac,
                     worktreePath: worktree.path,
-                    force: true
+                    force: true,
+                    endProcesses: endProcesses
                 )
                 if let forcedMessage = forced.errorMessage {
                     presentRemoteWorktreeError(forcedMessage)
@@ -1674,7 +1682,7 @@ struct MainWindow: View {
         func dismiss() async {
             await StaleWorktreeDismissal.dismiss(
                 worktreeID: worktree.id, appState: $appState,
-                destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0) },
+                destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0, endingProcesses: true) },
                 clearPRStatus: { prStatusStore.clear(worktreePath: $0) },
                 clearStats: {
                     statsStore.clear(worktreePath: $0)
@@ -1835,7 +1843,7 @@ struct MainWindow: View {
     /// is idempotent so the eventual callback is harmless.
     private func deleteWorktreeWithConfirmation(_ worktreePath: String, on host: NSWindow) {
         DeleteWorktreeConfirmation.present(worktreePath: worktreePath, on: host, prompt: {
-            let ignoredFiles = await GitWorktreeIgnoredFiles.list(worktreePath: worktreePath)
+            let preview = await appState.deletionPreview(worktreePath: worktreePath)
             // Read the row after the lookup. It can change or go away meanwhile.
             guard let repo = appState.repos.first(where: { $0.worktrees.contains { $0.path == worktreePath } }),
                   let worktree = repo.worktrees.first(where: { $0.path == worktreePath }) else { return nil }
@@ -1843,9 +1851,9 @@ struct MainWindow: View {
                 name: sidebarLabel(for: worktree, in: repo),
                 localRow: localRow(atPath: worktreePath),
                 terminalNeedsConfirmation: terminalManager.needsConfirmQuit(terminalIDs: worktree.splitTree.allLeaves),
-                ignoredFiles: ignoredFiles)
-        }) { path, window in
-            performDeleteWorktree(path, on: window)
+                preview: preview)
+        }) { path, window, processes in
+            performDeleteWorktree(path, on: window, endProcesses: processes)
         }
     }
 
@@ -1904,11 +1912,12 @@ struct MainWindow: View {
     /// the caller confirms deletion. Surfaces failures via an error
     /// alert. `force` is set internally on retry from
     /// the GIT-4.4 dialog; see GIT-4.12.
-    private func performDeleteWorktree(_ worktreePath: String, on host: NSWindow, force: Bool = false) {
+    private func performDeleteWorktree(_ worktreePath: String, on host: NSWindow, force: Bool = false, endProcesses: [DetachedProcess]) {
         Task { @MainActor [weak host] in
             let result = await DeleteWorktreeFlow.delete(
                 worktreePath: worktreePath,
                 force: force,
+                endProcesses: endProcesses,
                 appState: $appState,
                 terminalManager: terminalManager,
                 statsStore: statsStore,
@@ -1927,7 +1936,7 @@ struct MainWindow: View {
                 let config = ForceDeleteAlert.gitFailedForceableConfiguration(stderr: stderr, status: status)
                 SheetAlert.present(config, on: host) { response in
                     guard response == .secondary else { return }
-                    performDeleteWorktree(worktreePath, on: host, force: true)
+                    performDeleteWorktree(worktreePath, on: host, force: true, endProcesses: endProcesses)
                 }
             case .failure(.gitFailedFinal(let msg)):
                 NSLog("[Graftty] performDeleteWorktree: %@", msg)
@@ -1948,7 +1957,7 @@ struct MainWindow: View {
                 // TERM-1.3: use the sidebar label, which also names detached worktrees.
                 return await WorktreeStopConfirmation.ask(name: sidebarLabel(for: worktree, in: repo), work: work,
                                                           on: workspaceWindow.window)
-            }, destroySurfaces: terminalManager.destroySurfaces)
+            }, destroySurfaces: { terminalManager.destroySurfaces(terminalIDs: $0) })
         }
     }
 

@@ -60,18 +60,25 @@ struct LinuxHostPackagingTests {
         process.standardOutput = output
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", "-c", """
-            import json, runpy, sys, unittest
+            import concurrent.futures, json, multiprocessing, runpy, sys, unittest
             tests = runpy.run_path(sys.argv[1])
-            suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(tests[name])
-                                       for name in sys.argv[2:])
-            successes = []
+            cases = [case for name in sys.argv[2:]
+                     for case in unittest.defaultTestLoader.loadTestsFromTestCase(tests[name])]
             class Results(unittest.TextTestResult):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    self.successes = []
                 def addSuccess(self, test):
                     super().addSuccess(test)
-                    successes.append(".".join(test.id().split(".")[-2:]))
-            result = unittest.TextTestRunner(resultclass=Results).run(suite)
-            print(json.dumps(successes))
-            sys.exit(not result.wasSuccessful())
+                    self.successes.append(".".join(test.id().split(".")[-2:]))
+            def run(shard):
+                result = unittest.TextTestRunner(resultclass=Results).run(unittest.TestSuite(cases[shard::4]))
+                return result.wasSuccessful(), result.successes
+            # multiprocessing.Pool waits forever for a worker that was killed.
+            with concurrent.futures.ProcessPoolExecutor(4, multiprocessing.get_context("fork")) as pool:
+                shards = list(pool.map(run, range(4)))
+            print(json.dumps([name for _, names in shards for name in names]))
+            sys.exit(not all(passed for passed, _ in shards))
             """, Self.repository.appendingPathComponent("scripts/linux/test-packaging.py").path] + classes
         try process.run()
         let bytes = output.fileHandleForReading.readDataToEndOfFile()

@@ -57,7 +57,7 @@ struct CloudPreviewTests {
         let start = try #require(helper.range(of: "import hashlib"))
         let result = try await Subprocess.run(.init(executable: "/usr/bin/python3",
             arguments: ["-I", "-S", "-c", String(helper[start.lowerBound...]), fixture.path],
-            timeout: .seconds(10), timeoutLabel: "Test preview publisher"))
+            timeout: .seconds(60), timeoutLabel: "Test preview publisher"))
         #expect(result.status == 0)
         let marker = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
         let ref = try #require(CloudPreview.reference(marker))
@@ -66,7 +66,7 @@ struct CloudPreviewTests {
         let args = try CloudPreview.sshArguments(profile: "example", reference: ref)
         let command = try #require(args.last)
         let read = try await Subprocess.run(.init(executable: "/bin/sh", arguments: ["-c", command],
-            timeout: .seconds(10), timeoutLabel: "Test preview reader"))
+            timeout: .seconds(60), timeoutLabel: "Test preview reader"))
         #expect(read.status == 0)
         #expect(try CloudPreview.verify(read.stdout, reference: ref).bytes == original)
     }

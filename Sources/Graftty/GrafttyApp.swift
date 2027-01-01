@@ -295,7 +295,7 @@ struct GrafttyApp: App {
         self.portsTicker = portsTicker
         let binding = persisted.projectedValue
         worktreeManagement = WorktreeManagement(appState: binding, terminalManager: terminalManager, services: appServices)
-        localSetupChannel = {
+        let openLocalSetup: OpenProjectSetupChannel = {
             let sessions = ProjectSetupSessions(signingKey: try HostIdentityStore(directory: HostIdentityStore.defaultDirectory)
                 .loadOrGenerateAndPersist())
             let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
@@ -315,6 +315,17 @@ struct GrafttyApp: App {
                     throw WorktreeConversationMigration.Failure("This request is unavailable during local project setup.")
                 }
             }
+        }
+        localSetupChannel = openLocalSetup
+        appServices.remoteTeamRouter.setUpProject = { [remoteMacsModel = appServices.remoteMacsModel] device, source, agents in
+            // Setup needs a connection this Mac opened. A Mac that only views this one has none.
+            let hosts = remoteMacsModel.savedRemoteMacs.map { RemoteMacIdentity($0) }
+                .filter { $0.id == device && remoteMacsModel.connectionState(for: $0) == .connected }
+            guard hosts.count == 1 else {
+                throw RemoteWorktreeError("Connect to it from Remote Hosts on this Mac, then retry.")
+            }
+            return try await RemoteProjectAutoSetup.run(sourcePath: source, agents: agents, openSource: openLocalSetup,
+                destination: remoteMacsModel.openProjectSetupChannel(identity: hosts[0]))
         }
         agentWorkspaceRequest = { request in
             let router = SocketRequestRouter(appState: binding, terminalManager: terminalManager, services: appServices)
@@ -972,6 +983,13 @@ struct GrafttyApp: App {
                         platform: worktreeManagement)
                     return try JSONEncoder().encode(response)
                 }
+                if case .offerGitRelay(let origin) = request {
+                    guard PairedHostRequest.canManageWorktrees(from: deviceID, in: services.trustedPeerStore) else {
+                        return try JSONEncoder().encode(RemoteTeamResponse.error("Worktree management requires a currently authorized computer."))
+                    }
+                    return try JSONEncoder().encode(GitRelayCheckout.accept(origin, repos: binding.wrappedValue.repos, parent: deviceID,
+                        cliPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/graftty").path))
+                }
                 let repos = binding.wrappedValue.repos
                 let reviews = services.prStatusStore.infos
                 let branches = services.remoteBranchStore.branchesByRepo
@@ -1301,7 +1319,7 @@ struct GrafttyApp: App {
                         return try await WorktreeDiscovery.discover(repo: repo)
                     },
                     destroySurfaces: {
-                        tm.destroySurfaces(terminalIDs: $0)
+                        tm.destroySurfaces(terminalIDs: $0, endingProcesses: true)
                     },
                     clearPRStatus: {
                         autoDismissPRStatusStore.clear(worktreePath: $0)

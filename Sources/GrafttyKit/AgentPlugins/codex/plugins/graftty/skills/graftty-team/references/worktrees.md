@@ -33,9 +33,13 @@ To confirm the agent is reachable, pass the returned absolute worktree path to `
 
 ## Another Mac
 
-The compatibility command `graftty worktree add <name> --agent <codex|claude|antigravity>` accepts `--remote '<Mac-name-or-device-ID>'` over an active control connection. Both Macs must support remote creation and track the project. The destination defaults to the caller's Git origin; equivalent GitHub/GitLab SSH and HTTPS URLs match. Use `--project '<destination-name-or-absolute-repository-path>'` for another project, missing origin, or ambiguous matches, including calls outside a worktree.
+The compatibility command `graftty worktree add <name> --agent <codex|claude|antigravity>` accepts `--remote '<Mac-name-or-device-ID>'` over an active control connection. Over MCP, pass `remote` to `agent_add`. Both hosts must support remote creation. The destination defaults to the caller's Git origin; equivalent GitHub/GitLab SSH and HTTPS URLs match. Use `--project '<destination-name-or-absolute-repository-path>'` for another project, missing origin, or ambiguous matches, including calls outside a worktree.
 
-Branches and `--base` resolve on the destination; `--base HEAD` uses its main checkout. Local commits, edits, and instructions are not transferred.
+If the host has no checkout of the caller's origin, Graftty sets up the project there before creating the worktree. It copies committed branches and tags, including unpushed commits, with the Git author, agent skills and plugins, and installs the agent you name if it is missing. For Claude it can also copy your preferences and global `CLAUDE.md`. Do not clone the project over SSH first. Setup can take minutes and continues after a timeout. If `agent_add` returns `pending`, call it again with the same arguments and the returned `operationID`. With the CLI, run `graftty worktree status <operation-id> --remote '<host>'`. Setup never runs for an explicit `--project`, and it needs a connection opened from this Mac.
+
+If the host has no Git sign-in of its own, its `git fetch` and `git push` for `origin` go through the launching Mac while it is connected. The Mac accepts pushes only to the branches launched from it, never the default branch, deletions or force-pushes. This needs an origin match, so a launch with `--project` does not set it up.
+
+Branches and `--base` resolve on the destination; `--base HEAD` uses its main checkout. Setup does not copy remote-tracking branches, so on a first launch use a local branch such as `main` as the base, not `origin/main`. Once the project exists there, later launches transfer no local commits. Uncommitted edits are never transferred.
 
 From your tracked worktree, send a follow-up to the full returned `graftty-mac://...` address. This gives the child your cross-Mac reply address. Local roster paths cannot route replies across Macs. After timeout or lost acknowledgement, inspect the destination roster and worktrees before retrying.
 
@@ -83,6 +87,8 @@ graftty worktree remove feature-auth --if-merged
 graftty worktree remove feature-auth
 graftty worktree remove release-manager --pinned
 ```
+
+Removal ends everything running under the worktree's terminals. It leaves processes that detached from them, such as background servers, and prints their PIDs (`remaining_processes` with `--json`). End the ones your work started with `kill <pid>`. Ask before ending one you don't recognize, because other worktrees can depend on it.
 
 ## Reconnect a paired Mac
 

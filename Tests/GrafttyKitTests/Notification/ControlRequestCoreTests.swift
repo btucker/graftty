@@ -160,6 +160,7 @@ struct ControlRequestCoreTests {
         func removeWorktree(
             _ path: String,
             force: Bool,
+            endProcesses: [DetachedProcess],
             beforeGitRemove: (@MainActor () async -> WorktreeRemovalError?)?
         ) async -> Result<WorktreeRemovalOutcome, WorktreeRemovalError> {
             if let rejection = await beforeGitRemove?() {
@@ -948,7 +949,7 @@ struct ControlRequestCoreTests {
             prInfo: { platform.prInfo(for: $0) },
             defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
             wakeWorktree: { platform.wakeWorktree($0) },
-            deleteWorktree: { await platform.removeWorktree($0, force: $1, beforeGitRemove: $2) },
+            deleteWorktree: { await platform.removeWorktree($0, force: $1, endProcesses: [], beforeGitRemove: $2) },
             headSHA: { _ in "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
             isAncestor: { _, _ in false }
         )
@@ -974,7 +975,7 @@ struct ControlRequestCoreTests {
             prInfo: { platform.prInfo(for: $0) },
             defaultBranchRef: { await platform.defaultBranchRef(for: $0) },
             wakeWorktree: { platform.wakeWorktree($0) },
-            deleteWorktree: { await platform.removeWorktree($0, force: $1, beforeGitRemove: $2) },
+            deleteWorktree: { await platform.removeWorktree($0, force: $1, endProcesses: [], beforeGitRemove: $2) },
             headSHA: { _ in await MainActor.run { liveHead } },
             isAncestor: { _, _ in false }
         )

@@ -314,8 +314,10 @@ let package = Package(
             swiftSettings: strictWarnings
         ),
         // Shared test scaffolding (#477), with AppKit fixtures limited to macOS.
+        .target(name: "GrafttyTestWindows", path: "Tests/GrafttyTestWindows"),
         .target(
             name: "GrafttyTestSupport",
+            dependencies: [.target(name: "GrafttyTestWindows", condition: .when(platforms: [.macOS]))],
             path: "Tests/GrafttyTestSupport",
             swiftSettings: strictWarnings
         ),
@@ -409,7 +411,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GhosttyTerminalTests",
-            dependencies: ["GhosttyKit", "GhosttyTerminal"],
+            dependencies: ["GhosttyKit", "GhosttyTerminal", "GrafttyTestSupport"],
             swiftSettings: ghosttySwiftSettings
         ),
         .target(

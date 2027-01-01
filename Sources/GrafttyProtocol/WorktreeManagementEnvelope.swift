@@ -231,7 +231,10 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case open(worktreeID: String)
     case rename(worktreeID: String, name: String)
     case renameByAddress(address: String, name: String)
-    case delete(worktreeID: String, force: Bool)
+    /// What the delete confirmation lists. Older hosts answer with an error.
+    case deletionPreview(worktreeID: String)
+    /// Older hosts ignore `endProcesses` and leave those processes running.
+    case delete(worktreeID: String, force: Bool, endProcesses: [DetachedProcess] = [])
     case acknowledge(worktreeID: String, paneID: String?)
     case moveProject(id: String, relativeTo: String, after: Bool)
     case moveWorktree(repositoryID: String, worktreeID: String, relativeTo: String, after: Bool)
@@ -264,7 +267,7 @@ extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, compute, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
-             existingSource, force, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
+             existingSource, force, endProcesses, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -442,10 +445,14 @@ extension WorktreeManagementRequest: Codable {
             try c.encode("rename_by_address", forKey: .type)
             try c.encode(address, forKey: .address)
             try c.encode(name, forKey: .name)
-        case let .delete(worktreeID, force):
+        case .deletionPreview(let worktreeID):
+            try c.encode("deletion_preview", forKey: .type)
+            try c.encode(worktreeID, forKey: .worktreeID)
+        case let .delete(worktreeID, force, endProcesses):
             try c.encode("delete", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(force, forKey: .force)
+            if !endProcesses.isEmpty { try c.encode(endProcesses, forKey: .endProcesses) }
         case let .acknowledge(worktreeID, paneID):
             try c.encode("acknowledge", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
@@ -583,10 +590,13 @@ extension WorktreeManagementRequest: Codable {
         case "rename_by_address":
             self = .renameByAddress(address: try c.decode(String.self, forKey: .address),
                                     name: try c.decode(String.self, forKey: .name))
+        case "deletion_preview":
+            self = .deletionPreview(worktreeID: try c.decode(String.self, forKey: .worktreeID))
         case "delete":
             self = .delete(
                 worktreeID: try c.decode(String.self, forKey: .worktreeID),
-                force: try c.decodeIfPresent(Bool.self, forKey: .force) ?? false
+                force: try c.decodeIfPresent(Bool.self, forKey: .force) ?? false,
+                endProcesses: try c.decodeIfPresent([DetachedProcess].self, forKey: .endProcesses) ?? []
             )
         case "acknowledge":
             self = .acknowledge(
@@ -621,6 +631,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case repositories([RemoteRepositoryInfo])
     case remoteMacConnections([RemoteMacConnectionSummary])
     case created(worktreeID: String, paneID: String)
+    case deletionPreview(WorktreeDeletionPreview)
     case deleted(dismissed: Bool)
     case icon(Data?)
     case worktreeDetail(WorktreeDetailResult)
@@ -637,7 +648,7 @@ extension WorktreeManagementResponse: Codable {
         case openResource, compute, placement, hostFile, agentSkills, agentID, action, conversation
         case type, watchAccess, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
-             shortStatus, imageData, text, detailResult, svg, hue
+             shortStatus, imageData, text, detailResult, svg, hue, deletionPreview
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -695,6 +706,9 @@ extension WorktreeManagementResponse: Codable {
             try c.encode("created", forKey: .type)
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(paneID, forKey: .paneID)
+        case .deletionPreview(let preview):
+            try c.encode("deletion_preview", forKey: .type)
+            try c.encode(preview, forKey: .deletionPreview)
         case .deleted(let dismissed):
             try c.encode("deleted", forKey: .type)
             try c.encode(dismissed, forKey: .dismissed)
@@ -764,6 +778,8 @@ extension WorktreeManagementResponse: Codable {
                 worktreeID: try c.decode(String.self, forKey: .worktreeID),
                 paneID: try c.decode(String.self, forKey: .paneID)
             )
+        case "deletion_preview":
+            self = .deletionPreview(try c.decode(WorktreeDeletionPreview.self, forKey: .deletionPreview))
         case "deleted":
             self = .deleted(
                 dismissed: try c.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false

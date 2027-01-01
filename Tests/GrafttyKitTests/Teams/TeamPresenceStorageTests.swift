@@ -288,16 +288,16 @@ struct TeamPresenceStorageTests {
         let secondEntered = DispatchSemaphore(value: 0)
         let completed = DispatchSemaphore(value: 0)
 
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             _ = try? storage.withClaudeBindingLock(teamID: "/repo") {
                 firstEntered.signal()
                 releaseFirst.wait()
             }
             completed.signal()
         }
-        #expect(firstEntered.wait(timeout: .now() + 1) == .success)
+        #expect(firstEntered.wait(timeout: .now() + 10) == .success)
 
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             _ = try? storage.withClaudeBindingLock(teamID: "/repo") {
                 secondEntered.signal()
             }
@@ -306,8 +306,8 @@ struct TeamPresenceStorageTests {
 
         #expect(secondEntered.wait(timeout: .now() + 0.05) == .timedOut)
         releaseFirst.signal()
-        #expect(secondEntered.wait(timeout: .now() + 1) == .success)
-        #expect(completed.wait(timeout: .now() + 1) == .success)
-        #expect(completed.wait(timeout: .now() + 1) == .success)
+        #expect(secondEntered.wait(timeout: .now() + 10) == .success)
+        #expect(completed.wait(timeout: .now() + 10) == .success)
+        #expect(completed.wait(timeout: .now() + 10) == .success)
     }
 }

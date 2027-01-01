@@ -9,7 +9,7 @@ import Testing
 @Suite("WEB — pending specs")
 struct WebTodo {
     @Test("""
-@spec WEB-1.1: When web access is enabled, the application shall bind a local HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The application shall not bind to `127.0.0.1`.
+@spec WEB-1.1: When private Web Access is enabled, the application shall bind its private HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The private listener shall not bind to `127.0.0.1`.
 """, .disabled("not yet implemented"))
     func web_1_1() async throws { }
 
@@ -34,12 +34,12 @@ struct WebTodo {
     func web_1_12() async throws { }
 
     @Test("""
-@spec WEB-2.1: The application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
+@spec WEB-2.1: While serving private Web Access, the application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
 """, .disabled("not yet implemented"))
     func web_2_1() async throws { }
 
     @Test("""
-@spec WEB-2.2: The application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
+@spec WEB-2.2: While serving private Web Access, the application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
 """, .disabled("not yet implemented"))
     func web_2_2() async throws { }
 

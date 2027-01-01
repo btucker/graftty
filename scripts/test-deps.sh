@@ -350,12 +350,24 @@ test_zig_checksums_cover_ci_hosts() {
   done
 }
 
-for test in $(declare -F | awk '{print $3}' | grep '^test_'); do
-  "$test"
+tests=($(declare -F | awk '{print $3}' | grep '^test_'))
+SHARDS=4
+pids=()
+for ((shard = 0; shard < SHARDS; shard++)); do
+  (
+    for ((index = shard; index < ${#tests[@]}; index += SHARDS)); do
+      "${tests[index]}"
+    done
+    [[ "$FAILURES" -eq 0 ]]
+  ) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do
+  wait "$pid" || FAILURES=$((FAILURES + 1))
 done
 
 if [[ "$FAILURES" -ne 0 ]]; then
-  echo "$FAILURES failure(s)" >&2
+  echo "scripts/deps: tests failed in $FAILURES of $SHARDS shards" >&2
   exit 1
 fi
-echo "scripts/deps: all tests passed"
+echo "scripts/deps: all ${#tests[@]} tests passed"

@@ -80,6 +80,10 @@ struct ControlSocketWireFixtureTests {
     static func requests() throws -> [(NotificationMessage, String)] {
         [
             (.agent(.init(action: .list, callerWorktree: "/r")), #"{"request":{"action":"list","callerWorktree":"/r"},"type":"agent"}"#),
+            (.gitRelay(parent: "mac", request: .open(id: operationID, service: .push, origin: "github.com/team/app")),
+             #"{"host":"mac","request":{"open":{"id":"00000000-0000-0000-0000-000000000001","origin":"github.com/team/app","service":"git-receive-pack"}},"type":"git_relay"}"#),
+            (.gitRelay(parent: "mac", request: .write(id: operationID, offset: 4, data: Data("hi".utf8), end: true)),
+             #"{"host":"mac","request":{"write":{"data":"aGk=","end":true,"id":"00000000-0000-0000-0000-000000000001","offset":4}},"type":"git_relay"}"#),
             (.mcpBridge(.init(parent: try host(), request: .close(sessionID: operationID))),
              #"{"request":{"parent":{"deviceID":{"value":"worker"},"fingerprint":{"rawBytes":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},"request":{"close":{"sessionID":"00000000-0000-0000-0000-000000000001"}}},"type":"mcp_bridge"}"#),
             (.compute(.status(operationID)),
@@ -237,6 +241,7 @@ struct ControlSocketWireFixtureTests {
              #"{"members":[{"agents":[],"branch":"main","is_main_worktree":true,"is_running":false,"name":"main","worktree_path":"/r"}],"team_name":"t","type":"team_list"}"#),
             (.teamList(teamName: "t", members: [memberWithAgent]),
              #"{"members":[{"agents":[{"address":"/r/wt#codex-1","display_name":"Codex","id":"codex-1","is_reachable":true,"pane_session_name":"s","runtime":"codex"}],"branch":"wt","is_main_worktree":false,"is_running":true,"name":"wt","project_name":"app","project_path":"/r","worktree_path":"/r/wt"}],"team_name":"t","type":"team_list"}"#),
+            (.gitRelay(.data(Data("hi".utf8), end: false)), #"{"gitRelay":{"data":{"_0":"aGk=","end":false}},"type":"git_relay"}"#),
             (.mcpProxy(.accepted), #"{"mcpProxy":{"accepted":{}},"type":"mcp_proxy"}"#),
             (.teamHookOutput("{}"), #"{"output":"{}","type":"team_hook_output"}"#),
             (.teamInbox(messages: [inboxMessage], nextBeforeID: "b", nextAfterID: "a", snapshotThroughID: "s"),
@@ -289,13 +294,13 @@ struct ControlSocketWireFixtureTests {
              .worktreeCreateIdempotencyCapability, .remoteWorktreeCapability, .worktreeCreateStatus, .removeWorktree,
              .removeWorktreeGuarded,
              .worktreeRemoveCapability, .worktreePinnedRemovalCapability, .worktreePinCapability, .setWorktreePinned, .worktreeQueue,
-             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .hostFile, .remoteSkills, .remotePlacement, .compute, .listRemoteHosts,
+             .worktreeRemoveStatus, .agent, .capabilities, .mcpConnection, .mcpBridge, .gitRelay, .hostFile, .remoteSkills, .remotePlacement, .compute, .listRemoteHosts,
              .chatPermissionRegister, .chatPermissionPoll, .chatPermissionWithdraw,
              .listWorktrees, .showWorktreeContext, .listAttention, .answerAttention, .dismissAttention: break
         }
         switch response {
         case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput, .worktreeQueue,
-             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission,
+             .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .gitRelay, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission,
              .worktreeList, .worktreeContext, .attentionList: break
         }
     }

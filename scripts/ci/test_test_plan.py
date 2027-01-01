@@ -372,7 +372,7 @@ class MacPlanTests(unittest.TestCase):
 
     def test_shared_mac_resources_get_exclusive_processes(self):
         names = ["FilePreviewWindowTests", "FilePreviewWindowConstraintTests", "DedicatedChromeBackendTests",
-                 "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
+                 "MacPagedOutputDeadlockTests", "ZmxNativeHostManagedIntegrationTests", "WebServerAsyncLifecycleTests"]
         ids = [f"MacTests.{name}/test()" for name in names] + ["MacTests.Ordinary/test()"]
         batches = test_plan.mac_batches(ids)
         self.assertEqual([batch.isolated for batch in batches], [False] + [True] * len(names))

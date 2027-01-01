@@ -1,3 +1,4 @@
+import { hostFetch } from './browserApproval';
 import type { AgentSession, AttentionSource, Checkpoint, PurposeChange, WorktreeHistory } from './paneTypes';
 
 /** What a host leaves out of its rows (`WorktreeDetail`). */
@@ -58,7 +59,7 @@ export class HostError extends Error {
 
 /** Sends a request with the headers every host POST needs. A refusal becomes a `HostError`. */
 export async function postToHost(path: string, body: unknown): Promise<Response> {
-  const response = await fetch(path, {
+  const response = await hostFetch(path, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Graftty-Request': '1' },
@@ -95,7 +96,7 @@ export async function paneCommand(command: PaneCommand): Promise<{ createdSessio
 
 /** WebSocket subprotocols carrying a fresh single-use credential (WEB-2.8). */
 export async function webSocketProtocols(signal: AbortSignal): Promise<string[]> {
-  const response = await fetch('/ws-token', {
+  const response = await hostFetch('/ws-token', {
     credentials: 'same-origin',
     headers: { 'X-Graftty-Request': '1' },
     cache: 'no-store',

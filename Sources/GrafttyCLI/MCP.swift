@@ -26,12 +26,30 @@ struct MCPCommand: AsyncParsableCommand {
         )
         let socketSend: @Sendable (NotificationMessage) async throws -> ResponseMessage = send ?? { message in
             try await Task.detached {
-                try SocketClient.sendExpectingResponse(message)
+                try sendRetainingRemoteLaunch(message) { try SocketClient.sendExpectingResponse($0) }
             }.value
         }
         return GrafttyMCPServer(
             callerIdentity: callerIdentity,
             dependencies: GrafttyMCPServer.Dependencies(send: socketSend)
         )
+    }
+
+    /// The app may have accepted a remote launch whose reply was lost. Resending it by operation ID is safe.
+    static func sendRetainingRemoteLaunch(
+        _ message: NotificationMessage, send: (NotificationMessage) throws -> ResponseMessage
+    ) throws -> ResponseMessage {
+        do {
+            return try send(message)
+        } catch let error as CLIError {
+            guard case .remoteWorktree(_, let request) = message else { throw error }
+            switch error {
+            // A launch waits longer than other requests for approval, so its timeout is a `socketError`.
+            case .socketTimeout, .socketClosedWithoutResponse, .socketError, .socketBusy:
+                return .worktreeCreateRetry(operationID: request.operationID)
+            default:
+                throw error
+            }
+        }
     }
 }

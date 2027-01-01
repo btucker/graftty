@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyTestSupport
 @testable import GrafttyKit
 
 /// Records delayed actions. Waiting observes a scheduled action, and the
@@ -87,6 +88,7 @@ final class SubprocessTestChild: Sendable {
     let root: URL
     private let ready: URL
     private let blocked: Int32
+    private let finished = MutableBox(false)
 
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("graftty-child-\(UUID())")
@@ -124,6 +126,7 @@ final class SubprocessTestChild: Sendable {
     }
 
     func finish() {
+        guard !finished.withValue({ value in defer { value = true }; return value }) else { return }
         // The child opens input before reporting ready. Release that builtin
         // read even when the timeout or SIGKILL behavior is deliberately broken.
         var newline: UInt8 = 10

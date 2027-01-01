@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyKit
+import GrafttyTestSupport
 import MCP
 import Testing
 
@@ -24,7 +25,7 @@ struct MCPStdioTransportTests {
         let request = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"# + "\n"
         try Self.writeAll(client, Data(request.utf8))
 
-        let line = try Self.readLine(client)
+        let line = try await Self.readLine(client)
         let reply = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(reply["id"] as? Int == 1)
         let result = try #require(reply["result"] as? [String: Any])
@@ -77,14 +78,16 @@ struct MCPStdioTransportTests {
         }
     }
 
-    fileprivate static func readLine(_ fd: Int32) throws -> Data {
-        var line = Data()
-        var byte: UInt8 = 0
-        while read(fd, &byte, 1) == 1 {
-            if byte == UInt8(ascii: "\n") { return line }
-            line.append(byte)
+    fileprivate static func readLine(_ fd: Int32) async throws -> Data {
+        try await runOnNewThread {
+            var line = Data()
+            var byte: UInt8 = 0
+            while read(fd, &byte, 1) == 1 {
+                if byte == UInt8(ascii: "\n") { return line }
+                line.append(byte)
+            }
+            throw POSIXError(.EIO)
         }
-        throw POSIXError(.EIO)
     }
 }
 
@@ -102,8 +105,11 @@ struct MCPStdioTransportParkedWriteTests {
         // Far larger than the socket buffers, so the write parks until the client reads.
         let reply = Data(repeating: UInt8(ascii: "x"), count: 4 << 20)
         let send = Task { try await transport.send(reply) }
-        var readable = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
-        try #require(poll(&readable, 1, 5_000) == 1)
+        let replyStarted = await runOnNewThread {
+            var readable = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+            return poll(&readable, 1, 5_000) == 1
+        }
+        try #require(replyStarted)
 
         let disconnect = Task { await transport.disconnect() }
         #expect(await Self.finishes(within: .seconds(5)) { await disconnect.value })
@@ -111,12 +117,14 @@ struct MCPStdioTransportParkedWriteTests {
         #expect(await Self.finishes(within: .seconds(5)) { _ = try? await send.value })
 
         // Release the parked write by reading it. Closing the client would raise SIGPIPE.
-        var remaining = reply.count + 1
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while remaining > 0 {
-            let count = buffer.withUnsafeMutableBytes { read(client, $0.baseAddress, min($0.count, remaining)) }
-            guard count > 0 else { break }
-            remaining -= count
+        await runOnNewThread {
+            var remaining = reply.count + 1
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while remaining > 0 {
+                let count = buffer.withUnsafeMutableBytes { read(client, $0.baseAddress, min($0.count, remaining)) }
+                guard count > 0 else { break }
+                remaining -= count
+            }
         }
         _ = try? await send.value
         await disconnect.value
@@ -165,9 +173,8 @@ struct MCPExperimentalCapabilityTests {
         let request = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":"#
             + capabilities + #","clientInfo":{"name":"codex-mcp-client","version":"1"}}}"# + "\n"
         try MCPStdioTransportTests.writeAll(client, Data(request.utf8))
-        let reply = try #require(
-            JSONSerialization.jsonObject(with: MCPStdioTransportTests.readLine(client)) as? [String: Any]
-        )
+        let line = try await MCPStdioTransportTests.readLine(client)
+        let reply = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(reply["error"] == nil)
         #expect((reply["result"] as? [String: Any])?["serverInfo"] != nil)
 
