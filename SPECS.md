@@ -1598,11 +1598,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
-**ATTN-2.30** While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
+**ATTN-2.30** While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
 
 **ATTN-2.31** While a remembered file approval is active, the Mac shall reuse it across paths and both transfer directions only for the same verified source worktree and paired host identity.
 
-**ATTN-2.32** When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.
+**ATTN-2.32** When a local socket client creates a worktree on a paired host, the Mac shall send the request without asking for host-user confirmation.
 
 **ATTN-2.33** When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.
 
@@ -5532,7 +5532,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-26.35** When a Mac offers Git access to a host, the host shall send only pushes through the Mac if it can read origin by itself, all origin traffic if it cannot, and nothing if a trial push shows that its own sign-in works, and shall leave the user's own push address in place.
 
-**REMOTE-26.36** When an approved remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
+**REMOTE-26.36** When a remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
 
 **REMOTE-26.37** If a launch that added Git access for a branch later fails on the host, then the Mac shall withdraw that branch's access without waiting for the caller to check the launch.
 
@@ -6782,7 +6782,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.43** When two agents share a worktree, the host shall retain each agent’s requested model and effort independently, publish the requested model to viewers and reuse that selection on a failed launch retry.
 
-**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile and requesting approval once.
+**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile.
 
 **AGENT-5.45** If automatic remote project setup fails, then the application shall report the reason to the CLI and create no worktree, and a launch sent again with that operation ID shall start over.
 

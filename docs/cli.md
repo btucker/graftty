@@ -95,7 +95,7 @@ Agent-authored messages carry an exact canonical `agent` address and a provider-
 
 ## Remember approvals on Mac
 
-When a verified Graftty pane requests a file copy, a remote worktree launch or an agent launch in another local project, the approval dialog offers **Remember until Graftty quits**. It is selected by default. Clear it before using Touch ID to approve once. You can also use the system dialog to authenticate with your password.
+When a verified Graftty pane requests a file copy or an agent launch in another local project, the approval dialog offers **Remember until Graftty quits**. It is selected by default. Clear it before using Touch ID to approve once. You can also use the system dialog to authenticate with your password.
 
 To leave the checkbox clear by default, turn off **Settings → Devices → Approvals → Remember approvals by default**. Changing the checkbox in a prompt affects only that request. If no Graftty window can show the approval sheet, the standard macOS prompt approves only the current request.
 
@@ -103,7 +103,9 @@ Each approval applies to all panes and agents in the verified local worktree. A 
 
 An agent launch approval covers one local project. It lets the worktree launch agents there with any prompt, model or role. Running a shell command, sending pane input or resuming an agent in another project still asks every time.
 
-Remote worktree launches can use a new worktree name with the same Git origin or explicit project selector, launch mode, command, requested agent runtime, prompt and base. The destination resolves project names and its default agent at launch time. To pin those choices, use an absolute project path and specify the agent. Changing an existing branch selection or reconnecting the destination requires fresh approval. Commands outside a verified Graftty pane still ask every time.
+Creating a worktree on a paired host never asks for approval. If the host does not have the project, Graftty first copies its committed branches and tags there, including unpushed commits, with your Git author, agent skills and plugins. For Claude, it also copies your Claude preferences and global `CLAUDE.md`. While connected, a host without its own Git sign-in can fetch the repository and push the new worktree's branch with this Mac's Git access. No keys are copied. This Git access stays after you delete the worktree or restart Graftty, and clearing approvals does not end it. With `--project`, Graftty copies nothing and shares no Git access. To end Git access and stop launches on a host, remove it in **Settings → Devices**.
+
+Commands outside a verified Graftty pane still ask every time for the actions that need approval.
 
 Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
 

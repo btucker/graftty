@@ -445,7 +445,7 @@ struct GitRelayTests {
     }
 
     @MainActor
-    @Test("@spec REMOTE-26.36: When an approved remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.")
+    @Test("@spec REMOTE-26.36: When a remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.")
     func sharesAccessWithTheLaunch() async throws {
         let device = RemoteDeviceID(value: "studio")
         let router = RemoteTeamRouter()
