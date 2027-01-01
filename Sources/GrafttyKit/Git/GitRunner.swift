@@ -17,7 +17,19 @@ public enum GitRunner {
             "-c", allowSSH ? "core.sshCommand=ssh" : "core.sshCommand=/usr/bin/false",
             "-c", "diff.external=",
             "-c", "protocol.ext.allow=never",
-        ] + args
+        ] + GitIsolation.arguments(args)
+    }
+
+    /// Adds the protections that arguments cannot express. Test executors run nothing, so they stay as they are.
+    static func isolated(_ executor: CLIExecutor?, for args: [String], at directory: String) async -> CLIExecutor {
+        if let executor, !(executor is CLIRunner) { return executor }
+        return await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory)
+    }
+
+    static func isolatedRunner(_ runner: CLIRunner = CLIRunner(), for args: [String], at directory: String) async -> CLIRunner {
+        var runner = runner
+        runner.environment.merge(await GitIsolation.environment(for: args, at: directory, using: runner)) { $1 }
+        return runner
     }
 
     /// Runs `git <args>` and returns stdout. Throws `CLIError.nonZeroExit`
@@ -35,7 +47,7 @@ public enum GitRunner {
         allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> String {
-        let out = try await (executor ?? CLIRunner()).run(
+        let out = try await isolated(executor, for: args, at: directory).run(
             command: "git",
             args: arguments(args, allowSSH: allowSSH),
             at: directory,
@@ -52,7 +64,7 @@ public enum GitRunner {
         timeout: Duration? = nil,
         using executor: CLIExecutor? = nil
     ) async throws -> (stdout: String, exitCode: Int32) {
-        let out = try await (executor ?? CLIRunner()).capture(
+        let out = try await isolated(executor, for: args, at: directory).capture(
             command: "git",
             args: arguments(args),
             at: directory,
@@ -70,7 +82,7 @@ public enum GitRunner {
         allowSSH: Bool = false,
         using executor: CLIExecutor? = nil
     ) async throws -> CLIOutput {
-        try await (executor ?? CLIRunner()).capture(
+        try await isolated(executor, for: args, at: directory).capture(
             command: "git",
             args: arguments(args, allowSSH: allowSSH),
             at: directory,

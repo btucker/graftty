@@ -14,6 +14,8 @@ public struct CLIRunner: CLIExecutor {
     private let terminatesOnCancellation: Bool
     private let scheduler: SubprocessScheduler
     private let resolver: ExecutablePathResolver
+    /// Added to the enriched environment of every command.
+    var environment: [String: String] = [:]
 
     public init(terminatesOnCancellation: Bool = false) {
         self.init(scheduler: .dispatch, resolver: .default, terminatesOnCancellation: terminatesOnCancellation)
@@ -160,6 +162,9 @@ public struct CLIRunner: CLIExecutor {
                 terminatesOnCancellation: terminatesOnCancellation
             )
             launch.scheduler = scheduler
+            if !environment.isEmpty {
+                launch.environment = Self.defaultEnvironment.merging(environment) { $1 }
+            }
             return try await Subprocess.run(launch)
         }
 
