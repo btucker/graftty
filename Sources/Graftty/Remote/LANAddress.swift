@@ -9,7 +9,7 @@ enum LANAddress {
     /// The best LAN IPv4 address of this machine, or `nil` when no
     /// usable interface is up (e.g. no network at all).
     static func primaryIPv4() -> String? {
-        select(from: ipv4Interfaces())
+        select(from: interfaces().filter { !$0.address.contains(":") })
     }
 
     /// Pure selection over `(interface name, IPv4 address)` candidates:
@@ -29,8 +29,7 @@ enum LANAddress {
         return (usable.first { $0.name.hasPrefix("en") } ?? usable.first)?.address
     }
 
-    /// Walks `getifaddrs` collecting every up interface's IPv4 address.
-    private static func ipv4Interfaces() -> [(name: String, address: String)] {
+    static func interfaces() -> [(name: String, address: String)] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
         defer { freeifaddrs(head) }
@@ -40,7 +39,7 @@ enum LANAddress {
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
             guard let addr = entry.pointee.ifa_addr,
-                  addr.pointee.sa_family == sa_family_t(AF_INET),
+                  [sa_family_t(AF_INET), sa_family_t(AF_INET6)].contains(addr.pointee.sa_family),
                   (Int32(entry.pointee.ifa_flags) & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
             else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))

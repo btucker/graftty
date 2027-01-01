@@ -8,16 +8,19 @@ public struct ConversationChange: Codable, Sendable, Equatable {
     public var moments: [ConversationMoment]?
     public var results: [ConversationResult]?
     public var settings: ConversationSettings?
+    public var isTurnRunning: Bool?
     /// For the page's `readRowID`. It is not part of the view.
     public var readRowID: String?
 
     public init(requests: [ConversationRequestChange] = [], removed: [String] = [], moments: [ConversationMoment]? = nil,
-                results: [ConversationResult]? = nil, settings: ConversationSettings? = nil, readRowID: String? = nil) {
+                results: [ConversationResult]? = nil, settings: ConversationSettings? = nil,
+                isTurnRunning: Bool? = nil, readRowID: String? = nil) {
         self.requests = requests
         self.removed = removed
         self.moments = moments
         self.results = results
         self.settings = settings
+        self.isTurnRunning = isTurnRunning
         self.readRowID = readRowID
     }
 }
@@ -72,6 +75,7 @@ extension ConversationView {
         if let moments = change.moments { self.moments = moments }
         if let results = change.results { self.results = results }
         if let settings = change.settings { self.settings = settings }
+        if let isTurnRunning = change.isTurnRunning { self.isTurnRunning = isTurnRunning }
         return true
     }
 }
@@ -136,15 +140,14 @@ extension ConversationRequestChange {
         let kept = Set(new.map(\.id))
         var changes = old.filter { !kept.contains($0.id) }.map { ConversationRowChange.remove(rowID: $0.id) }
         var remaining = old.filter { kept.contains($0.id) }[...]
-        var moved: Set<String> = []
         var previous: String?
         for row in new {
-            while let next = remaining.first, moved.contains(next.id) { remaining.removeFirst() }
-            if let current = remaining.first, current.id == row.id {
-                remaining.removeFirst()
+            // Rows move only down. The ones skipped here are put after the rows they passed.
+            if let index = remaining.firstIndex(where: { $0.id == row.id }) {
+                let current = remaining[index]
+                remaining = remaining[(index + 1)...]
                 if current != row { changes.append(smallest(from: current, to: row, after: previous)) }
             } else {
-                moved.insert(row.id)
                 changes.append(.upsert(row, after: previous))
             }
             previous = row.id

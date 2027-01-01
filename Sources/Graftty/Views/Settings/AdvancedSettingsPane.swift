@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The "Advanced" tab of the Settings window: Web Access and maintenance.
 struct AdvancedSettingsPane: View {
+    @EnvironmentObject private var webController: WebServerController
     let onRestartZMX: () -> Void
 
     var body: some View {
@@ -18,6 +19,7 @@ struct AdvancedSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        .background(BrowserApprovalSheet(controller: webController))
         .settingsPaneSizing()
     }
 }

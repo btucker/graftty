@@ -4,96 +4,186 @@ import CryptoKit
 @preconcurrency import Crypto
 #endif
 import Foundation
+import GrafttyProtocol
 import NIOCore
 import NIOHTTP1
 import NIOSSL
 
-/// One in-memory grant per listener. Mac Settings alone can issue or revoke.
-/// The lock serializes redemption and channel registration with revocation.
-/// Never close a channel under the lock, since its callbacks can run inline.
+/// Web credentials are separate from SSH trust. The lock serializes proof
+/// consumption and channel registration with revocation.
 public final class WebBrowserApproval: @unchecked Sendable {
-    /// @spec WEB-2.10
-    /// When the Mac preauthorizes a browser, the application shall throttle redemption attempts, accept the code once for eight hours from issue, and expire access at that same deadline or on revocation or stop.
-    public enum Status: Sendable {
-        case off
-        case waiting(code: String, expires: Date)
-        case redeemed(expires: Date)
+    public struct Request: Sendable {
+        public let key: RemoteIdentityPublicKey
+        public let name: String
+        public let code: String
     }
 
-    struct Session: Encodable {
+    struct Challenge: Codable, Sendable {
+        let message: Data
+        let pairing: Bool
+    }
+
+    struct Session: Encodable, Sendable {
         let token: String
-        let expires: TimeInterval
         let remaining: Double
     }
 
-    private struct Grant {
+    private struct Pending {
+        let key: Data
+        let invitation: String?
+        let pairing: Bool
         let deadline: ContinuousClock.Instant
-        let expires: Date
-        var code: String?
-        var attempts = 0
-        var retryAfter: ContinuousClock.Instant
+    }
+
+    private final class Grant {
+        let key: Data
+        let deadline: ContinuousClock.Instant
         let bearer = WebServer.WebSocketCredential()
         var tickets: [(key: WebServer.WebSocketCredential, deadline: ContinuousClock.Instant)] = []
+        var channels: [ObjectIdentifier: Channel] = [:]
+        var expiry: Task<Void, Never>?
+
+        init(key: Data, deadline: ContinuousClock.Instant) {
+            self.key = key
+            self.deadline = deadline
+        }
     }
 
     private let lock = NSLock()
-    private var grant: Grant?
-    private var channels: [ObjectIdentifier: Channel] = [:]
-    private var expiry: Task<Void, Never>?
-    private let lifetime: Duration
-    private let now: @Sendable () -> ContinuousClock.Instant
+    private let registry: WebBrowserRegistry
+    private var activeOrigin: String?
+    public var origin: String? { lock.withLock { activeOrigin } }
 
-    public convenience init() { self.init(now: { .now }) }
-
-    init(lifetime: Duration = .seconds(8 * 3600), now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
-        self.lifetime = lifetime
-        self.now = now
-    }
-
-    private var current: Grant? {
-        guard let grant, now() < grant.deadline else { return nil }
-        return grant
-    }
-
-    public var status: Status {
+    public func activate(origin: String) {
         lock.withLock {
-            guard let grant = current else { return .off }
-            if let code = grant.code { return .waiting(code: code, expires: grant.expires) }
-            return .redeemed(expires: grant.expires)
+            guard !stopped, activeOrigin == nil else { return }
+            activeOrigin = origin
+        }
+    }
+    private let lifetime: Duration
+    private let inviteLifetime: Duration
+    private let approve: @Sendable (Request) async -> Bool
+    private var invitation: (credential: WebServer.WebSocketCredential, deadline: ContinuousClock.Instant)?
+    private var pending: [Data: Pending] = [:]
+    private var grants: [Grant] = []
+    private var generation = UUID()
+    private var stopped = false
+
+    public init(registry: WebBrowserRegistry, origin: String? = nil, lifetime: Duration = .seconds(28800),
+                inviteLifetime: Duration = .seconds(120), approve: @escaping @Sendable (Request) async -> Bool) {
+        self.registry = registry
+        self.activeOrigin = origin
+        self.lifetime = lifetime
+        self.inviteLifetime = inviteLifetime
+        self.approve = approve
+    }
+
+    var paired: [WebBrowserRegistry.Browser] { registry.paired.filter { $0.origin == origin } }
+    public var isInviting: Bool { lock.withLock { invitation.map { $0.deadline > .now } ?? false } }
+
+    public func invite() -> String {
+        lock.withLock {
+            generation = UUID()
+            let credential = WebServer.WebSocketCredential()
+            invitation = (credential, .now + inviteLifetime)
+            return credential.token
         }
     }
 
-    @MainActor public func issue() {
-        revoke()
-        let start = now()
-        let deadline = start + lifetime
-        // 26 uniform base32 characters, excluding ambiguous glyphs (130 bits).
-        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-        let code = String((0..<26).map { _ in alphabet.randomElement()! })
+    public func cancelInvite() {
         lock.withLock {
-            grant = Grant(deadline: deadline, expires: Date().addingTimeInterval(Double(lifetime.components.seconds)),
-                          code: code, retryAfter: start)
-            expiry = Task.detached { [weak self] in
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                self?.clear(ifDeadline: deadline)
+            generation = UUID()
+            invitation = nil
+        }
+    }
+
+    private func validInvite(_ token: String?) -> Bool {
+        guard let invitation, invitation.deadline > .now, let token else { return false }
+        return invitation.credential.matches(token[...])
+    }
+
+    func challenge(key: Data, invite: String?) -> Challenge? {
+        lock.withLock {
+            guard let origin = activeOrigin, !stopped, key.count == 32 else { return nil }
+            let known = registry.contains(key, origin: origin)
+            guard known || validInvite(invite) else { return nil }
+            pending = pending.filter { $0.value.deadline > .now }
+            guard pending.count < 128 else { return nil }
+            let message = Data("Graftty Web sign in v1\0".utf8) + SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            pending[message] = Pending(key: key, invitation: invite, pairing: !known, deadline: .now + .seconds(30))
+            return Challenge(message: message, pairing: !known)
+        }
+    }
+
+    func authenticate(challenge: Data, signature: Data, name: String,
+                      waiting: @Sendable () -> Void = {}) async -> Session? {
+        guard let attempt = lock.withLock({ pending.removeValue(forKey: challenge) }),
+              attempt.deadline > .now,
+              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: attempt.key),
+              publicKey.isValidSignature(signature, for: challenge),
+              !Task.isCancelled else { return nil }
+        if attempt.pairing, let invite = attempt.invitation {
+            let ticket: UUID? = lock.withLock {
+                guard validInvite(invite), !stopped else { return nil }
+                invitation = nil
+                return generation
+            }
+            guard let ticket, let identity = try? RemoteIdentityPublicKey(rawRepresentation: attempt.key) else { return nil }
+            let code = PairingVerificationCode.nearby(transcript: attempt.key + challenge + Data(invite.utf8))
+            let label = String(name.prefix(64))
+            waiting()
+            guard await approve(Request(key: identity, name: label, code: code)) else { return nil }
+            return lock.withLock {
+                guard let origin = activeOrigin, !stopped, !Task.isCancelled, ticket == generation else { return nil }
+                registry.remember(attempt.key, name: label, origin: origin)
+                return issueSession(for: attempt.key)
             }
         }
+        return lock.withLock {
+            guard let origin = activeOrigin, !stopped, registry.contains(attempt.key, origin: origin) else { return nil }
+            if validInvite(attempt.invitation) { invitation = nil }
+            return issueSession(for: attempt.key)
+        }
     }
 
-    public func revoke() { clear(ifDeadline: nil) }
+    private func issueSession(for key: Data) -> Session {
+        if let existing = grants.first(where: { $0.key == key && $0.deadline > .now }) {
+            let duration = ContinuousClock.now.duration(to: existing.deadline).components
+            return Session(token: existing.bearer.token, remaining: Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
+        }
+        let grant = Grant(key: key, deadline: .now + lifetime)
+        grants.append(grant)
+        grant.expiry = Task.detached { [weak self, weak grant, lifetime] in
+            guard (try? await Task.sleep(for: lifetime)) != nil, let grant else { return }
+            self?.end { $0 === grant }
+        }
+        return Session(token: grant.bearer.token, remaining: Double(lifetime.components.seconds))
+    }
 
-    private func clear(ifDeadline deadline: ContinuousClock.Instant?) {
-        let closing: [Channel] = lock.withLock {
-            if let deadline, deadline != grant?.deadline { return [] }
-            expiry?.cancel()
-            expiry = nil
-            grant = nil
-            defer { channels.removeAll() }
-            return Array(channels.values)
+    public func forget(_ key: Data) {
+        end(updating: {
+            if let activeOrigin { registry.forget(key, origin: activeOrigin) }
+            pending = pending.filter { $0.value.key != key }
+        }, matching: { $0.key == key })
+    }
+
+    public func revoke() {
+        end(updating: {
+            stopped = true
+            pending.removeAll()
+            invitation = nil
+        }, matching: { _ in true })
+    }
+
+    private func end(updating change: () -> Void = {}, matching matches: (Grant) -> Bool) {
+        let closing = lock.withLock {
+            change()
+            let expired = grants.filter(matches)
+            grants.removeAll(where: matches)
+            expired.forEach { $0.expiry?.cancel() }
+            return expired.flatMap { $0.channels.values }
         }
         for channel in closing {
-            // Revocation must not wait for an idle peer to acknowledge TLS
-            // close_notify. Start the outbound close below the TLS handler.
             channel.eventLoop.execute {
                 guard channel.isActive else { return }
                 if let tls = try? channel.pipeline.syncOperations.context(handlerType: NIOSSLServerHandler.self) {
@@ -105,34 +195,10 @@ public final class WebBrowserApproval: @unchecked Sendable {
         }
     }
 
-    private func remaining(_ grant: Grant) -> Double {
-        let duration = (grant.deadline - now()).components
-        return max(0, Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
-    }
-
-    func redeem(_ code: String) -> Session? {
-        lock.withLock {
-            guard var grant = current, let expected = grant.code else { return nil }
-            let instant = now()
-            if instant >= grant.retryAfter {
-                grant.attempts = 0
-                grant.retryAfter = instant + .seconds(30)
-            }
-            guard grant.attempts < 8 else { return nil }
-            grant.attempts += 1
-            defer { self.grant = grant }
-            guard code.utf8.count == expected.utf8.count,
-                  SHA256.hash(data: Data(code.utf8)) == SHA256.hash(data: Data(expected.utf8)) else { return nil }
-            grant.code = nil
-            return Session(token: grant.bearer.token, expires: grant.expires.timeIntervalSince1970, remaining: remaining(grant))
-        }
-    }
-
     private func authorized(_ authorization: [String]) -> Grant? {
-        guard let grant = current, grant.code == nil, authorization.count == 1,
-              authorization[0].hasPrefix("Bearer "),
-              grant.bearer.matches(authorization[0].dropFirst(7)) else { return nil }
-        return grant
+        guard !stopped, authorization.count == 1, authorization[0].hasPrefix("Bearer ") else { return nil }
+        let value = authorization[0].dropFirst(7)
+        return grants.first { $0.deadline > .now && $0.bearer.matches(value) }
     }
 
     func accepts(_ authorization: [String]) -> Bool {
@@ -141,33 +207,25 @@ public final class WebBrowserApproval: @unchecked Sendable {
 
     func beginRequest(_ headers: HTTPHeaders, channel: Channel) -> Bool {
         let accepted = lock.withLock {
-            guard authorized(headers["Authorization"]) != nil else { return false }
-            channels[ObjectIdentifier(channel)] = channel
+            guard let grant = authorized(headers["Authorization"]) else { return false }
+            grant.channels[ObjectIdentifier(channel)] = channel
             return true
         }
         if accepted { observeClose(channel) }
         return accepted
     }
 
-    func session(_ headers: HTTPHeaders, channel: Channel) -> (expires: TimeInterval, remaining: Double)? {
-        lock.withLock {
-            guard channels[ObjectIdentifier(channel)] != nil,
-                  let grant = authorized(headers["Authorization"]) else { return nil }
-            return (grant.expires.timeIntervalSince1970, remaining(grant))
-        }
+    func accepts(_ headers: HTTPHeaders, channel: Channel) -> Bool {
+        lock.withLock { authorized(headers["Authorization"])?.channels[ObjectIdentifier(channel)] != nil }
     }
 
-    /// Bound outstanding handshakes, including tabs that requested a ticket
-    /// but closed before upgrading. Each pane asks for a separate ticket.
     func ticket(for channel: Channel) -> String? {
         lock.withLock {
-            guard var grant = current, channels[ObjectIdentifier(channel)] != nil else { return nil }
-            let instant = now()
-            grant.tickets.removeAll { $0.deadline <= instant }
+            guard let grant = active(channel) else { return nil }
+            grant.tickets.removeAll { $0.deadline <= .now }
             guard grant.tickets.count < 64 else { return nil }
             let key = WebServer.WebSocketCredential()
-            grant.tickets.append((key, instant + .seconds(30)))
-            self.grant = grant
+            grant.tickets.append((key, .now + .seconds(30)))
             return key.token
         }
     }
@@ -175,13 +233,15 @@ public final class WebBrowserApproval: @unchecked Sendable {
     func authorizeUpgrade(_ headers: HTTPHeaders, channel: Channel) -> Bool {
         guard let candidate = WebServer.WebSocketCredential.protocolToken(in: headers) else { return false }
         let accepted = lock.withLock {
-            guard var grant = current, grant.code == nil,
-                  let index = grant.tickets.firstIndex(where: { $0.deadline > now() && $0.key.matches(candidate) })
-            else { return false }
-            grant.tickets.remove(at: index)
-            self.grant = grant
-            channels[ObjectIdentifier(channel)] = channel
-            return true
+            guard !stopped else { return false }
+            for grant in grants where grant.deadline > .now {
+                if let index = grant.tickets.firstIndex(where: { $0.deadline > .now && $0.key.matches(candidate) }) {
+                    grant.tickets.remove(at: index)
+                    grant.channels[ObjectIdentifier(channel)] = channel
+                    return true
+                }
+            }
+            return false
         }
         if accepted { observeClose(channel) }
         return accepted
@@ -190,11 +250,17 @@ public final class WebBrowserApproval: @unchecked Sendable {
     private func observeClose(_ channel: Channel) {
         let id = ObjectIdentifier(channel)
         channel.closeFuture.whenComplete { [weak self] _ in
-            self?.lock.withLock { self?.channels[id] = nil }
+            guard let self else { return }
+            self.lock.withLock { for grant in self.grants { grant.channels[id] = nil } }
         }
     }
 
+    private func active(_ channel: Channel) -> Grant? {
+        guard !stopped else { return nil }
+        return grants.first { $0.deadline > .now && $0.channels[ObjectIdentifier(channel)] != nil }
+    }
+
     func isActive(_ channel: Channel) -> Bool {
-        lock.withLock { current != nil && channels[ObjectIdentifier(channel)] != nil }
+        lock.withLock { active(channel) != nil }
     }
 }
