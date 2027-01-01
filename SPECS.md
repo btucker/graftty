@@ -6772,6 +6772,42 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
 
+### CHAT-7.x
+
+**CHAT-7.1** While the agent works, the application shall show Stop in the message box whether or not it holds a draft, show Send beside it once there is something to send, and offer Force stop when nothing has stopped for 5 seconds.
+
+**CHAT-7.2** When the user presses Return in the message box, the application on the Mac shall send the message, or add a line with Shift, and the application on iPhone shall add a line, or send with Command.
+
+**CHAT-7.3** When the host refuses a message, the application shall put its text and attachments back into the message box before anything written since, and say why it was refused.
+
+**CHAT-7.4** If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, say that sending it again can deliver it twice, and send it again under a new ID when the user asks.
+
+**CHAT-7.5** When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
+
+**CHAT-7.6** While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again, except that on iPhone it shall leave this out while the user types.
+
+**CHAT-7.7** While the connection is lost, the application shall keep each sent message on the device, let the user take it back, and deliver it once, in order, when the connection returns.
+
+**CHAT-7.8** The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
+
+**CHAT-7.20** While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
+
+**CHAT-7.21** When the user takes the suggestion, the application shall put it in the message box without sending it.
+
+**CHAT-7.40** The application shall show the permission mode at the left below the message box, and the model with its effort and the context used at the right, and leave out what the agent does not report.
+
+**CHAT-7.41** While an agent cannot change a setting from Chat, the application shall show its value as text that cannot be pressed.
+
+**CHAT-7.42** The application shall never offer the permission mode that skips every permission, also when the agent does.
+
+**CHAT-7.43** While an agent shares its session with its terminal, the application shall say in the settings menus that a change also applies there.
+
+**CHAT-7.44** The application shall show the share of context used as a number beside its ring while the pointer is over it, and always from 80 percent.
+
+**CHAT-7.45** When the user types a slash as the first character of a message, the application shall list the agent's commands and skills that match until the name ends.
+
+**CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
