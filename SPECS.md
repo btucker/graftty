@@ -7886,8 +7886,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.530** While a window shows its notice about a change of mode on iPhone, when the user opens another agent in that window, the application shall keep showing the notice.
 
-**AGENT-6.531** When the user chooses Show in terminal, or a message they sent, in a worktree's history on Mac while its agent shows Chat, the application shall open that agent's terminal as a visit, scroll it to the message once it is on screen, and keep the mode and control of the terminal. While the agent shows its terminal, the application shall open the agent without a visit if that terminal is not on screen, and then only scroll it.
-
 **AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
 
 **AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor an error from pasting into its terminal, and when the terminal shows, the application shall show that error, and Take Control if this device does not control the terminal.
@@ -7907,8 +7905,6 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.540** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
 
 **AGENT-6.541** While two iPad windows show the same agent's terminal, when the user chooses Show in terminal, or a message you sent, in the report of one window, the application shall scroll the terminal only in that window.
-
-**AGENT-6.542** If the Mac of a remote agent is no longer saved when the user chooses Show in terminal, or a message they sent, on Mac, then the application shall say at once that the message is not in the terminal's history, and shall open nothing and start no visit.
 
 **AGENT-6.543** While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.
 

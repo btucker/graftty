@@ -116,8 +116,8 @@ the mode stays Chat. A strip above the terminal says "Answering in Terminal.
 Other agents stay in Chat." and has a "Back to Chat" button.
 
 A control that names the terminal does what it says: "Open terminal" on Home and
-"Show in terminal" in the Context open that agent's terminal as a visit too, and
-leave the mode alone. In Terminal mode they open the agent without a visit. "Show
+"Show in terminal" in the Context on iPhone and iPad open that agent's terminal as
+a visit too, and leave the mode alone. In Terminal mode they open the agent without a visit. "Show
 in terminal" only scrolls a terminal that is already on screen. Opening an agent
 any other way follows the mode.
 

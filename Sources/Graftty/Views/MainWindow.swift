@@ -968,36 +968,17 @@ struct MainWindow: View {
         return selectWorktree(path, acknowledging: true)
     }
 
-    /// Shows a timeline message in the terminal of the context worktree's agent, local or remote.
+    /// Scrolls the context worktree's agent pane, local or remote, to a timeline message.
     private func revealInTerminal(_ request: TerminalRevealRequest, remoteIdentity: RemoteMacIdentity?) async -> Bool {
-        let agentID = request.worktree.agents?.first { $0.sessionName == request.paneID }?.id
-        return await MacMessageReveal.reveal(request, chatTab: chatTab(agentID, for: request, remoteIdentity: remoteIdentity),
-            views: .shared, window: workspaceWindow.id,
-            openAgent: MacMessageReveal.opener(agentID: agentID, worktreePath: request.worktree.path, remoteIdentity: remoteIdentity,
-                                               savedMacs: remoteMacsModel.savedRemoteMacs, open: selectAgent),
-            terminal: {
-                let handle = if let remoteIdentity {
-                    remoteViewer.existingTerminalID(identity: remoteIdentity, worktreePath: request.worktree.path,
-                                                    sessionName: request.paneID).flatMap { terminalManager.handle(for: $0) }
-                } else {
-                    terminalManager.handle(forSessionName: request.paneID)
-                }
-                return handle.map { ($0, $0.view.window != nil) }
-            })
-    }
-
-    /// The agent's tab while it shows Chat in place of its terminal.
-    private func chatTab(_ agentID: String?, for request: TerminalRevealRequest, remoteIdentity: RemoteMacIdentity?) -> AgentTabKey? {
-        let views = AgentViewStore.shared.state
+        let handle: SurfaceHandle?
         if let remoteIdentity {
-            let tab = remoteIdentity.agentTab(worktreePath: request.worktree.path, session: request.paneID)
-            let layout = remoteViewer.workspaceLayout(identity: remoteIdentity, worktree: request.worktree)
-            return request.worktree.showsChat(tab, views: views, in: layout) ? tab : nil
+            handle = remoteViewer.existingTerminalID(identity: remoteIdentity, worktreePath: request.worktree.path,
+                                                     sessionName: request.paneID).flatMap { terminalManager.handle(for: $0) }
+        } else {
+            handle = terminalManager.handle(forSessionName: request.paneID)
         }
-        guard let worktree = appState.worktree(forPath: request.worktree.path),
-              let slot = worktree.agents.first(where: { $0.id == agentID })?.presentationSlotID,
-              worktree.showsChat(in: slot, views: views) else { return nil }
-        return worktree.agentTab(slot)
+        guard let handle else { return false }
+        return await handle.reveal(eventID: request.eventID, messages: request.messages)
     }
 
     private func agentScrollbackMaps(for context: SidebarWorktreeContext?) -> [PaneSlotID: AgentScrollbackMap] {

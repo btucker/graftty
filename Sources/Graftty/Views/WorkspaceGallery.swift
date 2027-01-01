@@ -89,37 +89,6 @@ enum MacGalleryJump {
     }
 }
 
-/// Shows a message from the Context in its agent's terminal. An agent whose
-/// terminal is not on screen opens first. In Chat mode it opens as a visit,
-/// which leaves the mode alone.
-@MainActor
-enum MacMessageReveal {
-    /// Opens the agent, on this Mac or on a saved one. Nil when the agent is
-    /// gone, or its Mac is no longer saved: the same path could open a worktree here.
-    static func opener(agentID: String?, worktreePath: String, remoteIdentity: RemoteMacIdentity?, savedMacs: [RemoteMac],
-                       open: @escaping (SidebarAgentSelection) -> Void) -> (() -> Void)? {
-        let mac = savedMacs.first { RemoteMacIdentity($0) == remoteIdentity }
-        guard let agentID, mac != nil || remoteIdentity == nil else { return nil }
-        return { open(.init(remoteMac: mac, worktreePath: worktreePath, agentID: agentID)) }
-    }
-
-    /// `chatTab` is the agent's tab while it shows Chat, and `openAgent` puts
-    /// it on `window`'s stage. Nil when no agent is left to open.
-    static func reveal(_ request: TerminalRevealRequest, chatTab: AgentTabKey?, views: AgentViewStore, window: UUID,
-                       openAgent: (() -> Void)?, terminal: () -> (scrollback: any TerminalScrollback, isOnScreen: Bool)?) async -> Bool {
-        let current = terminal()
-        guard let openAgent, chatTab != nil || current?.isOnScreen != true else {
-            return await current?.scrollback.reveal(eventID: request.eventID, messages: request.messages) ?? false
-        }
-        if let chatTab { views.visit(chatTab, reason: .chosen, needsInput: false, opening: window) }
-        openAgent()
-        return await StagedMessageReveal.reveal(request) {
-            guard let terminal = terminal(), terminal.isOnScreen else { return nil }
-            return terminal.scrollback
-        }
-    }
-}
-
 struct WorkspaceGalleryTileModel: Identifiable {
     /// The drag payload and the key the callbacks receive.
     let id: String
