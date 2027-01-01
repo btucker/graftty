@@ -2156,17 +2156,21 @@ struct HeadlessHostRuntimeTests {
         let pane = try await runtime.openWorktree(root.path)
         let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
         func isWaiting() -> Bool { runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true }
-        func register(startedAt: Int64?) throws {
-            try runtime.presence.write(TeamPresenceRecord(teamID: "team", worktree: root.path, runtime: .codex,
-                paneSessionName: pane, pid: getpid(), processStartTimeMicroseconds: startedAt, registeredAt: Date(),
-                runtimeSessionID: "session"))
-        }
+        let agent = Process()
+        agent.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        agent.arguments = ["60"]
+        try agent.run()
+        defer { agent.terminate() }
+        let pid = agent.processIdentifier
+        try runtime.presence.write(TeamPresenceRecord(teamID: "team", worktree: root.path, runtime: .codex,
+            paneSessionName: pane, pid: pid, processStartTimeMicroseconds: ProcessIdentityReader.startTimeMicroseconds(ofPID: pid),
+            registeredAt: Date(), runtimeSessionID: "session"))
         _ = await runtime.handle(.teamHook(TeamHookRequest(callerWorktree: root.path, runtime: .codex, event: .preToolUse,
             sessionID: "session", paneSessionName: pane, attentionReason: .question, toolCall: "asked")))
-        try register(startedAt: ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
         await runtime.endFinishedPrompts()
         #expect(isWaiting())
-        try register(startedAt: 1)
+        agent.terminate()
+        agent.waitUntilExit()
         await runtime.endFinishedPrompts()
         #expect(!isWaiting())
     }
