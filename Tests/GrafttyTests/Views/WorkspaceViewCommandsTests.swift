@@ -10,7 +10,7 @@ import Testing
 struct WorkspaceViewCommandsTests {
     private let shortcut = KeyboardShortcut("t", modifiers: [.control, .command])
 
-    @Test("@spec TERM-8.20: The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall change nothing.")
+    @Test("@spec TERM-8.20: The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall keep it and end every terminal visit.")
     func theMenuListsBothModes() {
         let views = scratchAgentViews(.terminal)
         func items() -> [WorkspaceViewCommands.AgentViewItem] {
@@ -27,7 +27,7 @@ struct WorkspaceViewCommandsTests {
         views.visit(tab, reason: .chosen, needsInput: false)
         items()[0].choose()
         #expect(views.state.mode == .chat)
-        #expect(views.state.visits[tab] != nil)
+        #expect(views.state.visits.isEmpty)
         items()[1].choose()
         #expect(views.state.mode == .terminal)
     }

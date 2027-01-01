@@ -65,8 +65,6 @@ struct WorkspaceViewCommands: View {
     static func agentViewItems(_ views: AgentViewStore, focusedAgentHasChat: @escaping () -> Bool) -> [AgentViewItem] {
         [(AgentViewMode.chat, "Show Agents as Chat"), (.terminal, "Show Agents as Terminal")].map { mode, title in
             AgentViewItem(id: mode, title: title, isCurrent: views.state.mode == mode) {
-                // Setting the mode again would end terminal visits (AGENT-6.466).
-                guard views.state.mode != mode else { return }
                 views.setMode(mode, focusedAgentHasChat: focusedAgentHasChat())
             }
         }

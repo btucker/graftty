@@ -914,7 +914,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TERM-8.19** The application shall reserve Cmd+Comma for its own Settings, and shall list Open Ghostty Settings with a shortcut only when Ghostty's configuration gives `open_config` another chord.
 
-**TERM-8.20** The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall change nothing.
+**TERM-8.20** The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall keep it and end every terminal visit.
 
 **TERM-8.21** When the user presses Control-Command-T on Mac or chooses Switch Chat and Terminal in the View menu, the application shall change between Chat and Terminal mode, once for each press however quickly the presses follow each other.
 
