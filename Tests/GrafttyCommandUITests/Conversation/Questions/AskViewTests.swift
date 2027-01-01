@@ -42,7 +42,7 @@ struct AskViewTests {
         }
 
         init(_ events: [ConversationEvent], size: CGSize, host agent: AskHost, readBack: CGFloat = 0, movesSlowly: Bool = false,
-             theme: GhosttyThemeColors = .fallback, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
+             outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
             _ = deriver.apply(events)
@@ -57,8 +57,8 @@ struct AskViewTests {
             window.isReleasedWhenClosed = false
             let list = list
             let screen = ConversationScreen(model: model, slots: .init(
-                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: theme)) },
-                box: { AnyView(TestBox(model: $0)) }), theme: theme)
+                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: .fallback)) },
+                box: { AnyView(TestBox(model: $0)) }), theme: .fallback)
             let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
                 AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
@@ -232,10 +232,9 @@ struct AskViewTests {
     private nonisolated static let wide = CGSize(width: 1000, height: 700), narrow = CGSize(width: 393, height: 700)
 
     private func withChat(_ events: [ConversationEvent], size: CGSize = wide, host: AskHost = .init(agentName: "Claude"), readBack: CGFloat = 0,
-                          movesSlowly: Bool = false, theme: GhosttyThemeColors = .fallback,
-                          outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
+                          movesSlowly: Bool = false, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
                           _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, theme: theme, outcome: outcome)
+        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, outcome: outcome)
         defer { chat.close() }
         try await body(chat)
     }
@@ -626,7 +625,7 @@ struct AskViewTests {
         }
     }
 
-    @Test("@spec CHAT-6.34: When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on.",
+    @Test("@spec CHAT-6.34: When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.",
           arguments: [true, false])
     func thePickMovesIntoTheChip(moves: Bool) async throws {
         try await withChat(SampleConversation.question.events, size: Self.narrow, movesSlowly: moves) { chat in
@@ -657,9 +656,8 @@ struct AskViewTests {
     }
 
     @Test func theButtonThatRaisesThePlanHasTheColorOfALink() async throws {
-        let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.25, g: 0.25, b: 0.25), foregroundRGB: .init(r: 1, g: 1, b: 1))
-        try await withChat(SampleConversation.plan.events, size: Self.narrow, theme: theme) { chat in
-            let isLink = try chat.draws(ConversationPalette(theme: theme).link, in: #require(chat.frame("lift")))
+        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
+            let isLink = try chat.draws(ConversationPalette(theme: .fallback).yours, in: #require(chat.frame("lift")))
             #expect(isLink)
         }
     }

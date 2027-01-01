@@ -32,7 +32,7 @@ struct ConversationMetricsTests {
         for surface in [shades.raised, shades.selected] {
             #expect(GhosttyThemeColors.contrastRatio(shades.text, surface) >= 4.5)
         }
-        for text in [shades.quiet, shades.needsYou, shades.link] {
+        for text in [shades.quiet, shades.needsYou] {
             #expect(GhosttyThemeColors.contrastRatio(text, shades.raised) >= 4.5)
         }
     }

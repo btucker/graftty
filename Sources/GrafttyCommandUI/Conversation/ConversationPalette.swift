@@ -3,15 +3,13 @@ import SwiftUI
 
 /// The conversation's colors, from the Ghostty theme. Each one has one job.
 /// All text colors are readable on the theme's background and on `sunk`. On
-/// `raised`, use `text`, `quiet`, `needsYou` or `link`. On `selected`, use `text`.
+/// `raised`, use `text`, `quiet` or `needsYou`. On `selected`, use `text`.
 public struct ConversationPalette: Sendable, Equatable {
     public let text: Color
     /// Something needs the user. Nothing else is outlined in it.
     public let needsYou: Color
     /// The user's words, their pick and the main action.
     public let yours: Color
-    /// Words that act when they are pressed.
-    public let link: Color
     public let failed: Color
     public let quiet: Color
     public let dim: Color
@@ -27,7 +25,6 @@ public struct ConversationPalette: Sendable, Equatable {
         text = color(shades.text)
         needsYou = color(shades.needsYou)
         yours = color(shades.yours)
-        link = color(shades.link)
         failed = color(shades.failed)
         quiet = color(shades.quiet)
         dim = color(shades.dim)
@@ -47,7 +44,7 @@ extension ConversationPalette {
         private static let black = RGB(r: 0, g: 0, b: 0)
         private static let white = RGB(r: 1, g: 1, b: 1)
 
-        let text, needsYou, yours, link, failed, quiet, dim, sunk, raised, selected, added, removed: RGB
+        let text, needsYou, yours, failed, quiet, dim, sunk, raised, selected, added, removed: RGB
 
         init(theme: GhosttyThemeColors) {
             let background = theme.backgroundRGB
@@ -80,9 +77,7 @@ extension ConversationPalette {
             self.selected = selected
             text = readable(theme.foregroundRGB, on: base + [raised, selected])
             needsYou = readable(palette(3, dark: 0xf0c674, light: 0x9a6700), on: base + [raised])
-            let blue = palette(4, dark: 0x81a2be, light: 0x0969da)
-            yours = readable(blue, on: base)
-            link = readable(blue, on: base + [raised])
+            yours = readable(palette(4, dark: 0x81a2be, light: 0x0969da), on: base)
             failed = red
             quiet = readable(Self.mix(background, theme.foregroundRGB, 0.68), on: base + [raised])
             dim = readable(Self.mix(background, theme.foregroundRGB, 0.37), on: base)
