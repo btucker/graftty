@@ -27,7 +27,7 @@ public struct ConversationDeriver: Sendable {
         for event in events {
             switch event {
             case .record(let record):
-                if case .turn(let turn) = record.body { apply(turn, record) } else { Self.attributed(record).forEach { upsert($0) } }
+                if case .turn(let turn) = record.body { apply(turn, record) } else if !isOutdated(record) { Self.attributed(record).forEach { upsert($0) } }
             case .removed(let id): remove(id)
             case .textDelta(let id, let delta): append(delta, to: id)
             case .settings(let settings): self.settings = settings
@@ -88,18 +88,15 @@ public struct ConversationDeriver: Sendable {
     /// Finds the request a turn works on. A turn with none yet gets one from its first record.
     private mutating func attach(_ turn: String, cause: String?, actor: ConversationActor) {
         guard turns[turn]?.request == nil else { return }
-        if let cause, let place = places[cause] {
-            if requests[place.request].awaitsSend { turns[turn, default: .init()].expectedMessage = cause } else { assign(turn, to: place.request) }
-            return
-        }
-        let waiting = requests.indices.reversed().prefix { requests[$0].isUntouched }
+        if let cause, let place = places[cause] { return assign(turn, to: place.request) }
+        let waiting = requests.indices.reversed().prefix { requests[$0].isUntouched || requests[$0].isVacant }
         // An automatic turn can run while a message waits for its own.
-        let sinceLastAnswered = requests.indices.reversed().prefix { requests[$0].isUntouched || requests[$0].isAutomatic }.last ?? requests.endIndex
+        let sinceLastAnswered = requests.indices.reversed().prefix { requests[$0].isUntouched || requests[$0].isAutomatic || requests[$0].isVacant }.last ?? requests.endIndex
         let asked = actor.startsAutomaticTurns ? nil : requests.indices.first {
             !requests[$0].awaitsSend
                 && (requests[$0].isHeld || ($0 >= sinceLastAnswered && requests[$0].isUntouched && !requests[$0].isAutomatic))
         }
-        if let request = asked ?? waiting.first(where: { requests[$0].isAutomatic && !requests[$0].awaitsSend }) { assign(turn, to: request) }
+        if let request = asked ?? waiting.first(where: { requests[$0].isAutomatic && requests[$0].isUntouched && !requests[$0].awaitsSend }) { assign(turn, to: request) }
     }
 
     private mutating func assign(_ turn: String, to request: Int) {
@@ -123,7 +120,7 @@ public struct ConversationDeriver: Sendable {
         if let place = places[record.id] {
             let old = requests[place.request].entries[place.entry]
             guard old.record != record, old.isAbandoned || !old.record.body.isSettled(against: record.body) else { return }
-            if old.record.awaitsSend != record.awaitsSend {
+            if old.record.awaitsSend != record.awaitsSend, record.awaitsSend || requests[place.request].turns.isEmpty {
                 // It takes its place among the messages as if it just arrived.
                 remove(record.id)
                 return upsert(record, isLaunch: old.isLaunch)
@@ -191,13 +188,14 @@ public struct ConversationDeriver: Sendable {
             }
             if let current, !requests[current].isAutomatic { return current }
             if let cause { return cause }
-            if let turn, current != nil || turns[turn]?.expectedMessage == record.id {
+            if current != nil, let turn {
                 // The user joined work that had no request. What follows is for them.
                 let request = begin(record)
                 assign(turn, to: request)
                 return request
             }
-            if openTurn == nil || turn == openTurn, let last = requests.indices.last, requests[last].isUntouched, !requests[last].isHeld,
+            if openTurn == nil || turn == openTurn,
+               let last = requests.indices.last(where: { !requests[$0].isVacant && !requests[$0].awaitsSend }), requests[last].isUntouched, !requests[last].isHeld,
                requests[last].origin == record.actor { return last }
             return begin(record)
         default:
@@ -221,16 +219,27 @@ public struct ConversationDeriver: Sendable {
         for index in requests.indices where requests[index].stopEverything() { changed.insert(index) }
         guard requests.contains(where: { $0.shown != nil && !$0.isHeld }) else {
             if let held = requests.last(where: { $0.shown != nil }) {
-                upsert(.init(id: held.id + "-ended", actor: .graftty, body: .notice(.init(text: reason))))
+                upsert(.init(id: unusedEndID(after: held.id), actor: .graftty, body: .notice(.init(text: reason))))
             }
             return
         }
         guard let last = requests.indices.last(where: { requests[$0].shown != nil && !requests[$0].isHeld }), let entry = requests[last].entries.last?.record,
               !entry.id.hasSuffix("-ended") else { return }
-        let id = entry.id + "-ended"
+        let id = unusedEndID(after: entry.id)
         places[id] = .init(request: last, entry: requests[last].entries.count)
         requests[last].entries.append(.init(record: .init(id: id, actor: .graftty, body: .notice(.init(text: reason))), turn: nil, isLaunch: false))
         changed.insert(last)
+    }
+
+    private func unusedEndID(after id: String) -> String {
+        if places["\(id)-ended"] == nil { return "\(id)-ended" }
+        return (2...).lazy.map { "\(id)-\($0)-ended" }.first { places[$0] == nil }!
+    }
+
+    /// History and live events overlap, so the news that a message was held can arrive after its delivery.
+    private func isOutdated(_ record: ConversationRecord) -> Bool {
+        guard record.awaitsSend, let place = places[record.id] else { return false }
+        return requests[place.request].entries[place.entry].record.wasDelivered
     }
 
     private static func otherSenders(of id: String) -> some Sequence<String> { (2...).lazy.map { "\(id)-sender-\($0)" } }
@@ -262,7 +271,7 @@ public struct ConversationDeriver: Sendable {
                                        body: .message(message))
         return [first] + zip(otherSenders(of: record.id), senders.dropFirst()).map { id, sender in
             ConversationRecord(id: id, turnID: record.turnID, causeID: record.id, actor: sender.actor, at: record.at,
-                               body: .message(.init(text: sender.texts.joined(separator: "\n\n"), delivery: record.awaitsSend ? .held : nil,
+                               body: .message(.init(text: sender.texts.joined(separator: "\n\n"), delivery: record.awaitsSend ? message.delivery : nil,
                                                     startsNextTurn: message.startsNextTurn)))
         }
     }
@@ -330,8 +339,6 @@ private struct DerivedTurn {
     var number = 0
     /// Where its new records go.
     var request: Int?
-    /// The held message that caused it. The news that the user sent it again can arrive later.
-    var expectedMessage: String?
     /// Every request that has its records. The user can join a turn that began without them.
     var requests: Set<Int> = []
 
@@ -375,7 +382,7 @@ private struct DerivedEntry {
         case .message(let message):
             switch record.actor {
             case .user, .peer: isVisible = true
-            case .graftty: isVisible = isLaunch || record.awaitsSend
+            case .graftty: isVisible = isLaunch || record.needsSender
             case .agent, .subagent, .unknown: isVisible = message.text.contains { !$0.isWhitespace }
             }
         case .step(var step):
@@ -447,7 +454,7 @@ private struct DerivedRequest {
     var isHeld: Bool { awaitsSend || turns.isEmpty && entries.first?.record.startsNextTurn == true }
 
     /// No turn takes it before the user sends its message again.
-    var awaitsSend: Bool { entries.first?.record.awaitsSend == true }
+    var awaitsSend: Bool { turns.isEmpty && entries.first?.record.awaitsSend == true }
 
     /// Everything in it was taken back.
     var isVacant: Bool { turns.isEmpty && entries.isEmpty }
@@ -478,10 +485,28 @@ private extension ConversationRecord {
     }
 
     var awaitsSend: Bool {
-        if case .message(let message) = body { message.delivery == .held } else { false }
+        if case .message(let message) = body, case .held = message.delivery { true } else { false }
     }
 
     var takenBy: String? { awaitsSend ? nil : turnID }
+
+    var wasDelivered: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .sent, .seen, .uncertain: true
+        case .sending, .queued, .held, .failed, .unknown: false
+        case nil: turnID != nil
+        }
+    }
+
+    /// The user has to read it and decide whether to send it again.
+    var needsSender: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .held, .failed, .uncertain: true
+        case .sending, .queued, .sent, .seen, .unknown, nil: false
+        }
+    }
 
     var isWhyRequest: Bool {
         guard isFromGraftty, case .message(let message) = body else { return false }
@@ -503,9 +528,7 @@ private extension ConversationBody {
     /// History and live events overlap, so an old state can arrive last.
     func isSettled(against other: ConversationBody) -> Bool {
         switch (self, other) {
-        case (.message(let old), .message(let new)):
-            let wasDelivered = [.sent, .seen, .uncertain].contains(old.delivery)
-            return old.isComplete && !new.isComplete || wasDelivered && new.delivery == .held
+        case (.message(let old), .message(let new)): return old.isComplete && !new.isComplete
         case (.step(let old), .step(let new)): return old.state != .running && new.state == .running
         case (.task(let old), .task(let new)): return !old.isRunning && new.isRunning
         case (.ask(let old), .ask(let new)):
@@ -615,7 +638,7 @@ private extension DerivedRequest {
             case .message where folds.contains(index):
                 notes.append(record)
                 continue
-            case .message(let message) where record.actor == .graftty && !record.awaitsSend:
+            case .message(let message) where record.actor == .graftty && !record.needsSender:
                 content = entry.isLaunch ? .notice(.init(text: "Started by Graftty", technicalDetail: message.text))
                     : .automatic(message.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Continued on its own")
             case .message: content = .message(record)

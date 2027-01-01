@@ -57,7 +57,7 @@ struct ConversationRecordTests {
         .message(.init(text: "Hi", delivery: .sending, finalAnswer: .position)),
         .message(.init(text: "Hi", delivery: .queued, finalAnswer: .unknown("vote"))),
         .message(.init(text: "Hi", delivery: .sent)), .message(.init(text: "Hi", delivery: .seen)),
-        .message(.init(text: "Hi", delivery: .held)), .message(.init(text: "Hi", delivery: .uncertain)), .message(.init(text: "Hi", delivery: .unknown("pigeon"))),
+        .message(.init(text: "Hi", delivery: .held(blocked: nil))), .message(.init(text: "Hi", delivery: .held(blocked: "It had a screenshot."))), .message(.init(text: "Hi", delivery: .uncertain)), .message(.init(text: "Hi", delivery: .unknown("pigeon"))),
         .step(.init(tool: "Bash", summary: "Run tests", command: "make", folder: "/w", paths: ["a"], added: 1, removed: 2,
                     exitStatus: 1, outputBytes: 9, outputTail: "oops", state: .failed, approvedBy: "Reviewer")),
         .step(.init(tool: "Read", state: .running)), .step(.init(tool: "Read", state: .finished)),

@@ -86,7 +86,8 @@ struct ConversationWireTests {
 
     @Test func theNewNamesDecodeAndOlderMessagesStillDo() throws {
         func decode<T: Decodable>(_ json: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
-        #expect(try decode(#""held""#) as ConversationMessage.Delivery == .held)
+        #expect(try decode(#"{"held":{}}"#) as ConversationMessage.Delivery == .held(blocked: nil))
+        #expect(try decode(#"{"held":{"blocked":"Why"}}"#) as ConversationMessage.Delivery == .held(blocked: "Why"))
         #expect(try decode(#""historyLoaded""#) as ConversationEvent == .historyLoaded)
         #expect(try Self.roundTrip(ConversationEvent.historyLoaded) == .historyLoaded)
         #expect(try decode(#"{"answer":{"askID":"q","answerID":"n","decision":"accept","mode":"acceptEdits"}}"#) as ConversationCommand
@@ -109,12 +110,11 @@ struct ConversationWireTests {
         #expect(view == Self.page.view)
     }
 
-    @Test func releasingAHeldMessageSendsItsIDWithAllItsContent() throws {
-        let held = ConversationRecord(id: "m", actor: .user, body: .message(.init(text: "Hi", submissionID: "m", delivery: .held)))
-        let release = ConversationCommand.send(id: held.id, text: "Hi", files: [.init(name: "a.txt", data: Data([1]))], images: [Data([2])], afterThisTurn: false)
-        #expect(String(decoding: try JSONEncoder().encode(held), as: UTF8.self).contains(#""delivery":"held""#))
-        #expect(try Self.roundTrip(held) == held)
-        #expect(try Self.roundTrip(release) == release)
+    @Test func aHeldMessageTravelsWithTheReasonThatBlocksIt() throws {
+        for (blocked, wire) in [(nil, #""delivery":{"held":{}}"#), ("Why", #""delivery":{"held":{"blocked":"Why"}}"#)] as [(String?, String)] {
+            let held = ConversationRecord(id: "m", actor: .user, body: .message(.init(text: "Hi", submissionID: "m", delivery: .held(blocked: blocked))))
+            #expect(String(decoding: try JSONEncoder().encode(held), as: UTF8.self).contains(wire))
+        }
     }
 
     @Test func aMessageWithFilesMayUseTheLargerFrame() {

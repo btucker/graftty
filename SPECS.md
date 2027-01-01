@@ -6512,7 +6512,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-1.31** While the window has no room for a 380 point conversation beside a 480 point panel, the application shall use the iPhone arrangement.
 
-**CHAT-1.32** While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and no turn shall take it.
+**CHAT-1.32** While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and only a turn that names it as its cause shall take it.
 
 ## AGENT — AGENT
 

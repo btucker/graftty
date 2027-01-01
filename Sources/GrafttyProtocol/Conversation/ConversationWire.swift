@@ -166,7 +166,7 @@ extension ConversationMessage.Delivery: ConversationWireEnum {
         case "queued": .queued
         case "sent": .sent
         case "seen": .seen
-        case "held": .held
+        case "held": .held(blocked: try wire.optional("blocked"))
         case "failed": .failed(retrySafe: try wire.field("retrySafe"))
         case "uncertain": .uncertain
         default: nil
@@ -178,7 +178,7 @@ extension ConversationMessage.Delivery: ConversationWireEnum {
         case .queued: .name("queued")
         case .sent: .name("sent")
         case .seen: .name("seen")
-        case .held: .name("held")
+        case .held(let blocked): .fields("held", ["blocked": blocked])
         case .failed(let retrySafe): .fields("failed", ["retrySafe": retrySafe])
         case .uncertain: .name("uncertain")
         case .unknown(let name): .name(name)

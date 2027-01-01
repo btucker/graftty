@@ -48,6 +48,7 @@ public struct ConversationUpdate: Codable, Sendable, Equatable {
 }
 
 public enum ConversationCommand: Codable, Sendable, Equatable {
+    /// A known ID delivers nothing again, except that it releases a message that is `.held` and not blocked.
     case send(id: String, text: String, files: [AgentChatDocument], images: [Data], afterThisTurn: Bool)
     case edit(id: String, text: String)
     case takeBack(id: String)
