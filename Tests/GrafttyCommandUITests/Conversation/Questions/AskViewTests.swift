@@ -42,7 +42,7 @@ struct AskViewTests {
         }
 
         init(_ events: [ConversationEvent], size: CGSize, host agent: AskHost, readBack: CGFloat = 0, movesSlowly: Bool = false,
-             outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
+             theme: GhosttyThemeColors = .fallback, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
             _ = deriver.apply(events)
@@ -57,8 +57,8 @@ struct AskViewTests {
             window.isReleasedWhenClosed = false
             let list = list
             let screen = ConversationScreen(model: model, slots: .init(
-                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: .fallback)) },
-                box: { AnyView(TestBox(model: $0)) }), theme: .fallback)
+                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: theme)) },
+                box: { AnyView(TestBox(model: $0)) }), theme: theme)
             let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
                 AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
@@ -147,8 +147,8 @@ struct AskViewTests {
         /// In the window, from its bottom left.
         func frame(_ id: String) -> CGRect? { accessibilityFrame("conversation.ask.\(id)", in: host).map(window.convertFromScreen) }
 
-        func draws(_ color: Color, in id: String) throws -> Bool {
-            let frame = try #require(frame(id)), bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        func draws(_ color: Color, in frame: CGRect) throws -> Bool {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width, wanted = try #require(NSColor(color).usingColorSpace(.sRGB))
             return (Int(frame.minX * scale)..<Int(frame.maxX * scale)).contains { x in
@@ -232,9 +232,10 @@ struct AskViewTests {
     private nonisolated static let wide = CGSize(width: 1000, height: 700), narrow = CGSize(width: 393, height: 700)
 
     private func withChat(_ events: [ConversationEvent], size: CGSize = wide, host: AskHost = .init(agentName: "Claude"), readBack: CGFloat = 0,
-                          movesSlowly: Bool = false, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
+                          movesSlowly: Bool = false, theme: GhosttyThemeColors = .fallback,
+                          outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
                           _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, outcome: outcome)
+        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, theme: theme, outcome: outcome)
         defer { chat.close() }
         try await body(chat)
     }
@@ -638,10 +639,42 @@ struct AskViewTests {
         }
     }
 
+    @Test func aPickThatIsScrolledAwayAppearsInTheMessageBox() async throws {
+        let limits = (1...60).map { "Limit number \($0) of the choice" }
+        let question = ask(.init(kind: .question, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes")])], effects: ["Yes": .init(limits: limits)]))
+        try await withChat(question, size: Self.narrow, movesSlowly: true) { chat in
+            await chat.press("choice.0.0")
+            let scroll = try #require(chat.views(NSScrollView.self).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+            scroll.contentView.scroll(to: .init(x: 0, y: 600))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            await chat.settle()
+            let note = try #require(chat.editor("Add a note"))
+            chat.window.makeFirstResponder(note)
+            await chat.wait { chat.shows("chip") }
+            let start = try #require(chat.frame("chip")), field = note.convert(note.bounds, to: nil)
+            #expect(abs(start.minY - field.maxY) < 30, "The chip starts at \(start), and the note is at \(field)")
+        }
+    }
+
     @Test func theButtonThatRaisesThePlanHasTheColorOfALink() async throws {
-        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
-            let isLink = try chat.draws(ConversationPalette(theme: .fallback).yours, in: "lift")
+        let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.25, g: 0.25, b: 0.25), foregroundRGB: .init(r: 1, g: 1, b: 1))
+        try await withChat(SampleConversation.plan.events, size: Self.narrow, theme: theme) { chat in
+            let isLink = try chat.draws(ConversationPalette(theme: theme).link, in: #require(chat.frame("lift")))
             #expect(isLink)
+        }
+    }
+
+    @Test func theButtonThatSendsAgainStaysInsideTheMessageBox() async throws {
+        try await withChat(SampleConversation.question.events, size: Self.narrow, outcome: { _ in .refused("No.") }) { chat in
+            await chat.press("choice.0.0")
+            let arrow = try #require(chat.frame("send"))
+            await chat.press("send")
+            await chat.wait { chat.says("Not sent.") && (chat.frame("send")?.width ?? 0) > arrow.width }
+            let words = try #require(chat.frame("send")), blue = ConversationPalette(theme: .fallback).yours
+            let isInTheButton = try chat.draws(blue, in: words)
+            let isAtTheEdge = try chat.draws(blue, in: words.divided(atDistance: 4, from: .maxXEdge).slice)
+            #expect(words.width > arrow.width && isInTheButton)
+            #expect(!isAtTheEdge)
         }
     }
 

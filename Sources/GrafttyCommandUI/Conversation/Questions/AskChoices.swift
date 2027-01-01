@@ -99,7 +99,7 @@ private struct AskChoiceRow: View {
                     Text(choice.name).askText(metrics.shared.body, ConversationMetrics.strong).foregroundStyle(style.palette.text)
                         .background {
                             if isPicked {
-                                GeometryReader { Color.clear.preference(key: AskPickedNameKey.self, value: $0.frame(in: .named(AskPickedNameKey.space)).origin) }
+                                GeometryReader { Color.clear.preference(key: AskPickedNameKey.self, value: AskPickedNameKey.place(of: $0)) }
                             }
                         }
                     if let about = choice.about {
@@ -132,11 +132,16 @@ private struct AskChoiceRow: View {
     }
 }
 
-/// Where the first picked choice shows its name.
+/// Where the first picked choice shows its name. Nil while every one is scrolled away.
 struct AskPickedNameKey: PreferenceKey {
     static let space = "conversation.ask"
     static let defaultValue: CGPoint? = nil
     static func reduce(value: inout CGPoint?, nextValue: () -> CGPoint?) { value = value ?? nextValue() }
+
+    static func place(of name: GeometryProxy) -> CGPoint? {
+        guard name.bounds(of: .scrollView)?.intersects(CGRect(origin: .zero, size: name.size)) == true else { return nil }
+        return name.frame(in: .named(space)).origin
+    }
 }
 
 /// What a choice changes, in lists that are never cut.

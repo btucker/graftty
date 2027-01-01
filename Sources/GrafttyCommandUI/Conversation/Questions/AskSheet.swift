@@ -97,7 +97,7 @@ struct AskSheet: View {
                         Text(lift.name).askText(metrics.shared.small)
                         if stop != .title { Image(systemName: stop == .full ? "chevron.down" : "chevron.up").font(.system(size: metrics.shared.detail.size)) }
                     }
-                    .foregroundStyle(style.palette.yours)
+                    .foregroundStyle(style.palette.link)
                     .frame(minHeight: metrics.shared.mainButtonTarget).contentShape(Rectangle())
                 }
                 .buttonStyle(AskPressStyle())
@@ -249,7 +249,7 @@ struct AskSheet: View {
             .foregroundStyle(actions.canSend ? style.palette.sunk : style.palette.text)
             .frame(minWidth: shared.mainButtonHeight, minHeight: shared.mainButtonHeight)
             .background(actions.canSend ? style.palette.yours : style.palette.selected, in: RoundedRectangle(cornerRadius: shared.mainButtonRadius, style: .circular))
-            .frame(minWidth: shared.mainButtonTarget, minHeight: shared.mainButtonTarget)
+            .padding((shared.mainButtonTarget - shared.mainButtonHeight) / 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(AskPressStyle())
