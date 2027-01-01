@@ -3,6 +3,7 @@ import Foundation
 import GrafttyHostAgent
 import GrafttyKit
 import GrafttyProtocol
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOEmbedded
 import NIOSSH
@@ -175,7 +176,10 @@ struct SSHTerminalBackpressureTests {
 
     @Test("@spec REMOTE-9.25: When an adaptive terminal consumer speeds up with no buffered output, the client shall send newly available credit without waiting for another inbound frame.")
     func adaptiveCreditRecoversWhileReceiveWaits() async throws {
-        let fixture = try await SSHBackpressureFixture.make(adaptiveOutputWindow: true)
+        // The consumer's speed is simulated. On a busy machine real time would
+        // also count the delays of the machine itself.
+        let clock = SSHBackpressureClock()
+        let fixture = try await SSHBackpressureFixture.make(adaptiveOutputWindow: true, clock: clock)
         do {
             let total = 2 * TerminalOutputCredit.clientWindowBytes
             let producer = fixture.stream.produce(total: total)
@@ -186,12 +190,13 @@ struct SSHTerminalBackpressureTests {
                 guard case .binary(let bytes) = try await fixture.client.receive() else { continue }
                 consumed += bytes.count
                 if consumed < total {
-                    try await Task.sleep(for: .seconds(Double(bytes.count) / Double(2 * 1024 * 1024)))
+                    clock.advance(by: .seconds(Double(bytes.count) / Double(1024 * 1024)))
                 }
             }
             #expect(fixture.client.outputWindowForTesting == 128 * 1024)
             // The source is now empty. No delivery can hide a missing ACK in
             // receive's suspension branch. Observe the decrypted wire at host.
+            clock.advance(by: .microseconds(1))
             let receiver = Task { try await fixture.client.receive() }
             defer { receiver.cancel() }
             try await fixture.wait(for: "restored credit without another output frame") {
@@ -473,6 +478,15 @@ struct SSHTerminalBackpressureTests {
     }
 }
 
+/// Moves only when a test says so.
+private final class SSHBackpressureClock: Sendable {
+    private let nanoseconds = NIOLockedValueBox<UInt64>(1)
+    var now: UInt64 { nanoseconds.withLockedValue { $0 } }
+    func advance(by duration: Duration) {
+        nanoseconds.withLockedValue { $0 += UInt64(duration / .nanoseconds(1)) }
+    }
+}
+
 private final class SSHBackpressureFixture: @unchecked Sendable {
     let clientParent = NIOAsyncTestingChannel()
     let serverParent = NIOAsyncTestingChannel()
@@ -499,8 +513,10 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
     private let adaptiveOutputWindow: Bool
     private let deferOutputConsumption: Bool
     private let oneWayDelay: Duration
+    private let clock: SSHBackpressureClock?
 
-    private init(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase?, negotiatesOutputWindow: Bool, oneWayDelay: Duration, windowBytes: Int, adaptiveOutputWindow: Bool, deferOutputConsumption: Bool) {
+    private init(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase?, negotiatesOutputWindow: Bool, oneWayDelay: Duration, windowBytes: Int, adaptiveOutputWindow: Bool, deferOutputConsumption: Bool, clock: SSHBackpressureClock?) {
+        self.clock = clock
         self.negotiatesOutputWindow = negotiatesOutputWindow
         self.windowBytes = windowBytes
         self.adaptiveOutputWindow = adaptiveOutputWindow
@@ -510,8 +526,8 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
         childConfirmationGate = phase == .childConfirmation ? SSHBackpressureChildGate() : nil
     }
 
-    static func make(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase? = nil, sibling: Bool = false, negotiatesOutputWindow: Bool = true, oneWayDelay: Duration = .zero, windowBytes: Int = TerminalOutputCredit.clientWindowBytes, adaptiveOutputWindow: Bool = false, deferOutputConsumption: Bool = false) async throws -> SSHBackpressureFixture {
-        let fixture = SSHBackpressureFixture(stalling: phase, negotiatesOutputWindow: negotiatesOutputWindow, oneWayDelay: oneWayDelay, windowBytes: windowBytes, adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption)
+    static func make(stalling phase: SSHTerminalBackpressureTests.AttachmentPhase? = nil, sibling: Bool = false, negotiatesOutputWindow: Bool = true, oneWayDelay: Duration = .zero, windowBytes: Int = TerminalOutputCredit.clientWindowBytes, adaptiveOutputWindow: Bool = false, deferOutputConsumption: Bool = false, clock: SSHBackpressureClock? = nil) async throws -> SSHBackpressureFixture {
+        let fixture = SSHBackpressureFixture(stalling: phase, negotiatesOutputWindow: negotiatesOutputWindow, oneWayDelay: oneWayDelay, windowBytes: windowBytes, adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption, clock: clock)
         do {
             try await fixture.start()
             if sibling { try await fixture.openSibling() }
@@ -622,7 +638,8 @@ private final class SSHBackpressureFixture: @unchecked Sendable {
         let client = TerminalSessionClient(parentChannel: clientParent,
             parentHandler: clientHandler.handler, sessionName: "backpressure",
             outputWindowBytes: negotiatesOutputWindow ? windowBytes : nil,
-            adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption)
+            adaptiveOutputWindow: adaptiveOutputWindow, deferOutputConsumption: deferOutputConsumption,
+            uptimeNanoseconds: { [clock] in clock?.now ?? DispatchTime.now().uptimeNanoseconds })
         self.client = client
         connecting = Task {
             do { try await client.connect(); probe.connection.complete(.success(())) }
