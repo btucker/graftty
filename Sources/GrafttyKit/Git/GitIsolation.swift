@@ -5,6 +5,11 @@ import Foundation
 /// before Git starts instead of being derived from what the repository contains.
 enum GitIsolation {
     private static let transferCommands: Set = ["clone", "fetch", "ls-remote", "pull", "push"]
+    /// These never sign in or check a signature. Reading the user's programs for them would take another Git process.
+    private static let localQueries: Set = [
+        "branch", "check-ignore", "check-ref-format", "config", "for-each-ref", "merge-base", "remote", "rev-list", "rev-parse",
+        "show-ref", "status", "symbolic-ref",
+    ]
     private static let hookEvents = [
         "applypatch-msg", "commit-msg", "post-applypatch", "post-checkout", "post-commit", "post-index-change", "post-merge",
         "post-rewrite", "pre-applypatch", "pre-auto-gc", "pre-commit", "pre-merge-commit", "pre-push", "pre-rebase",
@@ -28,16 +33,17 @@ enum GitIsolation {
 
     private static func commandIndex(_ args: [String]) -> Int? {
         var index = 0
-        while index < args.count, args[index] == "-c" { index += 2 }
+        while index < args.count, ["-c", "--no-optional-locks"].contains(args[index]) { index += args[index] == "-c" ? 2 : 1 }
         return index < args.count ? index : nil
     }
 
     static func environment(
-        for args: [String], at directory: String, using runner: CLIRunner, timeout: Duration?, usesPersonalPrograms: Bool = true
+        for args: [String], at directory: String, using runner: CLIRunner, timeout: Duration?
     ) async throws -> [String: String] {
         let inherited = CLIRunner.enrichedEnvironment().merging(runner.environment) { $1 }
-        async let personalSettings = usesPersonalPrograms
-            ? PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout) : []
+        let command = commandIndex(args).map { args[$0] } ?? ""
+        async let personalSettings = localQueries.contains(command)
+            ? [] : PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout)
         var environment = [
             // `protocol.*.allow` in the repository would override any such setting made here, but not this variable.
             "GIT_ALLOW_PROTOCOL": "https:http:ssh:git:graftty",
@@ -47,8 +53,7 @@ enum GitIsolation {
         // Any command can fetch missing objects, and Git then takes the upload-pack command from the repository.
         // A remote on this computer runs that command here. A command may therefore use such a remote or
         // fetch missing objects, but not both. Either choice is safe if the repository changes meanwhile.
-        let isTransfer = commandIndex(args).map { transferCommands.contains(args[$0]) } ?? false
-        if isTransfer, !(await hasNetworkOrigin(at: directory, using: runner, timeout: timeout)) {
+        if transferCommands.contains(command), !(await hasNetworkOrigin(at: directory, using: runner, timeout: timeout)) {
             environment["GIT_ALLOW_PROTOCOL"]? += ":file"
             environment["GIT_NO_LAZY_FETCH"] = "1"
         }

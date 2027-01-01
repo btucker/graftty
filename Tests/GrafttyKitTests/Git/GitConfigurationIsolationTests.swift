@@ -3,7 +3,8 @@ import Testing
 @testable import GrafttyKit
 
 /// A Dev Container can write the Git configuration that its worktree shares with the host.
-@Suite("Host Git commands with untrusted repository configuration")
+/// Each case starts many processes, so running them together would starve tests with short time limits.
+@Suite("Host Git commands with untrusted repository configuration", .serialized)
 struct GitConfigurationIsolationTests {
     private struct Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
@@ -189,7 +190,8 @@ struct GitConfigurationIsolationTests {
         runner.environment["GIT_CONFIG_GLOBAL"] = personal.path
         runner.environment["SSH_ASKPASS"] = "my-askpass"
         func values(_ key: String) async throws -> [String] {
-            try await GitRunner.run(args: ["config", "--null", "--get-all", key], at: fixture.repository, using: runner)
+            try await GitRunner.isolatedRunner(runner, for: ["fetch"], at: fixture.repository)
+                .run(command: "git", args: ["config", "--null", "--get-all", key], at: fixture.repository).stdout
                 .split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init)
         }
         // Git forgets every helper before an empty one, whichever host the earlier ones were for.
@@ -268,23 +270,44 @@ struct GitConfigurationIsolationTests {
         #expect(shortest > 300)
     }
 
+    /// A Git that never finishes reading the user's settings and records any other command.
+    private struct SlowSettings {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
+        var runner: CLIRunner { CLIRunner(resolver: ExecutablePathResolver(path: root.path)) }
+        private var marker: String { root.appendingPathComponent("started").path }
+        var commandStarted: Bool { FileManager.default.fileExists(atPath: marker) }
+
+        init() throws {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let git = root.appendingPathComponent("git")
+            try Data("""
+            #!/bin/sh
+            case "$*" in *--show-scope*) exec sleep 60 ;; esac
+            touch '\(marker)'
+            """.utf8).write(to: git)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func readingPersonalSettingsCountsTowardTheCallersTimeout() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let git = root.appendingPathComponent("git")
-        let started = root.appendingPathComponent("started").path
-        try Data("""
-        #!/bin/sh
-        case "$*" in *--show-scope*) exec sleep 20 ;; esac
-        touch '\(started)'
-        """.utf8).write(to: git)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
-        let runner = CLIRunner(resolver: ExecutablePathResolver(path: root.path))
+        let slow = try SlowSettings()
+        defer { try? FileManager.default.removeItem(at: slow.root) }
         await #expect(throws: CLIError.self) {
-            try await GitRunner.run(args: ["status"], at: root.path, timeout: .milliseconds(500), using: runner)
+            try await GitRunner.run(args: ["merge", "topic"], at: slow.root.path, timeout: .milliseconds(500), using: slow.runner)
         }
-        #expect(!FileManager.default.fileExists(atPath: started))
+        #expect(!slow.commandStarted)
+    }
+
+    /// These have little time, and a busy computer is slow to start the extra process.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        WorktreeGitStatus.porcelainStatusArgs, ["rev-parse", "HEAD"], ["symbolic-ref", "HEAD"], ["remote", "get-url", "origin"],
+        ["config", "--get", "remote.origin.url"],
+    ])
+    func localQueriesDoNotWaitForPersonalSettings(_ args: [String]) async throws {
+        let slow = try SlowSettings()
+        defer { try? FileManager.default.removeItem(at: slow.root) }
+        _ = try await GitRunner.run(args: args, at: slow.root.path, timeout: .seconds(20), using: slow.runner)
+        #expect(slow.commandStarted)
     }
 }

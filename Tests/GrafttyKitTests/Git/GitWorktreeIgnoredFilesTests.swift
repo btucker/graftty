@@ -45,22 +45,6 @@ struct GitWorktreeIgnoredFilesTests {
                                     generated: [".odd-cache", "__pycache__", "app.tsbuildinfo"]))
     }
 
-    /// The list has little time, and it needs no sign-in or signing program.
-    @Test func listingDoesNotWaitForPersonalSettings() async throws {
-        let root = try makeTempDir(prefix: "graftty-ignored-settings")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let git = root.appendingPathComponent("git")
-        try Data("""
-        #!/bin/sh
-        case "$*" in *--show-scope*) exec sleep 60 ;; esac
-        printf '!! .env\\0'
-        """.utf8).write(to: git)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
-        let runner = CLIRunner(resolver: ExecutablePathResolver(path: root.path))
-        #expect(await GitWorktreeIgnoredFiles.list(worktreePath: root.path, mainCheckoutPath: root.path, timeout: .seconds(20), using: runner)
-            == WorktreeIgnoredFiles(files: [".env"]))
-    }
-
     /// The confirmation stops waiting for a host after a fixed time. A slow file list
     /// must not also cost it the processes, which the same answer carries.
     @Test func givesUpBeforeTheConfirmationStopsWaiting() {

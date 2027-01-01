@@ -23,22 +23,20 @@ public enum GitRunner {
     /// Adds the protections that `arguments` cannot express and returns the time left to run the command.
     /// Test executors stay as they are.
     private static func isolated(
-        _ executor: CLIExecutor?, for args: [String], at directory: String, timeout: Duration?, usesPersonalPrograms: Bool = true
+        _ executor: CLIExecutor?, for args: [String], at directory: String, timeout: Duration?
     ) async throws -> (executor: CLIExecutor, args: [String], timeout: Duration?) {
         if let executor, !(executor is CLIRunner) { return (executor, args, timeout) }
         let deadline = timeout.map(GitCommandDeadline.init(timeout:))
-        let runner = try await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory, timeout: timeout,
-                                               usesPersonalPrograms: usesPersonalPrograms)
+        let runner = try await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory, timeout: timeout)
         return (runner, GitIsolation.refusingRemoteGroups(args), try deadline?.remaining())
     }
 
     static func isolatedRunner(
-        _ runner: CLIRunner = CLIRunner(), for args: [String], at directory: String, timeout: Duration? = nil, usesPersonalPrograms: Bool = true
+        _ runner: CLIRunner = CLIRunner(), for args: [String], at directory: String, timeout: Duration? = nil
     ) async throws -> CLIRunner {
         var runner = runner
         runner.standardInput = URL(fileURLWithPath: "/dev/null")
-        runner.environment.merge(try await GitIsolation.environment(for: args, at: directory, using: runner, timeout: timeout,
-                                                                           usesPersonalPrograms: usesPersonalPrograms)) { $1 }
+        runner.environment.merge(try await GitIsolation.environment(for: args, at: directory, using: runner, timeout: timeout)) { $1 }
         return runner
     }
 
@@ -50,17 +48,14 @@ public enum GitRunner {
     /// `CLIError.timedOut` rather than hanging. `nil` (the default) is
     /// unbounded, preserving interactive call sites.
     /// Set `allowSSH` for commands that intentionally contact a remote.
-    /// Clear `usesPersonalPrograms` for urgent commands that never sign in or check signatures, because
-    /// finding the user's programs takes another Git process.
     public static func run(
         args: [String],
         at directory: String,
         timeout: Duration? = nil,
         allowSSH: Bool = false,
-        usesPersonalPrograms: Bool = true,
         using executor: CLIExecutor? = nil
     ) async throws -> String {
-        let isolated = try await isolated(executor, for: args, at: directory, timeout: timeout, usesPersonalPrograms: usesPersonalPrograms)
+        let isolated = try await isolated(executor, for: args, at: directory, timeout: timeout)
         let out = try await isolated.executor.run(
             command: "git",
             args: arguments(isolated.args, allowSSH: allowSSH),
