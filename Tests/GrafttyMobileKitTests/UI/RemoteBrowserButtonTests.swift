@@ -1639,12 +1639,15 @@ struct RemoteBrowserButtonTests {
         }
     }
 
-    /// Labels of the trailing toolbar buttons, split where a space separates them.
-    private func toolbarGroups(in view: UIView) -> [[String]] {
+    private func trailingButtons(in view: UIView) -> [UIBarButtonItem] {
         func find(_ view: UIView) -> UINavigationBar? { (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(find).first }
         view.layoutIfNeeded()
-        let buttons = find(view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems) ?? []
-        return buttons.split { $0.accessibilityLabel == nil && $0.title == nil }.map { $0.map { $0.accessibilityLabel ?? $0.title ?? "" } }
+        return find(view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems) ?? []
+    }
+
+    /// Labels of the trailing toolbar buttons, split where a space separates them.
+    private func toolbarGroups(in view: UIView) -> [[String]] {
+        trailingButtons(in: view).split { $0.accessibilityLabel == nil && $0.title == nil }.map { $0.map { $0.accessibilityLabel ?? $0.title ?? "" } }
     }
 
     private func button(_ label: String, in page: some AgentPageViews) -> NSObject? {
@@ -1950,6 +1953,24 @@ struct RemoteBrowserButtonTests {
         offers = []
         try await waitUntil("the button hides again") { lists > listed && !showsPreview() }
     }
+
+    @Test("@spec IPAD-1.49: While a worktree is open on iPad, the application shall show in the toolbar's terminal drawer button whether the drawer is open.", .timeLimit(.minutes(1)))
+    func theDrawerButtonShowsWhetherTheDrawerIsOpen() async throws {
+        let page = try AgentPage(mode: .terminal)
+        defer { page.panes.close() }
+        try page.mount()
+        for isOpen in [false, true, false] {
+            page.state.workspaceStore.update(hostID: page.panes.host.id, worktree: page.row) { $0.drawerVisible = isOpen }
+            try await waitUntil("the button, open \(isOpen)") {
+                trailingButtons(in: page.panes.controller.view).contains {
+                    $0.accessibilityLabel == "Terminal" && $0.accessibilityValue == (isOpen ? "Open" : "Closed")
+                        && $0.image?.description.contains("(system: \(TerminalDrawerIcon.symbol(isOpen: false)))") == !isOpen
+                }
+            }
+        }
+    }
+
+    enum ShellAgent: CaseIterable { case startedByHand, launchedByGraftty }
 
     /// The iPhone's session screen in its navigation stack.
     @MainActor @Observable

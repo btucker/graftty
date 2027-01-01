@@ -4,6 +4,9 @@ import SwiftUI
 /// marks a mode in `AgentViewSwitch`.
 public enum TerminalDrawerIcon {
     public static let symbol = "rectangle.bottomthird.inset.filled"
+
+    /// For a button that stays in place while the drawer opens and closes.
+    public static func symbol(isOpen: Bool) -> String { isOpen ? symbol : "rectangle.split.1x2" }
 }
 
 public extension View {

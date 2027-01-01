@@ -646,7 +646,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.379** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
 
-**LAYOUT-2.380** The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.
+**LAYOUT-2.380** The application shall draw the terminal drawer's button as a bottom panel, filled while the drawer is open where the button shows that, so that it does not look like the terminal side of the Agent view switch.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -3921,6 +3921,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.47** While a worktree is open on iPad, the application shall show the whole Agent view switch in the toolbar, 72 by 44 points, before the sidebar button and apart from its group, whether an agent, a shell or a finished agent has focus and however narrow the toolbar is.
 
 **IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer Preview, Browser and the terminal drawer in one More menu instead of the toolbar, even when the panes cannot be split, and each shall open what its toolbar button opens. While the workspace is wider, the application shall keep those three in the toolbar with a single More menu beside them.
+
+**IPAD-1.49** While a worktree is open on iPad, the application shall show in the toolbar's terminal drawer button whether the drawer is open.
 
 ### IPAD-2.x — Multi-Pane Detail View
 

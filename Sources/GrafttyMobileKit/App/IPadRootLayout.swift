@@ -1090,9 +1090,11 @@ struct IPadDetailColumn: View {
             }
             .disabled(controls.isDownloading)
         }
+        let isDrawerOpen = appState.workspaceStore.layout(hostID: host.id, worktree: worktree).drawerVisible
         Button { drawerToggleRequests += 1 } label: {
-            Label("Terminal", systemImage: TerminalDrawerIcon.symbol)
+            Label("Terminal", systemImage: TerminalDrawerIcon.symbol(isOpen: isDrawerOpen))
         }
+        .accessibilityValue(isDrawerOpen ? "Open" : "Closed")
         .accessibilityIdentifier("workspace.drawer.toggle")
     }
 
