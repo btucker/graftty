@@ -14,12 +14,16 @@ public struct ConversationRequest: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public var state: ConversationRequestState
     public var origin: ConversationActor
+    /// The tasks it started that still run.
+    public var tasks: [ConversationRecord]
     public var rows: [ConversationRow]
 
-    public init(id: String, state: ConversationRequestState, origin: ConversationActor, rows: [ConversationRow]) {
+    public init(id: String, state: ConversationRequestState, origin: ConversationActor, tasks: [ConversationRecord] = [],
+                rows: [ConversationRow]) {
         self.id = id
         self.state = state
         self.origin = origin
+        self.tasks = tasks
         self.rows = rows
     }
 }
@@ -46,6 +50,7 @@ public struct ConversationRow: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct ConversationStepGroup: Codable, Sendable, Equatable {
+    /// A step that ended has no `outputTail` here. Opening it loads the output.
     public var steps: [ConversationRecord]
     /// Short messages that fold with the steps.
     public var notes: [ConversationRecord]
@@ -93,29 +98,5 @@ public struct ConversationView: Codable, Sendable, Equatable {
         self.moments = moments
         self.results = results
         self.settings = settings
-    }
-}
-
-/// What differs from the view before. A nil part did not change.
-public struct ConversationChange: Codable, Sendable, Equatable {
-    public var upserted: [ConversationRequest]
-    public var removed: [String]
-    public var moments: [ConversationMoment]?
-    public var results: [ConversationResult]?
-    public var settings: ConversationSettings?
-
-    public init(upserted: [ConversationRequest] = [], removed: [String] = [], moments: [ConversationMoment]? = nil,
-                results: [ConversationResult]? = nil, settings: ConversationSettings? = nil) {
-        self.upserted = upserted
-        self.removed = removed
-        self.moments = moments
-        self.results = results
-        self.settings = settings
-    }
-}
-
-extension ConversationView {
-    /// Every client folds changes this way, so its view equals the host's.
-    public mutating func apply(_ change: ConversationChange) {
     }
 }

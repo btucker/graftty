@@ -353,6 +353,9 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     }
 
     public var names: [String] { Self.named.filter { contains($0.1) }.map(\.0) }
+
+    /// Whether a viewer with these features can decode `message`.
+    public func allows(_ message: AgentChatServerMessage) -> Bool { true }
 }
 
 public enum AgentChatEvent: Codable, Sendable, Equatable {
