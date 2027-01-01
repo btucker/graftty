@@ -1,0 +1,175 @@
+import Foundation
+
+/// One typed entry of a conversation, as an agent's connection reports it.
+public struct ConversationRecord: Codable, Sendable, Equatable, Identifiable {
+    /// Stable across reconnects and restarts. Live events and imported history agree on it.
+    public let id: String
+    public let turnID: String?
+    /// The task, tool or message record that started an automatic turn.
+    public let causeID: String?
+    public let actor: ConversationActor
+    public let at: Date?
+    public var body: ConversationBody
+
+    public init(id: String, turnID: String? = nil, causeID: String? = nil, actor: ConversationActor,
+                at: Date? = nil, body: ConversationBody) {
+        self.id = id
+        self.turnID = turnID
+        self.causeID = causeID
+        self.actor = actor
+        self.at = at
+        self.body = body
+    }
+}
+
+public enum ConversationActor: Codable, Sendable, Equatable {
+    case user, agent
+    case subagent(id: String, name: String?)
+    case peer(name: String)
+    case graftty
+    case unknown(String)
+}
+
+public enum ConversationBody: Codable, Sendable, Equatable {
+    case message(ConversationMessage)
+    case step(ConversationStep)
+    case ask(ConversationAsk)
+    case result(ConversationResult)
+    case task(ConversationTask)
+    case turn(ConversationTurn)
+    case notice(ConversationNotice)
+    case unknown(kind: String)
+}
+
+public struct ConversationMessage: Codable, Sendable, Equatable {
+    public enum Evidence: Codable, Sendable, Equatable {
+        case reported, position
+        case unknown(String)
+    }
+
+    public enum Delivery: Codable, Sendable, Equatable {
+        case sending, queued, sent, seen
+        case failed(retrySafe: Bool)
+        case uncertain
+        case unknown(String)
+    }
+
+    public var text: String
+    public var isComplete: Bool
+    public var submissionID: String?
+    public var delivery: Delivery?
+    /// Why this is the final answer. Nil while that is not known.
+    public var finalAnswer: Evidence?
+
+    public init(text: String, isComplete: Bool = true, submissionID: String? = nil,
+                delivery: Delivery? = nil, finalAnswer: Evidence? = nil) {
+        self.text = text
+        self.isComplete = isComplete
+        self.submissionID = submissionID
+        self.delivery = delivery
+        self.finalAnswer = finalAnswer
+    }
+}
+
+public struct ConversationStep: Codable, Sendable, Equatable {
+    public enum State: Codable, Sendable, Equatable {
+        case running
+        /// It ended. This claims nothing about success.
+        case finished
+        case failed, stopped
+        case unknown(String)
+    }
+
+    public static let maximumOutputTailBytes = 4096
+
+    public let tool: String
+    /// The agent's own description.
+    public var summary: String?
+    public var command: String?
+    public var folder: String?
+    public var paths: [String]
+    public var added: Int?
+    public var removed: Int?
+    public var exitStatus: Int?
+    /// The size of the whole output. `ConversationClient.detail` loads it.
+    public var outputBytes: Int
+    public var outputTail: String
+    public var state: State
+
+    public init(tool: String, summary: String? = nil, command: String? = nil, folder: String? = nil,
+                paths: [String] = [], added: Int? = nil, removed: Int? = nil, exitStatus: Int? = nil,
+                outputBytes: Int = 0, outputTail: String = "", state: State) {
+        self.tool = tool
+        self.summary = summary
+        self.command = command
+        self.folder = folder
+        self.paths = paths
+        self.added = added
+        self.removed = removed
+        self.exitStatus = exitStatus
+        self.outputBytes = outputBytes
+        self.outputTail = outputTail
+        self.state = state
+    }
+}
+
+public struct ConversationResult: Codable, Sendable, Equatable {
+    public enum Kind: Codable, Sendable, Equatable {
+        case files, pullRequest, preview, link
+        case unknown(String)
+    }
+
+    public let kind: Kind
+    public var title: String
+    /// What opening it shows. For `.files`, the changed paths, one per line:
+    /// an empty target says the worktree was compared and nothing changed.
+    public var target: String
+    public var added: Int?
+    public var removed: Int?
+    public var state: String?
+
+    public init(kind: Kind, title: String, target: String, added: Int? = nil, removed: Int? = nil, state: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.target = target
+        self.added = added
+        self.removed = removed
+        self.state = state
+    }
+}
+
+public struct ConversationTask: Codable, Sendable, Equatable {
+    public let name: String
+    public var isRunning: Bool
+    public var exitStatus: Int?
+    public var canStop: Bool
+
+    public init(name: String, isRunning: Bool, exitStatus: Int? = nil, canStop: Bool = false) {
+        self.name = name
+        self.isRunning = isRunning
+        self.exitStatus = exitStatus
+        self.canStop = canStop
+    }
+}
+
+public enum ConversationTurn: Codable, Sendable, Equatable {
+    public enum Reason: Codable, Sendable, Equatable {
+        case completed, stopped
+        case failed(String)
+        case cutOff
+        case unknown(String)
+    }
+
+    case started
+    case ended(Reason)
+}
+
+public struct ConversationNotice: Codable, Sendable, Equatable {
+    public let text: String
+    public var technicalDetail: String?
+
+    public init(text: String, technicalDetail: String? = nil) {
+        self.text = text
+        self.technicalDetail = technicalDetail
+    }
+}

@@ -334,12 +334,16 @@ public struct AgentChatFeatures: OptionSet, Sendable, Hashable {
     /// Needs Attention follows pending requests without loading the transcript.
     public static let requestsOnly = AgentChatFeatures(rawValue: 1 << 1)
 
+    /// The new conversation, in place of today's snapshot and updates.
+    public static let conversation = AgentChatFeatures(rawValue: 1 << 6)
+
     /// Capabilities of a conversation viewer on Mac and mobile.
     public static let fullChat: AgentChatFeatures = [.terminalDraft, .midTurnSteering, .images, .documents, .why]
 
     private static let named: [(String, AgentChatFeatures)] = [
         ("terminalDraft", .terminalDraft), ("midTurnSteering", .midTurnSteering),
         ("images", .images), ("documents", .documents), ("why", .why), ("requestsOnly", .requestsOnly),
+        ("conversation", .conversation),
     ]
 
     /// The features a viewer listed. Names this build does not know are ignored.
@@ -587,6 +591,7 @@ public enum AgentChatClientMessage: Codable, Sendable, Equatable {
     case promoteQueued(binding: AgentChatBinding, submissionID: String)
     case editQueued(binding: AgentChatBinding, submissionID: String, text: String)
     case interrupt(binding: AgentChatBinding)
+    case conversation(ConversationClientMessage)
 
     /// Includes base64-encoded prompt images and JSON escaping within the paired transport limit.
     public static let maximumEncodedBytes = 8 << 20
@@ -614,6 +619,7 @@ public enum AgentChatServerMessage: Codable, Sendable, Equatable {
     case answered(requestID: String, accepted: Bool)
     case queueUpdated(submissionID: String, accepted: Bool)
     case interrupted(accepted: Bool)
+    case conversation(ConversationServerMessage)
     /// Chat cannot attach to this tab. The terminal stays usable.
     case unavailable(reason: String)
 }

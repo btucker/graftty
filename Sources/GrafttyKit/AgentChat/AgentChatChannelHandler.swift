@@ -116,6 +116,9 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             queueAction(submissionID, on: context) { await $0.promoteQueued(binding, submissionID) }
         case .editQueued(let binding, let submissionID, let text):
             queueAction(submissionID, on: context) { await $0.editQueued(binding, submissionID, text) }
+        case .conversation:
+            // No host serves the conversation yet, so no viewer can have attached to it.
+            close(context)
         case .interrupt(let binding):
             guard features.contains(.midTurnSteering) else { close(context); return }
             let connection = connection
