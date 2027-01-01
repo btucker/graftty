@@ -7,15 +7,20 @@ enum ClaudeTranscriptImport {
     /// Stands for the end of a turn that the transcript doesn't have.
     static let cutOff = "graftty_cut_off"
 
-    static func events(at url: URL) throws -> [ConversationEvent] {
+    static func events(at url: URL) throws -> [ConversationEvent] { try read(url, Reader()).events }
+
+    /// The whole output or diff of a step.
+    static func detail(of recordID: String, at url: URL) throws -> String? { try read(url, Reader(detailedRecordID: recordID)).detail }
+
+    private static func read(_ url: URL, _ empty: Reader) throws -> Reader {
         let lines = try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n"))
         let takenBack = linesTakenBack(lines)
-        var reader = Reader()
+        var reader = empty
         for (number, line) in lines.enumerated() where !takenBack.contains(number) {
             if let row = row(line) { reader.read(row) }
         }
         reader.endTurn()
-        return reader.events
+        return reader
     }
 
     private static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
@@ -55,6 +60,10 @@ enum ClaudeTranscriptImport {
         private var ending: JSON = ["terminal_reason": cutOff]
         private var folder: String?
         private var lastTimestamp: String?
+
+        init(detailedRecordID: String? = nil) { decoder.detailedRecordID = detailedRecordID }
+
+        var detail: String? { decoder.detail }
 
         mutating func read(_ row: JSON) {
             let isForClaudeOnly = ["isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"].contains { row[$0] as? Bool == true }
