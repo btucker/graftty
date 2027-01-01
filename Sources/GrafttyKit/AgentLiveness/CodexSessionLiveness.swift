@@ -1,10 +1,5 @@
 import Foundation
 
-public struct CodexSessionSample: Equatable, Sendable {
-    public var liveness: [String: [String: AgentLiveness]] = [:]
-    public var prompts: [CodexPanePrompts] = []
-}
-
 public actor CodexSessionLiveness {
     private struct ThreadEndpoint: Hashable, Sendable {
         let path: String
@@ -30,15 +25,17 @@ public actor CodexSessionLiveness {
         client: any CodexAppServerClienting,
         processStartTime: @escaping @Sendable (Int32) -> Int64? = { ProcessIdentityReader.startTimeMicroseconds(ofPID: $0) }
     ) async -> [String: [String: AgentLiveness]] {
-        await CodexSessionLiveness().sample(records: records, client: client, processStartTime: processStartTime).liveness
+        await CodexSessionLiveness().sample(records: records, client: client, processStartTime: processStartTime)
     }
 
+    /// Passes each pane's prompts to `onPrompts` as they are read, so that a slow server delays only its own.
     public func sample(
         records: [CodexAppServerSessionRecord],
         client: any CodexAppServerClienting,
         processStartTime: @escaping @Sendable (Int32) -> Int64? = { ProcessIdentityReader.startTimeMicroseconds(ofPID: $0) },
-        now: @Sendable () -> ContinuousClock.Instant = { .now }
-    ) async -> CodexSessionSample {
+        now: @Sendable () -> ContinuousClock.Instant = { .now },
+        onPrompts: @Sendable (CodexPanePrompts) async -> Void = { _ in }
+    ) async -> [String: [String: AgentLiveness]] {
         generation &+= 1
         let sweep = generation
         var panes: [ThreadEndpoint: [CodexAppServerSessionRecord]] = [:]
@@ -49,6 +46,7 @@ public actor CodexSessionLiveness {
                                      start: start, thread: record.threadID.flatMap { $0.isEmpty ? nil : $0 })
             panes[key, default: []].append(record)
         }
+        let newest = records.newestByPane()
         retries = retries.filter { panes[$0.key] != nil }
         let started = now()
         let due = panes.keys.filter { key in retries[key].map { $0.after <= started } ?? true }
@@ -69,18 +67,14 @@ public actor CodexSessionLiveness {
                 }
             }
             for _ in 0..<min(4, due.count) { enqueue() }
-            var result = CodexSessionSample()
+            var result: [String: [String: AgentLiveness]] = [:]
             for await (key, reading) in group {
                 guard generation == sweep, !Task.isCancelled else {
                     group.cancelAll()
                     break
                 }
-                for record in panes[key] ?? [] {
-                    guard let reading else { continue }
-                    if let thread = key.thread, let activity = reading.activity {
-                        result.liveness[record.paneSessionName, default: [:]]["codex:" + thread] = activity
-                    }
-                    result.prompts.append(CodexPanePrompts(record: record, reading: reading.prompts, readAt: reading.readAt))
+                if let thread = key.thread, let activity = reading?.activity {
+                    for record in panes[key] ?? [] { result[record.paneSessionName, default: [:]]["codex:" + thread] = activity }
                 }
                 if let reading, reading.activity != nil || reading.prompts.isComplete {
                     retries.removeValue(forKey: key)
@@ -90,6 +84,10 @@ public actor CodexSessionLiveness {
                     retries[key] = (failures, now().advanced(by: delay))
                 }
                 enqueue()
+                guard let reading else { continue }
+                for record in panes[key] ?? [] where newest[record.paneSessionName] == record {
+                    await onPrompts(CodexPanePrompts(record: record, reading: reading.prompts, readAt: reading.readAt))
+                }
             }
             return result
         }

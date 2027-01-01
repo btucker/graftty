@@ -59,6 +59,23 @@ struct CodexPromptRecordTests {
         #expect(platform.state.repos[0].worktrees[0].paneAttention.isEmpty)
     }
 
+    /// Codex's hooks report busy until the approved tool finishes, and Needs you skips busy panes.
+    @Test func approvalShowsItsBusyPaneAsWaiting() throws {
+        let platform = try Platform()
+        func pane() throws -> SidebarActivityItem {
+            let repo = platform.state.repos[0]
+            let row = WorktreePanes(entry: repo.worktrees[0], repo: repo, inputs: .init(
+                origin: nil, projectID: "p", displayName: "repo", liveness: [platform.paneSession: .busy]))
+            return try #require(SidebarProjection.activity([row]).first { $0.paneID == platform.paneSession })
+        }
+        #expect(try pane().isBusy)
+        read([approval], at: 0, on: platform)
+        #expect(try pane().needsAttention)
+        #expect(try !pane().isBusy)
+        read([], at: 2, on: platform)
+        #expect(try pane().isBusy)
+    }
+
     @Test("@spec AGENT-3.76: If an app server cannot be read or reports a state that the application does not know, then the application shall keep that pane's open Codex prompts.")
     func incompleteReadingKeepsThePrompt() throws {
         let platform = try Platform()
@@ -148,6 +165,34 @@ struct CodexPromptRecordTests {
         #expect(try isWaiting(platform))
         read([], at: 2, threadID: "main", on: platform)
         #expect(try !isWaiting(platform))
+    }
+
+    /// Until a hook binds the pane's conversation, nothing tells which of these is the main one.
+    @Test func unboundConversationsWaitSideBySide() throws {
+        let platform = try Platform()
+        func openItems() throws -> Int {
+            platform.state.repos[0].worktrees[0].paneAttention[try slot(platform)]?.openItems.count ?? 0
+        }
+        let child = CodexWaitingThread(threadID: "child", reason: .permission)
+        read([approval, child], at: 0, threadID: nil, on: platform)
+        #expect(try openItems() == 2)
+        let changes = platform.stateChanges
+        read([child, approval], at: 2, threadID: nil, on: platform)
+        #expect(platform.stateChanges == changes)
+        #expect(platform.notifications.count == 2)
+        read([child], at: 4, threadID: nil, on: platform)
+        #expect(try openItems() == 1)
+        #expect(platform.notifications.count == 2)
+        read([], at: 6, threadID: nil, on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    @Test func unboundQuestionFromAHookIsReportedOnce() async throws {
+        let platform = try Platform()
+        await hook(.preToolUse, reason: .question, call: "asked", on: platform)
+        read([CodexWaitingThread(threadID: "main", reason: .question)], at: Date().timeIntervalSince(start),
+             threadID: nil, on: platform)
+        #expect(platform.notifications.count == 1)
     }
 
     @Test func readingLeavesAnotherProvidersPromptOpen() async throws {

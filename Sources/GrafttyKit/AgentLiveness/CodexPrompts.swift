@@ -37,6 +37,13 @@ extension CodexPanePrompts {
     }
 }
 
+extension Sequence where Element == CodexAppServerSessionRecord {
+    /// A pane can hold two running servers, as when Codex starts while another one is suspended there.
+    func newestByPane() -> [String: CodexAppServerSessionRecord] {
+        Dictionary(map { ($0.paneSessionName, $0) }, uniquingKeysWith: { $0.registeredAt < $1.registeredAt ? $1 : $0 })
+    }
+}
+
 public struct CodexPromptSweep: Equatable, Sendable {
     public var panes: [CodexPanePrompts]
     /// Panes whose app server runs, or nil when the sweep covers one pane.
@@ -73,12 +80,14 @@ extension AppState {
     private mutating func recordCodexPrompt(_ thread: CodexWaitingThread, of pane: CodexPanePrompts, in slot: PaneSlotID,
                                             path: String) -> AgentStopNotificationContent? {
         let sessionID = pane.threadID ?? thread.threadID
-        let subagentID = thread.threadID == sessionID ? nil : thread.threadID
+        // A pane keeps only one main prompt, and an unbound pane cannot tell which conversation is the main one.
+        let subagentID = thread.threadID == pane.threadID ? nil : thread.threadID
         guard let sessionKey = AgentHookAttentionIdentity.key(runtime: .codex, sessionID: sessionID, callerAgentID: nil) else { return nil }
         let key = subagentID.map {
             AgentHookAttentionIdentity.subagentKey(parent: sessionKey, subagentID: $0, toolCall: nil)
         } ?? sessionKey
-        let open = worktree(forPath: path)?.openPrompts(in: slot, ownedBy: key) ?? []
+        let owners = pane.threadID == nil ? [key, sessionKey] : [key]
+        let open = owners.flatMap { worktree(forPath: path)?.openPrompts(in: slot, ownedBy: $0) ?? [] }
         // A hook already names the question, but no hook names an approval.
         let isRecorded = subagentID != nil || thread.reason == .question
             ? !open.isEmpty : open.contains { $0.waits(forCall: Attention.codexServerCall) }

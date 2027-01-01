@@ -49,7 +49,7 @@ struct CodexSessionLivenessTests {
         for delta in [0, 2, 5] {
             let now = start.advanced(by: .seconds(delta))
             let states = await monitor.sample(records: records, client: client, processStartTime: { _ in 100 }, now: { now })
-            #expect(states.liveness == ["live": ["codex:busy": .busy]])
+            #expect(states == ["live": ["codex:busy": .busy]])
         }
         #expect(await client.queried.filter { $0 == "busy" }.count == 3)
         #expect(await client.queried.filter { $0 == "missing" }.count == 2)

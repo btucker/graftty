@@ -23,7 +23,7 @@ public final class CodexPromptMonitor {
     private let startTime: @Sendable (Int32) -> Int64?
     private let liveness = CodexSessionLiveness()
     private var servers: [String: Server] = [:]
-    private var appliedAt: [String: Date] = [:]
+    private var completeReadAt: [String: Date] = [:]
 
     /// The CLI gives a request two seconds, so the read before a send gets less than that.
     public convenience init(storage: CodexAppServerSessionStorage) {
@@ -42,17 +42,19 @@ public final class CodexPromptMonitor {
     /// Reads every running app server and returns how busy its conversation is.
     public func poll() async -> [String: [String: AgentLiveness]] {
         let registrations = await registrations()
-        let sample = await liveness.sample(records: registrations.records, client: pollClient, processStartTime: startTime)
-        report(CodexPromptSweep(panes: sample.prompts, livePanes: Set(registrations.servers.keys)))
-        return sample.liveness
+        let states = await liveness.sample(
+            records: registrations.records, client: pollClient, processStartTime: startTime,
+            onPrompts: { await self.report(CodexPromptSweep(panes: [$0], livePanes: nil)) })
+        // `refresh` can find a new server while this poll reads the others.
+        report(CodexPromptSweep(panes: [], livePanes: Set(servers.keys)))
+        return states
     }
 
     /// Returns false when the pane's app server runs but its prompts could not all be read.
     public func refresh(_ paneSessionName: String) async -> Bool {
         let registrations = await registrations()
         guard registrations.servers[paneSessionName] != nil else { return true }
-        guard let record = registrations.records.filter({ $0.paneSessionName == paneSessionName })
-            .max(by: { $0.registeredAt < $1.registeredAt }) else { return false }
+        guard let record = registrations.records.newestByPane()[paneSessionName] else { return false }
         let readAt = Date()
         let reading = await sendClient.prompts(socketPath: record.socketPath)
         report(CodexPromptSweep(panes: [CodexPanePrompts(record: record, reading: reading, readAt: readAt)], livePanes: nil))
@@ -67,9 +69,9 @@ public final class CodexPromptMonitor {
                 record.appServerProcessStartTimeMicroseconds.map { startTime(record.appServerPID) == $0 } == true
             }
             var servers = known.filter { startTime($0.value.pid) == $0.value.startTime }
-            for record in records.sorted(by: { $0.registeredAt < $1.registeredAt }) {
+            for (pane, record) in records.newestByPane() {
                 guard let start = record.appServerProcessStartTimeMicroseconds else { continue }
-                servers[record.paneSessionName] = Server(pid: record.appServerPID, startTime: start)
+                servers[pane] = Server(pid: record.appServerPID, startTime: start)
             }
             return Registrations(records: records, servers: servers)
         }
@@ -77,12 +79,12 @@ public final class CodexPromptMonitor {
         return current
     }
 
-    /// Two reads of one pane can finish out of order.
+    /// Two reads of one pane can finish out of order. An incomplete one cannot show that a prompt ended, so it replaces no other.
     private func report(_ sweep: CodexPromptSweep) {
         var sweep = sweep
-        sweep.panes.removeAll { $0.readAt < appliedAt[$0.paneSessionName] ?? .distantPast }
-        for pane in sweep.panes { appliedAt[pane.paneSessionName] = pane.readAt }
-        if let live = sweep.livePanes { appliedAt = appliedAt.filter { live.contains($0.key) } }
+        sweep.panes.removeAll { $0.readAt < completeReadAt[$0.paneSessionName] ?? .distantPast }
+        for pane in sweep.panes where pane.reading.isComplete { completeReadAt[pane.paneSessionName] = pane.readAt }
+        if let live = sweep.livePanes { completeReadAt = completeReadAt.filter { live.contains($0.key) } }
         onSweep?(sweep)
     }
 }
