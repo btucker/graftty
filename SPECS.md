@@ -6554,6 +6554,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.8** While VoiceOver is on, the application shall offer every row of the conversation in order, and bring a row that is not on screen into view when VoiceOver reaches it.
 
+**CHAT-4.9** While a question lies over the end of the conversation, the application shall let the last text scroll above it, and shall not move the line being read when the question appears, changes height or goes.
+
+**CHAT-4.10** When the reader comes near the start of the loaded conversation, the application shall ask once for the earlier part, and keep the line being read where it is when it appears.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

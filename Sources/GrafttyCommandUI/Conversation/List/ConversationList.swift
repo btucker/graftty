@@ -5,22 +5,31 @@ import SwiftUI
 public struct ConversationList: View {
     private let model: ConversationModel
     private let row: (ConversationRow) -> AnyView
+    private let bottomInset: CGFloat
+    private let loadEarlier: (@MainActor () async -> Void)?
     @State private var open = ConversationOpenRows()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(model: ConversationModel, row: @escaping (ConversationRow) -> AnyView) {
-        self.init(model: model, open: .init(), row: row)
+    /// `bottomInset` is the height of what lies over the end of the list.
+    public init(model: ConversationModel, bottomInset: CGFloat = 0, loadEarlier: (@MainActor () async -> Void)? = nil,
+                row: @escaping (ConversationRow) -> AnyView) {
+        self.init(model: model, open: .init(), bottomInset: bottomInset, loadEarlier: loadEarlier, row: row)
     }
 
-    init(model: ConversationModel, open: ConversationOpenRows, row: @escaping (ConversationRow) -> AnyView) {
+    init(model: ConversationModel, open: ConversationOpenRows, bottomInset: CGFloat = 0,
+         loadEarlier: (@MainActor () async -> Void)? = nil, row: @escaping (ConversationRow) -> AnyView) {
         self.model = model
         self.row = row
+        self.bottomInset = bottomInset
+        self.loadEarlier = loadEarlier
         _open = State(initialValue: open)
     }
 
     public var body: some View {
-        ConversationListHost(model: model, rows: model.view.requests.flatMap(\.rows), row: row, open: open,
-                             openIDs: open.ids, reduceMotion: reduceMotion)
+        let loadEarlier = model.earlier == nil ? nil : self.loadEarlier
+        return ConversationListHost(model: model, rows: model.view.requests.flatMap(\.rows), row: row, open: open,
+                             openIDs: open.ids, reduceMotion: reduceMotion, bottomInset: bottomInset,
+                             loadEarlier: loadEarlier)
     }
 }
 
@@ -52,6 +61,8 @@ private struct ConversationListHost {
     let open: ConversationOpenRows
     let openIDs: Set<String>
     let reduceMotion: Bool
+    let bottomInset: CGFloat
+    let loadEarlier: (@MainActor () async -> Void)?
 
     /// What makes every row look different, and not only the changed ones.
     fileprivate struct Look: Equatable {
@@ -81,6 +92,8 @@ private struct ConversationListHost {
 
     @MainActor private func update(_ view: ConversationListView, _ coordinator: Coordinator, _ environment: EnvironmentValues) {
         view.engine.reduceMotion = reduceMotion
+        view.engine.loadEarlier = loadEarlier.map { load in { Task { await load() } } }
+        view.engine.setBottomInset(bottomInset)
         view.engine.render = { [row, open] part in
             AnyView(row(part.row)
                 .environment(\.self, environment)

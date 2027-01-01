@@ -326,6 +326,75 @@ struct ConversationListEngineTests {
         #expect(lives.started == 1)
     }
 
+    @Test("""
+    @spec CHAT-4.9: While a question lies over the end of the conversation, the application shall let the last text scroll above it, and shall not move the line being read when the question appears, changes height or goes.
+    """)
+    func aCoveredEndKeepsTheReadingLine() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        let last = "r399"
+        func lastBottom() -> CGFloat { fixture.engine.cellFrame(last)!.maxY - fixture.top }
+        fixture.engine.setBottomInset(300)
+        #expect(lastBottom() == 500)
+        fixture.engine.setBottomInset(0)
+        #expect(lastBottom() == 800)
+        fixture.engine.setBottomInset(300)
+
+        // Near the end, where the page is too short to hold the line once the question goes.
+        fixture.read(to: fixture.end - 60)
+        let id = fixture.middleRow
+        let start = try #require(fixture.topOnScreen(id))
+        for inset: CGFloat in [420, 120, 0, 300, 0] {
+            fixture.engine.setBottomInset(inset)
+            #expect(fixture.topOnScreen(id) == start)
+        }
+        fixture.rows[399] = Fixture.row(last, words: 170)
+        fixture.show()
+        #expect(fixture.topOnScreen(id) == start)
+        fixture.read(to: fixture.top - 20)
+        #expect(fixture.topOnScreen(id) == start + 20)
+        // The space left by the question goes as the reader scrolls out of it.
+        fixture.read(to: fixture.top - 1_000)
+        #expect(fixture.list.documentView!.frame.height == fixture.engine.cellBottomOfLastRow)
+    }
+
+    @Test("""
+    @spec CHAT-4.10: When the reader comes near the start of the loaded conversation, the application shall ask once for the earlier part, and keep the line being read where it is when it appears.
+    """)
+    func asksForEarlierRowsNearTheStart() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        var asked = 0
+        fixture.engine.loadEarlier = { asked += 1 }
+        fixture.show()
+        fixture.read(to: 9_000)
+        #expect(asked == 0)
+        for y in stride(from: 700, through: 100, by: -100) { fixture.read(to: CGFloat(y)) }
+        #expect(asked == 1)
+        let id = fixture.middleRow
+        let start = try #require(fixture.topOnScreen(id))
+        fixture.rows = (0 ..< 50).map { Fixture.row("earlier\($0)", words: 90) } + fixture.rows
+        fixture.show()
+        #expect(fixture.topOnScreen(id) == start)
+        #expect(asked == 1)
+        try fixture.press(.home)
+        #expect(asked == 2)
+        // After a load that failed, coming back asks again.
+        fixture.read(to: 5_000)
+        fixture.read(to: 50)
+        #expect(asked == 3)
+    }
+
+    @Test func aShortConversationAsksForItsEarlierPartByItself() {
+        let fixture = Fixture(2)
+        defer { fixture.close() }
+        var asked = 0
+        fixture.engine.loadEarlier = { asked += 1 }
+        fixture.show()
+        fixture.show()
+        #expect(asked == 1)
+    }
+
     @Test func openingARowWhileFollowingKeepsThatRowInPlace() throws {
         let fixture = Fixture()
         defer { fixture.close() }

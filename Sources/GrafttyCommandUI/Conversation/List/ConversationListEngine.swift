@@ -34,6 +34,8 @@ struct ConversationListMotion {
     var render: (ConversationPart) -> AnyView = { _ in AnyView(EmptyView()) }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
+    /// Nil when everything is loaded.
+    var loadEarlier: (() -> Void)?
     var reduceMotion = false
     private(set) var isFollowing = true
     private(set) var parts: [ConversationPart] = []
@@ -50,6 +52,11 @@ struct ConversationListMotion {
     private var glide: Glide?
     private var restoring: (rowID: String, offset: CGFloat)?
     private var isMoving = false
+    private var bottomInset: CGFloat = 0
+    /// Room that a smaller inset gave up, kept while the page needs it to stay where it is.
+    private var slack: CGFloat = 0
+    /// The first row when earlier rows were last asked for.
+    private var askedAbove: String?
 
     private static let overscan: CGFloat = 300
     private static let mostSpareCells = 8
@@ -88,6 +95,15 @@ struct ConversationListMotion {
         settle(keeping: held)
     }
 
+    func setBottomInset(_ inset: CGFloat) {
+        guard inset != bottomInset else { return }
+        let held = anchor()
+        slack = isFollowing ? 0 : max(slack, bottomInset)
+        bottomInset = inset
+        followedHeight = -1
+        settle(keeping: held)
+    }
+
     func heightChanged(_ id: String, to height: CGFloat) {
         guard shown[id] != nil, measured.contains(id), abs((heights[id] ?? 0) - height.rounded(.up)) > 0.5 else { return }
         let held = anchor()
@@ -102,6 +118,7 @@ struct ConversationListMotion {
         guard !isMoving else { return }
         if surface.viewport.size != size { return resized() }
         readerTouched()
+        trimSlack()
         noteWhetherAtEnd()
         settle(keeping: isFollowing ? nil : anchor())
         placeChanged()
@@ -124,7 +141,9 @@ struct ConversationListMotion {
         restoreWhenPossible()
     }
 
-    private var endOffset: CGFloat { max(0, placement.height - surface.viewport.height) }
+    private var contentHeight: CGFloat { placement.height + max(bottomInset, slack) }
+    private var endOffset: CGFloat { max(0, contentHeight - surface.viewport.height) }
+    private func trimSlack() { slack = min(slack, max(0, surface.viewport.maxY - placement.height)) }
     private func noteWhetherAtEnd() { isFollowing = surface.viewport.minY >= endOffset - 1 }
 
     /// Takes the reader back once the row has loaded and the list has a size.
@@ -176,7 +195,7 @@ struct ConversationListMotion {
 
     func press(_ key: Key) {
         readerTouched()
-        let page = max(40, surface.viewport.height - 40)
+        let page = max(40, surface.viewport.height - bottomInset - 40)
         switch key {
         case .home: if let first = parts.first { scroll(to: first.id, animated: false) }
         case .end: isFollowing = true; settle(keeping: nil); placeChanged()
@@ -229,7 +248,20 @@ struct ConversationListMotion {
                 measured.insert(parts[row].id)
             }
         }
+        if slack > 0 { trimSlack(); setContentSize() }
         tile()
+        askForEarlierRows()
+    }
+
+    private func askForEarlierRows() {
+        guard surface.viewport.minY < surface.viewport.height else { return askedAbove = nil }
+        guard let loadEarlier, let first = parts.first?.id, first != askedAbove else { return }
+        askedAbove = first
+        loadEarlier()
+    }
+
+    private func setContentSize() {
+        surface.setContentSize(.init(width: size.width, height: max(size.height, contentHeight)))
     }
 
     private var nearRows: Range<Int> {
@@ -237,7 +269,7 @@ struct ConversationListMotion {
     }
 
     private func move(keeping anchor: Anchor?) {
-        surface.setContentSize(.init(width: size.width, height: max(size.height, placement.height)))
+        setContentSize()
         let current = surface.viewport.minY
         var target = current
         if let anchor, let row = index[anchor.id] {
@@ -298,12 +330,8 @@ struct ConversationListMotion {
     func frame(at row: Int) -> CGRect { placement.frame(of: row, width: size.width) }
     func row(of view: PlatformListView) -> Int? { shown.first { $0.value.cell.view === view }.flatMap { index[$0.key] } }
     func cellFrame(_ id: String) -> CGRect? { shown[id]?.cell.view.frame }
+    var cellBottomOfLastRow: CGFloat { placement.height }
     func topOfRow(_ id: String) -> CGFloat? { index[id].map { placement.tops[$0] } }
-
-    func reveal(row: Int) {
-        guard parts.indices.contains(row) else { return }
-        scroll(to: parts[row].id, animated: false)
-    }
 
     func spokenText(at row: Int) -> String {
         switch parts[row].row.content {
