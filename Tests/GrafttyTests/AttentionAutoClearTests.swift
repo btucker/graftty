@@ -29,8 +29,7 @@ struct AttentionAutoClearTests {
         return StateBox(AppState(repos: [RepoEntry(path: "/repo", displayName: "repo", worktrees: [worktree])]))
     }
 
-    /// Lets the zero-delay timer fire before the test inspects state.
-    private static func drainMainQueue() async {
+    private static func waitLongEnoughToSeeAnEarlyClear() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() }
         }
@@ -41,8 +40,7 @@ struct AttentionAutoClearTests {
         let stamp = Date()
         let box = Self.box(attention: Attention(text: "done", timestamp: stamp))
 
-        AttentionAutoClear.schedule(after: 0, appState: box.binding, worktreePath: Self.path, stamp: stamp)
-        await Self.drainMainQueue()
+        await AttentionAutoClear.schedule(after: 0, appState: box.binding, worktreePath: Self.path, stamp: stamp).value
 
         #expect(box.worktree.attention == nil)
     }
@@ -52,8 +50,7 @@ struct AttentionAutoClearTests {
         let stamp = Date()
         let box = Self.box(attention: Attention(text: "newer", timestamp: stamp.addingTimeInterval(1)))
 
-        AttentionAutoClear.schedule(after: 0, appState: box.binding, worktreePath: Self.path, stamp: stamp)
-        await Self.drainMainQueue()
+        await AttentionAutoClear.schedule(after: 0, appState: box.binding, worktreePath: Self.path, stamp: stamp).value
 
         #expect(box.worktree.attention?.text == "newer")
     }
@@ -65,8 +62,9 @@ struct AttentionAutoClearTests {
         let stamp = Date()
         let box = Self.box(attention: Attention(text: "done", timestamp: stamp, clearAfter: 1e30))
 
-        AttentionAutoClear.schedule(after: 1e30, appState: box.binding, worktreePath: Self.path, stamp: stamp)
-        await Self.drainMainQueue()
+        let clearing = AttentionAutoClear.schedule(after: 1e30, appState: box.binding, worktreePath: Self.path, stamp: stamp)
+        defer { clearing.cancel() }
+        await Self.waitLongEnoughToSeeAnEarlyClear()
 
         #expect(box.worktree.attention?.text == "done")
     }
@@ -84,14 +82,13 @@ struct AttentionAutoClearTests {
             ]
         )
 
-        AttentionAutoClear.schedule(
+        await AttentionAutoClear.schedule(
             after: 0,
             appState: box.binding,
             worktreePath: Self.path,
             pane: target,
             stamp: stamp
-        )
-        await Self.drainMainQueue()
+        ).value
 
         #expect(box.worktree.paneAttention[target] == nil)
         #expect(box.worktree.paneAttention[sibling]?.text == "sibling")
