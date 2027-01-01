@@ -99,4 +99,49 @@ struct SocketIOTests {
         // Empty buffer → zero iterations, no throw, no bytes sent.
         try SocketIO.writeAll(fd: writer, string: "")
     }
+
+    @Test func aPeerThatNeverReadsCannotHoldAWriteLongerThanItsLimit() async throws {
+        let (writer, reader) = try #require(makeSocketPair())
+        defer { close(writer) }
+        #expect(GrafttyPOSIX.configureNoSigPipe(writer) == 0)
+        let payload = [UInt8](repeating: 0x41, count: 4 * 1024 * 1024)
+
+        async let givingUp: Void = runOnNewThread {
+            usleep(3_000_000)
+            close(reader)
+        }
+        await #expect(throws: SocketIO.WriteError.writeFailed(errno: ETIMEDOUT)) {
+            try await runOnNewThread {
+                try SocketIO.writeAllSocket(fd: writer, bytes: payload, count: payload.count, within: .milliseconds(100))
+            }
+        }
+        #expect(fcntl(writer, F_GETFL) & O_NONBLOCK == 0)
+        await givingUp
+    }
+
+    @Test func aSleepingMachineDoesNotUseUpTheTimeForAWrite() async throws {
+        let (writer, reader) = try #require(makeSocketPair())
+        defer { close(writer); close(reader) }
+        let payload = [UInt8](repeating: 0x41, count: 4 * 1024 * 1024)
+        let limit = Duration.milliseconds(100)
+        var patience = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(reader, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+
+        async let received = runOnNewThread { () -> Int in
+            usleep(1_000_000)
+            return SocketIO.readAll(fd: reader, cap: payload.count).count
+        }
+        try await runOnNewThread {
+            try SocketIO.writeAllSocket(fd: writer, bytes: payload, count: payload.count, within: limit, clock: StoppedClock())
+        }
+
+        #expect(await received == payload.count)
+    }
+}
+
+/// Its time stands still, as it does for a `SuspendingClock` while the machine sleeps.
+private struct StoppedClock: Clock {
+    let now = SuspendingClock.now
+    let minimumResolution = Duration.zero
+    func sleep(until deadline: SuspendingClock.Instant, tolerance: Duration?) async throws {}
 }
