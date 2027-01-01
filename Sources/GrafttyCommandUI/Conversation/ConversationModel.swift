@@ -73,7 +73,7 @@ public final class ConversationModel {
     /// the host already sends changes to rows that are still on their way.
     private enum Loading {
         case idle
-        case opening
+        case opening(waiting: [CheckedContinuation<Void, Never>])
         case asked(held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
         /// The page is here, and an update that came before it is not.
         case received(ConversationPage, held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
@@ -99,13 +99,14 @@ public final class ConversationModel {
     public func open() async {
         following?.cancel()
         discardEarlier()
-        loading = .opening
+        if case .idle = loading { loading = .opening(waiting: []) }
         opens += 1
         let latest = opens
         if connection != .live { connection = .connecting }
         let feed = await client.open(cursor)
-        guard latest == opens else { return }
+        guard latest == opens, case .opening(let waiting) = loading else { return }
         loading = .idle
+        defer { waiting.forEach { $0.resume() } }
         switch feed {
         case .attached(let page, let updates):
             view = page.view
@@ -159,15 +160,17 @@ public final class ConversationModel {
             if let page {
                 loading = .received(page, held: held, waiting: waiting)
                 guard addEarlier() else { return await reloadWhileFollowing() }
-                await earlierLoaded()
+                await loadingEnded()
             } else {
                 loading = .idle
                 let fits = held.allSatisfy(fold)
                 waiting.forEach { $0.resume() }
                 if !fits { await reloadWhileFollowing() }
             }
-        case .opening: return
-        case .asked, .received: await earlierLoaded()
+        case .opening:
+            await loadingEnded()
+            await loadEarlier()
+        case .asked, .received: await loadingEnded()
         }
     }
 
@@ -177,10 +180,11 @@ public final class ConversationModel {
         await reload()
     }
 
-    private func earlierLoaded() async {
+    private func loadingEnded() async {
         await withCheckedContinuation { continuation in
             switch loading {
-            case .idle, .opening: continuation.resume()
+            case .idle: continuation.resume()
+            case .opening(let waiting): loading = .opening(waiting: waiting + [continuation])
             case .asked(let held, let waiting): loading = .asked(held: held, waiting: waiting + [continuation])
             case .received(let page, let held, let waiting): loading = .received(page, held: held, waiting: waiting + [continuation])
             }

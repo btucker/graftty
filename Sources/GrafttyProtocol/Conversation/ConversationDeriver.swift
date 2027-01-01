@@ -139,7 +139,7 @@ public struct ConversationDeriver: Sendable {
         if let place = places[record.id] {
             let old = requests[place.request].entries[place.entry]
             guard old.record != record, old.isAbandoned || !old.record.body.isSettled(against: record.body) else { return }
-            let isSentAgain = old.record.failedToSend && !record.failedToSend && old.record.turnID == nil && !causes.contains(record.id)
+            let isSentAgain = reachedNoTurn(old.record) && !record.failedToSend
             if isSentAgain || old.record.awaitsSend != record.awaitsSend {
                 // It takes its place among the messages as if it just arrived.
                 remove(record.id)
@@ -153,7 +153,9 @@ public struct ConversationDeriver: Sendable {
                 if wasHeld || turns[turn]?.request == nil { assign(turn, to: place.request) }
                 turns[turn]?.requests.insert(place.request)
             }
-            return show(place)
+            show(place)
+            if record.canBeSentAgain { removeOtherSenders(of: record.id) }
+            return
         }
         let turn = record.takenBy ?? (record.startsNextTurn || record.awaitsSend ? nil : openTurn)
         let isFirst = requests.isEmpty
@@ -177,6 +179,10 @@ public struct ConversationDeriver: Sendable {
         }
         changed.insert(place.request)
         hideIfEmpty(place.request)
+        removeOtherSenders(of: id)
+    }
+
+    private mutating func removeOtherSenders(of id: String) {
         Self.otherSenders(of: id).prefix { places[$0] != nil }.forEach { remove($0) }
     }
 
@@ -209,7 +215,7 @@ public struct ConversationDeriver: Sendable {
             }
             if let current, !requests[current].isAutomatic { return current }
             if let cause { return cause }
-            if current != nil, let turn {
+            if current != nil, let turn, !reachedNoTurn(record) {
                 // The user joined work that had no request. What follows is for them.
                 let request = begin(record)
                 assign(turn, to: request)
@@ -225,6 +231,10 @@ public struct ConversationDeriver: Sendable {
             if turn == nil, !record.isFromGraftty, let last = requests.indices.last(where: { !requests[$0].isHeld && !requests[$0].isVacant }) { return last }
             return begin(record)
         }
+    }
+
+    private func reachedNoTurn(_ record: ConversationRecord) -> Bool {
+        record.failedToSend && record.turnID == nil && !causes.contains(record.id)
     }
 
     private mutating func begin(_ record: ConversationRecord) -> Int {
@@ -261,16 +271,14 @@ public struct ConversationDeriver: Sendable {
         return (2...).lazy.map { "\(id)-\($0)-ended" }.first { places[$0] == nil }!
     }
 
-    /// History and live events overlap, so the news that a message was held can
+    /// History and live events overlap, so the news that a message waits or failed can
     /// arrive after its delivery. Sending it again would then deliver it twice.
     private mutating func receive(_ record: ConversationRecord) {
         var record = record
-        if record.isBeforeDelivery, let place = places[record.id], requests[place.request].entries[place.entry].record.wasDelivered { return }
-        if record.awaitsSend {
-            if causes.contains(record.id), case .message(var message) = record.body {
-                message.delivery = .sent
-                record.body = .message(message)
-            }
+        if let place = places[record.id], record.isOutdated(by: requests[place.request].entries[place.entry].record) { return }
+        if causes.contains(record.id), record.canBeSentAgain, case .message(var message) = record.body {
+            message.delivery = .sent
+            record.body = .message(message)
         }
         Self.attributed(record).forEach { upsert($0) }
     }
@@ -278,7 +286,7 @@ public struct ConversationDeriver: Sendable {
     private static func otherSenders(of id: String) -> some Sequence<String> { (2...).lazy.map { "\(id)-sender-\($0)" } }
 
     /// Separates the user's words from what Graftty or another agent put in the same input.
-    /// Before the user sends a held message, they have to see all of it.
+    /// Before the user sends a message that waits or failed, they have to see all of it.
     private static func attributed(_ record: ConversationRecord) -> [ConversationRecord] {
         guard record.actor == .user, case .message(var message) = record.body else { return [record] }
         let text = ManagedAgentPrompt.userText(message.text)
@@ -300,7 +308,7 @@ public struct ConversationDeriver: Sendable {
         if senders.isEmpty {
             senders = [(.graftty, parts.isEmpty ? [text] : parts.map { [$0.text, $0.notice?.detail].compactMap { $0 }.joined(separator: "\n") })]
         }
-        if record.awaitsSend {
+        if record.canBeSentAgain {
             return [.init(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: senders[0].actor, at: record.at, body: record.body)]
         }
         message.text = senders[0].texts.joined(separator: "\n\n")
@@ -394,6 +402,8 @@ private struct DerivedTurn {
         case .unreported, .open: false
         }
     }
+
+    var wasCutOff: Bool { if case .ended(.cutOff) = phase { true } else { false } }
 
     /// An ask cannot be answered once its turn broke off.
     var brokeOff: Bool {
@@ -556,6 +566,14 @@ private extension ConversationRecord {
         if case .message(let message) = body, case .held = message.delivery { true } else { false }
     }
 
+    var canBeSentAgain: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .held, .failed(retrySafe: true): true
+        case .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown, nil: false
+        }
+    }
+
     var failedToSend: Bool {
         if case .message(let message) = body, case .failed? = message.delivery { true } else { false }
     }
@@ -570,12 +588,25 @@ private extension ConversationRecord {
 
     var takenBy: String? { awaitsSend ? nil : turnID }
 
-    var wasDelivered: Bool {
+    func isOutdated(by known: ConversationRecord) -> Bool {
+        isBeforeDelivery && known.mayBeDelivered || failedToSend && known.hasFinalDelivery
+    }
+
+    var mayBeDelivered: Bool {
         guard case .message(let message) = body else { return false }
         return switch message.delivery {
-        case .sent, .seen, .uncertain: true
+        case .sent, .seen, .uncertain, .failed(retrySafe: false): true
         case .sending, .queued, .held, .failed, .unknown: false
         case nil: turnID != nil || !message.startsNextTurn
+        }
+    }
+
+    /// A message that was only sent, or is uncertain, can still turn out to have failed.
+    var hasFinalDelivery: Bool {
+        guard case .message(let message) = body else { return false }
+        return switch message.delivery {
+        case .seen, .failed(retrySafe: false): true
+        case .sending, .queued, .held, .sent, .failed, .uncertain, .unknown, nil: false
         }
     }
 
@@ -685,9 +716,11 @@ private extension DerivedRequest {
     }
 
     /// A subagent can outlive the turn that started it, and then still waits for its answer.
+    /// It does not outlive the agent's process, whose end cuts the turn off.
     private func brokeOff(_ entry: DerivedEntry, _ turns: [String: DerivedTurn]) -> Bool {
-        if case .subagent = entry.record.actor { return false }
-        return entry.turn.flatMap { turns[$0]?.brokeOff } ?? false
+        guard let turn = entry.turn.flatMap({ turns[$0] }) else { return false }
+        if case .subagent = entry.record.actor { return turn.wasCutOff }
+        return turn.brokeOff
     }
 
     /// Names what started work that nobody is known to have asked for.

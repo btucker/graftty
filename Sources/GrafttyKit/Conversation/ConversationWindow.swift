@@ -46,6 +46,8 @@ struct ConversationWindow: Equatable {
     /// Keeps the row changes that concern the newer part of the split request, whose rows are now `rows`.
     private mutating func narrow(_ request: ConversationRequestChange, to rows: [String]) -> ConversationRequestChange {
         guard var older = split?.olderRows else { return request }
+        // A message that is sent again leaves the older part and goes below the rows the device holds.
+        for case .upsert(let row, let after?) in request.rows where !older.contains(after) { older.remove(row.id) }
         if let end = rows.lastIndex(where: older.contains) { older.formUnion(rows[...end]) }
         var narrowed = request
         narrowed.rows = request.rows.compactMap { change in
@@ -78,7 +80,7 @@ struct ConversationWindow: Equatable {
         var rest = view
         rest.requests = []
         let used = encodedSize(rest) + cursorBytes
-        if let first = view.requests.firstIndex(where: { $0.state == .needsYou }) {
+        for first in view.requests.indices where view.requests[first].state == .needsYou {
             let waiting = view.requests.count - first
             let page = page(from: view.requests, atMost: max(pageRequests, waiting), sinceOpenAsk: waiting, bytes: pageBytes - used)
             if encodedSize(page.requests) <= waitingPageBytes - used { return page }

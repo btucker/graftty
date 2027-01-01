@@ -8,13 +8,13 @@ extension ConversationView {
         public static func < (left: Self, right: Self) -> Bool { (left.request, left.row) < (right.request, right.row) }
     }
 
-    /// The row that stands for `rowID` in a read position. The results move down when the agent
-    /// writes more, so the row before them stands for them.
+    /// The row that stands for `rowID` in a read position. A row that moves down would take the
+    /// position past what the user has not read, so the row before it stands for it.
     public func readingRowID(for rowID: String) -> String? {
         guard let place = place(ofRow: rowID) else { return nil }
-        guard requests[place.request].rows[place.row].isResults else { return rowID }
+        guard requests[place.request].rows[place.row].canMoveDown else { return rowID }
         let before = requests[..<place.request].flatMap(\.rows) + requests[place.request].rows[..<place.row]
-        return before.last { !$0.isResults }?.id
+        return before.last { !$0.canMoveDown }?.id
     }
 
     /// The row that shows a record, also when the record folded into a group of steps.
@@ -34,7 +34,20 @@ extension ConversationView {
 }
 
 private extension ConversationRow {
-    var isResults: Bool { if case .results = content { true } else { false } }
+    /// The results do when the agent writes more, and a message when it is held or sent again.
+    var canMoveDown: Bool {
+        switch content {
+        case .results: return true
+        case .message(let record):
+            guard case .message(let message) = record.body else { return false }
+            return switch message.delivery {
+            case .sending, .queued, .held, .failed, .unknown: true
+            case .sent, .seen, .uncertain: false
+            case nil: message.startsNextTurn && record.turnID == nil
+            }
+        case .steps, .ask, .automatic, .notice, .unknown: return false
+        }
+    }
 
     func groups(_ recordID: String) -> Bool {
         guard case .steps(let group) = content else { return false }

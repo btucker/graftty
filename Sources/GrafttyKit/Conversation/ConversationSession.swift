@@ -314,11 +314,15 @@ public actor ConversationSession {
     /// Also an uncertain one: sending it again could deliver it twice.
     private func send(_ command: ConversationCommand, id: String, attachments names: [String]) async -> ConversationOutcome {
         if let earlier = sends[id] { return await earlier.value }
+        let known = attachments[id]
         if !names.isEmpty { attachments[id] = names }
         let sending = Task { [connection] in await connection.perform(command) }
         sends[id] = sending
         let outcome = await sending.value
-        if case .refused = outcome, sends[id] == sending { sends[id] = nil }
+        if case .refused = outcome, sends[id] == sending {
+            sends[id] = nil
+            attachments[id] = known
+        }
         return outcome
     }
 

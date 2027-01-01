@@ -238,6 +238,34 @@ struct ConversationModelTests {
         #expect(text(model) == "Hi there")
     }
 
+    @Test func anEarlierPageAskedForWhileTheConversationOpensLoadsAfterwards() async {
+        var page = Self.page("Hi", sequence: 3)
+        page.earlier = "k"
+        let shown = page
+        let (opened, opening) = AsyncStream<CheckedContinuation<ConversationFeed, Never>>.makeStream()
+        var client = Host([]).client
+        client.open = { cursor in
+            if cursor == nil { return .attached(shown, AsyncStream { _ in }) }
+            return await withCheckedContinuation { _ = opening.yield($0) }
+        }
+        client.earlier = { _ in await Self.earlierPage(sequence: 3) }
+        let model = ConversationModel(client: client)
+        await model.open()
+        var openings = opened.makeAsyncIterator()
+        let replaced = Task { await model.open() }
+        let early = await openings.next()
+        let load = Task { await model.loadEarlier() }
+        for _ in 0..<200 { await Task.yield() }
+        let latest = Task { await model.open() }
+        let late = await openings.next()
+        late?.resume(returning: .resumed(AsyncStream { _ in }))
+        await latest.value
+        early?.resume(returning: .unavailable("Replaced"))
+        await replaced.value
+        await load.value
+        #expect(model.view.requests.map(\.id) == ["t", "u"])
+    }
+
     @Test func thereIsNoEarlierPageToAdd() async {
         let (model, feed, asked) = await splitRequest()
         var replies = asked.makeAsyncIterator()

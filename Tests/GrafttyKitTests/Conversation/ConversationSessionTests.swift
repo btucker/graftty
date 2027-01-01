@@ -214,6 +214,27 @@ struct ConversationSessionTests {
         #expect(device.view == (await session.view))
     }
 
+    @Test func aMessageSentAgainReachesADeviceThatHoldsOnlyTheNewestRows() async throws {
+        func mine(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+            Sample.record("m", .message(.init(text: "And the docs", submissionID: "m", delivery: delivery)), actor: .user)
+        }
+        let big = (1...30).map { Sample.says("a\($0)", String(repeating: "x", count: 99_000) + "?", turn: "t1") }
+        let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1"), mine(.failed(retrySafe: true))] + big)
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.first?.rows.first?.id == "a21")
+        let sequence = await session.sequence
+        connection.emit(mine(.sending))
+        await session.waitForSequence(sequence + 1)
+        connection.emit(Sample.says("a31", "The newest.", turn: "t1"))
+        await session.waitForSequence(sequence + 2)
+        for _ in 1...2 { #expect(await device.follow()) }
+        #expect(device.view.requests.first?.rows.map(\.id) == (21...30).map { "a\($0)" } + ["m", "a31"])
+        while let token = device.earlier { device.add(try #require(await session.earlier(token))) }
+        #expect(device.view == (await session.view))
+    }
+
     @Test func aLostEarlierPageIsNotTakenAsHeld() async throws {
         let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...40)))
         let device = try #require(Device(await session.subscribe(nil)))
@@ -267,6 +288,21 @@ struct ConversationSessionTests {
         var again = try #require(Device(await session.subscribe(nil)))
         #expect(again.view.requests.map(\.id) == ["u13", "u14", "u15"])
         while let token = again.earlier { again.add(try #require(await session.earlier(token))) }
+        #expect(again.view.requests.first?.state == .needsYou)
+    }
+
+    @Test func aNewerQuestionIsInTheFirstPageWhenAnOlderOneDoesNotFit() async throws {
+        let big = String(repeating: "x", count: 300_000)
+        let later = (2...15).flatMap { [Sample.you("u\($0)"), Sample.start("t\($0)"), Sample.says("a\($0)", big, turn: "t\($0)"), Sample.end("t\($0)")] }
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...1) + later + [Sample.question("older", turn: "t1")])
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        let device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.first?.id == "u13")
+        connection.emit(Sample.question("newer", turn: "t10"))
+        await session.waitForRow("newer")
+        let again = try #require(Device(await session.subscribe(device.cursor)))
+        #expect(again.view.requests.map(\.id) == (10...15).map { "u\($0)" })
         #expect(again.view.requests.first?.state == .needsYou)
     }
 
@@ -409,6 +445,20 @@ struct ConversationSessionTests {
         }
     }
 
+    @Test func aMessageDoesNotNameFilesThatWereRefused() async throws {
+        let attempts = Counter()
+        let connection = ScriptedConnection(outcome: { _ in attempts.next() == 1 ? .refused("The file is too large.") : .accepted })
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        let files = [AgentChatDocument(name: "plan.md", data: Data())]
+        #expect(await session.perform(.send(id: "m1", text: "Hi", files: files, images: [], afterThisTurn: false)) == .refused("The file is too large."))
+        #expect(await session.perform(Self.release) == .accepted)
+        connection.emit(message(.sent))
+        await session.waitForDelivery(.sent, of: "m1")
+        guard case .message(let shown)? = await session.view.record("m1")?.body else { Issue.record("The message is gone"); return }
+        #expect(shown.attachments.isEmpty)
+    }
+
     @Test func aMessageThatWaitsCanBeTakenBack() async throws {
         let connection = ScriptedConnection(history: [message(.held(blocked: "It had a screenshot."))])
         let session = try await session(connection)
@@ -426,6 +476,20 @@ struct ConversationSessionTests {
             await session.waitForDelivery(delivery, of: "m1")
             #expect(await session.perform(Self.release) == .accepted)
         }
+        #expect(await connection.performed.count == 1)
+    }
+
+    @Test(arguments: [
+        (ConversationMessage.Delivery.failed(retrySafe: false), ConversationMessage.Delivery.held(blocked: nil)), (.seen, .failed(retrySafe: true)),
+    ])
+    func aLateOldStateDoesNotDeliverAMessageTwice(known: ConversationMessage.Delivery, late: ConversationMessage.Delivery) async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        connection.emit(message(known), message(late), Sample.you("after"))
+        await session.waitForRow("after")
+        #expect(await session.perform(Self.release) == .accepted)
         #expect(await connection.performed.count == 1)
     }
 

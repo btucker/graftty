@@ -140,15 +140,14 @@ extension ConversationRequestChange {
         let kept = Set(new.map(\.id))
         var changes = old.filter { !kept.contains($0.id) }.map { ConversationRowChange.remove(rowID: $0.id) }
         var remaining = old.filter { kept.contains($0.id) }[...]
-        var moved: Set<String> = []
         var previous: String?
         for row in new {
-            while let next = remaining.first, moved.contains(next.id) { remaining.removeFirst() }
-            if let current = remaining.first, current.id == row.id {
-                remaining.removeFirst()
+            // Rows move only down. The ones skipped here are put after the rows they passed.
+            if let index = remaining.firstIndex(where: { $0.id == row.id }) {
+                let current = remaining[index]
+                remaining = remaining[(index + 1)...]
                 if current != row { changes.append(smallest(from: current, to: row, after: previous)) }
             } else {
-                moved.insert(row.id)
                 changes.append(.upsert(row, after: previous))
             }
             previous = row.id

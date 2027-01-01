@@ -223,6 +223,12 @@ struct ConversationDeriverTests {
         #expect(Self.askStates(Self.view(Self.working + [Self.ask("q", by: .agent), stop])) == [.interrupted])
     }
 
+    @Test func aSubagentsQuestionEndsWithTheAgentsProcess() {
+        let view = Self.view(Self.working + [Self.ask("q"), Self.end("t1", .cutOff)])
+        #expect(Self.askStates(view) == [.interrupted])
+        #expect(view.requests.map(\.state) == [.stopped])
+    }
+
     private static let whyAtWork = [you("u1"), start("t1"), end("t1"), you("w", AgentChatWhy.invocation(UUID())), start("t2")]
     private static let joinedMidTurn = [you("u1", turn: "t1"), step("s1", turn: "t1", state: .running)]
     private static let askedMidTurn = [you("u1", turn: "t1"), record("q", .ask(.init(kind: .question)), turn: "t1")]
@@ -901,10 +907,64 @@ struct ConversationDeriverTests {
         }
     }
 
+    @Test(arguments: [
+        (ConversationMessage.Delivery.failed(retrySafe: false), ConversationMessage.Delivery.held(blocked: nil)),
+        (.failed(retrySafe: false), .queued), (.failed(retrySafe: false), .failed(retrySafe: true)), (.seen, .failed(retrySafe: true)),
+    ])
+    func anOlderStateDoesNotOfferToSendAMessageAgain(known: ConversationMessage.Delivery, late: ConversationMessage.Delivery) {
+        let events = Self.working + [Self.unsent("m", known)]
+        #expect(Self.view(events + [Self.unsent("m", late)]) == Self.view(events))
+    }
+
+    @Test func aMessageThatATurnWorksOnIsNotOfferedAgain() {
+        let failed = Self.unsent("m", .failed(retrySafe: true)), start = Self.start("t1", cause: "m")
+        for events in [[failed, start], [Self.unsent("m", .sending), start, failed]] {
+            var deriver = ConversationDeriver()
+            _ = deriver.apply(events)
+            guard case .message(let message)? = deriver.record("m")?.body else { Issue.record("The message is gone"); return }
+            #expect(message.delivery == .sent)
+            #expect(deriver.view.requests.map(\.state) == [.working])
+        }
+    }
+
+    @Test func aMessageSentAgainDoesNotRepeatTheRowsItPasses() {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(Self.working + [Self.unsent("m", .failed(retrySafe: true)), Self.says("a1", "One.", turn: "t1"), Self.says("a2", "Two.", turn: "t1")])
+        var followed = deriver.view
+        let change = deriver.apply([Self.unsent("m", .sending)])
+        #expect(change.requests.flatMap(\.rows).count == 1)
+        let fits = followed.apply(change)
+        #expect(fits)
+        #expect(followed == deriver.view)
+        #expect(followed.requests.last?.rows.last?.id == "m")
+    }
+
+    @Test func aMessageThatFailedDuringAnAutomaticTurnDoesNotTakeItsAnswer() {
+        let automatic = [Self.start("t1", actor: .graftty), Self.says("a1", "Checking.", turn: "t1")]
+        for before in [[], [Self.unsent("m")]] {
+            let view = Self.view(automatic + before + [Self.unsent("m", .failed(retrySafe: true)), Self.says("a2", "All good.", turn: "t1"), Self.end("t1")])
+            #expect(view.requests.map { Self.texts($0) } == [["Checking.", "All good."], ["Then the docs"]])
+            #expect(view.requests.map(\.state) == [.done, .failed("The message wasn't sent.")])
+        }
+    }
+
     @Test func aWaitingMessageShowsAllItsText() {
         let text = "Looks good\n\n<graftty-system-message>Push it</graftty-system-message>\n\n" + WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this")
         let view = Self.view(Self.working + [Self.unsent("m", .queued, text: text), Self.end("t1"), Self.unsent("m", text: text)])
         #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], [text]])
+    }
+
+    @Test("@spec CHAT-3.28: While a message that failed can be sent again, the application shall show all the text that sending it again delivers.")
+    func aFailedMessageThatCanBeSentAgainShowsAllItsText() {
+        let text = "Looks good\n\n" + WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this")
+        let parts = ["Looks good", "Review this"]
+        func shown(_ deliveries: ConversationMessage.Delivery...) -> [String] {
+            Self.view(deliveries.map { Self.unsent("m", $0, text: text) }).requests.flatMap { Self.texts($0) }
+        }
+        #expect(shown(.sending) == parts)
+        #expect(shown(.sending, .failed(retrySafe: true)) == [text])
+        #expect(shown(.sending, .failed(retrySafe: true), .sending) == parts)
+        #expect(shown(.sending, .failed(retrySafe: false)) == parts)
     }
 
     @Test(arguments: [ConversationActor.user, .graftty])

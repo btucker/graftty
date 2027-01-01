@@ -6594,6 +6594,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.27** When the user sends files or images with a message, the application shall name them with the message on every device, also after the message was held and sent again.
 
+**CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.

@@ -75,6 +75,24 @@ struct ConversationReadStoreTests {
         #expect(try await readRow(session) == "a1")
     }
 
+    @Test func textBeforeAMessageThatMovesDownStaysNew() async throws {
+        func message(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+            Sample.record("m", .message(.init(text: "Then the docs", submissionID: "m", delivery: delivery)), actor: .user)
+        }
+        let connection = ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"), Sample.says("a1", "I opened it.", turn: "t1"), message(.queued),
+        ])
+        let session = ConversationSession(binding: Sample.binding, connection: connection)
+        try await session.start()
+        #expect(await session.perform(.read(rowID: "m")) == .accepted)
+        connection.emit(Sample.says("a2", "It is ready.", turn: "t1"), Sample.end("t1"), message(.held(blocked: nil)))
+        while !Task.isCancelled, await session.view.requests.count < 2 { await Task.yield() }
+        #expect(await session.view.requests.last?.rows.map(\.id) == ["m"])
+        #expect(try await readRow(session) == "a1")
+        #expect(await session.perform(.read(rowID: "a2")) == .accepted)
+        #expect(try await readRow(session) == "a2")
+    }
+
     @Test func anUnknownRowIsRefused() async throws {
         let session = try await session(.init(), [Sample.you("u1")])
         guard case .refused = await session.perform(.read(rowID: "nothing")) else { Issue.record("The position moved"); return }
