@@ -50,13 +50,13 @@ struct AttentionHandoffDrainTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
             sessionID: "s", paneSessionName: "pane", subagentID: "child")
-        for _ in 0..<100 { try handoff.subagent(request) }
+        for _ in 0..<100 { try handoff.prompt(request) }
         var prompt = request
         prompt.subagentAttentionReason = .permission
-        try handoff.subagent(prompt, at: Date().addingTimeInterval(1))
+        try handoff.prompt(prompt, at: Date().addingTimeInterval(1))
         var sawPermission = false
         let drain = AttentionHandoffDrain(handoff: handoff, apply: { event in
-            if case .subagent(let child) = event, child.request.subagentAttentionReason == .permission {
+            if case .prompt(let child) = event, child.request.subagentAttentionReason == .permission {
                 sawPermission = true
             }
         }, persist: {})

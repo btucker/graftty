@@ -2084,7 +2084,7 @@ struct HeadlessHostRuntimeTests {
         var clear = request
         clear.subagentAttentionReason = nil
         let t = Date()
-        try handoff.subagent(request, at: t)
+        try handoff.prompt(request, at: t)
         #expect(handoff.hasPendingEventFiles())
         // A failed write must leave the event retryable, even in the same process.
         let file = root.appendingPathComponent("state.json")
@@ -2100,13 +2100,53 @@ struct HeadlessHostRuntimeTests {
         let restored = try AppState.load(from: root)
         #expect(restored.worktree(forPath: root.path)?.paneAttention[slot] != nil)
         #expect(runtime.state.worktree(forPath: root.path)?.paneAttention[slot]?.timestamp == t)
-        try handoff.subagent(clear, at: t.addingTimeInterval(2))
-        try handoff.subagent(request, at: t)
+        try handoff.prompt(clear, at: t.addingTimeInterval(2))
+        try handoff.prompt(request, at: t)
         try runtime.consumeAttentionActivities(handoff: handoff)
         let tree = try #require(runtime.state.worktree(forPath: root.path))
         #expect(tree.paneAttention.isEmpty)
         #expect(tree.agentProgressTimes.isEmpty)
         #expect(!handoff.hasPendingEventFiles())
+    }
+
+    @Test("@spec AGENT-3.71: When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.")
+    func ownPromptSurvivesDowntime() async throws {
+        let (root, config, state) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: HostTerminalFake(), initialState: state)
+        let pane = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        let slot = try #require(runtime.state.worktree(forPath: root.path)?.paneSlot(forSessionName: pane))
+        func isWaiting() throws -> Bool {
+            try runtime.consumeAttentionActivities(handoff: handoff)
+            return runtime.state.worktree(forPath: root.path)?.promptOwnsInput(in: slot) == true
+        }
+        func finish(_ call: String, at date: Date) throws {
+            try handoff.progress(worktree: root.path, agentID: nil, runtime: .claude, sessionID: "session",
+                                 progressedAt: date, hookEvent: .postToolUse, toolCall: call)
+        }
+        let request = TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane, attentionReason: .permission, toolCall: "asked", promptID: UUID())
+        let start = Date()
+        try handoff.prompt(request, at: start)
+        #expect(try isWaiting())
+        _ = await runtime.handle(.teamHook(request))
+        try finish("sibling", at: start.addingTimeInterval(60))
+        #expect(try isWaiting())
+        try finish("asked", at: start.addingTimeInterval(61))
+        #expect(try !isWaiting())
+
+        var again = request
+        again.promptID = UUID()
+        var batch = TeamHookRequest(callerWorktree: root.path, runtime: .claude, event: .permissionRequest,
+            sessionID: "session", paneSessionName: pane)
+        #expect(throws: (any Error).self) { try handoff.prompt(batch) }
+        batch.endsPrompts = true
+        try handoff.prompt(batch, at: start.addingTimeInterval(69))
+        try handoff.prompt(again, at: start.addingTimeInterval(70))
+        #expect(try isWaiting())
+        try handoff.prompt(batch, at: start.addingTimeInterval(71))
+        #expect(try !isWaiting())
     }
 
     @Test func fileStopClearsASubagentPromptOnceNoAgentCanOwnIt() async throws {

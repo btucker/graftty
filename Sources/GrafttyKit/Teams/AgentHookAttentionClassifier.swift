@@ -56,9 +56,23 @@ public enum AgentHookAttentionAction: Sendable, Equatable {
     case none
 }
 
+/// Which of an agent's own open prompts a hook proves are over.
+public enum AgentPromptEnd: Sendable, Equatable {
+    /// Nil matches only a prompt whose tool call is unknown.
+    case toolCall(String?)
+    case all
+}
+
 /// Converts provider hook semantics into one small, testable attention state
 /// transition. Completed turns are tracked separately from blocking prompts.
 public enum AgentHookAttentionTransition {
+    public static func endedPrompts(event: TeamHookEvent?, toolCall: String?) -> AgentPromptEnd {
+        switch event {
+        case .sessionStart, .userPromptSubmit, .stop: .all
+        case .preToolUse, .postToolUse, .postToolUseFailure, .permissionRequest, nil: .toolCall(toolCall)
+        }
+    }
+
     public static func action(
         event: TeamHookEvent,
         reason: AgentHookAttentionReason?

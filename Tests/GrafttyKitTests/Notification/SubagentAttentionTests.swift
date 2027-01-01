@@ -386,9 +386,9 @@ struct SubagentAttentionTests {
             sessionID: "session", paneSessionName: platform.paneSession, subagentID: "a",
             subagentToolCall: "read", subagentAttentionReason: .permission)
         let t = Date(timeIntervalSinceReferenceDate: 100)
-        platform.state.applySubagentHook(request, at: t)
+        platform.state.applyPromptHook(request, at: t)
         if dismissFirst { platform.state.applyUserClear(path: "/repo", paneSessionName: platform.paneSession) }
-        platform.state.applySubagentHook(request, at: t.addingTimeInterval(1))
+        platform.state.applyPromptHook(request, at: t.addingTimeInterval(1))
         await hook(.postToolUse, subagent: "a", call: "read", on: platform)
         #expect(try await listed(platform).count == 1)
         await hook(.postToolUse, subagent: "a", on: platform)
@@ -404,7 +404,7 @@ struct SubagentAttentionTests {
         for source: AttentionSource in [.userNotify, .commandFinished] {
             let newer = Attention(text: "Finished", timestamp: t, source: source)
             platform.state.repos[0].worktrees[0].setAttention(newer, pane: slot)
-            platform.state.applySubagentHook(request, at: t.addingTimeInterval(-1))
+            platform.state.applyPromptHook(request, at: t.addingTimeInterval(-1))
             let shown = try #require(platform.state.worktree(forPath: "/repo")?.paneAttention[slot])
             #expect(shown.source == source)
             #expect(shown.awaitsAnswer == (source == .userNotify))
@@ -417,7 +417,7 @@ struct SubagentAttentionTests {
         let request = TeamHookRequest(callerWorktree: "/repo", runtime: .claude, event: .permissionRequest,
             sessionID: "session", paneSessionName: session, subagentID: "a", subagentAttentionReason: .permission)
         platform.onDrainAttentionHandoff = { [unowned platform] in
-            platform.state.applySubagentHook(request)
+            platform.state.applyPromptHook(request)
         }
         func explain() async -> WorktreeManagementResponse {
             await AttentionExplainDelivery.deliver(worktreeID: "/repo", paneID: session, platform: platform)
@@ -443,7 +443,7 @@ struct SubagentAttentionTests {
             .replacingOccurrences(of: "question", with: "future")
         let decoded = try JSONDecoder().decode(TeamHookRequest.self, from: Data(future.utf8))
         #expect(decoded.subagentAttentionReason == nil)
-        platform.state.applySubagentHook(decoded)
+        platform.state.applyPromptHook(decoded)
         #expect(try await listed(platform).count == 1)
     }
 

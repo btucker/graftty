@@ -10,7 +10,7 @@ struct SubagentHookCLITests {
                          tracked: Set<String> = ["/repo", "/repo/.claude/worktrees/agent-1"],
                          payload: [String: Any] = ["agent_id": "sub-a", "tool_name": "Bash", "tool_input": ["command": "touch a"]])
         throws -> TeamHookRequest? {
-        let sent = TeamHook.subagentAttentionMessage(
+        let sent = TeamHook.promptOnlyMessage(
             runtime: .claude, event: event, attentionReason: reason,
             payload: payload,
             sessionID: "session", paneSessionName: "pane", projectDirectory: projectDirectory,
@@ -69,13 +69,20 @@ struct SubagentHookCLITests {
         let sent = try #require(try message(.postToolUse, payload: [
             "hook_event_name": "PostToolBatch", "agent_id": "sub-a",
             "tool_calls": [["tool_name": "Bash", "tool_input": ["command": "touch a"]]]]))
-        // The parent's own batch stops here, or it would deliver team messages twice.
-        let parentBatch: [String: Any] = ["hook_event_name": "PostToolBatch", "session_id": "session"]
-        #expect(AgentStopHookFilter.isSubagentStop(stdinJSON: parentBatch))
-        #expect(try message(.postToolUse, payload: parentBatch) == nil)
         #expect(sent.subagentAttentionReason == nil)
         #expect(sent.subagentID == "sub-a")
         #expect(sent.subagentToolCall == nil)
+    }
+
+    /// The full hook would deliver team messages twice.
+    @Test func parentBatchOnlyEndsTheParentsPrompts() throws {
+        let payload: [String: Any] = ["hook_event_name": "PostToolBatch", "session_id": "session"]
+        #expect(AgentStopHookFilter.isSubagentStop(stdinJSON: payload))
+        let sent = try #require(try message(.postToolUse, payload: payload))
+        #expect(sent.endsPrompts == true)
+        #expect(sent.subagentID == nil)
+        #expect(sent.event == .permissionRequest)
+        #expect(sent.attentionReason == nil)
     }
 
     /// Never forwarded as a Stop, which would end the parent's turn.

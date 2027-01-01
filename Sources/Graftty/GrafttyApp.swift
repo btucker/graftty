@@ -1056,8 +1056,8 @@ struct GrafttyApp: App {
                 for activity in events {
                     services.claudeSessionRegistry.recordFileActivity(activity, in: state)
                     switch activity {
-                    case .subagent(let event):
-                        if let pending = state.applySubagentHook(event.request, at: event.occurredAt) {
+                    case .prompt(let event):
+                        if let pending = state.applyPromptHook(event.request, at: event.occurredAt) {
                             pendingNotifications.append(pending)
                         }
                     case .recap(let event):
@@ -1081,7 +1081,8 @@ struct GrafttyApp: App {
                                 let key = AgentHookAttentionIdentity.key(
                                     runtime: event.runtime, sessionID: event.sessionID, callerAgentID: event.agentID
                                 )
-                                if worktree.clearAgentStopAttention(providerSessionKey: key, progressedAt: event.progressedAt) {
+                                if worktree.clearAgentStopAttention(providerSessionKey: key, ended: event.endedPrompts,
+                                                                    progressedAt: event.progressedAt) {
                                     worktreeMutated = true
                                 }
                                 if userPrompted, worktree.dismissNotices(promptedSessionKey: key, at: event.progressedAt) {
@@ -1089,6 +1090,12 @@ struct GrafttyApp: App {
                                 }
                             }
                             return worktreeMutated
+                        }
+                        if event.clearsAttention {
+                            state.endPrompts(event.endedPrompts, callerAgentID: event.agentID, runtime: event.runtime,
+                                             sessionID: event.sessionID, at: event.progressedAt)
+                            state.observePromptWaiting(callerAgentID: event.agentID, runtime: event.runtime,
+                                sessionID: event.sessionID, paneSessionName: event.paneSessionName)
                         }
                         // The socket hook does the same, but it is lost while the app restarts or is busy.
                         if event.hookEvent == .sessionStart, event.runtime == .claude {
@@ -1099,10 +1106,8 @@ struct GrafttyApp: App {
                     case .stop(let event):
                         guard state.indices(forWorktreePath: event.worktree) != nil else { continue }
                         state.updateWorktree(atPath: event.worktree) { $0.recordTurnStop(agentID: event.agentID) }
-                        if event.subagentsRunning != true, event.agentsInFlight == false {
-                            state.clearSubagentAttention(callerAgentID: event.agentID, runtime: event.runtime,
-                                sessionID: event.sessionID, progressedAt: event.stoppedAt)
-                        }
+                        state.endStoppedTurnPrompts(callerAgentID: event.agentID, runtime: event.runtime, sessionID: event.sessionID,
+                            subagentsRunning: event.subagentsRunning == true, agentsInFlight: event.agentsInFlight, at: event.stoppedAt)
                         if let notification = state.recordStoppedTurn(
                             callerPath: event.worktree, runtime: event.runtime,
                             callerAgentID: event.agentID, sessionID: event.sessionID,

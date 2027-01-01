@@ -305,9 +305,9 @@ public extension HeadlessHostRuntime {
         try handoff.consumeActivities(drainAll: drainAll, acceptingWorktree: { state.worktree(forPath: $0) != nil }) { event in
             agentLiveness.recordFileActivity(event, in: state)
             switch event {
-            case .subagent(let child):
+            case .prompt(let child):
                 let before = state
-                state.applySubagentHook(child.request, at: child.occurredAt)
+                state.applyPromptHook(child.request, at: child.occurredAt)
                 guard state.persistenceRevision != before.persistenceRevision else { return }
                 // A retry must still observe a mutation before it can acknowledge the file.
                 do { try save() } catch {
@@ -325,10 +325,8 @@ public extension HeadlessHostRuntime {
             case .stop(let stop):
                 guard let index = state.indices(forWorktreePath: stop.worktree) else { return }
                 state.repos[index.repo].worktrees[index.worktree].recordTurnStop(agentID: stop.agentID)
-                if stop.subagentsRunning != true, stop.agentsInFlight == false {
-                    state.clearSubagentAttention(callerAgentID: stop.agentID, runtime: stop.runtime,
-                        sessionID: stop.sessionID, progressedAt: stop.stoppedAt)
-                }
+                state.endStoppedTurnPrompts(callerAgentID: stop.agentID, runtime: stop.runtime, sessionID: stop.sessionID,
+                    subagentsRunning: stop.subagentsRunning == true, agentsInFlight: stop.agentsInFlight, at: stop.stoppedAt)
                 ControlRequestCore.recordStoppedTurn(callerPath: stop.worktree, runtime: stop.runtime,
                     callerAgentID: stop.agentID, sessionID: stop.sessionID, paneSessionName: stop.paneSessionName,
                     recap: stop.recap, stoppedAt: stop.stoppedAt, recapReportedAt: stop.recapReportedAt, turnID: stop.turnID,
@@ -341,7 +339,9 @@ public extension HeadlessHostRuntime {
                 if progress.clearsAttention {
                     state.clearAgentAttention(callerPath: progress.worktree, callerAgentID: progress.agentID,
                         runtime: progress.runtime, sessionID: progress.sessionID,
-                        userPrompted: userPrompted, progressedAt: progress.progressedAt)
+                        userPrompted: userPrompted, ended: progress.endedPrompts, progressedAt: progress.progressedAt)
+                    state.observePromptWaiting(callerAgentID: progress.agentID, runtime: progress.runtime,
+                        sessionID: progress.sessionID, paneSessionName: progress.paneSessionName)
                 }
                 // The socket hook does the same, but it is lost while the host restarts or is busy.
                 if progress.hookEvent == .sessionStart, progress.runtime == .claude {
