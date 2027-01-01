@@ -9,7 +9,6 @@ public struct MessageBox: View {
     @Bindable private var sent: SentState
     private let style: MessageBoxStyle
     private let agentName: String
-    private let isWorking: Bool
     private let failure: MessageBoxFailure?
     private let openTerminal: (() -> Void)?
     private let restart: (() -> Void)?
@@ -27,19 +26,18 @@ public struct MessageBox: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Without `openTerminal` or `restart`, the box does not offer them.
-    public init(model: ConversationModel, sent: SentState, theme: GhosttyThemeColors, agentName: String, isWorking: Bool,
+    public init(model: ConversationModel, sent: SentState, theme: GhosttyThemeColors, agentName: String,
                 failure: MessageBoxFailure? = nil, openTerminal: (() -> Void)?, restart: (() -> Void)?) {
-        self.init(model: model, sent: sent, style: .init(theme: theme), agentName: agentName, isWorking: isWorking,
+        self.init(model: model, sent: sent, style: .init(theme: theme), agentName: agentName,
                   failure: failure, openTerminal: openTerminal, restart: restart)
     }
 
-    init(model: ConversationModel, sent: SentState, style: MessageBoxStyle, agentName: String, isWorking: Bool, failure: MessageBoxFailure? = nil,
+    init(model: ConversationModel, sent: SentState, style: MessageBoxStyle, agentName: String, failure: MessageBoxFailure? = nil,
          menu: MessageBoxMenu.Kind? = nil, openTerminal: (() -> Void)? = nil, restart: (() -> Void)? = nil) {
         self.model = model
         self.sent = sent
         self.style = style
         self.agentName = agentName
-        self.isWorking = isWorking
         self.failure = failure
         self.openTerminal = openTerminal
         self.restart = restart
@@ -49,6 +47,7 @@ public struct MessageBox: View {
     // MARK: What shows
 
     private var settings: ConversationSettings { model.view.settings }
+    private var isWorking: Bool { model.view.isTurnRunning }
     private var stopRequestedAt: Date? { sent.stopRequestedAt(in: model.view) }
     private var hasCommands: Bool { CommandMenu.hasCommands(settings, hasTerminal: openTerminal != nil) }
 
@@ -62,7 +61,7 @@ public struct MessageBox: View {
     }
 
     private var suggestion: ConversationSettings.Suggestion? {
-        notice == nil && sent.missing(from: model.view).isEmpty && !sent.preparation.isLoading ? model.suggestion(isWorking: isWorking) : nil
+        notice == nil && sent.missing(from: model.view).isEmpty && !sent.preparation.isLoading ? model.suggestion : nil
     }
 
     private var typedCommands: MessageBoxMenu? {
@@ -324,8 +323,8 @@ public struct MessageBox: View {
 
 extension ConversationModel {
     /// The agent's guess, while it is still about what comes next.
-    func suggestion(isWorking: Bool) -> ConversationSettings.Suggestion? {
-        guard let suggestion = view.settings.suggestion, !suggestion.text.isEmpty, draft.isEmpty, !isWorking, openAsk == nil else { return nil }
+    var suggestion: ConversationSettings.Suggestion? {
+        guard let suggestion = view.settings.suggestion, !suggestion.text.isEmpty, draft.isEmpty, !view.isTurnRunning, openAsk == nil else { return nil }
         switch view.requests.last?.state {
         case .done, .replied: return suggestion
         default: return nil
@@ -348,7 +347,7 @@ private struct MessageBoxTakeButton: View {
     var body: some View {
         Button(action: action) {
             if style.isPhone {
-                Text("Use").conversationText(style.metrics.body, weight: ConversationMetrics.strong).foregroundStyle(style.palette.yours)
+                Text("Use").conversationText(style.metrics.body, weight: ConversationMetrics.strong).foregroundStyle(style.palette.link)
                     .padding(.leading, style.pillSpace).padding(.trailing, style.noticeGap).frame(height: style.target).contentShape(Rectangle())
             } else {
                 Text("Tab").conversationText(.init(size: 12, line: 18)).foregroundStyle(style.palette.quiet)

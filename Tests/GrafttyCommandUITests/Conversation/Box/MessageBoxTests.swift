@@ -47,7 +47,7 @@ import Testing
         return view
     }
 
-    private func hosted(_ view: ConversationView, isPhone: Bool = false, isWorking: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
+    private func hosted(_ view: ConversationView, isPhone: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
                         outcome: ConversationOutcome = .accepted, _ check: (Box) async throws -> Void) async throws {
         let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
         let updates = AsyncStream<ConversationUpdate>.makeStream()
@@ -59,7 +59,7 @@ import Testing
         let host = NSHostingView(rootView: AnyView(EmptyView())), box = Box(model: model, host: host, updates: updates.continuation)
         host.rootView = AnyView(VStack(spacing: 0) {
             Spacer(minLength: 0)
-            MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", isWorking: isWorking, menu: menu, openTerminal: {}, restart: {})
+            MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", menu: menu, openTerminal: {}, restart: {})
         }.background(GhosttyThemeColors.fallback.background).environment(\.accessibilityEnabled, true))
         host.sizingOptions = []
         window.contentView = host
@@ -84,19 +84,22 @@ import Testing
     }
 
     @Test func aTurnAQuestionOrADraftRemovesTheSuggestion() async {
-        func shows(_ sample: SampleConversation, isWorking: Bool = false, draft: String = "") async -> Bool {
-            let page = ConversationPage(view: await view(sample, guessed), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
+        func shows(_ sample: SampleConversation, isTurnRunning: Bool? = nil, draft: String = "") async -> Bool {
+            var view = await view(sample, guessed)
+            if let isTurnRunning { view.isTurnRunning = isTurnRunning }
+            let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
             let updates = AsyncStream<ConversationUpdate>.makeStream()
             let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in .accepted }))
             await model.open()
             model.draft.text = draft
-            return model.suggestion(isWorking: isWorking) != nil
+            return model.suggestion != nil
         }
         #expect(await shows(.ordinary))
-        #expect(await !shows(.ordinary, isWorking: true))
+        #expect(await !shows(.ordinary, isTurnRunning: true))
         #expect(await !shows(.ordinary, draft: "x"))
         #expect(await !shows(.question))
         #expect(await !shows(.working))
+        #expect(await !shows(.working, isTurnRunning: false))
         #expect(await !shows(.failure))
     }
 
@@ -174,8 +177,17 @@ import Testing
         }
     }
 
+    @Test func aTurnThatTheListHidesCanBeStopped() async throws {
+        try await hosted(view { $0.isTurnRunning = true }) { box in
+            @MainActor func hasStop() -> Bool { accessibilityFrame("conversation.box.stop", in: box.host) != nil }
+            #expect(await box.settles(hasStop))
+            box.updates.yield(.init(sequence: 1, change: .init(isTurnRunning: false)))
+            #expect(await box.settles { !hasStop() })
+        }
+    }
+
     @Test func stopThenForceStop() async throws {
-        try await hosted(view(.working), isWorking: true, draft: "Wait") { box in
+        try await hosted(view(.working), draft: "Wait") { box in
             #expect(await box.settles { accessibilityFrame("conversation.box.stop", in: box.host) != nil })
             #expect(accessibilityFrame("conversation.box.send", in: box.host) != nil)
             box.sent.stop(box.model, at: Date(timeIntervalSinceNow: -4.5))

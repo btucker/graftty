@@ -13,7 +13,6 @@ import Testing
     @MainActor private struct Picture {
         let name: String
         var draft = ConversationDraft()
-        var isWorking = false
         var menu: MessageBoxMenu.Kind?
         var failure: MessageBoxFailure?
         var state = ConversationRequestState.done
@@ -28,10 +27,10 @@ import Testing
         .init(name: "draft", draft: .init(text: "Run the tests again")),
         .init(name: "long", draft: .init(text: (1 ... 16).map { "Line \($0) of a long message" }.joined(separator: "\n"))),
         .init(name: "suggestion", settings: { $0.suggestion = .init(text: "Also add the release notes", turnID: "t") }),
-        .init(name: "working", isWorking: true, state: .working),
-        .init(name: "working-draft", draft: .init(text: "Then update the docs"), isWorking: true, state: .working),
-        .init(name: "stopping", isWorking: true, state: .working, act: { $1.stop($0) }),
-        .init(name: "force-stop", draft: .init(text: "Wait"), isWorking: true, state: .working, act: { $1.stop($0, at: .distantPast) }),
+        .init(name: "working", state: .working),
+        .init(name: "working-draft", draft: .init(text: "Then update the docs"), state: .working),
+        .init(name: "stopping", state: .working, act: { $1.stop($0) }),
+        .init(name: "force-stop", draft: .init(text: "Wait"), state: .working, act: { $1.stop($0, at: .distantPast) }),
         .init(name: "limit", failure: .usageLimit(resetsAt: Date()), state: .failed("")),
         .init(name: "signed-out", failure: .signedOut, state: .failed("")),
         .init(name: "not-responding", failure: .notResponding, state: .failed("")),
@@ -68,7 +67,7 @@ import Testing
                                                 terminalOnlyCommands: [.init(name: "login", description: "Sign in")],
                                                 capabilities: ["setModel", "setEffort", "setMode"])
             picture.settings(&settings)
-            let view = ConversationView(requests: [.init(id: "q", state: picture.state, origin: .user, rows: [])], settings: settings)
+            let view = ConversationView(requests: [.init(id: "q", state: picture.state, origin: .user, rows: [])], settings: settings, isTurnRunning: picture.state == .working)
             let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
             let updates = AsyncStream<ConversationUpdate>.makeStream(), feed = picture.connection ?? .attached(page, updates.stream), outcome = picture.outcome
             let model = ConversationModel(client: .init(open: { _ in feed }, perform: { _ in outcome })), sent = SentState()
@@ -76,7 +75,7 @@ import Testing
             model.draft = picture.draft
             picture.act(model, sent)
             let style = MessageBoxStyle(theme: .fallback, isPhone: isPhone)
-            let box = MessageBox(model: model, sent: sent, style: style, agentName: "Claude", isWorking: picture.isWorking, failure: picture.failure,
+            let box = MessageBox(model: model, sent: sent, style: style, agentName: "Claude", failure: picture.failure,
                                  menu: isPhone ? nil : picture.menu, openTerminal: {}, restart: {})
             let sheet = isPhone ? picture.menu.map { MessageBoxMenuSheet(menu: box.content($0), style: style, pick: { _ in }, close: {}).background(style.palette.raised) } : nil
             let size = NSSize(width: isPhone ? 393 : 860, height: 560)
