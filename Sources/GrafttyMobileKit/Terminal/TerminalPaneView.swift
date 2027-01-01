@@ -10,7 +10,7 @@ import UIKit
 ///
 /// `pendingFocusRequests` is the number of not-yet-honored keyboard focus
 /// requests; while it is positive the wrapped `UITerminalView` calls
-/// `becomeFirstResponder` on each `updateUIView` and reports success via
+/// `becomeFirstResponder` on each update and reports success via
 /// `onFocusRequestsConsumed` so the counter owners can zero it. This lets
 /// `SingleSessionView`'s "Show keyboard" button programmatically summon the
 /// keyboard without the user having to tap the terminal itself. Passing a
@@ -217,17 +217,20 @@ public struct TerminalPaneView: UIViewRepresentable {
         }
     }
 
-    public func makeUIView(context: Context) -> TerminalInputContainerView {
-        let view = retainedContainer ?? TerminalInputContainerView()
-        view.controlAttachmentID = context.coordinator.controlAttachmentID
-        apply(to: view, coordinator: context.coordinator)
-        return view
+    public func makeUIView(context: Context) -> TerminalPaneHost {
+        let host = TerminalPaneHost(container: retainedContainer ?? TerminalInputContainerView())
+        updateUIView(host, context: context)
+        return host
     }
 
-    public func updateUIView(_ view: TerminalInputContainerView, context: Context) {
-        // An outgoing route can update after another route adopts the container.
-        guard view.controlAttachmentID == context.coordinator.controlAttachmentID else { return }
-        apply(to: view, coordinator: context.coordinator)
+    public func updateUIView(_ host: TerminalPaneHost, context: Context) {
+        host.onEnterWindow = { [coordinator = context.coordinator] view in
+            view.controlAttachmentID = coordinator.controlAttachmentID
+            apply(to: view, coordinator: coordinator)
+        }
+        // A page that is not on screen yet, or whose terminal another page took, changes nothing.
+        guard host.container.controlAttachmentID == context.coordinator.controlAttachmentID else { return }
+        apply(to: host.container, coordinator: context.coordinator)
     }
 
     private func apply(to view: TerminalInputContainerView, coordinator: Coordinator) {
@@ -263,6 +266,35 @@ public struct TerminalPaneView: UIViewRepresentable {
         coordinator.onFocusRequestsConsumed = onFocusRequestsConsumed
         captureContainer?(view)
         coordinator.applyFocusRequest(pendingFocusRequests, to: view)
+    }
+}
+
+/// Holds a terminal that pages take from each other. When a window changes
+/// width, SwiftUI makes the new page twice and throws one copy away, so a page
+/// takes the terminal only when it enters a window (IPAD-2.34).
+public final class TerminalPaneHost: UIView {
+    let container: TerminalInputContainerView
+    /// Gives the container this page's controls. They can be lost while the page is off screen.
+    var onEnterWindow: ((TerminalInputContainerView) -> Void)?
+
+    init(container: TerminalInputContainerView) {
+        self.container = container
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override public func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        onEnterWindow?(container)
+        if container.superview !== self { addSubview(container) }
+    }
+
+    override public func layoutSubviews() {
+        super.layoutSubviews()
+        if container.superview === self { container.frame = bounds }
     }
 }
 #endif

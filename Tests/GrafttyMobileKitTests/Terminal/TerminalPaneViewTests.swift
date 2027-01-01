@@ -1846,6 +1846,35 @@ struct TerminalPaneViewTests {
         #expect(!container.terminalView.isFirstResponder)
     }
 
+    @Test("@spec IPAD-2.37: When a page that shows a terminal comes back to its window, the application shall return the terminal and its controls to that page, even if another page took them meanwhile.")
+    func aReturningPageTakesItsTerminalBack() async throws {
+        let container = TerminalInputContainerView()
+        func page(_ session: InMemoryTerminalSession) -> UIViewController {
+            UIHostingController(rootView: TerminalPaneView(session: session, controller: TerminalController(), retainedContainer: container))
+        }
+        let sessions = (0..<2).map { _ in InMemoryTerminalSession(write: { _ in }, resize: { _ in }) }
+        let pages = sessions.map(page)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        var claims: [UUID?] = []
+        for index in [0, 1, 0] {
+            window.rootViewController = pages[index]
+            window.layoutIfNeeded()
+            #expect(container.isDescendant(of: pages[index].view) && container.bounds.width == 320)
+            #expect(Bool(container.scrollbackSession === sessions[index]))
+            claims.append(container.controlAttachmentID)
+        }
+        #expect(claims[0] != nil && claims[0] != claims[1] && claims[0] == claims[2])
+
+        // A page that keeps its terminal off screen can still lose the controls.
+        window.rootViewController = nil
+        container.controlAttachmentID = nil
+        window.rootViewController = pages[0]
+        window.layoutIfNeeded()
+        #expect(container.controlAttachmentID == claims[0])
+    }
+
     @Test("""
 @spec IPAD-8.9: When a terminal pane remounts with zero pending focus requests (all prior requests already honored and consumed), the application shall not call becomeFirstResponder, so a keyboard the user dismissed is not re-summoned by idle-snapshot swaps or other view recreations.
 """)

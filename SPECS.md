@@ -3306,6 +3306,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no ownerResize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one ownerResize with the latest grid, unless the host already has that size.
 
+**IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -3927,6 +3929,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-2.32** When the user cycles focus between iPad panes, the application shall follow the visible device-local pane order, including completed agents on stage.
 
 **IPAD-2.33** When iPad switches hosts, the application shall discard the previous host's pending pane commands and optimistic close projections.
+
+**IPAD-2.34** When an iPad window changes between regular and compact width while its agent shows the terminal, the application shall show the same terminal in the new layout, where it can take the keyboard.
+
+**IPAD-2.35** When an iPad window becomes compact before its terminal has taken the keyboard that the user asked for, the application shall give the terminal the keyboard once the window is wide again.
+
+**IPAD-2.36** While two iPad windows show the same agent, when one of them changes width, the application shall keep a terminal in each window.
+
+**IPAD-2.37** When a page that shows a terminal comes back to its window, the application shall return the terminal and its controls to that page, even if another page took them meanwhile.
 
 ### IPAD-3.x — Focused-Pane Toolbar
 

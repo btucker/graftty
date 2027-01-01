@@ -1320,10 +1320,10 @@ struct RemoteBrowserButtonTests {
         private var previous: UIWindow?
         var controller: UIViewController { window!.rootViewController! }
 
-        init(deviceID: RemoteDeviceID? = .init(value: "mini")) throws {
-            host = Host(label: "mini", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: deviceID)
+        init(deviceID: RemoteDeviceID? = .init(value: "mini"), host: Host? = nil) throws {
+            self.host = host ?? Host(label: "mini", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: deviceID)
             defaults = try #require(UserDefaults(suiteName: suite))
-            feed.setHosts([host])
+            feed.setHosts([self.host])
         }
 
         func report(_ rows: WorktreePanes...) {
@@ -1341,8 +1341,9 @@ struct RemoteBrowserButtonTests {
             return client
         }
 
+        /// `followsWindow` takes the width from the window, as the app does, so that `setWidth` can change it.
         func mount(_ content: some View, iPad: Bool, width: CGFloat? = nil,
-                   coordinator: RemoteConnectionCoordinator? = nil) throws {
+                   coordinator: RemoteConnectionCoordinator? = nil, followsWindow: Bool = false) throws {
             gate.savedHostsChanged(.empty)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive })
@@ -1350,20 +1351,30 @@ struct RemoteBrowserButtonTests {
             let window = UIWindow(windowScene: scene)
             window.frame = scene.coordinateSpace.bounds
             if let width { window.frame.size.width = width }
+            self.window = window
+            if followsWindow { setWidth(iPad ? .regular : .compact) }
             window.rootViewController = UIHostingController(rootView: content
                 .environment(\.multiHostFeed, feed)
                 .environment(\.retainedMobilePanes, pool)
                 .environment(\.remoteConnectionCoordinator, coordinator ?? .init(connectionsAllowedInitially: false))
                 .environment(\.biometricGate, gate)
                 .environment(\.scenePhase, .active)
-                .environment(\.horizontalSizeClass, iPad ? .regular : .compact)
+                .transformEnvironment(\.horizontalSizeClass) { if !followsWindow { $0 = iPad ? .regular : .compact } }
                 .environment(\.accessibilityEnabled, true)
                 .environment(\.agentPageTransport, .init(load: { [weak self] in
                     self?.opened.append($0)
                     throw AgentLink.Failure("Recorded")
                 })))
             window.makeKeyAndVisible()
-            self.window = window
+        }
+
+        /// Resizes the window as the system does, with the new layout drawn in the same turn.
+        func setWidth(_ sizeClass: UserInterfaceSizeClass) {
+            guard let window else { return }
+            let full = window.windowScene?.coordinateSpace.bounds.width ?? window.frame.width
+            window.traitOverrides.horizontalSizeClass = sizeClass == .regular ? .regular : .compact
+            window.frame.size.width = sizeClass == .regular ? max(full, 1000) : min(full, 430)
+            window.layoutIfNeeded()
         }
 
         func close() {
@@ -2293,15 +2304,15 @@ struct RemoteBrowserButtonTests {
         @ObservationIgnored private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         @ObservationIgnored let row: WorktreePanes
         @ObservationIgnored private(set) var clients: [String: SessionClient] = [:]
-        var sizeClass: UserInterfaceSizeClass
+        @ObservationIgnored private let sizeClass: UserInterfaceSizeClass
 
         /// `asking` is the agent with a question, and `knowsPane` whether the host says which pane it is in.
         init(mode: AgentViewMode, sizeClass: UserInterfaceSizeClass, asking: AttentionRecap? = nil, knowsPane: Bool = true,
-             history: WorktreeHistory? = nil) throws {
+             history: WorktreeHistory? = nil, host: Host? = nil) throws {
             self.sizeClass = sizeClass
             row = Self.row(asking: asking, knowsPane: knowsPane, history: history)
             // A host with a device ID would ask for permission to notify.
-            panes = try LinkPanes(deviceID: nil)
+            panes = try LinkPanes(deviceID: nil, host: host)
             // No notice runs out by itself, however slow the run is.
             let views = AgentViewStore(defaults: panes.defaults, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
             views.setMode(mode, focusedAgentHasChat: true)
@@ -2345,7 +2356,7 @@ struct RemoteBrowserButtonTests {
             await gate.authenticateOnActivation()
             state.select(hostID: panes.host.id, worktreePath: session.map { _ in "/agents" }, paneID: session)
             setAutomation(opensSheets)
-            try panes.mount(Screen(page: self), iPad: true, width: sizeClass == .regular ? 1000 : nil)
+            try panes.mount(Screen(page: self), iPad: sizeClass == .regular, followsWindow: true)
         }
 
         func close() {
@@ -2360,7 +2371,6 @@ struct RemoteBrowserButtonTests {
                 RootView(hostStore: page.hosts, gate: page.gate, notifications: MobileAgentNotifications(defaults: page.panes.defaults),
                          appState: page.state, notificationIO: .init(fetch: { _ in [page.row] }, reopen: { _, _ in }),
                          retainedPanes: page.panes.pool)
-                    .environment(\.horizontalSizeClass, page.sizeClass)
             }
         }
     }
@@ -2379,15 +2389,99 @@ struct RemoteBrowserButtonTests {
         #expect(page.state.agentViews.state.visits.keys.map(\.session) == ["agent"])
 
         for sizeClass in [UserInterfaceSizeClass.compact, .regular, .compact] {
-            page.sizeClass = sizeClass
-            try await waitUntil("the other layout") {
-                agentViewSwitch(in: page) != nil && (button("Agents and context", in: page) != nil) == (sizeClass == .compact)
-            }
+            page.panes.setWidth(sizeClass)
+            try await waitUntil("the other layout") { layout(of: page) == sizeClass && shownTerminal(in: page) != nil }
             // The layout that left gives up its stage in a later task.
             try await Task.sleep(for: .milliseconds(500))
             #expect(page.state.agentViews.state.visits[page.tab("agent")]?.reason == .chosen, "\(sizeClass)")
-            #expect(backToChat(in: page) != nil, "\(sizeClass)")
+            #expect(backToChat(in: page) != nil && shownTerminal(in: page) != nil, "\(sizeClass)")
             #expect(button(notice, in: page) != nil, "\(sizeClass)")
+        }
+    }
+
+    /// Which layout the page shows. Only the compact one has this button.
+    private func layout(of page: WindowPage) -> UserInterfaceSizeClass? {
+        guard agentViewSwitch(in: page) != nil else { return nil }
+        return button("Agents and context", in: page) == nil ? .regular : .compact
+    }
+
+    /// The open agent's terminal, if the window really shows it.
+    private func shownTerminal(in page: WindowPage) -> TerminalInputContainerView? {
+        page.terminals.first { terminal in
+            terminal === page.panes.pool.cached(.init(hostID: page.panes.host.id, sessionName: "agent"))?.container
+                && sequence(first: terminal as UIView, next: \.superview).allSatisfy { !$0.isHidden && $0.alpha > 0.01 }
+                && terminal.bounds.width > 100 && terminal.bounds.height > 100
+                && page.panes.controller.view.bounds.contains(terminal.convert(terminal.bounds, to: page.panes.controller.view))
+        }
+    }
+
+    @Test("@spec IPAD-2.34: When an iPad window changes between regular and compact width while its agent shows the terminal, the application shall show the same terminal in the new layout, where it can take the keyboard.", .timeLimit(.minutes(1)))
+    func theTerminalSurvivesAChangeOfWidth() async throws {
+        let page = try WindowPage(mode: .terminal, sizeClass: .regular)
+        defer { page.close() }
+        try await page.mount()
+        try await waitUntil("the terminal") { layout(of: page) == .regular && shownTerminal(in: page) != nil }
+        let terminal = try #require(shownTerminal(in: page))
+        for sizeClass in [UserInterfaceSizeClass.compact, .regular, .compact, .regular] {
+            page.panes.setWidth(sizeClass)
+            try await waitUntil("the other layout") { layout(of: page) == sizeClass }
+            // The layout that left can still take the terminal with it.
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(Bool(shownTerminal(in: page) === terminal), "\(sizeClass)")
+            // The next change comes while the terminal has the keyboard.
+            #expect(terminal.terminalView.becomeFirstResponder(), "\(sizeClass)")
+        }
+    }
+
+    @Test("@spec IPAD-2.35: When an iPad window becomes compact before its terminal has taken the keyboard that the user asked for, the application shall give the terminal the keyboard once the window is wide again.", .timeLimit(.minutes(1)))
+    func aKeyboardRequestSurvivesAChangeOfWidth() async throws {
+        let page = try WindowPage(mode: .terminal, sizeClass: .regular)
+        defer { page.close() }
+        try await page.mount()
+        try await waitUntil("the terminal") { layout(of: page) == .regular && shownTerminal(in: page) != nil }
+        page.state.requestActiveTerminal()
+        page.panes.setWidth(.compact)
+        try await waitUntil("the compact layout") { layout(of: page) == .compact }
+        #expect(page.state.pendingFocusRequests == 1)
+        page.panes.setWidth(.regular)
+        try await waitUntil("the keyboard") { layout(of: page) == .regular && shownTerminal(in: page)?.terminalView.isFirstResponder == true }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(shownTerminal(in: page)?.terminalView.isFirstResponder == true && page.state.pendingFocusRequests == 0)
+    }
+
+    @Test("@spec IPAD-2.36: While two iPad windows show the same agent, when one of them changes width, the application shall keep a terminal in each window.", .timeLimit(.minutes(1)))
+    func twoWindowsShowOneAgent() async throws {
+        // Each window keeps its own terminals, as each root view of the app does.
+        let first = try WindowPage(mode: .terminal, sizeClass: .regular)
+        defer { first.close() }
+        try await first.mount()
+        let second = try WindowPage(mode: .terminal, sizeClass: .regular, host: first.panes.host)
+        defer { second.close() }
+        try await second.mount()
+        try await waitUntil("both terminals") { shownTerminal(in: first) != nil && shownTerminal(in: second) != nil }
+        for (page, sizeClass) in [(first, UserInterfaceSizeClass.compact), (second, .compact), (first, .regular)] {
+            page.panes.setWidth(sizeClass)
+            try await waitUntil("the other layout") { layout(of: page) == sizeClass }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(shownTerminal(in: first) != nil && shownTerminal(in: second) != nil)
+        }
+    }
+
+    @Test("@spec IOS-4.83: When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.", .timeLimit(.minutes(1)))
+    func aReopenedPageShowsItsTerminal() async throws {
+        let page = try PhonePage()
+        defer { page.panes.close() }
+        try page.mount()
+        for session in ["agent", "agent", "other", "agent"] {
+            page.open(session)
+            try await waitUntil("the terminal of \(session)") {
+                page.terminals.first { $0 === page.panes.pool.cached(.init(hostID: page.panes.host.id, sessionName: session))?.container }
+                    .map { $0.window != nil && $0.bounds.width > 100 && $0.terminalView.becomeFirstResponder() } == true
+            }
+            // Going from one agent to another replaces the page without the list between them.
+            guard session == "agent" else { continue }
+            page.open(nil)
+            try await waitUntil("the list") { page.terminals.isEmpty }
         }
     }
 
