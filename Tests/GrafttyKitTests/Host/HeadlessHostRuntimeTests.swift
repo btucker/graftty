@@ -758,7 +758,7 @@ struct HeadlessHostRuntimeTests {
         #expect(terminals.sent.isEmpty)
     }
 
-    @Test("@spec AGENT-3.75: If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.",
+    @Test("@spec AGENT-3.81: If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.",
           arguments: [true, false])
     func sendPaneNamesAnUnreadableEventFile(repairs: Bool) async throws {
         let (root, configuration, initialState) = try fixture()
@@ -793,6 +793,45 @@ struct HeadlessHostRuntimeTests {
         }
         #expect(await send() == .ok)
         #expect(terminals.sent.map(\.text) == ["ls\r"])
+    }
+
+    @Test func sendPaneNamesAnUnusableEventFolder() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        runtime.maintenance?.stop()
+        try handoff.ensureDirectory()
+        func send(folderMode: Int) async throws -> ResponseMessage {
+            try FileManager.default.setAttributes([.posixPermissions: folderMode], ofItemAtPath: handoff.rootDirectory.path)
+            return await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+
+        #expect(try await send(folderMode: 0o755) == .error("""
+            Could not check whether the agent in this pane is waiting for an answer, because Graftty cannot use the folder \
+            \(handoff.rootDirectory.path). Make it a folder that only you can open, then try again.
+            """))
+        #expect(terminals.sent.isEmpty)
+        #expect(try await send(folderMode: 0o700) == .ok)
+        #expect(terminals.sent.map(\.text) == ["ls\r"])
+    }
+
+    @Test func sendPaneTypesNothingOnceTheRequestExpired() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        _ = try await runtime.openWorktree(root.path)
+
+        let response = await SocketServer.$requestIsActive.withValue({ false }) {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "ls", pressEnter: true))
+        }
+
+        #expect(response == .error("The socket request expired."))
+        #expect(terminals.sent.isEmpty)
     }
 
     @Test("Headless host supports local worktree list, context show, and attention control while rejecting --remote clearly")

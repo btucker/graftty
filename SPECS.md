@@ -6730,7 +6730,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
 
-**AGENT-3.75** If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.
+**AGENT-3.81** If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.
 
 ### AGENT-4.x
 

@@ -109,6 +109,22 @@ struct SendPanePromptGuardTests {
         #expect(fixture.zmxCalls == nil)
     }
 
+    @Test func anAnswerIsTypedBeforeItsCheckedQuestionCanChange() async throws {
+        let fixture = try Fixture(prompt: nil)
+        let question = fixture.askQuestion()
+        var drains = 0
+
+        let response = await fixture.answer("Hold", to: question) {
+            drains += 1
+            if drains > 1 { fixture.clearQuestion() }
+            return true
+        }
+
+        #expect(response == .ok)
+        #expect(fixture.questionIsPending)
+        #expect(fixture.zmxCalls?.contains("Hold") == true)
+    }
+
     private static let refusal = "The agent in this pane is waiting for an answer. Answer it in Graftty."
 
     @MainActor
@@ -190,12 +206,36 @@ struct SendPanePromptGuardTests {
             return backend
         }
 
+        var questionIsPending: Bool { state.repos[0].worktrees[0].unseenAgentStop?.question != nil }
+
+        func askQuestion() -> SidebarAttentionOccurrence {
+            let stop = SidebarAgentStop(
+                agentName: "Claude", stoppedAt: Date(),
+                recap: AttentionRecap(title: "Release", completed: "Found it.", next: "Decide.", need: "Hold or ship?"),
+                paneSlotID: pane.id.uuidString, providerSessionKey: "claude:session:session")
+            state.repos[0].worktrees[0].unseenAgentStop = stop
+            return stop.occurrence
+        }
+
+        func clearQuestion() { state.repos[0].worktrees[0].unseenAgentStop = nil }
+
+        func answer(_ text: String, to question: SidebarAttentionOccurrence,
+                    drain: @escaping @MainActor () async -> Bool) async -> WorktreeManagementResponse {
+            await AttentionAnswerDelivery.deliver(
+                worktreeID: Self.path, paneID: sessionName, occurrence: question, text: text, platform: makeRouter(drain: drain))
+        }
+
         func send(_ text: String, to index: Int = 1) async -> ResponseMessage? {
             await route(text, to: index) { true }
         }
 
-        /// `drain` stands in for applying the hook files that are waiting when the request arrives.
         func route(_ text: String, to index: Int = 1, drain: @escaping @MainActor () async -> Bool) async -> ResponseMessage? {
+            await makeRouter(drain: drain)
+                .handleRequest(.sendPane(path: Self.path, index: index, text: text, pressEnter: true))
+        }
+
+        /// `drain` stands in for applying the hook files that are waiting when the request arrives.
+        private func makeRouter(drain: @escaping @MainActor () async -> Bool) -> SocketRequestRouter {
             let inbox = TeamInbox(rootDirectory: directory.appendingPathComponent("inbox"))
             let branches = RemoteBranchStore()
             let router = SocketRequestRouter(
@@ -217,7 +257,7 @@ struct SendPanePromptGuardTests {
                 remoteTeamRouter: RemoteTeamRouter())
             router.drainPendingAttention = drain
             router.contextHandoff = AttentionFileHandoff(rootDirectory: directory.appendingPathComponent("attention"))
-            return await router.handleRequest(.sendPane(path: Self.path, index: index, text: text, pressEnter: true))
+            return router
         }
     }
 

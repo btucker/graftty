@@ -1,9 +1,18 @@
 public enum PaneSendPromptGuard {
+    /// Set by a caller that checked the agent's question after applying the waiting events. Applying
+    /// them again suspends the main actor, and the question can change before the text is typed.
+    @TaskLocal public static var eventsAreApplied = false
+
     /// The response when the waiting agent events could not be applied.
-    public static func drainFailure(in handoff: AttentionFileHandoff) -> ResponseMessage {
+    public static func drainFailure(in handoff: AttentionFileHandoff) async -> ResponseMessage {
         let problem = "Could not check whether the agent in this pane is waiting for an answer"
-        guard let file = handoff.unreadableEventFile() else { return .error("\(problem). Try again.") }
-        return .error("\(problem), because Graftty cannot read \(file.path). Make that file readable or remove it, then try again.")
+        return await OffMainIO.run { () -> ResponseMessage in
+            guard handoff.hasUsableFolder else {
+                return .error("\(problem), because Graftty cannot use the folder \(handoff.rootDirectory.path). Make it a folder that only you can open, then try again.")
+            }
+            guard let file = handoff.unreadableEventFile() else { return .error("\(problem). Try again.") }
+            return .error("\(problem), because Graftty cannot read \(file.path). Make that file readable or remove it, then try again.")
+        }
     }
 
     /// The response to return instead of typing, or nil when the pane may receive text.

@@ -559,7 +559,9 @@ final class SocketRequestRouter {
             }
         }
         if case .sendPane = message {
-            guard await drainAttentionHandoff() else { return PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+            if !PaneSendPromptGuard.eventsAreApplied {
+                guard await drainAttentionHandoff() else { return await PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+            }
             guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
         }
         if case .addProject(let path) = message {

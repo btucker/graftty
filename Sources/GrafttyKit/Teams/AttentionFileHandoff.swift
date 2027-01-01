@@ -688,6 +688,21 @@ public struct AttentionFileHandoff: Sendable {
         return try LocalIPC.readRegularFile(directoryFD: directory, name: name, limit: limit)
     }
 
+    private static let passingEventErrors: [POSIXErrorCode] = [.ENOENT, .EMFILE, .ENFILE, .ENOMEM, .EINTR, .EAGAIN]
+
+    static func needsRepair(_ error: POSIXError) -> Bool {
+        !(rejectedEventErrors + passingEventErrors).contains(error.code)
+    }
+
+    var hasUsableFolder: Bool {
+        do {
+            _ = try existingDirectoryInfo()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// The waiting event that makes every drain fail, because a drain neither reads nor deletes it.
     func unreadableEventFile() -> URL? {
         guard let directory = try? LocalIPC.openOwnedDirectory(rootDirectory.path) else { return nil }
@@ -697,7 +712,7 @@ public struct AttentionFileHandoff: Sendable {
                 _ = try Self.readEvent(file.lastPathComponent, in: directory)
                 return false
             } catch let error as POSIXError {
-                return error.code != .ENOENT && !Self.rejectedEventErrors.contains(error.code)
+                return Self.needsRepair(error)
             } catch {
                 return true
             }

@@ -314,7 +314,10 @@ enum AttentionPaneInput {
         default: input = text
         }
         let message = NotificationMessage.sendPane(path: worktreeID, index: index + 1, text: input, pressEnter: true)
-        switch await platform.handlePlatformRequest(message) {
+        let response = await PaneSendPromptGuard.$eventsAreApplied.withValue(true) {
+            await platform.handlePlatformRequest(message)
+        }
+        switch response {
         case .ok?: return .ok
         case .error(let message)?:
             return .error(code: "explain-failed", message: message, forceAllowed: false, shortStatus: nil)
