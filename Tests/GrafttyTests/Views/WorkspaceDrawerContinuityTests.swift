@@ -104,6 +104,8 @@ struct WorkspaceDrawerContinuityTests {
         // the process and resize it again.
         NotificationCenter.default.removeObserver(
             terminal, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        // A change that already arrived resizes once more on the next main queue turn.
+        await withCheckedContinuation { drained in DispatchQueue.main.async { drained.resume() } }
         let initial = terminal.frame.size
         for visible in [true, false, true, false] {
             harness.setSizeCalls.removeAll()
