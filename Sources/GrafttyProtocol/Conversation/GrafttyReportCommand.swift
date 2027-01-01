@@ -5,33 +5,48 @@ import Foundation
 enum GrafttyReportCommand {
     static func matches(_ step: ConversationStep) -> Bool {
         if step.tool.contains("graftty"), step.tool.hasSuffix("context_update") { return true }
-        return step.command.map(onlyReports) ?? false
+        return step.command.flatMap(reports) != nil
     }
 
-    private static let reports = [["context", "update"], ["attention", "report"]]
+    /// The headline of the history entry that the step reported.
+    static func decision(in step: ConversationStep) -> String? {
+        guard step.state == .finished, let command = step.command, command.contains("historyEntry") else { return nil }
+        return reports(command)?.lazy.compactMap { text in
+            let headline = try? JSONDecoder().decode(Report.self, from: Data(text.utf8)).historyEntry?.headline
+            return headline?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty }
+    }
+
+    private struct Report: Decodable {
+        struct Entry: Decodable { let headline: String }
+        let historyEntry: Entry?
+    }
+
+    private static let reportCommands = [["context", "update"], ["attention", "report"]]
     private static let harmless: Set<String> = ["cd", "echo", "printf", "cat", "true"]
     /// Another program can have the same name, so only the tool that Graftty puts first in PATH and its own path count.
     private static let tools: Set<String> = ["graftty", "/Applications/Graftty.app/Contents/Helpers/graftty"]
     private static let shells = Set(["sh", "bash", "zsh"].flatMap { [$0, "/bin/\($0)", "/usr/bin/\($0)"] })
 
-    private static func onlyReports(_ script: String) -> Bool {
-        guard script.contains("graftty"), let commands = ShellScanner.commands(in: script) else { return false }
+    /// The texts that a script can have reported. Nil when it does anything else.
+    private static func reports(_ script: String) -> [String]? {
+        guard script.contains("graftty"), let (commands, inputs) = ShellScanner.scan(script) else { return nil }
         if commands.count == 1, commands[0].count == 3, shells.contains(commands[0][0]),
            ["-c", "-lc", "-cl"].contains(commands[0][1]) {
-            return onlyReports(commands[0][2])
+            return reports(commands[0][2])
         }
         var reported = false
         for command in commands {
             let words = command.drop { $0.range(of: #"^GRAFTTY_\w*="#, options: .regularExpression) != nil }
             guard let first = words.first else { continue }
             if tools.contains(first) {
-                guard reports.contains(Array(words.dropFirst().prefix(2))) else { return false }
+                guard reportCommands.contains(Array(words.dropFirst().prefix(2))) else { return nil }
                 reported = true
             } else if !harmless.contains(first) {
-                return false
+                return nil
             }
         }
-        return reported
+        return reported ? inputs + commands.flatMap { $0.dropFirst() } : nil
     }
 }
 
@@ -46,10 +61,12 @@ private struct ShellScanner {
     private var words: [String] = []
     private var word: String?
     private var heredocs: [Heredoc] = []
+    /// The text of each heredoc.
+    private var inputs: [String] = []
 
-    static func commands(in script: String) -> [[String]]? {
+    static func scan(_ script: String) -> (commands: [[String]], inputs: [String])? {
         var scanner = ShellScanner(text: Array(script))
-        return scanner.scan() ? scanner.commands : nil
+        return scanner.scan() ? (scanner.commands, scanner.inputs) : nil
     }
 
     private init(text: [Character]) { self.text = text }
@@ -170,12 +187,16 @@ private struct ShellScanner {
     private mutating func skipHeredocs() -> Bool {
         defer { heredocs = [] }
         for heredoc in heredocs {
+            var lines: [String] = []
+            defer { inputs.append(lines.joined(separator: "\n")) }
             while index < text.count {
                 let end = text[index...].firstIndex { $0 == "\n" || $0 == "\r\n" } ?? text.count
                 let line = String(text[index..<end])
                 index = min(end + 1, text.count)
-                if (heredoc.stripsTabs ? String(line.drop { $0 == "\t" }) : line) == heredoc.delimiter { break }
+                let text = heredoc.stripsTabs ? String(line.drop { $0 == "\t" }) : line
+                if text == heredoc.delimiter { break }
                 if !heredoc.isQuoted, line.contains("`") || line.contains("$(") || line.hasSuffix("\\") { return false }
+                lines.append(text)
             }
         }
         return true

@@ -15,11 +15,9 @@ LABEL org.opencontainers.image.title="graftty-runner" \
 # Release builds reuse this layer from the previous image. The year and week
 # expire it so Ubuntu's security updates still reach new releases.
 ARG PACKAGES_WEEK=
-# Use CI's reachable x86 mirror; ARM's ports URI and signing keys stay intact.
+COPY install-packages.sh /tmp/
 RUN : "packages from ${PACKAGES_WEEK:-now}" \
-    && sed -E -i.bak 's#http://(archive|security)\.ubuntu\.com/ubuntu/#http://azure.archive.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends \
+    && /tmp/install-packages.sh \
         bash ca-certificates curl gh git glab librsvg2-bin openssh-client tini python3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /bin/bash runner \

@@ -1,0 +1,80 @@
+import Foundation
+import GrafttyProtocol
+import Observation
+
+/// Which key moment the conversation shows. The owner gives one to the list and to what leads around in it.
+@MainActor @Observable public final class ConversationPlace {
+    private enum Back { case end, line(rowID: String, offset: CGFloat) }
+    private enum Arrival { case row(String), now }
+
+    /// Nil at Now.
+    public private(set) var momentID: String?
+    private(set) var markedRowID: String?
+    @ObservationIgnored weak var list: ConversationListControl?
+    @ObservationIgnored private var back: Back?
+    @ObservationIgnored private var arrival: Arrival?
+    @ObservationIgnored private var unmarking: Task<Void, Never>?
+
+    public init() {}
+
+    public func go(to moment: ConversationMoment) {
+        momentID = moment.id
+        show(rowID: moment.rowID)
+    }
+
+    /// Takes the conversation to a row and marks it. `goToNow` goes back.
+    public func show(rowID: String) {
+        guard let list else { return }
+        if back == nil { back = list.isFollowing ? .end : list.readingLine.map { .line(rowID: $0.rowID, offset: $0.offset) } }
+        arrival = .row(rowID)
+        list.scroll(to: rowID, offset: -ConversationMetrics.roomAboveMoment, animated: true)
+    }
+
+    public func goToNow() {
+        momentID = nil
+        arrival = .now
+        switch back {
+        case .line(let rowID, let offset): list?.scroll(to: rowID, offset: offset, animated: true)
+        case .end, nil: list?.scrollToEnd(animated: true)
+        }
+        back = nil
+    }
+
+    public func step(_ direction: Int, in moments: [ConversationMoment]) {
+        let current = momentID.flatMap { id in moments.firstIndex { $0.id == id } } ?? moments.count
+        let next = current + direction
+        if moments.indices.contains(next) { go(to: moments[next]) } else if next == moments.count { goToNow() }
+    }
+
+    /// Called whenever the page came to rest or the reader moved it.
+    func placeChanged(in moments: [ConversationMoment]) { if arrival == nil { readerMoved(in: moments) } else { arrived() } }
+
+    /// The reader went elsewhere before the page got there.
+    func jumpStopped() { arrival = nil }
+
+    func arrived() {
+        if case .row(let rowID) = arrival { mark(rowID) }
+        arrival = nil
+    }
+
+    func readerMoved(in moments: [ConversationMoment]) {
+        guard let list else { return }
+        var id: String?
+        if list.isFollowing {
+            back = nil
+        } else {
+            // The row of an older moment may not be loaded.
+            id = (moments.last { (list.distanceFromTop(of: $0.rowID) ?? -.infinity) < 2 * ConversationMetrics.roomAboveMoment } ?? moments.first)?.id
+        }
+        if momentID != id { momentID = id }
+    }
+
+    private func mark(_ rowID: String) {
+        markedRowID = rowID
+        unmarking?.cancel()
+        unmarking = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ConversationMotion.markHold))
+            if !Task.isCancelled { self?.markedRowID = nil }
+        }
+    }
+}

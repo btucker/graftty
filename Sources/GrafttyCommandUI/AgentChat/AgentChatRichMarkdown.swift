@@ -297,6 +297,7 @@ enum AgentChatMarkdown {
         var italic = false
         var strikethrough = false
         var link: URL?
+        var file: ConversationFileLink?
     }
 
     private static func renderInlines(of node: UnsafeMutablePointer<cmark_node>, style: InlineStyle = InlineStyle()) -> AttributedString {
@@ -340,6 +341,8 @@ enum AgentChatMarkdown {
                    let scheme = url.scheme?.lowercased(),
                    safeLinkSchemes.contains(scheme) {
                     next.link = url
+                } else if let raw = cmark_node_get_url(sub).map({ String(cString: $0) }) {
+                    next.file = ConversationFileLink(target: raw)
                 }
                 out += renderInlines(of: sub, style: next)
             case "image":
@@ -375,6 +378,7 @@ enum AgentChatMarkdown {
             segment.link = link
             segment.swiftUI.underlineStyle = .single
         }
+        if let file = style.file { segment[ConversationFileLinkAttribute.self] = file }
         return segment
     }
 

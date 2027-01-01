@@ -110,6 +110,13 @@ struct ConversationWireTests {
         #expect(view == Self.page.view)
     }
 
+    @Test func aMessageNamesItsAttachmentsAndAnOlderOneHasNone() throws {
+        let message = ConversationMessage(text: "Hi", attachments: ["plan.md", "Image"])
+        #expect(try JSONDecoder().decode(ConversationMessage.self, from: JSONEncoder().encode(message)) == message)
+        let older = Data(#"{"text":"Hi","isComplete":true,"startsNextTurn":false}"#.utf8)
+        #expect(try JSONDecoder().decode(ConversationMessage.self, from: older) == .init(text: "Hi"))
+    }
+
     @Test func aHeldMessageTravelsWithTheReasonThatBlocksIt() throws {
         for (blocked, wire) in [(nil, #""delivery":{"held":{}}"#), ("Why", #""delivery":{"held":{"blocked":"Why"}}"#)] as [(String?, String)] {
             let held = ConversationRecord(id: "m", actor: .user, body: .message(.init(text: "Hi", submissionID: "m", delivery: .held(blocked: blocked))))
