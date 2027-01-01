@@ -66,6 +66,7 @@ public final class ConversationModel {
     @ObservationIgnored private let client: ConversationClient
     @ObservationIgnored private var cursor: ConversationCursor?
     @ObservationIgnored private var following: Task<Void, Never>?
+    @ObservationIgnored private var opens = 0
 
     public init(client: ConversationClient) {
         self.client = client
@@ -86,23 +87,32 @@ public final class ConversationModel {
     /// Attaches, or attaches again from the last update this device holds.
     public func open() async {
         following?.cancel()
+        opens += 1
+        let latest = opens
         if connection != .live { connection = .connecting }
-        switch await client.open(cursor) {
+        let feed = await client.open(cursor)
+        guard latest == opens else { return }
+        switch feed {
         case .attached(let page, let updates):
             view = page.view
             cursor = page.cursor
             earlier = page.earlier
             readRowID = page.readRowID
-            connection = .live
-            following = Task { [weak self] in
-                for await update in updates {
-                    guard !Task.isCancelled, let self else { return }
-                    guard self.fold(update) else { return await self.reload() }
-                }
-                if !Task.isCancelled { self?.connection = .lost }
-            }
+            follow(updates)
+        case .resumed(let updates): follow(updates)
         case .olderHost: connection = .olderHost
         case .unavailable(let reason): connection = .unavailable(reason)
+        }
+    }
+
+    private func follow(_ updates: AsyncStream<ConversationUpdate>) {
+        connection = .live
+        following = Task { [weak self] in
+            for await update in updates {
+                guard !Task.isCancelled, let self else { return }
+                guard self.fold(update) else { return await self.reload() }
+            }
+            if !Task.isCancelled { self?.connection = .lost }
         }
     }
 

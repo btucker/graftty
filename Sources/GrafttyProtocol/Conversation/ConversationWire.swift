@@ -320,6 +320,7 @@ extension ConversationEvent: ConversationWireEnum {
     static func known(_ wire: WireCase) throws -> Self? {
         switch wire.name {
         case "record": .record(try wire.content())
+        case "removed": .removed(id: try wire.field("id"))
         case "textDelta": .textDelta(id: try wire.field("id"), delta: try wire.field("delta"))
         case "settings": .settings(try wire.content())
         case "ended": .ended(reason: try wire.field("reason"))
@@ -329,6 +330,7 @@ extension ConversationEvent: ConversationWireEnum {
     var wire: WireContent {
         switch self {
         case .record(let record): .content("record", record)
+        case .removed(let id): .fields("removed", ["id": id])
         case .textDelta(let id, let delta): .fields("textDelta", ["id": id, "delta": delta])
         case .settings(let settings): .content("settings", settings)
         case .ended(let reason): .fields("ended", ["reason": reason])
@@ -509,6 +511,7 @@ extension ConversationServerMessage: ConversationWireEnum {
     static func known(_ wire: WireCase) throws -> Self? {
         switch wire.name {
         case "attached": .attached(try wire.content())
+        case "resumed": .resumed
         case "update": .update(try wire.content())
         case "performed": .performed(id: try wire.field("id"), outcome: try wire.field("outcome"))
         case "earlier": .earlier(id: try wire.field("id"), page: try wire.optional("page"))
@@ -519,6 +522,7 @@ extension ConversationServerMessage: ConversationWireEnum {
     var wire: WireContent {
         switch self {
         case .attached(let page): .content("attached", page)
+        case .resumed: .name("resumed")
         case .update(let update): .content("update", update)
         case .performed(let id, let outcome): .fields("performed", ["id": id, "outcome": outcome])
         case .earlier(let id, let page): .fields("earlier", ["id": id, "page": page])

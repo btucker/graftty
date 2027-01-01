@@ -113,6 +113,31 @@ struct SampleConversationTests {
         updates = AsyncStream { $0.finish() }
     }
 
+    @Test func aClientThatReturnsGetsOnlyWhatItMissed() async throws {
+        let client = SampleConversation.ordinary.client()
+        var (page, _) = try await Self.attach(client)
+        #expect(await client.perform(.setModel("sample-small")) == .accepted)
+        guard case .resumed(let updates) = await client.open(page.cursor) else { Issue.record("not resumed"); return }
+        var missed = updates.makeAsyncIterator()
+        let update = try #require(await missed.next())
+        let fitted = page.view.apply(update.change)
+        #expect(fitted)
+        #expect(page.view.settings.model == "sample-small")
+    }
+
+    @Test func aHeldMessageWaitsAndCanBeTakenBack() async throws {
+        let client = SampleConversation.working.client()
+        let before = try await Self.attach(client).0.view
+        #expect(await client.perform(.send(id: "later", text: "Then this", files: [], images: [], afterThisTurn: true)) == .accepted)
+        #expect(await client.perform(.edit(id: "later", text: "Then that")) == .accepted)
+        let request = try await Self.attach(client).0.view.requests.last
+        #expect(request?.id == "later")
+        #expect(request?.state == .waitingToStart)
+        #expect(await client.perform(.takeBack(id: "later")) == .accepted)
+        #expect(try await Self.attach(client).0.view == before)
+        #expect(await client.perform(.takeBack(id: "later")) != .accepted)
+    }
+
     @Test func aMessageSentTwiceArrivesOnce() async throws {
         let client = SampleConversation.ordinary.client()
         for _ in 0..<2 {

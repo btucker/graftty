@@ -15,6 +15,8 @@ public struct ConversationCursor: Codable, Sendable, Equatable {
 
 public enum ConversationFeed: Sendable {
     case attached(ConversationPage, AsyncStream<ConversationUpdate>)
+    /// The device keeps its view. The updates after its cursor come first.
+    case resumed(AsyncStream<ConversationUpdate>)
     /// The host serves only today's Chat.
     case olderHost
     case unavailable(String)
@@ -109,6 +111,8 @@ public enum ConversationClientMessage: Codable, Sendable, Equatable {
 /// What the host sends to a device that asked for the new conversation.
 public enum ConversationServerMessage: Codable, Sendable, Equatable {
     case attached(ConversationPage)
+    /// The host still holds every update after the device's cursor, and sends them next.
+    case resumed
     case update(ConversationUpdate)
     case performed(id: UUID, outcome: ConversationOutcome)
     case earlier(id: UUID, page: ConversationPage?)
@@ -122,6 +126,7 @@ extension ConversationFeed {
     public init(reply: AgentChatServerMessage, updates: AsyncStream<ConversationUpdate>) {
         switch reply {
         case .conversation(.attached(let page)): self = .attached(page, updates)
+        case .conversation(.resumed): self = .resumed(updates)
         case .snapshot, .resumed: self = .olderHost
         case .unavailable(let reason): self = .unavailable(reason)
         default: self = .unavailable("Chat could not read the reply from the host that runs this agent.")

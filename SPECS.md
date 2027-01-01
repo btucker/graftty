@@ -6466,11 +6466,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-1.15** If a change does not fit the conversation a device holds, then the application shall load the conversation again.
 
+**CHAT-1.16** When the user holds a message for the agent's next turn, the application shall show it as a request of its own that waits to start, and give that request the turn that takes the message.
+
+**CHAT-1.17** When a message is taken back, the application shall remove it, and its request if that holds nothing else.
+
 **CHAT-1.20** When a device asks for the new conversation and the host is older, the application shall show today's Chat.
 
 **CHAT-1.21** While a viewer has not asked for the new conversation, the host shall never send it one.
 
 **CHAT-1.22** The application shall read and answer a running helper of any earlier version through a message format that never changes.
+
+**CHAT-1.23** When a device opens a conversation again and the host still holds every update it missed, the application shall keep what it shows and load only those updates.
 
 **CHAT-1.30** While the theme's own colors have too little contrast, the application shall adjust conversation text to at least 4.5 to 1.
 

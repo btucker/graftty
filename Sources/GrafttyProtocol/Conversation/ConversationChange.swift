@@ -42,7 +42,7 @@ public enum ConversationRowChange: Codable, Sendable, Equatable {
     case upsert(ConversationRow, after: String?)
     /// Adds to a message whose text is `utf16Offset` units long so far.
     case appendText(rowID: String, utf16Offset: Int, text: String)
-    /// Replaces or appends steps of a group. `group` has its counts and notes, and no steps.
+    /// Replaces or appends steps and notes of a group. `group` has its counts, the changed notes, and no steps.
     case steps(rowID: String, upserted: [ConversationRecord], group: ConversationStepGroup)
     case remove(rowID: String)
     case unknown(String)
@@ -89,14 +89,8 @@ private extension ConversationRequest {
             rows[index].content = .message(record)
         case .steps(let rowID, let upserted, var group):
             guard let index = index(of: rowID), case .steps(let old) = rows[index].content else { return false }
-            group.steps = old.steps
-            for step in upserted {
-                if let known = group.steps.lastIndex(where: { $0.id == step.id }) {
-                    group.steps[known] = step
-                } else {
-                    group.steps.append(step)
-                }
-            }
+            group.steps = old.steps.upserting(upserted)
+            group.notes = old.notes.upserting(group.notes)
             rows[index].content = .steps(group)
         case .remove(let rowID):
             guard let index = index(of: rowID) else { return false }
@@ -109,6 +103,22 @@ private extension ConversationRequest {
 
     /// Changes are nearly always to the newest rows.
     private func index(of rowID: String) -> Int? { rows.lastIndex { $0.id == rowID } }
+}
+
+private extension [ConversationRecord] {
+    func upserting(_ records: Self) -> Self {
+        var result = self
+        for record in records {
+            if let known = result.lastIndex(where: { $0.id == record.id }) { result[known] = record } else { result.append(record) }
+        }
+        return result
+    }
+
+    /// What `upserting` needs to turn `old` into this. Nil when it cannot.
+    func upserts(since old: Self) -> Self? {
+        guard old.count <= count, zip(old, self).allSatisfy({ $0.id == $1.id }) else { return nil }
+        return enumerated().filter { $0.offset >= old.count || old[$0.offset] != $0.element }.map(\.element)
+    }
 }
 
 extension ConversationRequestChange {
@@ -150,10 +160,9 @@ extension ConversationRequestChange {
             guard before == after else { break }
             return .appendText(rowID: new.id, utf16Offset: offset, text: String(longer.text.utf16.dropFirst(offset)) ?? "")
         case (.steps(let before), .steps(var after)):
-            guard before.steps.count <= after.steps.count,
-                  zip(before.steps, after.steps).allSatisfy({ $0.id == $1.id }) else { break }
-            let upserted = after.steps.enumerated().filter { $0.offset >= before.steps.count || before.steps[$0.offset] != $0.element }.map(\.element)
+            guard let upserted = after.steps.upserts(since: before.steps), let notes = after.notes.upserts(since: before.notes) else { break }
             after.steps = []
+            after.notes = notes
             return .steps(rowID: new.id, upserted: upserted, group: after)
         default:
             break

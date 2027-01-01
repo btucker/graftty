@@ -10,19 +10,21 @@ enum GrafttyReportCommand {
 
     private static let reports = [["context", "update"], ["attention", "report"]]
     private static let harmless: Set<String> = ["cd", "echo", "printf", "cat", "true"]
-    private static let shells: Set<String> = ["sh", "bash", "zsh"]
+    /// Another program can have the same name, so only the tool that Graftty puts first in PATH and its own path count.
+    private static let tools: Set<String> = ["graftty", "/Applications/Graftty.app/Contents/Helpers/graftty"]
+    private static let shells = Set(["sh", "bash", "zsh"].flatMap { [$0, "/bin/\($0)", "/usr/bin/\($0)"] })
 
     private static func onlyReports(_ script: String) -> Bool {
         guard script.contains("graftty"), let commands = ShellScanner.commands(in: script) else { return false }
-        if commands.count == 1, commands[0].count == 3, shells.contains(program(commands[0][0])),
+        if commands.count == 1, commands[0].count == 3, shells.contains(commands[0][0]),
            ["-c", "-lc", "-cl"].contains(commands[0][1]) {
             return onlyReports(commands[0][2])
         }
         var reported = false
         for command in commands {
-            let words = command.drop { $0.range(of: #"^[A-Za-z_]\w*="#, options: .regularExpression) != nil }
+            let words = command.drop { $0.range(of: #"^GRAFTTY_\w*="#, options: .regularExpression) != nil }
             guard let first = words.first else { continue }
-            if program(first) == "graftty" {
+            if tools.contains(first) {
                 guard reports.contains(Array(words.dropFirst().prefix(2))) else { return false }
                 reported = true
             } else if !harmless.contains(first) {
@@ -31,8 +33,6 @@ enum GrafttyReportCommand {
         }
         return reported
     }
-
-    private static func program(_ word: String) -> String { String(word.split(separator: "/").last ?? "") }
 }
 
 /// Splits a shell script into its simple commands. Nil for anything that could
@@ -59,11 +59,12 @@ private struct ShellScanner {
     private mutating func scan() -> Bool {
         while let character = current {
             switch character {
+            case "\\" where index + 1 < text.count && text[index + 1] == "\n": index += 2
             case "'", "\"", "\\":
                 guard let part = quoted() else { return false }
                 word = (word ?? "") + part
             case "`", "(", ")": return false
-            case "$" where index + 1 < text.count && text[index + 1] == "(": return false
+            case "$" where startsExpansion: return false
             case " ", "\t":
                 endWord()
                 index += 1
@@ -75,7 +76,7 @@ private struct ShellScanner {
                 endCommand()
                 index += 1
             case "#" where word == nil:
-                while let next = current, next != "\n" { index += 1 }
+                while let next = current, next != "\n", next != "\r\n" { index += 1 }
             case ">": guard redirectsNowhere() else { return false }
             case "<": guard input() else { return false }
             default:
@@ -85,6 +86,11 @@ private struct ShellScanner {
         }
         endCommand()
         return true
+    }
+
+    /// Shells end the quotations inside these in other places than this scanner would.
+    private var startsExpansion: Bool {
+        current == "$" && index + 1 < text.count && "({'\"".contains(text[index + 1])
     }
 
     private mutating func endWord() {
@@ -104,13 +110,14 @@ private struct ShellScanner {
         index += 1
         if mark == "\\" {
             guard let next = current else { return "" }
+            guard next != "\r\n" else { return nil }
             index += 1
             return next == "\n" ? "" : String(next)
         }
         var result = ""
         while let character = current, character != mark {
             if mark == "\"" {
-                if character == "`" || (character == "$" && index + 1 < text.count && text[index + 1] == "(") { return nil }
+                if character == "`" || (character == "$" && index + 1 < text.count && "({".contains(text[index + 1])) { return nil }
                 if character == "\\", index + 1 < text.count, "\"\\$`".contains(text[index + 1]) { index += 1 }
             }
             result.append(text[index])
@@ -125,6 +132,7 @@ private struct ShellScanner {
         while current == " " || current == "\t" { index += 1 }
         var result = "", isQuoted = false
         while let character = current, !character.isWhitespace, !";|&<>()".contains(character) {
+            if startsExpansion { return nil }
             if "'\"\\".contains(character) {
                 guard let part = quoted() else { return nil }
                 result += part
@@ -167,7 +175,7 @@ private struct ShellScanner {
                 let line = String(text[index..<end])
                 index = min(end + 1, text.count)
                 if (heredoc.stripsTabs ? String(line.drop { $0 == "\t" }) : line) == heredoc.delimiter { break }
-                if !heredoc.isQuoted, line.contains("`") || line.contains("$(") { return false }
+                if !heredoc.isQuoted, line.contains("`") || line.contains("$(") || line.hasSuffix("\\") { return false }
             }
         }
         return true

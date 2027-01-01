@@ -37,6 +37,10 @@ struct ConversationWireTests {
             return
         }
         #expect(page == Self.page)
+        guard case .resumed = ConversationFeed(reply: .conversation(.resumed), updates: Self.updates) else {
+            Issue.record("not resumed")
+            return
+        }
         guard case .unavailable("Gone") = ConversationFeed(reply: .unavailable(reason: "Gone"), updates: Self.updates) else {
             Issue.record("not unavailable")
             return
@@ -72,7 +76,7 @@ struct ConversationWireTests {
             .remove(rowID: "3"), .unknown("fold"),
         ])], removed: ["x"], moments: [], results: [], settings: .init())
         let server = outcomes.map { AgentChatServerMessage.conversation(.performed(id: id, outcome: $0)) } + [
-            .conversation(.attached(Self.page)), .conversation(.update(.init(sequence: 5, change: change))),
+            .conversation(.attached(Self.page)), .conversation(.resumed), .conversation(.update(.init(sequence: 5, change: change))),
             .conversation(.earlier(id: id, page: Self.page)), .conversation(.earlier(id: id, page: nil)),
             .conversation(.detail(id: id, data: Data([3]))), .conversation(.detail(id: id, data: nil)),
         ]

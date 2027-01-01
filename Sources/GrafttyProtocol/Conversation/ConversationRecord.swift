@@ -58,15 +58,18 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
     public var isComplete: Bool
     public var submissionID: String?
     public var delivery: Delivery?
+    /// The user held it for the next turn. It has no `turnID` until a turn takes it.
+    public var startsNextTurn: Bool
     /// Why this is the final answer. Nil while that is not known.
     public var finalAnswer: Evidence?
 
     public init(text: String, isComplete: Bool = true, submissionID: String? = nil,
-                delivery: Delivery? = nil, finalAnswer: Evidence? = nil) {
+                delivery: Delivery? = nil, startsNextTurn: Bool = false, finalAnswer: Evidence? = nil) {
         self.text = text
         self.isComplete = isComplete
         self.submissionID = submissionID
         self.delivery = delivery
+        self.startsNextTurn = startsNextTurn
         self.finalAnswer = finalAnswer
     }
 }

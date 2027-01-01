@@ -91,7 +91,7 @@ public enum SampleConversation: String, CaseIterable, Sendable {
     public func client(pace: Duration = .zero) -> ConversationClient {
         let host = SampleHost(events: events, pace: pace)
         return ConversationClient(
-            open: { _ in await host.open() },
+            open: { await host.open(after: $0) },
             perform: { await host.perform($0) },
             detail: { await host.detail($0, offset: $1) })
     }
@@ -221,12 +221,15 @@ private actor SampleHost {
     private static let detailPartBytes = 65_536
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
+    private static let alreadySeen = ConversationOutcome.refused("The agent has already seen this message.")
+
     private let pace: Duration
     private let token = UUID().uuidString
     private var deriver = ConversationDeriver()
     private var records: [String: ConversationRecord] = [:]
     private var unplayed: ArraySlice<ConversationEvent>
-    private var sequence = 0
+    /// Every update so far. An update's sequence is its position, counted from 1.
+    private var history: [ConversationUpdate] = []
     private var viewers: [UUID: AsyncStream<ConversationUpdate>.Continuation] = [:]
 
     init(events: [ConversationEvent], pace: Duration) {
@@ -238,14 +241,18 @@ private actor SampleHost {
         _ = deriver.apply(Array(shown))
     }
 
-    func open() -> ConversationFeed {
+    func open(after cursor: ConversationCursor?) -> ConversationFeed {
         let (updates, continuation) = AsyncStream<ConversationUpdate>.makeStream()
         let id = UUID()
         viewers[id] = continuation
         continuation.onTermination = { [weak self] _ in Task { await self?.leave(id) } }
         play()
+        if let cursor, cursor.token == token, cursor.sequence <= history.count {
+            history[cursor.sequence...].forEach { continuation.yield($0) }
+            return .resumed(updates)
+        }
         let binding = AgentChatBinding(agentID: "sample", assignmentID: "sample", conversationID: "sample")
-        return .attached(.init(view: deriver.view, cursor: .init(binding: binding, sequence: sequence, token: token)), updates)
+        return .attached(.init(view: deriver.view, cursor: .init(binding: binding, sequence: history.count, token: token)), updates)
     }
 
     private func leave(_ id: UUID) { viewers[id] = nil }
@@ -263,11 +270,18 @@ private actor SampleHost {
     }
 
     private func publish(_ events: [ConversationEvent]) {
-        for case .record(let record) in events { records[record.id] = record }
+        for event in events {
+            switch event {
+            case .record(let record): records[record.id] = record
+            case .removed(let id): records[id] = nil
+            case .textDelta, .settings, .ended, .unknown: break
+            }
+        }
         let change = deriver.apply(events)
         guard change != ConversationChange() else { return }
-        sequence += 1
-        for viewer in viewers.values { viewer.yield(.init(sequence: sequence, change: change)) }
+        let update = ConversationUpdate(sequence: history.count + 1, change: change)
+        history.append(update)
+        for viewer in viewers.values { viewer.yield(update) }
     }
 
     private func publish(_ record: ConversationRecord, _ body: ConversationBody) {
@@ -278,19 +292,25 @@ private actor SampleHost {
 
     func perform(_ command: ConversationCommand) -> ConversationOutcome {
         switch command {
-        case .send(let id, let text, _, _, _):
+        case .send(let id, let text, _, _, let afterThisTurn):
             if records[id] == nil {
-                publish([.record(.init(id: id, actor: .user, at: Date(), body: .message(.init(text: text, submissionID: id, delivery: .seen))))])
+                let message = ConversationMessage(text: text, submissionID: id, delivery: afterThisTurn ? .queued : .seen, startsNextTurn: afterThisTurn)
+                publish([.record(.init(id: id, actor: .user, at: Date(), body: .message(message)))])
             }
-        case .edit, .takeBack:
-            return .refused("The agent has already seen this message.")
+        case .edit(let id, let text):
+            guard let record = records[id], case .message(var message) = record.body, message.startsNextTurn else { return Self.alreadySeen }
+            message.text = text
+            publish(record, .message(message))
+        case .takeBack(let id):
+            guard case .message(let message)? = records[id]?.body, message.startsNextTurn else { return Self.alreadySeen }
+            publish([.removed(id: id)])
         case .answer(let askID, _, let decision, let note):
             guard let record = records[askID], case .ask(var ask) = record.body else { return .refused("This question is gone.") }
             if case .answered(let summary) = ask.state { return .alreadyAnswered(summary: summary) }
             ask.state = .answered(summary: Self.summary(decision, note: note))
             publish(record, .ask(ask))
         case .stop, .forceStop:
-            publish([.record(.init(id: "stop-\(sequence)", actor: .agent, body: .turn(.ended(.stopped))))])
+            publish([.record(.init(id: "stop-\(history.count)", actor: .agent, body: .turn(.ended(.stopped))))])
         case .stopTask(let id):
             guard let record = records[id], case .task(var task) = record.body else { return .refused("This task is gone.") }
             task.isRunning = false

@@ -10,8 +10,12 @@ public struct ConversationDeriver: Sendable {
     private var places: [String: Place] = [:]
     private var turns: [String: DerivedTurn] = [:]
     private var openTurn: String?
+    private var reportedTurns = 0
     private var settings = ConversationSettings()
     private var changed: Set<Int> = []
+    /// Requests that no longer hold anything for a reader.
+    private var hidden: [String] = []
+    private var usedIDs: Set<String> = []
     private var shownCount = 0
     private var unidentifiedCount = 0
 
@@ -23,7 +27,8 @@ public struct ConversationDeriver: Sendable {
         for event in events {
             switch event {
             case .record(let record):
-                if case .turn(let turn) = record.body { apply(turn, record) } else { upsert(Self.attributed(record)) }
+                if case .turn(let turn) = record.body { apply(turn, record) } else { Self.attributed(record).forEach { upsert($0) } }
+            case .removed(let id): remove(id)
             case .textDelta(let id, let delta): append(delta, to: id)
             case .settings(let settings): self.settings = settings
             case .ended(let reason): end(reason)
@@ -42,6 +47,9 @@ public struct ConversationDeriver: Sendable {
         switch event {
         case .started:
             let id = record.turnID ?? record.id
+            numberIfNew(id)
+            // An old start can arrive last. It does not cut off the newer turn that runs.
+            if let openTurn, turns[openTurn, default: .init()].number > turns[id, default: .init()].number { return }
             loseOpenTurn(unless: id)
             if case .ended = turns[id]?.phase { return }
             openTurn = id
@@ -51,11 +59,18 @@ public struct ConversationDeriver: Sendable {
             redraw(id)
         case .ended(let reason):
             guard let id = record.turnID ?? openTurn else { return }
+            numberIfNew(id)
             if openTurn == id { openTurn = nil }
+            if case .unreported = turns[id, default: .init()].phase { attach(id, cause: record.causeID, actor: record.actor) }
             turns[id, default: .init()].phase = .ended(reason)
-            attach(id, cause: record.causeID, actor: record.actor)
             redraw(id)
         }
+    }
+
+    private mutating func numberIfNew(_ turn: String) {
+        guard turns[turn, default: .init()].number == 0 else { return }
+        reportedTurns += 1
+        turns[turn, default: .init()].number = reportedTurns
     }
 
     private mutating func redraw(_ turn: String) { changed.formUnion(turns[turn]?.requests ?? []) }
@@ -73,9 +88,13 @@ public struct ConversationDeriver: Sendable {
     private mutating func attach(_ turn: String, cause: String?, actor: ConversationActor) {
         guard turns[turn]?.request == nil else { return }
         if let cause, let place = places[cause] { return assign(turn, to: place.request) }
-        let waiting = requests.indices.reversed().prefix { requests[$0].isUntouched }.reversed()
-        let asked = actor.startsAutomaticTurns ? nil : waiting.first { !requests[$0].isAutomatic }
-        if let request = asked ?? waiting.last(where: { requests[$0].isAutomatic }) { assign(turn, to: request) }
+        let waiting = requests.indices.reversed().prefix { requests[$0].isUntouched }
+        // An automatic turn can run while a message waits for its own.
+        let sinceLastAnswered = requests.indices.reversed().prefix { requests[$0].isUntouched || requests[$0].isAutomatic }.last ?? requests.endIndex
+        let asked = actor.startsAutomaticTurns ? nil : requests.indices.first {
+            requests[$0].isHeld || ($0 >= sinceLastAnswered && requests[$0].isUntouched && !requests[$0].isAutomatic)
+        }
+        if let request = asked ?? waiting.first(where: { requests[$0].isAutomatic }) { assign(turn, to: request) }
     }
 
     private mutating func assign(_ turn: String, to request: Int) {
@@ -97,40 +116,67 @@ public struct ConversationDeriver: Sendable {
 
     private mutating func upsert(_ record: ConversationRecord) {
         if let place = places[record.id] {
-            let old = requests[place.request].entries[place.entry].record
-            guard old != record, !old.body.isSettled(against: record.body) else { return }
+            let old = requests[place.request].entries[place.entry]
+            guard old.record != record, old.isAbandoned || !old.record.body.isSettled(against: record.body) else { return }
+            let wasHeld = requests[place.request].isHeld
             requests[place.request].entries[place.entry].record = record
             if let turn = record.turnID {
                 requests[place.request].entries[place.entry].turn = turn
-                if turns[turn]?.request == nil { assign(turn, to: place.request) }
+                if wasHeld || turns[turn]?.request == nil { assign(turn, to: place.request) }
                 turns[turn]?.requests.insert(place.request)
             }
             return show(place)
         }
-        let turn = record.turnID ?? openTurn
+        let turn = record.turnID ?? (record.startsNextTurn ? nil : openTurn)
+        let isFirst = requests.isEmpty
+        if let turn, !record.isInput, turns[turn, default: .init()].isUnreported { attach(turn, cause: record.causeID, actor: record.actor) }
         let request = request(for: record, turn: turn)
         if let turn {
             if turns[turn]?.request == nil { assign(turn, to: request) }
             turns[turn]?.requests.insert(request)
         }
         let place = Place(request: request, entry: requests[request].entries.count)
-        requests[request].entries.append(.init(record: record, turn: turn, isLaunch: places.isEmpty && record.isFromGraftty))
+        requests[request].entries.append(.init(record: record, turn: turn, isLaunch: isFirst && record.isFromGraftty && !record.isWhyRequest))
         places[record.id] = place
         show(place)
     }
 
+    private mutating func remove(_ id: String) {
+        guard let place = places.removeValue(forKey: id) else { return }
+        requests[place.request].entries.remove(at: place.entry)
+        for (entry, rest) in requests[place.request].entries.enumerated().dropFirst(place.entry) {
+            places[rest.record.id] = .init(request: place.request, entry: entry)
+        }
+        changed.insert(place.request)
+        hideIfEmpty(place.request)
+        Self.otherSenders(of: id).prefix { places[$0] != nil }.forEach { remove($0) }
+    }
+
     private mutating func show(_ place: Place) {
         changed.insert(place.request)
-        if requests[place.request].shown == nil, requests[place.request].entries[place.entry].isVisible {
+        guard requests[place.request].entries[place.entry].isVisible else { return hideIfEmpty(place.request) }
+        if requests[place.request].shown == nil, !requests[place.request].isWhy {
             requests[place.request].shown = shownCount
             shownCount += 1
         }
+    }
+
+    private mutating func hideIfEmpty(_ request: Int) {
+        guard requests[request].shown != nil, !requests[request].entries.contains(where: \.isVisible) else { return }
+        requests[request].shown = nil
+        hidden.append(requests[request].id)
     }
 
     private mutating func request(for record: ConversationRecord, turn: String?) -> Int {
         let current = turn.flatMap { turns[$0]?.request }
         switch (record.body, record.actor) {
         case (.message, .user), (.message, .peer):
+            if record.startsNextTurn {
+                if let cause = record.causeID, let place = places[cause] { return place.request }
+                let request = begin(record)
+                if let turn { assign(turn, to: request) }
+                return request
+            }
             if let current, !requests[current].isAutomatic { return current }
             if let cause = record.causeID, let place = places[cause] { return place.request }
             if current != nil, let turn {
@@ -139,19 +185,21 @@ public struct ConversationDeriver: Sendable {
                 assign(turn, to: request)
                 return request
             }
-            if openTurn == nil || turn == openTurn, let last = requests.indices.last, requests[last].isUntouched,
+            if openTurn == nil || turn == openTurn, let last = requests.indices.last, requests[last].isUntouched, !requests[last].isHeld,
                requests[last].origin == record.actor { return last }
             return begin(record)
         default:
             if let current { return current }
             if let cause = record.causeID, let place = places[cause] { return place.request }
-            if turn == nil, !record.isFromGraftty, let last = requests.indices.last { return last }
+            if turn == nil, !record.isFromGraftty, let last = requests.indices.last(where: { !requests[$0].isHeld && !requests[$0].isVacant }) { return last }
             return begin(record)
         }
     }
 
     private mutating func begin(_ record: ConversationRecord) -> Int {
-        requests.append(.init(id: record.id, origin: record.actor))
+        let id = usedIDs.contains(record.id) ? "\(record.id)-again-\(requests.count)" : record.id
+        usedIDs.insert(id)
+        requests.append(.init(id: id, origin: record.actor, isWhy: record.isWhyRequest))
         return requests.count - 1
     }
 
@@ -159,7 +207,7 @@ public struct ConversationDeriver: Sendable {
     private mutating func end(_ reason: String) {
         loseOpenTurn()
         for index in requests.indices where requests[index].stopEverything() { changed.insert(index) }
-        guard let last = requests.indices.last(where: { requests[$0].shown != nil }), let entry = requests[last].entries.last?.record,
+        guard let last = requests.indices.last(where: { requests[$0].shown != nil && !requests[$0].isHeld }), let entry = requests[last].entries.last?.record,
               !entry.id.hasSuffix("-ended") else { return }
         let id = entry.id + "-ended"
         places[id] = .init(request: last, entry: requests[last].entries.count)
@@ -167,30 +215,50 @@ public struct ConversationDeriver: Sendable {
         changed.insert(last)
     }
 
+    private static func otherSenders(of id: String) -> some Sequence<String> { (2...).lazy.map { "\(id)-sender-\($0)" } }
+
     /// Separates the user's words from what Graftty or another agent put in the same input.
-    private static func attributed(_ record: ConversationRecord) -> ConversationRecord {
-        guard record.actor == .user, case .message(var message) = record.body else { return record }
+    private static func attributed(_ record: ConversationRecord) -> [ConversationRecord] {
+        guard record.actor == .user, case .message(var message) = record.body else { return [record] }
         let text = ManagedAgentPrompt.userText(message.text)
-        let parts = text == WorktreePromptContent.bootstrapPrompt ? [] : WorktreePromptContent.chatParts(in: text)
-        let words = parts.filter { $0.source == .user }
-        var actor = ConversationActor.user
-        if !words.isEmpty {
-            message.text = words.map(\.text).joined(separator: "\n\n")
-        } else if case .agent(let name)? = parts.first(where: { if case .agent = $0.source { true } else { false } })?.source {
-            actor = .peer(name: name ?? "Another agent")
-            message.text = parts.filter { $0.source == .agent(name) }.map(\.text).joined(separator: "\n\n")
-        } else {
-            actor = .graftty
-            message.text = parts.isEmpty ? text : parts.map { [$0.text, $0.notice?.detail].compactMap { $0 }.joined(separator: "\n") }.joined(separator: "\n\n")
+        let parts = text.hasPrefix(WorktreePromptContent.bootstrapPrompt) ? [] : WorktreePromptContent.chatParts(in: text)
+        var senders: [(actor: ConversationActor, texts: [String])] = []
+        for part in parts {
+            let actor: ConversationActor
+            switch part.source {
+            case .user: actor = .user
+            case .agent(let address): actor = .peer(name: WorktreePromptContent.senderName(address) ?? "Another agent")
+            case .generated: continue
+            }
+            if let known = senders.firstIndex(where: { $0.actor == actor }) {
+                senders[known].texts.append(part.text)
+            } else {
+                senders.insert((actor, [part.text]), at: actor == .user ? 0 : senders.endIndex)
+            }
         }
-        return .init(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: actor, at: record.at, body: .message(message))
+        if senders.isEmpty {
+            senders = [(.graftty, parts.isEmpty ? [text] : parts.map { [$0.text, $0.notice?.detail].compactMap { $0 }.joined(separator: "\n") })]
+        }
+        message.text = senders[0].texts.joined(separator: "\n\n")
+        let first = ConversationRecord(id: record.id, turnID: record.turnID, causeID: record.causeID, actor: senders[0].actor, at: record.at,
+                                       body: .message(message))
+        return [first] + zip(otherSenders(of: record.id), senders.dropFirst()).map { id, sender in
+            ConversationRecord(id: id, turnID: record.turnID, causeID: record.id, actor: sender.actor, at: record.at,
+                               body: .message(.init(text: sender.texts.joined(separator: "\n\n"), startsNextTurn: message.startsNextTurn)))
+        }
     }
 
     // MARK: The view
 
     private mutating func publish() -> ConversationChange {
         var change = ConversationChange()
-        var momentsChanged = false, resultsChanged = false
+        for id in hidden {
+            guard let position = view.requests.lastIndex(where: { $0.id == id }) else { continue }
+            view.requests.remove(at: position)
+            change.removed.append(id)
+        }
+        var momentsChanged = !hidden.isEmpty, resultsChanged = !hidden.isEmpty
+        hidden = []
         let shown = changed.filter { requests[$0].shown != nil }.sorted { requests[$0].shown! < requests[$1].shown! }
         changed = []
         for index in shown {
@@ -200,11 +268,7 @@ public struct ConversationDeriver: Sendable {
             requests[index].moments = drawn.moments
             requests[index].results = drawn.results
             let position = view.requests.lastIndex { $0.id == drawn.request.id }
-            if drawn.isEmpty {
-                guard let position else { continue }
-                view.requests.remove(at: position)
-                change.removed.append(drawn.request.id)
-            } else if let difference = ConversationRequestChange(from: position.map { view.requests[$0] }, to: drawn.request) {
+            if let difference = ConversationRequestChange(from: position.map { view.requests[$0] }, to: drawn.request) {
                 change.requests.append(difference)
                 if let position { view.requests[position] = drawn.request } else { view.requests.append(drawn.request) }
             }
@@ -212,13 +276,15 @@ public struct ConversationDeriver: Sendable {
         if momentsChanged || resultsChanged {
             let inOrder = requests.filter { $0.shown != nil }.sorted { $0.shown! < $1.shown! }
             if momentsChanged {
-                view.moments = inOrder.flatMap(\.moments)
-                change.moments = view.moments
+                let moments = inOrder.flatMap(\.moments)
+                if moments != view.moments { change.moments = moments }
+                view.moments = moments
             }
             if resultsChanged {
                 var seen: Set<[String]> = []
-                view.results = inOrder.reversed().flatMap { $0.results.reversed() }.filter { seen.insert(["\($0.kind)", $0.target]).inserted }
-                change.results = view.results
+                let results = inOrder.reversed().flatMap { $0.results.reversed() }.filter { seen.insert(["\($0.kind)", $0.target]).inserted }
+                if results != view.results { change.results = results }
+                view.results = results
             }
         }
         if view.settings != settings {
@@ -241,10 +307,14 @@ private struct DerivedTurn {
     }
 
     var phase = Phase.unreported
+    /// Counts up in the order that turns were first reported. Zero before that.
+    var number = 0
     /// Where its new records go.
     var request: Int?
     /// Every request that has its records. The user can join a turn that began without them.
     var requests: Set<Int> = []
+
+    var isUnreported: Bool { if case .unreported = phase { true } else { false } }
 
     var isOver: Bool {
         switch phase {
@@ -268,6 +338,8 @@ private struct DerivedEntry {
     /// The text that started the session, which Graftty wrote.
     let isLaunch: Bool
     private(set) var isVisible = false
+    /// The agent left before this finished. Any newer state of it counts again.
+    private(set) var isAbandoned = false
 
     init(record: ConversationRecord, turn: String?, isLaunch: Bool) {
         self.record = record
@@ -277,6 +349,7 @@ private struct DerivedEntry {
     }
 
     private mutating func settle() {
+        isAbandoned = false
         switch record.body {
         case .message(let message):
             switch record.actor {
@@ -301,11 +374,29 @@ private struct DerivedEntry {
         message.text += delta
         record.body = .message(message)
     }
+
+    /// Whether it still ran or waited.
+    mutating func abandon() -> Bool {
+        switch record.body {
+        case .task(var task) where task.isRunning:
+            task.isRunning = false
+            record.body = .task(task)
+        case .ask(var ask) where ask.state == .open:
+            ask.state = .interrupted
+            record.body = .ask(ask)
+        case let body where body.isUnfinished && !isAbandoned: break
+        default: return false
+        }
+        isAbandoned = true
+        return true
+    }
 }
 
 private struct DerivedRequest {
     let id: String
     let origin: ConversationActor
+    /// Its answer shows where the user asked Why, and not in the conversation.
+    let isWhy: Bool
     var entries: [DerivedEntry] = []
     /// In the order they began to work on this request.
     var turns: [String] = []
@@ -314,9 +405,10 @@ private struct DerivedRequest {
     var moments: [ConversationMoment] = []
     var results: [ConversationResult] = []
 
-    init(id: String, origin: ConversationActor) {
+    init(id: String, origin: ConversationActor, isWhy: Bool) {
         self.id = id
         self.origin = origin
+        self.isWhy = isWhy
     }
 
     /// Nobody is known to have asked for it.
@@ -328,22 +420,17 @@ private struct DerivedRequest {
     }
 
     /// The agent has not begun to work on it.
-    var isUntouched: Bool { turns.isEmpty && entries.allSatisfy(\.record.isInput) }
+    var isUntouched: Bool { turns.isEmpty && !entries.isEmpty && entries.allSatisfy(\.record.isInput) }
+
+    /// It waits for a turn of its own.
+    var isHeld: Bool { turns.isEmpty && entries.first?.record.startsNextTurn == true }
+
+    /// Everything in it was taken back.
+    var isVacant: Bool { turns.isEmpty && entries.isEmpty }
 
     mutating func stopEverything() -> Bool {
         var stopped = false
-        for index in entries.indices {
-            switch entries[index].record.body {
-            case .task(var task) where task.isRunning:
-                task.isRunning = false
-                entries[index].record.body = .task(task)
-            case .ask(var ask) where ask.state == .open:
-                ask.state = .interrupted
-                entries[index].record.body = .ask(ask)
-            default: continue
-            }
-            stopped = true
-        }
+        for index in entries.indices where entries[index].abandon() { stopped = true }
         return stopped
     }
 }
@@ -360,6 +447,15 @@ private extension ConversationActor {
 private extension ConversationRecord {
     var isFromGraftty: Bool {
         if case .message = body { actor == .graftty } else { false }
+    }
+
+    var startsNextTurn: Bool {
+        if case .message(let message) = body { message.startsNextTurn } else { false }
+    }
+
+    var isWhyRequest: Bool {
+        guard isFromGraftty, case .message(let message) = body else { return false }
+        return AgentChatWhy.requestID(in: message.text) != nil
     }
 
     /// Something put to the agent, and not its own work.
@@ -379,6 +475,7 @@ private extension ConversationBody {
         switch (self, other) {
         case (.message(let old), .message(let new)): return old.isComplete && !new.isComplete
         case (.step(let old), .step(let new)): return old.state != .running && new.state == .running
+        case (.task(let old), .task(let new)): return !old.isRunning && new.isRunning
         case (.ask(let old), .ask(let new)):
             guard new.state == .open else { return false }
             switch old.state {
@@ -397,19 +494,14 @@ private extension DerivedRequest {
         var request: ConversationRequest
         var moments: [ConversationMoment] = []
         var results: [ConversationResult] = []
-        /// It has nothing for a reader.
-        var isEmpty = false
     }
 
     func draw(_ turns: [String: DerivedTurn], index: Int) -> Drawn {
-        let visible = entries.filter(\.isVisible)
         let tasks = entries.compactMap { entry in
             if case .task(let task) = entry.record.body, task.isRunning { entry.record } else { nil }
         }
         let state = state(turns, running: tasks)
         var request = ConversationRequest(id: id, state: state, origin: origin, tasks: tasks, rows: [])
-        guard !visible.isEmpty else { return Drawn(request: request, isEmpty: true) }
-
         request.rows = automaticRow(turns) + rows(turns)
         let isWorkedOnHere = self.turns.contains { turns[$0]?.request == index && turns[$0]?.isOver == false }
         if state == .working, isWorkedOnHere, case .steps(var group)? = request.rows.last?.content {
@@ -425,8 +517,7 @@ private extension DerivedRequest {
 
     private func state(_ turns: [String: DerivedTurn], running tasks: [ConversationRecord]) -> ConversationRequestState {
         let waits = entries.contains { entry in
-            guard case .ask(let ask) = entry.record.body, ask.state == .open else { return false }
-            return entry.turn.flatMap { turns[$0]?.brokeOff } != true
+            if case .ask(let ask) = entry.record.body { ask.state == .open && !brokeOff(entry, turns) } else { false }
         }
         if waits { return .needsYou }
         let phases = self.turns.compactMap { turns[$0]?.phase }
@@ -439,10 +530,15 @@ private extension DerivedRequest {
         case .ended(.completed): break
         case nil, .open, .unreported:
             if entries.allSatisfy(\.record.isInput) { return unsentState ?? .waitingToStart }
-            if entries.contains(where: \.record.body.isUnfinished) { return .working }
+            let unfinished = entries.filter(\.record.body.isUnfinished)
+            if !unfinished.isEmpty { return unfinished.allSatisfy(\.isAbandoned) ? .stopped : .working }
         }
         let names = tasks.compactMap { if case .task(let task) = $0.body { task.name } else { nil } }
         return names.isEmpty ? .done : .replied(running: names)
+    }
+
+    private func brokeOff(_ entry: DerivedEntry, _ turns: [String: DerivedTurn]) -> Bool {
+        entry.turn.flatMap { turns[$0]?.brokeOff } ?? false
     }
 
     private var unsentState: ConversationRequestState? {
@@ -460,7 +556,7 @@ private extension DerivedRequest {
     }
 
     private func rows(_ turns: [String: DerivedTurn]) -> [ConversationRow] {
-        let shown = entries.filter { $0.isVisible || $0.record.isFromGraftty }
+        let shown = entries.filter { $0.isVisible || $0.record.isFromGraftty && !$0.record.isWhyRequest }
         let folds = foldingNotes(shown, turns)
         let unchanged = unchangedTurns()
         var rows: [ConversationRow] = []
@@ -491,7 +587,13 @@ private extension DerivedRequest {
                 content = entry.isLaunch ? .notice(.init(text: "Started by Graftty", technicalDetail: message.text))
                     : .automatic(message.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Continued on its own")
             case .message: content = .message(record)
-            case .ask: content = .ask(record)
+            case .ask(var ask):
+                var record = record
+                if ask.state == .open, brokeOff(entry, turns) {
+                    ask.state = .interrupted
+                    record.body = .ask(ask)
+                }
+                content = .ask(record)
             case .notice(let notice): content = .notice(notice)
             case .unknown(let kind): content = .unknown(kind: kind)
             case .result, .task, .turn: continue
@@ -584,7 +686,7 @@ private extension DerivedRequest {
         for (index, entry) in entries.enumerated() {
             let record = entry.record
             switch record.body {
-            case .message where index == 0:
+            case .message where index == 0 && record.isInput:
                 switch origin {
                 case .user: add(record, "You asked")
                 case .peer(let name): add(record, "\(name) asked")

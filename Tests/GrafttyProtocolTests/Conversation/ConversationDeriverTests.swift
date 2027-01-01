@@ -14,6 +14,10 @@ struct ConversationDeriverTests {
         record(id, .message(.init(text: text)), turn: turn, actor: .user)
     }
 
+    private static func held(_ id: String, _ text: String = "Then the docs", turn: String? = nil) -> ConversationEvent {
+        record(id, .message(.init(text: text, startsNextTurn: true)), turn: turn, actor: .user)
+    }
+
     private static func says(_ id: String, _ text: String, turn: String? = nil, finalAnswer: ConversationMessage.Evidence? = nil) -> ConversationEvent {
         record(id, .message(.init(text: text, finalAnswer: finalAnswer)), turn: turn)
     }
@@ -125,6 +129,49 @@ struct ConversationDeriverTests {
         #expect(Self.texts(view.requests.first) == ["Review this", "Fine."])
     }
 
+    @Test func aMessageThatWaitsBehindAnAutomaticTurnGetsItsOwnTurn() {
+        let view = Self.view([Self.you("u1"), Self.start("t1", actor: .graftty), Self.says("a1", "The check passed.", turn: "t1"), Self.end("t1"),
+                              Self.start("t2"), Self.says("a2", "Fixed.", turn: "t2"), Self.end("t2")])
+        #expect(view.requests.map(\.id) == ["u1", "a1"])
+        #expect(Self.texts(view.requests.first) == ["Fix the test", "Fixed."])
+        #expect(view.requests.map(\.state) == [.done, .done])
+    }
+
+    @Test func theEndOfAnAutomaticTurnDoesNotAnswerAWaitingMessage() {
+        let before: [ConversationEvent] = [Self.you("u1"), Self.start("t1", actor: .graftty), Self.end("t1")]
+        #expect(Self.view(before).requests.map(\.state) == [.waitingToStart])
+        let view = Self.view(before + [Self.start("t2"), Self.says("a2", "Fixed.", turn: "t2"), Self.end("t2")])
+        #expect(view.requests.map(\.id) == ["u1"])
+        #expect(Self.texts(view.requests.first) == ["Fix the test", "Fixed."])
+    }
+
+    @Test func everyAgentInOneInputIsHeard() {
+        func peer(_ address: String, _ text: String) -> String { WorktreePromptContent.peerMessage(from: address, text: text) }
+        let input = [peer("/w/api#lead", "Review this"), peer("/w/docs#claude-1a2b", "And this"), peer("/w/api#lead", "Soon")].joined(separator: "\n\n")
+        func names(_ request: ConversationRequest?) -> [ConversationActor] {
+            (request?.rows ?? []).compactMap { if case .message(let record) = $0.content { record.actor } else { nil } }
+        }
+        let peers = Self.view([Self.you("p", input), Self.start("t1"), Self.end("t1")])
+        #expect(peers.requests.map(\.origin) == [.peer(name: "lead")])
+        #expect(Self.texts(peers.requests.first) == ["Review this\n\nSoon", "And this"])
+        #expect(names(peers.requests.first) == [.peer(name: "lead"), .peer(name: "docs")])
+        #expect(peers.moments.map(\.title) == ["lead asked"])
+        let mixed = Self.view([Self.you("u1", input + "\n\nFix the test"), Self.start("t1"), Self.end("t1")])
+        #expect(mixed.requests.map(\.origin) == [.user])
+        #expect(names(mixed.requests.first) == [.user, .peer(name: "lead"), .peer(name: "docs")])
+        #expect(mixed.requests.map(\.state) == [.done])
+    }
+
+    @Test func aWhyExchangeDoesNotShow() {
+        let why = AgentChatWhy.invocation(UUID())
+        let before: [ConversationEvent] = [Self.you("u1"), Self.start("t1"), Self.says("a1", "Fixed.", turn: "t1"), Self.end("t1")]
+        let exchange: [ConversationEvent] = [Self.you("w", why), Self.start("t2"), Self.step("s", "graftty why show", turn: "t2"), Self.says("a2", "Because.", turn: "t2"), Self.end("t2")]
+        #expect(Self.view(before + exchange) == Self.view(before))
+        #expect(Self.view(exchange + before).requests.map(\.id) == ["u1"])
+        let joined = Self.view([Self.you("u1"), Self.start("t1"), Self.you("w", why), Self.says("a1", "Fixed.", turn: "t1"), Self.end("t1")])
+        #expect(Self.automatic(joined.requests.first).isEmpty)
+    }
+
     // MARK: State
 
     @Test("@spec CHAT-1.7: While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.")
@@ -187,6 +234,58 @@ struct ConversationDeriverTests {
         #expect(deriver.view.requests.first?.state == .working)
     }
 
+    @Test func anOldStartDoesNotCutOffTheTurnThatRuns() {
+        let view = Self.view([Self.you("u1"), Self.start("t1"), Self.says("a1", "Fixed.", turn: "t1"), Self.end("t1"), Self.you("u2", "Next"), Self.start("t2"),
+                              Self.start("t1")])
+        #expect(view.requests.map(\.state) == [.done, .working])
+    }
+
+    @Test func aTaskThatEndedDoesNotRunAgainWhenAnOldStateArrivesLast() {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.task("bg", running: true, turn: "t1"), Self.says("a1", "Up.", turn: "t1"), Self.end("t1"),
+                           Self.task("bg", running: false), Self.task("bg", running: true)])
+        #expect(deriver.view.requests.first?.state == .done)
+    }
+
+    @Test func aTaskRunsAgainWhenTheConnectionReturns() {
+        let view = Self.view([Self.you("u1"), Self.start("t1"), Self.task("bg", running: true, turn: "t1"), Self.says("a1", "Up.", turn: "t1"), Self.end("t1"),
+                              .ended(reason: "The connection dropped."), Self.task("bg", running: true)])
+        #expect(view.requests.first?.state == .replied(running: ["dev server"]))
+    }
+
+    @Test(arguments: ["t1", nil])
+    func workWhoseTurnWasNeverReportedStopsWithTheAgent(turn: String?) {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1", turn: turn), Self.step("s1", turn: turn, state: .running)])
+        #expect(deriver.view.requests.first?.state == .working)
+        _ = deriver.apply([.ended(reason: "The agent exited.")])
+        #expect(deriver.view.requests.first?.state == .stopped)
+        #expect(Self.groups(deriver.view.requests.first).map(\.isCurrent) == [false])
+        _ = deriver.apply([Self.step("s2", turn: turn, state: .running)])
+        #expect(deriver.view.requests.first?.state == .working)
+    }
+
+    @Test func aWaitingMessageGetsTheWorkOfATurnWhoseStartWasNotReported() {
+        for message in [Self.you("u1"), Self.held("u1")] {
+            let view = Self.view([message, Self.step("s1", turn: "t1", state: .running)])
+            #expect(view.requests.map(\.id) == ["u1"])
+            #expect(view.requests.map(\.state) == [.working])
+        }
+        let automatic = Self.view([Self.you("u1"), Self.start("t1", actor: .graftty), Self.step("s1", turn: "t1")])
+        #expect(automatic.requests.map(\.state) == [.waitingToStart, .working])
+    }
+
+    @Test func aQuestionWhoseTurnBrokeOffIsNotOpen() {
+        func states(_ view: ConversationView) -> [ConversationAsk.State] {
+            view.requests.flatMap(\.rows).compactMap { if case .ask(let record) = $0.content, case .ask(let ask) = record.body { ask.state } else { nil } }
+        }
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.record("q", .ask(.init(kind: .question)), turn: "t1")])
+        #expect(states(deriver.view) == [.open])
+        _ = deriver.apply([Self.end("t1", .stopped)])
+        #expect(states(deriver.view) == [.interrupted])
+    }
+
     // MARK: Rows
 
     @Test func notesFoldWithTheStepsWhenTheTurnEnds() {
@@ -225,16 +324,25 @@ struct ConversationDeriverTests {
         let view = Self.view([Self.record("g", .message(.init(text: launch)), actor: .graftty), Self.you("u1", "Fix it\n\n" + footer)])
         #expect(view.requests.map { Self.texts($0) } == [[], ["Fix it"]])
         #expect(view.requests.first?.rows.map(\.content) == [.notice(.init(text: "Started by Graftty", technicalDetail: launch))])
+        let older = Self.view([Self.you("g", launch + "\n\nManaged agent claude-1, assignment A. You are the primary agent for this worktree.")])
+        #expect(older.requests.map(\.origin) == [.graftty])
+        #expect(older.requests.map { Self.texts($0) } == [[]])
     }
 
     @Test(arguments: [("graftty context update --stdin <<'E'\n{\"now\":1}\nE", false), ("graftty attention report --stdin", false),
                       ("/Applications/Graftty.app/Contents/Helpers/graftty context update --stdin", false),
                       ("cd /w && graftty context update --stdin <<'E'\ngit push\nE\n", false), ("echo '{}' | graftty context update --stdin", false),
-                      ("/bin/zsh -lc \"graftty context update --stdin\"", false), ("FOO=1 graftty attention report --stdin", false),
+                      ("/bin/zsh -lc \"graftty context update --stdin\"", false), ("GRAFTTY_LOG=1 graftty attention report --stdin", false),
                       ("grep -rn \"graftty context update\" Sources", true), ("git commit -m 'graftty attention report'", true),
                       ("git push && graftty context update --stdin", true), ("graftty context update --stdin <<'E'\n{}\nE\ngit push", true),
                       ("echo \"$(rm -rf a)\" | graftty context update --stdin", true), ("echo a > b; graftty context update --stdin", true),
-                      ("graftty context show --json", true), ("graftty team send a b", true), ("echo hi", true)])
+                      ("cd /w && \\\n  graftty context update --stdin", false), ("# Report\r\ngraftty context update --stdin", false),
+                      ("graftty context update --x $'\\''; git push # '", true), ("graftty context update --stdin <<E\nE\\\n\ngit push\nE", true),
+                      ("graftty context update # x\r\ngit push", true), ("graftty context show --json", true), ("graftty team send a b", true), ("echo hi", true),
+                      ("echo $'\\''; git push; echo $'\\''; graftty context update", true), ("echo $\"a\"; graftty context update", true),
+                      ("echo \"${x-\"}\"; git push; \"${x-\"}\"; graftty context update", true), ("graftty context update < $'a'", true),
+                      ("./graftty context update", true), ("/tmp/graftty context update", true), ("./bash -c 'graftty context update'", true),
+                      ("PATH=./x graftty context update", true), ("PATH=./x; graftty context update", true), ("FOO=1 graftty context update", true)])
     func onlyReportsToGrafttyAreLeftOut(command: String, shows: Bool) {
         let request = Self.view([Self.you("u1"), Self.start("t1"), Self.step("s1", command, turn: "t1")]).requests.first
         #expect(Self.groups(request).isEmpty == !shows)
@@ -373,6 +481,23 @@ struct ConversationDeriverTests {
         #expect(try Self.encodedBytes(change) < 2048)
     }
 
+    @Test func aStepBesideManyNotesSendsOnlyItself() throws {
+        func note(_ index: Int) -> ConversationEvent {
+            Self.record("n\(index)", .message(.init(text: String(repeating: "word ", count: 200))), turn: "t1", actor: .subagent(id: "s", name: nil))
+        }
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.step("s1", turn: "t1")] + (0..<100).map(note))
+        for event in [Self.step("s2", turn: "t1", state: .running), note(100)] {
+            var client = deriver.view
+            let change = deriver.apply([event])
+            #expect(try Self.encodedBytes(change) < 8192)
+            let fitted = client.apply(change)
+            #expect(fitted)
+            #expect(client == deriver.view)
+        }
+        #expect(Self.groups(deriver.view.requests.first).map(\.notes.count) == [101])
+    }
+
     @Test func aStepThatEndedCarriesNoOutput() {
         func step(_ state: ConversationStep.State) -> ConversationEvent {
             Self.record("s", .step(.init(tool: "Bash", outputBytes: 2, outputTail: "ok", state: state)), turn: "t1")
@@ -384,6 +509,97 @@ struct ConversationDeriverTests {
         #expect(tail([step(.running)]) == "ok")
         #expect(tail([step(.running), step(.finished)]) == "")
     }
+
+    // MARK: Messages that wait, and messages taken back
+
+    private static let working = [you("u1"), start("t1"), step("s1", turn: "t1")]
+
+    @Test("""
+    @spec CHAT-1.16: When the user holds a message for the agent's next turn, the application shall show it as a request of its own \
+    that waits to start, and give that request the turn that takes the message.
+    """, arguments: [true, false])
+    func aHeldMessageOwnsTheTurnThatTakesIt(isReported: Bool) {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(Self.working + [Self.held("h1"), Self.says("a1", "Fixed.", turn: "t1")])
+        #expect(deriver.view.requests.map(\.id) == ["u1", "h1"])
+        #expect(deriver.view.requests.map(\.state) == [.working, .waitingToStart])
+        #expect(Self.texts(deriver.view.requests.first) == ["Fix the test", "Fixed."])
+        _ = deriver.apply([Self.end("t1"), Self.start("t2")] + (isReported ? [Self.held("h1", turn: "t2")] : []) + [Self.says("a2", "Written.", turn: "t2")])
+        #expect(deriver.view.requests.map(\.state) == [.done, .working])
+        #expect(Self.texts(deriver.view.requests.last) == ["Then the docs", "Written."])
+    }
+
+    @Test func whatTheUserSendsNowDoesNotJoinAHeldMessage() {
+        let view = Self.view(Self.working + [Self.held("h1"), Self.you("u2", "Also this")])
+        #expect(view.requests.map(\.id) == ["u1", "h1"])
+        #expect(Self.texts(view.requests.first) == ["Fix the test", "Also this"])
+        #expect(Self.view(Self.working + [Self.held("h1"), Self.end("t1"), Self.you("u2")]).requests.map(\.id) == ["u1", "h1", "u2"])
+        #expect(Self.view(Self.working + [Self.held("h1"), Self.held("h2")]).requests.map(\.state) == [.working, .waitingToStart, .waitingToStart])
+    }
+
+    @Test func aHeldMessageGetsItsTurnAfterOtherWork() {
+        let other = [Self.end("t1"), Self.start("t2", actor: .graftty), Self.says("a2", "The check passed.", turn: "t2"), Self.end("t2"),
+                     Self.you("u2", "And this", turn: "t3"), Self.start("t3"), Self.says("a3", "Sure.", turn: "t3"), Self.end("t3")]
+        let view = Self.view(Self.working + [Self.held("h1")] + other + [Self.start("t4"), Self.says("a4", "Written.", turn: "t4")])
+        #expect(Self.texts(view.requests.first { $0.id == "h1" }) == ["Then the docs", "Written."])
+    }
+
+    @Test func aTurnThatIsAlreadyOpenCanNameTheHeldMessageItTook() {
+        let view = Self.view(Self.working + [Self.held("h1"), Self.held("h2"), Self.end("t1"), Self.start("t2"), Self.held("h2", turn: "t2"),
+                                             Self.says("a2", "Both done.", turn: "t2")])
+        #expect(view.requests.map(\.state) == [.done, .working, .working])
+        #expect(Self.texts(view.requests.last) == ["Then the docs", "Both done."])
+    }
+
+    @Test func aHeldMessageInHistoryIsARequestOfItsOwn() {
+        let view = Self.view(Self.working + [Self.end("t1"), Self.held("h1", turn: "t2"), Self.start("t2"), Self.says("a2", "Written.", turn: "t2"), Self.end("t2")])
+        #expect(view.requests.map(\.id) == ["u1", "h1"])
+        #expect(view.requests.map(\.state) == [.done, .done])
+    }
+
+    @Test func otherNewsDoesNotLandInAHeldMessage() {
+        let waiting = Self.working + [Self.held("h1"), Self.end("t1")]
+        let result = Self.record("r", .result(.init(kind: .link, title: "Site", target: "https://example.com")))
+        for event in [result, .ended(reason: "The agent exited.")] {
+            let view = Self.view(waiting + [event])
+            #expect(view.requests.first?.rows.count == 3)
+            #expect(view.requests.last?.rows.count == 1)
+            #expect(view.requests.last?.state == .waitingToStart)
+        }
+    }
+
+    @Test func aHeldMessageFromSeveralSendersStaysTogether() {
+        let input = WorktreePromptContent.peerMessage(from: "/w/api#lead", text: "Review this") + "\n\nThen the docs"
+        let view = Self.view(Self.working + [Self.held("h1", input)])
+        #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the docs", "Review this"]])
+        #expect(Self.view(Self.working + [Self.held("h1", input), .removed(id: "h1")]) == Self.view(Self.working))
+    }
+
+    @Test("@spec CHAT-1.17: When a message is taken back, the application shall remove it, and its request if that holds nothing else.")
+    func aMessageTakenBackDisappears() {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(Self.working)
+        let before = deriver.view
+        _ = deriver.apply([Self.held("h1")])
+        #expect(deriver.view.requests.count == 2)
+        #expect(deriver.view.moments.count == 2)
+        let change = deriver.apply([.removed(id: "h1")])
+        #expect(change.removed == ["h1"])
+        #expect(deriver.view == before)
+        _ = deriver.apply([Self.you("u2", "And the docs")])
+        #expect(Self.texts(deriver.view.requests.first) == ["Fix the test", "And the docs"])
+        _ = deriver.apply([.removed(id: "u2"), .removed(id: "nothing")])
+        #expect(deriver.view == before)
+        _ = deriver.apply([Self.step("s1", "make docs", turn: "t1"), Self.end("t1"), Self.start("t2"), Self.says("a2", "Hm.", turn: "t2")])
+        #expect(deriver.view.requests.map(\.origin) == [.user, .agent])
+    }
+
+    @Test func aMessageTakenBackCanBeSentAgain() {
+        let again = Self.view(Self.working + [Self.held("h1"), .removed(id: "h1"), Self.held("h1", "Then the guide")])
+        #expect(again.requests.map { Self.texts($0) } == [["Fix the test"], ["Then the guide"]])
+        #expect(Set(again.requests.map(\.id)).count == 2)
+    }
+
     private struct Dice: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -398,7 +614,7 @@ struct ConversationDeriverTests {
         let cause = Int.random(in: 0..<4, using: &dice) == 0 ? "\(["b", "s", "m\(ConversationActor.user)"].randomElement(using: &dice)!)r\(Int.random(in: 0..<25, using: &dice))" : nil
         let actor: ConversationActor = [.agent, .agent, .agent, .user, .user, .graftty, .peer(name: "p"), .subagent(id: "s", name: nil)].randomElement(using: &dice)!
         let flag = Bool.random(using: &dice)
-        switch Int.random(in: 0..<14, using: &dice) {
+        switch Int.random(in: 0..<16, using: &dice) {
         case 0...2: return record("m\(actor)" + id, .message(.init(text: flag ? "Looking." : "A longer reply?", isComplete: Bool.random(using: &dice))), turn: turnID, cause: cause, actor: actor)
         case 3, 4: return step("s" + id, turn: turnID, state: flag ? .running : .failed)
         case 5: return step("own-" + id, "graftty context update --stdin", turn: turnID)
@@ -408,6 +624,8 @@ struct ConversationDeriverTests {
         case 9, 10: return start(turn, cause: cause, actor: actor)
         case 11: return end(turn, [.completed, .stopped, .cutOff, .failed("x")].randomElement(using: &dice)!)
         case 12: return .textDelta(id: "m\(ConversationActor.agent)" + id, delta: "é more")
+        case 13: return .removed(id: "m\(actor)" + id)
+        case 14: return record("m\(ConversationActor.user)" + id, .message(.init(text: "Later", startsNextTurn: true)), turn: turnID, actor: .user)
         default: return flag ? .ended(reason: "Gone") : .unknown(kind: "pulse")
         }
     }
@@ -427,6 +645,7 @@ struct ConversationDeriverTests {
             }
         }
         #expect(deriver.view == whole)
+        #expect(Set(whole.requests.map(\.id)).count == whole.requests.count)
         for request in whole.requests { #expect(Set(request.rows.map(\.id)).count == request.rows.count) }
     }
 }
