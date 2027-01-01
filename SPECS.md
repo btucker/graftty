@@ -6538,6 +6538,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
+**CHAT-2.20** When the helper starts again, it shall hold every message that it had not given to Claude until the user sends it.
+
+**CHAT-2.21** If the helper stopped after it gave a message to Claude and before Claude confirmed it, then the helper shall report the outcome as unknown.
+
+**CHAT-2.22** If a held message had files or images, or the user did not write it, then the helper shall say why it cannot be sent.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
