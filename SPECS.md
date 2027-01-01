@@ -6622,7 +6622,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.5** When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
 
-**CHAT-7.6** While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again.
+**CHAT-7.6** While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again, except that on iPhone it shall leave this out while the user types.
 
 **CHAT-7.7** While the connection is lost, the application shall keep each sent message on the device, let the user take it back, and deliver it once, in order, when the connection returns.
 

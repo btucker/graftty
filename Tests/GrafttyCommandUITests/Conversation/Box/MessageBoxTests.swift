@@ -260,6 +260,25 @@ import Testing
         }
     }
 
+    @Test func aFileWithoutAnExtensionIsRefusedByAnOlderHost() async throws {
+        let model = ConversationModel(client: SampleConversation.ordinary.client()), sent = SentState()
+        let draft = Bindable(model).draft, preparation = Bindable(sent).preparation
+        let editor = AgentChatPasteTextView(text: draft.text, focus: .constant(false), foreground: .primary) { _, _ in false }
+        let host = NSHostingView(rootView: AnyView(WorktreePromptImages(images: draft.images, documents: draft.files, preparation: preparation, acceptsDocuments: false) { editor }
+            .environment(\.accessibilityEnabled, true)))
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        let box = Box(model: model, host: host, updates: AsyncStream<ConversationUpdate>.makeStream().continuation)
+        #expect(await box.settles { box.editor?.pasteImages != nil })
+        let provider = NSItemProvider(item: Data("all:".utf8) as NSData, typeIdentifier: "public.data")
+        box.editor?.pasteImages?([provider])
+        #expect(await box.says("Update the host to paste documents in Chat."))
+        #expect(model.draft.isEmpty)
+    }
+
     @Test func aHugeFileIsNotReadWhole() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mov")
         try Data(count: AgentChatDocument.maximumBytes * 2).write(to: url)

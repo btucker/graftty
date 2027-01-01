@@ -50,11 +50,12 @@ struct MessageBoxNoticeTests {
     }
 
     @Test("""
-    @spec CHAT-7.6: While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again.
+    @spec CHAT-7.6: While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again, except that on iPhone it shall leave this out while the user types.
     """)
     func aLostConnectionComesFirst() {
         let lost = notice(.failed(""), .signedOut, connection: .lost)
-        #expect(lost?.title == "Connection lost" && lost?.action == .connect && lost?.isBad == true && lost?.staysWhileTyping == true)
+        #expect(lost?.title == "Connection lost" && lost?.action == .connect && lost?.isBad == true && lost?.staysWhileTyping == false)
+        #expect(lost?.text == "You’re reading what was saved. Messages wait here until it’s back.")
         #expect(notice(connection: .unavailable("The host is asleep."))?.text == "The host is asleep.")
         #expect(notice(connection: .connecting) == nil)
     }
