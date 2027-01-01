@@ -17,6 +17,8 @@ struct TerminalContentView: View {
     @ObservedObject private var previewHistory = FilePreviewHistory.shared
     @ObservedObject private var imagePreviews = ImagePreviewStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Nil outside the workspace window.
+    @Environment(SidebarStepController.self) private var stepController: SidebarStepController?
     @ObservedObject var terminalManager: TerminalManager
     let splitTree: Binding<SplitTree>
     let focusedPaneSlotID: PaneSlotID?
@@ -148,6 +150,9 @@ struct TerminalContentView: View {
             let why = terminalWhy?(terminalID)
             let content = AnyView(
                 SurfaceViewWrapper(handle: handle, theme: theme, onFocusTerminal: {
+                    // Only the user's clicks and typing get here, not focus set by
+                    // opening a worktree. They give up a row waiting to open.
+                    stepController?.cancelHighlight()
                     // AppKit consumes terminal clicks inside the scroll view.
                     // Reconcile model focus directly, without re-focusing all
                     // surfaces on every keystroke in the already active pane.

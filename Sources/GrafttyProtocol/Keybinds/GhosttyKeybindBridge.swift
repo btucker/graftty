@@ -27,6 +27,19 @@ public struct GhosttyKeybindBridge: Sendable {
             .merging(historyChords) { _, history in history }
     }
 
+    /// The shortcuts that load older history when pressed.
+    public var watchedHistoryChords: [ShortcutChord] { Self.watchedHistoryChords(in: historyChords) }
+
+    /// Worktree navigation takes Command+Up on Mac and iPad, so this adds the Shift
+    /// chord that Ghostty also binds to the previous prompt. Command+Up stays for
+    /// iPhone, where the terminal still gets it.
+    static func watchedHistoryChords(in bindings: [String: ShortcutChord]) -> [ShortcutChord] {
+        let chords = historyActions.compactMap { bindings[$0] }
+        let worktreeUp = WorktreeArrowCommand.previous.chord
+        guard bindings["jump_to_prompt:-1"] == worktreeUp else { return chords }
+        return chords + [ShortcutChord(key: worktreeUp.key, modifiers: worktreeUp.modifiers.union(.shift))]
+    }
+
     public var allChords: [GhosttyAction: ShortcutChord] { chords }
 
     public init(resolver: Resolver) {

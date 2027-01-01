@@ -4,7 +4,7 @@ import GrafttyProtocol
 import SwiftUI
 #endif
 
-public enum ArchiveFilter: String, CaseIterable, Hashable {
+public enum ArchiveFilter: String, CaseIterable, Hashable, Sendable {
     case all = "All", merged = "Merged", open = "Open PR", edits = "Local edits", deleted = "Deleted"
 
     func includes(_ row: WorktreePanes, dirty: Bool) -> Bool {
@@ -19,6 +19,32 @@ public enum ArchiveFilter: String, CaseIterable, Hashable {
         case .edits: dirty && !deleted
         case .deleted: deleted
         }
+    }
+}
+
+/// Which queue sections a project has open. Its owner holds it so keyboard
+/// stepping can skip rows the sidebar isn't showing.
+public struct WorktreeQueueDisclosure: Equatable, Sendable {
+    public var blockedClosed = false
+    public var archiveClosed = true
+    public var filter = ArchiveFilter.all
+
+    public init() {}
+}
+
+extension [String: WorktreeQueueDisclosure] {
+    /// A project's disclosure, at its defaults until changed. Bindable,
+    /// unlike the `default:` subscript.
+    public subscript(project id: String) -> WorktreeQueueDisclosure {
+        get { self[id] ?? .init() }
+        set { self[id] = newValue }
+    }
+
+    /// The entry of the project shown for `selected`, which briefly holds a
+    /// member ID while a report opens. The others reset.
+    public func keeping(selected: String?, in merged: SidebarMergedRows) -> Self {
+        let shown = merged.selectedProjectID(for: selected)
+        return filter { $0.key == shown }
     }
 }
 
@@ -49,18 +75,18 @@ public struct WorktreeQueueSections<Row: View>: View {
     let branches: (MergedWorktreeRow) async -> [String]?
     let restore: (MergedWorktreeRow, String, String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var blockedClosed = false
-    @State private var archiveClosed = true
-    @State private var filter = ArchiveFilter.all
+    @Binding var disclosure: WorktreeQueueDisclosure
 
     public init(sections: WorktreeActivitySections, color: Color, isSidebar: Bool = true,
-                dirty: @escaping (MergedWorktreeRow) -> Bool = { $0.row.stats?.hasUncommittedChanges == true },
+                disclosure: Binding<WorktreeQueueDisclosure>,
+                dirty: @escaping (MergedWorktreeRow) -> Bool = { $0.hasLocalEdits },
                 @ViewBuilder row: @escaping (MergedWorktreeRow) -> Row,
                 branches: @escaping (MergedWorktreeRow) async -> [String]?,
                 restore: @escaping (MergedWorktreeRow, String, String) -> Void) {
         self.isSidebar = isSidebar
         self.sections = sections
         self.color = color
+        self._disclosure = disclosure
         self.dirty = dirty
         self.row = row
         self.branches = branches
@@ -70,8 +96,8 @@ public struct WorktreeQueueSections<Row: View>: View {
     public var body: some View {
         if !sections.blocked.isEmpty {
             WorktreeListSectionTitle("Blocked", count: sections.blocked.count,
-                                     tone: .standard(color), isCollapsed: $blockedClosed)
-            if !blockedClosed {
+                                     tone: .standard(color), isCollapsed: $disclosure.blockedClosed)
+            if !disclosure.blockedClosed {
                 ForEach(sections.blocked) { item in
                     row(item)
                 }
@@ -79,10 +105,10 @@ public struct WorktreeQueueSections<Row: View>: View {
         }
         let total = sections.archived.count + sections.deleted.count
         if total > 0 || !sections.repositories.isEmpty {
-            WorktreeListSectionTitle("Archive", count: total == 0 ? nil : total, tone: .standard(color), isCollapsed: $archiveClosed)
-            if !archiveClosed {
+            WorktreeListSectionTitle("Archive", count: total == 0 ? nil : total, tone: .standard(color), isCollapsed: $disclosure.archiveClosed)
+            if !disclosure.archiveClosed {
                 HStack {
-                    Picker("Filter archive", selection: $filter) {
+                    Picker("Filter archive", selection: $disclosure.filter) {
                         ForEach(ArchiveFilter.allCases, id: \.self) { option in
                             Text(option == .all ? "All worktrees" : option.rawValue).tag(option)
                         }
@@ -92,9 +118,9 @@ public struct WorktreeQueueSections<Row: View>: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, SidebarWorktreeListStyle.contentInset)
-                let archived = sections.archived.filter { filter.includes($0.row, dirty: dirty($0)) }
-                let deleted = sections.deleted.filter { filter.includes(pr: $0.item.pr, dirty: false, deleted: true) }
-                if archived.isEmpty && deleted.isEmpty && filter != .all {
+                let archived = sections.archived.filter { disclosure.filter.includes($0.row, dirty: dirty($0)) }
+                let deleted = sections.deleted.filter { disclosure.filter.includes(pr: $0.item.pr, dirty: false, deleted: true) }
+                if archived.isEmpty && deleted.isEmpty && disclosure.filter != .all {
                     Text("No matches").font(.caption).foregroundStyle(color).padding(.horizontal, 8)
                 }
                 ForEach(archived) { item in row(item) }
@@ -134,7 +160,7 @@ public struct WorktreeQueueSections<Row: View>: View {
                     .padding(.bottom, 6)
                     #endif
                 }
-                if filter == .all {
+                if disclosure.filter == .all {
                     ForEach(sections.repositories) { parent in
                         OtherLocalBranches(parent: parent, mounts: sections.mounts(for: parent), load: branches, restore: restore)
                     }

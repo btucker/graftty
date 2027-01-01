@@ -624,6 +624,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
+**LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -2947,6 +2949,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **KBD-5.5** When zero or one on-disk worktree is selectable, Ctrl+Option+Tab and Ctrl+Option+Shift+Tab shall be no-ops (return nil) while their chords remain reserved; non-on-disk worktrees (.stale/.creating/.deleting) shall never be navigation targets even when they carry attention.
 
 **KBD-5.6** When no worktree is selected, Ctrl+Option+Tab shall select the first attention worktree else the first on-disk worktree, and Ctrl+Option+Shift+Tab shall select the first attention worktree scanning backward from the end else the last on-disk worktree.
+
+### KBD-6.x
+
+**KBD-6.1** The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.
+
+**KBD-6.2** When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.
+
+**KBD-6.3** When the user presses Command+Down or Command+Up, the application shall select the next or previous row in the order the sidebar shows, skipping collapsed sections and projects, worktrees being created or deleted, and worktrees on hosts that are not connected, and shall stop at the first and last row.
+
+**KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, or holds either one down on Mac, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
+
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.
+
+**KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
+
+**KBD-6.7** While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.
+
+**KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
+
+**KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
+**KBD-6.10** While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.
+
+**KBD-6.11** If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
 
 ## PR — PR/MR Status Display
 
@@ -6431,6 +6457,56 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 ### PREVIEW-4.x
 
 **PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
+
+## CHAT — Chat
+
+### CHAT-1.x — Conversation Model
+
+**CHAT-1.1** If a conversation record has a kind this version does not know, then the application shall decode it as unknown and keep the records around it.
+
+**CHAT-1.2** When the user sends a message during the agent's turn, the application shall add it to the request of that turn.
+
+**CHAT-1.3** When the user sends a message after the agent's turn ended, the application shall start a new request, also while a background task still runs.
+
+**CHAT-1.4** When an automatic turn names the task, tool or message that caused it, the application shall add it to the request of that cause.
+
+**CHAT-1.5** If an automatic turn has no known cause, then the application shall show it under a line of its own and leave the state of every request unchanged.
+
+**CHAT-1.6** When the agent follows a text of at most 200 characters in one plain paragraph with another step, the application shall treat the text as a note that folds with the steps.
+
+**CHAT-1.7** While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.
+
+**CHAT-1.8** While the agent waits for an answer, the application shall call its request one that needs the user.
+
+**CHAT-1.9** If a turn is cut off, then the application shall call its request stopped and never working.
+
+**CHAT-1.10** The application shall never show launch text as the user's words, or a command that only reports to Graftty as a step.
+
+**CHAT-1.11** The application shall say that steps changed nothing only when the worktree was compared and no file had changed.
+
+**CHAT-1.12** The application shall derive the same conversation from the same events however they are grouped.
+
+**CHAT-1.13** When something changes in a long conversation, the application shall send only the request it belongs to.
+
+**CHAT-1.14** While a request has thousands of steps, the application shall send only the text or the step that changed.
+
+**CHAT-1.15** If a change does not fit the conversation a device holds, then the application shall load the conversation again.
+
+**CHAT-1.16** When the user holds a message for the agent's next turn, the application shall show it as a request of its own that waits to start, and give that request the turn that takes the message.
+
+**CHAT-1.17** When a message is taken back, the application shall remove it, and its request if that holds nothing else.
+
+**CHAT-1.20** When a device asks for the new conversation and the host is older, the application shall show today's Chat.
+
+**CHAT-1.21** While a viewer has not asked for the new conversation, the host shall never send it one.
+
+**CHAT-1.22** The application shall read and answer a running helper of any earlier version through a message format that never changes.
+
+**CHAT-1.23** When a device opens a conversation again and the host still holds every update it missed, the application shall keep what it shows and load only those updates.
+
+**CHAT-1.30** While the theme's own colors have too little contrast, the application shall adjust conversation text to at least 4.5 to 1.
+
+**CHAT-1.31** While the window has no room for a 380 point conversation beside a 480 point panel, the application shall use the iPhone arrangement.
 
 ## AGENT — AGENT
 

@@ -406,6 +406,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         case .preview(let id, _): key = "preview:\(id)"
         case .explanation(let id, _): key = "why:\(id)"
         case .interrupted: key = "interrupt"
+        case .conversation: return
         }
         lock.withLock { pending.removeValue(forKey: key) }?.finish(.success(message))
     }

@@ -328,10 +328,10 @@ final class TerminalManager: ObservableObject {
     /// modifiers dynamically.
     @Published private(set) var keybindBridge: GhosttyKeybindBridge =
         GhosttyKeybindBridge(resolver: { _ in nil }) {
-        didSet { cachedHistoryScrollChords = Array(keybindBridge.historyChords.values) }
+        didSet { cachedHistoryScrollChords = keybindBridge.watchedHistoryChords }
     }
 
-    /// Cached snapshot of `keybindBridge.historyChords.values` so per-key
+    /// Cached snapshot of `keybindBridge.watchedHistoryChords` so per-key
     /// dispatch avoids copying the bridge or allocating an array.
     private(set) var cachedHistoryScrollChords: [ShortcutChord] = []
 

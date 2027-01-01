@@ -356,7 +356,7 @@ enum AgentChatPresentation {
             switch part.source {
             case .user: parts.append(.user(part.text))
             case .agent(let address):
-                let name = senderName(address)
+                let name = WorktreePromptContent.senderName(address) ?? "Agent"
                 if lastAddress == address, case .notes(_, let messages) = parts.last {
                     parts[parts.count - 1] = .notes(sender: name, messages: messages + [part.text])
                 } else {
@@ -369,18 +369,6 @@ enum AgentChatPresentation {
             }
         }
         return parts
-    }
-
-    /// An agent's own name, or its worktree's when the name is a generated one.
-    private static func senderName(_ address: String?) -> String {
-        guard let address, !address.isEmpty else { return "Agent" }
-        // Only a path is an address. A session outside Graftty has a title, which can hold any character.
-        guard address.hasPrefix("/") else { return address }
-        let components = address.split(separator: "#", maxSplits: 1)
-        if components.count == 2, components[1].range(of: #"^(codex|claude|antigravity)-[0-9a-f]+$"#, options: .regularExpression) == nil {
-            return String(components[1])
-        }
-        return components[0].split(separator: "/").last.map(String.init) ?? "Agent"
     }
 
     static func userText(_ text: String) -> String {
