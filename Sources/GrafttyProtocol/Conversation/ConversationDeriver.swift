@@ -82,7 +82,7 @@ public struct ConversationDeriver: Sendable {
             numberIfNew(id)
             if openTurn == id { openTurn = nil }
             if case .unreported = turns[id, default: .init()].phase { attach(id, cause: record.causeID, actor: record.actor) }
-            turns[id, default: .init()].phase = .ended(reason)
+            turns[id, default: .init()].phase = .ended(reason, cause: record.failureCause)
             redraw(id)
         }
     }
@@ -382,7 +382,7 @@ private struct DerivedTurn {
         /// A record named it, and neither its start nor its end was reported.
         case unreported
         case open
-        case ended(ConversationTurn.Reason)
+        case ended(ConversationTurn.Reason, cause: ConversationFailureCause?)
         case lost
     }
 
@@ -403,13 +403,13 @@ private struct DerivedTurn {
         }
     }
 
-    var wasCutOff: Bool { if case .ended(.cutOff) = phase { true } else { false } }
+    var wasCutOff: Bool { if case .ended(.cutOff, _) = phase { true } else { false } }
 
     /// An ask cannot be answered once its turn broke off.
     var brokeOff: Bool {
         switch phase {
-        case .unreported, .open, .ended(.completed), .ended(.unknown): false
-        case .ended(.stopped), .ended(.failed), .ended(.cutOff), .lost: true
+        case .unreported, .open, .ended(.completed, _), .ended(.unknown, _): false
+        case .ended(.stopped, _), .ended(.failed, _), .ended(.cutOff, _), .lost: true
         }
     }
 }
@@ -667,7 +667,7 @@ private extension DerivedRequest {
             if case .task(let task) = entry.record.body, task.isRunning { entry.record } else { nil }
         }
         let state = state(turns, running: tasks)
-        var request = ConversationRequest(id: id, state: state, origin: origin, tasks: tasks, rows: [])
+        var request = ConversationRequest(id: id, state: state, failureCause: failureCause(turns, state), origin: origin, tasks: tasks, rows: [])
         request.rows = automaticRow(turns) + rows(turns)
         let isWorkedOnHere = self.turns.contains { turns[$0]?.request == index && turns[$0]?.isOver == false }
         if state == .working, isWorkedOnHere, case .steps(var group)? = request.rows.last?.content {
@@ -688,12 +688,11 @@ private extension DerivedRequest {
         if waits { return .needsYou }
         let phases = self.turns.compactMap { turns[$0]?.phase }
         if phases.contains(where: { if case .open = $0 { true } else { false } }) { return .working }
-        let last = phases.last { if case .unreported = $0 { false } else { true } }
-        switch last {
-        case .ended(.stopped), .ended(.cutOff), .lost: return .stopped
-        case .ended(.failed(let reason)): return .failed(reason)
-        case .ended(.unknown(let reason)): return .unknown(reason)
-        case .ended(.completed): break
+        switch lastReportedPhase(turns) {
+        case .ended(.stopped, _), .ended(.cutOff, _), .lost: return .stopped
+        case .ended(.failed(let reason), _): return .failed(reason)
+        case .ended(.unknown(let reason), _): return .unknown(reason)
+        case .ended(.completed, _): break
         case nil, .open, .unreported:
             if wasNotSent { return .failed("The message wasn't sent.") }
             if entries.allSatisfy(\.record.isInput) { return .waitingToStart }
@@ -702,6 +701,17 @@ private extension DerivedRequest {
         }
         let names = tasks.compactMap { if case .task(let task) = $0.body { task.name } else { nil } }
         return names.isEmpty ? .done : .replied(running: names)
+    }
+
+    private func lastReportedPhase(_ turns: [String: DerivedTurn]) -> DerivedTurn.Phase? {
+        self.turns.compactMap { turns[$0]?.phase }.last { if case .unreported = $0 { false } else { true } }
+    }
+
+    private func failureCause(_ turns: [String: DerivedTurn], _ state: ConversationRequestState) -> ConversationFailureCause? {
+        switch (state, lastReportedPhase(turns)) {
+        case (.failed, .ended(.failed, let cause)), (.stopped, .ended(.cutOff, let cause)): cause
+        default: nil
+        }
     }
 
     /// Graftty can connect after a turn began. Then only its records say that it runs.

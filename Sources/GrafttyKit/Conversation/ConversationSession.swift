@@ -284,7 +284,13 @@ public actor ConversationSession {
             return await send(command, id: id, attachments: files.map(\.name) + images.map { _ in "Image" })
         case .answer(let askID, let answerID, let decision, let mode, let note):
             return await answer(command, askID: askID, answerID: answerID, decision: decision, mode: mode, note: note)
+        case .takeBack(let id): return await takeBack(command, id: id)
         case .setMode(Self.unguardedMode): return .refused("Graftty doesn't offer this mode.")
+        case .continueAfterLimit(let isPlanned):
+            publish()
+            guard view.settings.capabilities.contains(ConversationSettings.continueAfterLimit) else { return .refused("This agent can't continue by itself.") }
+            guard !isPlanned || view.isAtLimitThatResets(after: Date()) else { return .refused("It isn't known when the usage limit resets.") }
+            return await connection.perform(command)
         case .unknown: return .refused("The Mac that runs this agent needs a newer version of Graftty for that.")
         default: return await connection.perform(command)
         }
@@ -323,6 +329,14 @@ public actor ConversationSession {
             sends[id] = nil
             attachments[id] = known
         }
+        return outcome
+    }
+
+    /// Another device can send the message again before the agent answers.
+    private func takeBack(_ command: ConversationCommand, id: String) async -> ConversationOutcome {
+        let sending = sends[id]
+        let outcome = await connection.perform(command)
+        if outcome == .accepted, sends[id] == sending { sends[id] = nil }
         return outcome
     }
 
@@ -458,6 +472,14 @@ private extension ConversationMessage {
         case .failed(retrySafe: true): .failed
         case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: nil
         }
+    }
+}
+
+private extension ConversationView {
+    func isAtLimitThatResets(after now: Date) -> Bool {
+        let newest = requests.last { $0.state != .waitingToStart }
+        guard case .usageLimit(let resetsAt?)? = newest?.failureCause else { return false }
+        return resetsAt > now
     }
 }
 
