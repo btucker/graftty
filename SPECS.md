@@ -3304,11 +3304,13 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
 
-**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
+**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
 
 **IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
 
-**IOS-4.84** When the terminal shows again and the host already has its size, the application shall wait for the layout to stay unchanged for half a second before it sends another resize, so that the keyboard that comes back with the terminal does not resize it on the way.
+**IOS-4.84** When the terminal shows again after the host got a size from this device, and its layout changes within about a second, the application shall send the new size only once the layout has stayed unchanged for half a second, so that the keyboard that comes back with the terminal does not resize it on the way.
+
+**IOS-4.85** When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows.
 
 ### IOS-5.x — Multi-pane layout
 
@@ -3410,7 +3412,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.38** When the user toggles Auto-correct in the iOS keyboard accessory tray, the application shall enable or disable native terminal autocorrection without changing existing text or sending terminal input, default to off, and remember the preference across panes and app launches.
 
-**IOS-6.39** When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced or its ownership tenure changes.
+**IOS-6.39** When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced, its ownership tenure changes or its terminal is hidden.
 
 **IOS-6.40** When the user drags to scroll a mouse-capturing application in a mobile follower pane, the application shall request control and forward the drag after the owner viewport is ready, keep keyboard input disabled until Show keyboard is chosen, and preserve ownership during passive attachment and local scrolling in other panes.
 
@@ -3604,7 +3606,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.21** When the user sends Ctrl+V with an image on the mobile clipboard, the application shall upload that image; if the clipboard has no image, then Ctrl+V shall retain its terminal control-byte behavior.
 
-**IOS-11.22** While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure.
+**IOS-11.22** While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure. When the terminal is hidden before that confirmation, the application shall discard queued input.
 
 **IOS-11.23** When a native terminal long-press or Cmd-click targets a plain or OSC8 link in an unselected terminal without mouse capture after Unicode output and soft wraps, the application shall recognize and route the exact hyperlink target without installing another gesture.
 
@@ -3628,7 +3630,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.33** If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
 
-**IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
+**IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path. If the terminal is hidden first, then the application shall stop uploading, remove the remaining copies and say what was not pasted.
 
 **IOS-11.35** If the pane's host does not accept file uploads or a pasted or dropped file is larger than 10 MB, then the mobile application shall explain why, remove the device copies, and type nothing.
 

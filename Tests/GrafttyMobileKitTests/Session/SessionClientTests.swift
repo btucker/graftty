@@ -1122,7 +1122,7 @@ struct SessionClientTests {
         }
     }
 
-    @Test("@spec IOS-6.39: When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced or its ownership tenure changes.")
+    @Test("@spec IOS-6.39: When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced, its ownership tenure changes or its terminal is hidden.")
     func suspendedTerminalWritePreservesTypingAndControlOrder() async throws {
         let ws = FakeWS()
         let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
@@ -2255,7 +2255,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-11.22: While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure.
+    @spec IOS-11.22: While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure. When the terminal is hidden before that confirmation, the application shall discard queued input.
     """, arguments: [false, true])
     func imagePasteOrdersLaterInputAfterConfirmation(fails: Bool) async throws {
         let ws = FakeWS()
@@ -2338,7 +2338,7 @@ struct SessionClientTests {
     }
 
     @Test("""
-    @spec IOS-11.34: When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
+    @spec IOS-11.34: When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path. If the terminal is hidden first, then the application shall stop uploading, remove the remaining copies and say what was not pasted.
     """)
     func filePasteUploadsEachFileThenReleasesTyping() async throws {
         let ws = FakeWS()
@@ -3229,7 +3229,7 @@ struct SessionClientTests {
         clock.advance(by: window)
     }
 
-    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
+    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
           .timeLimit(.minutes(1)), arguments: [false, true])
     func aHiddenTerminalKeepsItsResizeForLater(isQueuedBehindInput: Bool) async throws {
         let ws = FakeWS(), clock = VirtualClock()
@@ -3251,7 +3251,7 @@ struct SessionClientTests {
             client.sendSoftwareKeyboardText("b")
             client.setVisibility(.hidden)
             ws.releaseSend()
-            try await waitUntil("the input") { binaryFrames(ws) == [Data("a".utf8), Data("b".utf8)] }
+            try await waitUntil("the input that had left") { binaryFrames(ws) == [Data("a".utf8)] }
         } else {
             client.setVisibility(.hidden)
             primeViewport(client, columns: 47, rows: 25)
@@ -3273,9 +3273,159 @@ struct SessionClientTests {
         try await passQuietWindow(clock, SessionClient.ownerResizeQuietWindowAfterShowing)
         try await checkForExtraResizes(clock: clock, ws: ws)
         #expect(ownerResizes(ws) == [latest])
+        #expect(binaryFrames(ws) == (isQueuedBehindInput ? [Data("a".utf8)] : []))
     }
 
-    @Test("@spec IOS-4.84: When the terminal shows again and the host already has its size, the application shall wait for the layout to stay unchanged for half a second before it sends another resize, so that the keyboard that comes back with the terminal does not resize it on the way.",
+    enum TypingWithoutControl: CaseIterable { case hiddenBeforeTheRequestLeaves, anotherDeviceTakesControl, controlArrivesWhileHidden, neverHidden }
+
+    @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows.",
+          .timeLimit(.minutes(1)), arguments: TypingWithoutControl.allCases)
+    func aHiddenTerminalDropsUnsentTyping(_ typing: TypingWithoutControl) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop() }
+        let clientID = try await waitForHelloClientID(ws)
+        primeViewport(client, columns: 47, rows: 45)
+        try confirmFollower(client, cols: 94, rows: 44)
+        func requests() -> Int { envelopes(ws).filter { if case .takeControl = $0 { true } else { false } }.count }
+        func grantControl(epoch: UInt64) throws {
+            let owned = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, cols: 94, rows: 44, epoch: epoch)
+            client.handleTextFrame(WebControlEnvelope.ownership(owned).encoded())
+        }
+
+        client.sendSoftwareKeyboardText("y")
+        switch typing {
+        case .neverHidden:
+            try await waitUntil("the request") { requests() == 1 }
+            client.submitReturn()
+            try grantControl(epoch: 2)
+        case .controlArrivesWhileHidden:
+            try await waitUntil("the request") { requests() == 1 }
+            client.setVisibility(.hidden)
+            try grantControl(epoch: 2)
+            // The keyboard can commit its last word as it leaves.
+            client.sendSoftwareKeyboardText("late")
+            client.setVisibility(.visible)
+        case .hiddenBeforeTheRequestLeaves, .anotherDeviceTakesControl:
+            client.setVisibility(.hidden)
+            client.sendSoftwareKeyboardText("late")
+            try await expectNever("a request while hidden") { requests() > 0 }
+            if typing == .anotherDeviceTakesControl { try confirmFollower(client, epoch: 5) }
+            client.setVisibility(.visible)
+            try await waitUntil("the request") { requests() == 1 }
+            try grantControl(epoch: 6)
+        }
+        client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(
+            columns: 47, rows: 45, widthPixels: 564, heightPixels: 1080, cellWidthPixels: 12, cellHeightPixels: 24))
+        try await waitUntil("the size") { !ownerResizes(ws).isEmpty }
+        let expected = typing == .neverHidden ? [Data("y".utf8), Data([0x0D])] : []
+        try await waitUntil("the input") { binaryFrames(ws).count >= expected.count }
+        try await expectNever("more input") { binaryFrames(ws).count > expected.count }
+        #expect(binaryFrames(ws) == expected)
+        #expect(requests() == 1)
+
+        // Typing works again at once.
+        client.sendSoftwareKeyboardText("n")
+        try await waitUntil("new typing") { binaryFrames(ws) == expected + [Data("n".utf8)] }
+    }
+
+    @Test("Typing behind a resize that is being sent is dropped when the terminal is hidden", .timeLimit(.minutes(1)))
+    func aHiddenTerminalDropsTypingBehindASlowResize() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        let clientID = try await waitForHelloClientID(ws)
+        primeViewport(client, columns: 47, rows: 45)
+        let nobody = try ownershipSnapshot(ownerClientID: nil, ownerKind: nil, epoch: 1)
+        client.handleTextFrame(WebControlEnvelope.ownership(nobody).encoded())
+        client.sendSoftwareKeyboardText("y")
+        client.submitReturn()
+        try await waitUntil("the request") { envelopes(ws).contains { if case .takeControl = $0 { true } else { false } } }
+        ws.pauseNextSend()
+        let owned = try ownershipSnapshot(ownerClientID: clientID, ownerKind: .ios, epoch: 2)
+        client.handleTextFrame(WebControlEnvelope.ownership(owned).encoded())
+        client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(
+            columns: 47, rows: 45, widthPixels: 564, heightPixels: 1080, cellWidthPixels: 12, cellHeightPixels: 24))
+        try await waitUntil("a slow resize") { ws.hasPausedSend }
+        client.setVisibility(.hidden)
+        ws.releaseSend()
+        try await waitUntil("the resize") { !ownerResizes(ws).isEmpty }
+        try await expectNever("the typing behind it") { !binaryFrames(ws).isEmpty }
+    }
+
+    @Test("A file paste that the host does not have yet stops when the terminal is hidden, and says so", .timeLimit(.minutes(1)))
+    func aHiddenTerminalCancelsAnUnfinishedUpload() async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        ws.pauseNextSend()
+        let files = try stagedFiles(["a.pdf": Data("one".utf8), "b.txt": Data("two".utf8)])
+        client.sendFilePaste(files)
+        try await waitUntil("a slow upload") { ws.hasPausedSend }
+        client.sendSoftwareKeyboardText("y")
+        client.setVisibility(.hidden)
+        ws.releaseSend()
+        func isCancelled() -> Bool { envelopes(ws).contains { if case .imagePaste(.cancel) = $0 { true } else { false } } }
+        try await waitUntil("the host to hear") { isCancelled() }
+        #expect(client.imagePasteProgress == nil)
+        #expect(client.imagePasteError == "File paste was cancelled because you left the terminal. Queued input was discarded.")
+        #expect(!FileManager.default.fileExists(atPath: files[1].path))
+
+        // A drop can finish loading after the terminal is hidden.
+        let late = try stagedFiles(["late.txt": Data("late".utf8)])
+        #expect(!client.sendFilePaste(late))
+        #expect(client.imagePasteError == "Nothing was pasted because you left the terminal.")
+        #expect(!FileManager.default.fileExists(atPath: late[0].path))
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.available).encoded())
+        client.sendImagePaste(Data([1, 2, 3]))
+        #expect(client.imagePasteProgress == nil)
+
+        client.setVisibility(.visible)
+        try await expectNever("the old paste") { imageCommitID(ws) != nil || uploadBegins(ws).count > 1 || !binaryFrames(ws).isEmpty }
+        client.sendFilePaste(try stagedFiles(["c.txt": Data("three".utf8)]))
+        try await waitUntil("a new paste") { imageCommitID(ws) == uploadBegins(ws).last?.id && uploadBegins(ws).count == 2 }
+    }
+
+    @Test("A paste that the host already has can finish while the terminal is hidden, without the files and typing behind it",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func aHiddenTerminalKeepsASentUpload(isTypingAlreadyLeaving: Bool) async throws {
+        let ws = FakeWS()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws })
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        try await confirmOwner(client, ws: ws)
+        client.handleTextFrame(WebControlEnvelope.imagePaste(.fileAvailable).encoded())
+        let contents = ["a.pdf": Data("one".utf8), "b.txt": Data("two".utf8)]
+        client.sendFilePaste(try stagedFiles(isTypingAlreadyLeaving ? ["a.pdf": Data("one".utf8)] : contents))
+        client.sendSoftwareKeyboardText("y")
+        client.submitReturn()
+        try await waitUntil("the upload") { imageCommitID(ws) != nil }
+        let result = WebControlEnvelope.imagePaste(.result(id: try #require(imageCommitID(ws)), error: nil)).encoded()
+        if isTypingAlreadyLeaving {
+            ws.pauseNextSend()
+            client.handleTextFrame(result)
+            try await waitUntil("the first key") { ws.hasPausedSend }
+            client.setVisibility(.hidden)
+            ws.releaseSend()
+        } else {
+            client.setVisibility(.hidden)
+            client.handleTextFrame(result)
+        }
+        try await waitUntil("the end of the paste") { client.imagePasteProgress == nil }
+        client.setVisibility(.visible)
+        try await expectNever("more of the paste") { uploadBegins(ws).count > 1 || binaryFrames(ws).count > (isTypingAlreadyLeaving ? 1 : 0) }
+        #expect(client.imagePasteError == (isTypingAlreadyLeaving ? nil : "1 file was not pasted because you left the terminal."))
+        #expect(!envelopes(ws).contains { if case .imagePaste(.cancel) = $0 { true } else { false } })
+        client.sendSoftwareKeyboardText("n")
+        try await waitUntil("new typing") { binaryFrames(ws).last == Data("n".utf8) }
+    }
+
+    @Test("@spec IOS-4.84: When the terminal shows again after the host got a size from this device, and its layout changes within about a second, the application shall send the new size only once the layout has stayed unchanged for half a second, so that the keyboard that comes back with the terminal does not resize it on the way.",
           .timeLimit(.minutes(1)))
     func aTerminalThatShowsAgainSettlesBeforeItResizes() async throws {
         let ws = FakeWS(), clock = VirtualClock()
@@ -3311,6 +3461,14 @@ struct SessionClientTests {
         primeViewport(client, columns: 47, rows: 25)
         try await passQuietWindow(clock, SessionClient.ownerResizeQuietWindowAfterShowing)
         try await waitUntil("the new size") { ownerResizes(ws) == [size(40), size(30), size(25)] }
+
+        // A change long after the terminal showed waits only the usual time.
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        clock.advance(by: 1.1)
+        primeViewport(client, columns: 90, rows: 20)
+        try await passQuietWindow(clock)
+        try await waitUntil("the rotation") { ownerResizes(ws).count == 4 }
     }
 
     @Test("A reconnect sends the terminal's size again, even if the host restarted and repeats an epoch", .timeLimit(.minutes(1)))

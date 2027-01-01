@@ -74,6 +74,9 @@ public final class SessionClient {
     private var imagePasteTimeout: Task<Void, Never>?
     private var imagePasteEpoch: UInt64?
     private var imagePasteInput = PendingInput()
+    /// Nothing of this paste is left to send, so the host may type it.
+    @ObservationIgnored
+    private var imagePasteIsSent = false
     @ObservationIgnored
     internal var imagePasteboard: UIPasteboard = .general
 
@@ -227,6 +230,9 @@ public final class SessionClient {
     // writes separately so a late old send cannot drain a replacement's queue.
     @ObservationIgnored
     private var terminalWriteGeneration: UInt64 = 0
+    /// Counts the times that hiding the terminal dropped unsent input (IOS-4.85).
+    @ObservationIgnored
+    private var droppedInputCount = 0
     private var stopped = false
     /// Invalidates async work from an earlier transport lifetime. A WebSocket
     /// factory or receive operation is allowed to ignore task cancellation;
@@ -276,6 +282,8 @@ public final class SessionClient {
     /// terminal shows. The layout pauses on the way (observed: up to 320 ms on
     /// a busy Mac) and ends where it began.
     nonisolated public static let ownerResizeQuietWindowAfterShowing: TimeInterval = 0.5
+    /// How long after showing a layout change still counts as part of it.
+    nonisolated private static let showingPeriod: TimeInterval = 1
     private var pendingOwnerResize: (cols: UInt16, rows: UInt16, pixels: TerminalPixelSize, epoch: UInt64)?
     private var ownerResizeCoalescer: Task<Void, Never>?
     /// IOS-4.24 / IOS-4.41 / IOS-4.42: the owner-transition resize is parked
@@ -293,9 +301,8 @@ public final class SessionClient {
         /// New for each connection. A host that restarts can repeat an epoch.
         let client: DisplayClientID
     }
-    /// IOS-4.84: no resize has come due since the terminal showed.
     @ObservationIgnored
-    private var settlesAfterShowing = false
+    private var shownAt = Date.distantPast
     /// The size that the host has from this connection and term of control.
     @ObservationIgnored
     private var sentOwnerResize: OwnerResize?
@@ -333,6 +340,13 @@ public final class SessionClient {
             frames.removeAll()
             byteCount = 0
             takeover = nil
+        }
+
+        /// Forgets the input and keeps the request for control.
+        mutating func dropFrames() {
+            let request = takeover
+            clear()
+            takeover = request
         }
 
         mutating func drain() -> [Data] {
@@ -1168,6 +1182,10 @@ public final class SessionClient {
     @discardableResult
     private func sendInput(_ data: Data) -> Bool {
         guard role != .preview else { return false }
+        let mustWait = imagePasteID != nil || ownershipTransportMode == .webControl
+            && (!isOwner || awaitingOwnerViewport || ownerTransitionResizePending)
+        // IOS-4.85: a keyboard can commit its last word after the terminal is hidden.
+        if currentVisibility == .hidden, mustWait { return false }
         if let id = imagePasteID {
             guard imagePasteInput.queue(data, replacingOverflow: false) else {
                 finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because too much input was queued. Queued input was discarded.")
@@ -1304,6 +1322,8 @@ public final class SessionClient {
             return false
         }
         guard role != .preview, !stopped, wsReadyTask != nil else { return refuse(nil) }
+        // IOS-4.85: a drop can finish loading after the terminal is hidden.
+        guard currentVisibility != .hidden else { return refuse(Self.pasteAfterLeaving) }
         guard imagePasteID == nil else {
             return refuse("Wait for the current paste to finish before pasting files.")
         }
@@ -1334,8 +1354,14 @@ public final class SessionClient {
         for file in files { try? FileManager.default.removeItem(at: file) }
     }
 
+    private nonisolated static let pasteAfterLeaving = "Nothing was pasted because you left the terminal."
+
     private func canStartImagePaste() -> Bool {
         guard role != .preview, !stopped, imagePasteID == nil else { return false }
+        guard currentVisibility != .hidden else {
+            imagePasteError = Self.pasteAfterLeaving
+            return false
+        }
         guard isLinuxHost ? supportsFilePaste : supportsImagePaste else {
             imagePasteError = isLinuxHost
                 ? "Image paste requires a Linux runner with file uploads and a pane that can read the runner’s files."
@@ -1355,6 +1381,7 @@ public final class SessionClient {
         let noun = fileName == nil ? "Image" : "File"
         let uploadName = fileName ?? (isLinuxHost ? ImagePasteMessage.clipboardFileName : nil)
         imagePasteID = id
+        imagePasteIsSent = false
         imagePasteIsFile = fileName != nil
         imagePasteProgress = 0
         recordActivity()
@@ -1423,6 +1450,7 @@ public final class SessionClient {
                     try await send(.chunk(id: id, offset: offset, data: data.subdata(in: offset..<end)))
                     if isCurrent() { self?.imagePasteProgress = Double(end) / Double(data.count) }
                 }
+                if isCurrent() { self?.imagePasteIsSent = true }
                 try await send(.commit(id: id))
             } catch {
                 // A host acknowledgement can arrive before send(commit)
@@ -1465,7 +1493,8 @@ public final class SessionClient {
                     // Keep the paste barrier active through delivery. Input arriving
                     // while a write suspends joins the next batch in this loop.
                     while isCurrent(), let frames = self?.imagePasteInput.drain(), !frames.isEmpty {
-                        for frame in frames {
+                        let dropped = self?.droppedInputCount
+                        for frame in frames where self?.droppedInputCount == dropped {
                             guard isCurrent() else { throw CancellationError() }
                             try await ws.send(.binary(frame))
                         }
@@ -1565,15 +1594,35 @@ public final class SessionClient {
         let effective: TerminalVisibility = role == .preview && visibility == .visible ? .preview : visibility
         guard currentVisibility != effective else { return }
         currentVisibility = effective
+        if effective == .hidden { dropUnsentInput() }
         reportVisibility(effective)
         guard effective == .visible else { return }
-        settlesAfterShowing = true
+        shownAt = clock.now
         sendOwedResize()
         // After the report, because the request waits for it.
         if case .awaitingTerminal = pendingInput.takeover {
             pendingInput.takeover = nil
             requestTakeControl()
         }
+    }
+
+    /// IOS-4.85: input that waits while the terminal is hidden could answer a
+    /// prompt that the person has not seen. Input being written has left.
+    private func dropUnsentInput() {
+        droppedInputCount += 1
+        pendingInput.dropFrames()
+        terminalWrites.removeAll { if case .frames = $0 { true } else { false } }
+        guard let id = imagePasteID else { return }
+        guard imagePasteIsSent else {
+            finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because you left the terminal.")
+            return
+        }
+        imagePasteInput.clear()
+        guard !pendingFileUploads.isEmpty else { return }
+        let count = pendingFileUploads.count
+        Self.discardFiles(pendingFileUploads)
+        pendingFileUploads = []
+        imagePasteError = "\(count) \(count == 1 ? "file was" : "files were") not pasted because you left the terminal."
     }
 
     private func reportVisibility(_ visibility: TerminalVisibility) {
@@ -1813,13 +1862,12 @@ public final class SessionClient {
         pendingOwnerResize = (cols, rows, pixels, epoch)
         ownerResizeCoalescer?.cancel()
         let hostHasSize = sentOwnerResize?.client == displayClientID && sentOwnerResize?.epoch == epoch
-        let window = settlesAfterShowing && hostHasSize
+        let window = hostHasSize && clock.now.timeIntervalSince(shownAt) < Self.showingPeriod
             ? Self.ownerResizeQuietWindowAfterShowing : Self.ownerResizeQuietWindow
         ownerResizeCoalescer = Task { @MainActor [weak self] in
             guard let self else { return }
             do { try await self.clock.sleep(for: window) } catch { return }
             guard !Task.isCancelled, let pending = self.pendingOwnerResize else { return }
-            self.settlesAfterShowing = false
             self.pendingOwnerResize = nil
             self.ownerResizeCoalescer = nil
             let carriesInput = self.ownerTransitionResizePending
@@ -1948,11 +1996,12 @@ public final class SessionClient {
             }
             guard let ws = await ready.value else { return }
             while isCurrent(), let batch = self?.drainTerminalWrites(), !batch.isEmpty {
+                let dropped = self?.droppedInputCount
                 for write in batch {
                     guard isCurrent() else { return }
                     switch write {
                     case .frames(let frames):
-                        for data in frames {
+                        for data in frames where self?.droppedInputCount == dropped {
                             guard isCurrent() else { return }
                             #if DEBUG
                             if (try? await ws.send(.binary(data))) != nil {
