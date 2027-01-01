@@ -14,11 +14,12 @@ struct LegacyConversationItemsTests {
     }
 
     private func until(_ backend: LegacyConversationBackend, _ condition: (AgentChatSnapshot) -> Bool) async -> AgentChatSnapshot {
-        while true {
+        while !Task.isCancelled {
             let snapshot = await backend.snapshot
             if condition(snapshot) { return snapshot }
             await Task.yield()
         }
+        return await backend.snapshot
     }
 
     private func submission(_ id: String, _ text: String, mode: AgentChatSubmissionMode? = nil) -> AgentChatSubmission {
@@ -77,6 +78,17 @@ struct LegacyConversationItemsTests {
         #expect(await backend.answer(requestID: "q1", decision: .answers(["q": ["Merge"]])) == false)
     }
 
+    @Test func aRequestDuringAWhyCanBeAnswered() async throws {
+        let why = Sample.record("w1", .message(.init(text: AgentChatWhy.invocation(UUID()))), actor: .graftty)
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...1) + [why, Sample.start("t2")])
+        let backend = try await backend(connection)
+        #expect(await backend.snapshot.turnState == .active)
+        connection.emit(Sample.question("q1", turn: "t2"))
+        let asked = await until(backend) { $0.turnState == .waitingOnRequest }
+        #expect(asked.requests.map(\.id) == ["q1"])
+        #expect(await backend.answer(requestID: "q1", decision: .answers(["q": ["Merge"]])))
+    }
+
     @Test func aSecondMessageIsRefusedWhileTheFirstIsSent() async throws {
         let gate = Gate()
         let connection = ScriptedConnection(history: Sample.finishedRequests(1...1)) { command in
@@ -85,7 +97,7 @@ struct LegacyConversationItemsTests {
         }
         let backend = try await backend(connection)
         async let first = backend.submit(submission("m1", "One"), features: [])
-        while await connection.performed.isEmpty { await Task.yield() }
+        while !Task.isCancelled, await connection.performed.isEmpty { await Task.yield() }
         #expect(await backend.submit(submission("m2", "Two"), features: []) == .rejected(.busy))
         await gate.open()
         #expect(await first == .accepted)

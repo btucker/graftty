@@ -6582,6 +6582,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.22** When the user has read down to the results of a request, the application shall not count what the agent writes in that request afterwards as read.
 
+**CHAT-3.23** When the agent asks something while it answers a Why, the application shall show that work as a request that needs the user, without the Why's instructions, and shall keep it after the answer.
+
+**CHAT-3.24** When the user approves a plan, the application shall accept the mode that asks before each action, also when the plan does not offer it.
+
+**CHAT-3.25** While the agent is in a turn, the application shall count it as working, also while it waits for an answer, answers a Why, or began the turn before Graftty connected.
+
+**CHAT-3.26** While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.

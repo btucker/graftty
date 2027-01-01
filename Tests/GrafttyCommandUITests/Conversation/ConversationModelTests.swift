@@ -35,7 +35,7 @@ struct ConversationModelTests {
         .init(sequence: sequence, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [
             .appendText(rowID: "a", utf16Offset: offset, text: text)])]))
     }
-    private func until(_ condition: () -> Bool) async { while !condition() { await Task.yield() } }
+    private func until(_ condition: () -> Bool) async { while !Task.isCancelled, !condition() { await Task.yield() } }
     private func text(_ model: ConversationModel) -> String? {
         guard case .message(let record)? = model.view.requests.first?.rows.first?.content, case .message(let message) = record.body else { return nil }
         return message.text

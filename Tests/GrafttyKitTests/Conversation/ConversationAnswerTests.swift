@@ -26,7 +26,7 @@ struct ConversationAnswerTests {
         }
         let session = try await session(connection)
         async let first = session.perform(answer("mac", "Merge"))
-        while await connection.performed.isEmpty { await Task.yield() }
+        while !Task.isCancelled, await connection.performed.isEmpty { await Task.yield() }
         async let second = session.perform(answer("phone", "Not yet"))
         for _ in 0..<50 { await Task.yield() }
         await gate.open()
@@ -56,7 +56,7 @@ struct ConversationAnswerTests {
         }
         let session = try await session(connection)
         async let first = session.perform(answer("mac", "Merge"))
-        while await connection.performed.isEmpty { await Task.yield() }
+        while !Task.isCancelled, await connection.performed.isEmpty { await Task.yield() }
         async let second = session.perform(answer("phone", "Merge"))
         for _ in 0..<50 { await Task.yield() }
         await gate.open()
@@ -90,7 +90,8 @@ struct ConversationAnswerTests {
         let refused: [ConversationCommand] = [
             .answer(askID: "plain", answerID: "1", decision: .acceptForSession, mode: nil, note: nil),
             .answer(askID: "terminal", answerID: "2", decision: .accept, mode: nil, note: nil),
-            .answer(askID: "plan", answerID: "3", decision: .accept, mode: "default", note: nil),
+            .answer(askID: "plain", answerID: "6", decision: .accept, mode: "default", note: nil),
+            .answer(askID: "plan", answerID: "3", decision: .accept, mode: "dontAsk", note: nil),
             .answer(askID: "plan", answerID: "4", decision: .accept, mode: "bypassPermissions", note: nil),
             .setMode("bypassPermissions"),
         ]
@@ -99,6 +100,26 @@ struct ConversationAnswerTests {
         }
         #expect(await connection.performed.isEmpty)
         #expect(await session.perform(.answer(askID: "plan", answerID: "5", decision: .accept, mode: "acceptEdits", note: nil)) == .accepted)
+    }
+
+    @Test func aSubagentsQuestionCanBeAnsweredAfterTheTurnStopped() async throws {
+        let connection = ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"), Sample.record("t1-end", .turn(.ended(.stopped)), turn: "t1"),
+            Sample.record("q", .ask(.init(kind: .approval, command: "make")), turn: "t1", actor: .subagent(id: "s", name: "Helper")),
+        ])
+        let session = try await session(connection)
+        #expect(await session.perform(.answer(askID: "q", answerID: "1", decision: .accept, mode: nil, note: nil)) == .accepted)
+    }
+
+    @Test("@spec CHAT-3.24: When the user approves a plan, the application shall accept the mode that asks before each action, also when the plan does not offer it.")
+    func aPlanCanAlwaysContinueInTheStrictestMode() async throws {
+        let connection = ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"),
+            Sample.record("plan", .ask(.init(kind: .plan, plan: "Do it", modes: ["bypassPermissions"])), turn: "t1"),
+        ])
+        let session = try await session(connection)
+        #expect(await session.perform(.answer(askID: "plan", answerID: "1", decision: .accept, mode: "default", note: nil)) == .accepted)
+        #expect(await connection.performed.count == 1)
     }
 }
 

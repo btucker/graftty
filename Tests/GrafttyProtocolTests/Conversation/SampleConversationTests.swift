@@ -148,17 +148,25 @@ struct SampleConversationTests {
         #expect(page.view.requests.last?.id == "mine")
     }
 
-    @Test(arguments: [nil, "It had a screenshot."])
-    func sendingAMessageThatWaitsReleasesItUnlessItIsBlocked(reason: String?) async throws {
-        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: .held(blocked: reason))
+    @Test(arguments: [
+        (.held(blocked: nil), .accepted, .seen),
+        (.held(blocked: "It had a screenshot."), .refused("It had a screenshot."), .held(blocked: "It had a screenshot.")),
+        (.failed(retrySafe: true), .accepted, .seen),
+        (.failed(retrySafe: false), .accepted, .failed(retrySafe: false)),
+        (.uncertain, .accepted, .uncertain),
+    ] as [(ConversationMessage.Delivery, ConversationOutcome, ConversationMessage.Delivery)])
+    func aKnownMessageIsSentAgainOnlyWhenItCertainlyDidNotArrive(
+        before: ConversationMessage.Delivery, expected: ConversationOutcome, after: ConversationMessage.Delivery
+    ) async throws {
+        let waiting = ConversationMessage(text: "Thanks", submissionID: "mine", delivery: before)
         let client = SampleConversation.client(events: [.record(.init(id: "mine", actor: .user, body: .message(waiting)))])
         let outcome = await client.perform(.send(id: "mine", text: "Thanks", files: [], images: [], afterThisTurn: false))
-        #expect(outcome == (reason.map { .refused($0) } ?? .accepted))
+        #expect(outcome == expected)
         let (page, _) = try await Self.attach(client)
         guard case .message(let record)? = page.view.requests.last?.rows.first?.content, case .message(let message) = record.body else {
             Issue.record("the message is gone")
             return
         }
-        #expect(message.delivery == (reason == nil ? .seen : .held(blocked: reason)))
+        #expect(message.delivery == after)
     }
 }

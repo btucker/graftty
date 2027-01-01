@@ -40,11 +40,7 @@ struct RecentConversationRecords {
 
     var events: [ConversationEvent] { order.compactMap { records[$0] }.map(ConversationEvent.record) }
 
-    /// Whether this only repeats that a message is held.
-    func alreadyHolds(_ event: ConversationEvent) -> Bool {
-        guard case .record(let record) = event else { return false }
-        return record.isHeld && records[record.id]?.isHeld == true
-    }
+    subscript(id: String) -> ConversationRecord? { records[id] }
 
     mutating func apply(_ event: ConversationEvent) {
         switch event {
@@ -72,10 +68,6 @@ struct RecentConversationRecords {
 }
 
 private extension ConversationRecord {
-    var isHeld: Bool {
-        if case .message(let message) = body, case .held? = message.delivery { true } else { false }
-    }
-
     var stillMatters: Bool {
         switch body {
         case .ask(let ask): ask.state == .open

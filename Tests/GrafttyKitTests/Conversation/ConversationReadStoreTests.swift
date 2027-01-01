@@ -71,7 +71,7 @@ struct ConversationReadStoreTests {
         #expect(await session.view.requests.first?.rows.last?.id == "u1-results")
         #expect(await session.perform(.read(rowID: "u1-results")) == .accepted)
         connection.emit(Sample.says("a2", "It is ready.", turn: "t1"))
-        while await session.view.place(ofRow: "a2") == nil { await Task.yield() }
+        while !Task.isCancelled, await session.view.place(ofRow: "a2") == nil { await Task.yield() }
         #expect(try await readRow(session) == "a1")
     }
 

@@ -303,7 +303,7 @@ private actor SampleHost {
         case .send(let id, let text, _, _, let afterThisTurn):
             let delivery = records[id].flatMap(Self.delivery(of:))
             if case .held(let blocked?) = delivery { return .refused(blocked) }
-            if records[id] == nil || delivery == .held(blocked: nil) {
+            if records[id] == nil || delivery == .held(blocked: nil) || delivery == .failed(retrySafe: true) {
                 let message = ConversationMessage(text: text, submissionID: id, delivery: afterThisTurn ? .queued : .seen, startsNextTurn: afterThisTurn)
                 publish([.record(.init(id: id, actor: .user, at: Date(), body: .message(message)))])
             }

@@ -61,7 +61,7 @@ final class ManualSleep: @unchecked Sendable {
 
     /// Ends one wait of this length, or the next one if none runs.
     func end(_ duration: Duration) async {
-        while true {
+        while !Task.isCancelled {
             let next = lock.withLock { () -> CheckedContinuation<Void, Never>? in
                 waiting.firstIndex { $0.duration == duration }.map { waiting.remove(at: $0).continuation }
             }

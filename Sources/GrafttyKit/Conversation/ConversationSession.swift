@@ -164,7 +164,7 @@ public actor ConversationSession {
         pending = []
         let change = deriver.apply(events)
         for event in events {
-            if !recent.alreadyHolds(event) { event.idsToSendAgain.forEach { sends[$0] = nil } }
+            if case .record(let record) = event { forgetSend(of: record) }
             recent.apply(event)
         }
         if !recordFollowers.isEmpty {
@@ -285,6 +285,17 @@ public actor ConversationSession {
         case .unknown: return .refused("The Mac that runs this agent needs a newer version of Graftty for that.")
         default: return await connection.perform(command)
         }
+    }
+
+    /// Lets a message be sent again. A record that only repeats its state does not, because the
+    /// agent can have taken the message since.
+    private func forgetSend(of record: ConversationRecord) {
+        guard case .message(let message) = record.body, let resend = message.resend else { return }
+        // The deriver knows when a report is older than the delivery.
+        guard case .message(let current)? = deriver.record(record.id)?.body, current.resend != nil else { return }
+        if case .message(let earlier)? = recent[record.id]?.body, earlier.resend == resend { return }
+        sends[record.id] = nil
+        if let id = message.submissionID { sends[id] = nil }
     }
 
     /// A message that was sent before gets the same outcome, unless the agent refused it or gave it back.
@@ -418,13 +429,15 @@ public actor ConversationSession {
     }
 }
 
-private extension ConversationEvent {
-    /// The IDs of a message that reaches the agent only when it is sent again.
-    var idsToSendAgain: [String] {
-        guard case .record(let record) = self, case .message(let message) = record.body else { return [] }
-        switch message.delivery {
-        case .held, .failed(retrySafe: true): return [record.id, message.submissionID].compactMap { $0 }
-        case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: return []
+private extension ConversationMessage {
+    enum Resend { case held, failed }
+
+    /// Why it reaches the agent only when it is sent again.
+    var resend: Resend? {
+        switch delivery {
+        case .held: .held
+        case .failed(retrySafe: true): .failed
+        case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: nil
         }
     }
 }

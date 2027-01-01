@@ -176,7 +176,97 @@ struct ConversationDeriverTests {
         }
     }
 
+    @Test("@spec CHAT-3.23: When the agent asks something while it answers a Why, the application shall show that work as a request that needs the user, without the Why's instructions, and shall keep it after the answer.")
+    func aWhyThatAsksSomethingShows() {
+        let ask = { (state: ConversationAsk.State) in Self.record("q", .ask(.init(kind: .question, state: state)), turn: "t2") }
+        var deriver = ConversationDeriver()
+        _ = deriver.apply([Self.you("u1"), Self.start("t1"), Self.end("t1"),
+                           Self.you("w", AgentChatWhy.invocation(UUID())), Self.start("t2"), Self.says("a2", "Let me look.", turn: "t2")])
+        #expect(deriver.view.requests.map(\.id) == ["u1"])
+        _ = deriver.apply([ask(.open)])
+        #expect(deriver.view.requests.map(\.state) == [.done, .needsYou])
+        #expect(deriver.view.requests.last?.rows.map(\.id) == ["a2", "q"])
+        _ = deriver.apply([ask(.answered(summary: "Yes")), Self.end("t2")])
+        #expect(deriver.view.requests.map(\.state) == [.done, .done])
+        #expect(deriver.view.requests.last?.rows.map(\.id) == ["a2", "q"])
+    }
+
     // MARK: State
+
+    private static func ask(_ id: String, _ state: ConversationAsk.State = .open, by actor: ConversationActor = .subagent(id: "s", name: "Helper")) -> ConversationEvent {
+        record(id, .ask(.init(kind: .approval, state: state, command: "make")), turn: "t1", actor: actor)
+    }
+
+    private static func askStates(_ view: ConversationView) -> [ConversationAsk.State] {
+        view.requests.flatMap(\.rows).compactMap {
+            guard case .ask(let record) = $0.content, case .ask(let ask) = record.body else { return nil }
+            return ask.state
+        }
+    }
+
+    @Test("@spec CHAT-3.26: While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.")
+    func aSubagentsQuestionOutlivesTheStoppedTurn() {
+        let stop = Self.end("t1", .stopped)
+        for events in [[stop, Self.ask("q")], [Self.ask("q"), stop]] {
+            var deriver = ConversationDeriver()
+            _ = deriver.apply(Self.working + events)
+            #expect(Self.askStates(deriver.view) == [.open])
+            #expect(deriver.view.requests.map(\.state) == [.needsYou])
+            #expect(!deriver.view.isTurnRunning)
+            var ended = deriver
+            _ = ended.apply([.ended(reason: "The agent exited.")])
+            #expect(Self.askStates(ended.view) == [.interrupted])
+            _ = deriver.apply([Self.ask("q", .withdrawn)])
+            #expect(Self.askStates(deriver.view) == [.withdrawn])
+            #expect(deriver.view.requests.map(\.state) == [.stopped])
+        }
+        #expect(Self.askStates(Self.view(Self.working + [Self.ask("q", by: .agent), stop])) == [.interrupted])
+    }
+
+    private static let whyAtWork = [you("u1"), start("t1"), end("t1"), you("w", AgentChatWhy.invocation(UUID())), start("t2")]
+    private static let joinedMidTurn = [you("u1", turn: "t1"), step("s1", turn: "t1", state: .running)]
+    private static let askedMidTurn = [you("u1", turn: "t1"), record("q", .ask(.init(kind: .question)), turn: "t1")]
+
+    @Test("@spec CHAT-3.25: While the agent is in a turn, the application shall count it as working, also while it waits for an answer, answers a Why, or began the turn before Graftty connected.")
+    func aTurnRunsUntilItEnds() {
+        let question = Self.record("q", .ask(.init(kind: .question)), turn: "t1")
+        for events in [Self.working, Self.working + [question], [Self.start("t1")], Self.whyAtWork, Self.joinedMidTurn, Self.askedMidTurn] {
+            #expect(Self.view(events).isTurnRunning)
+        }
+        let over: [[ConversationEvent]] = [
+            [], [Self.you("u1")],
+            Self.working + [Self.end("t1")],
+            Self.working + [.ended(reason: "The agent exited.")],
+            Self.whyAtWork + [Self.end("t2")],
+            Self.joinedMidTurn + [Self.step("s1", turn: "t1"), Self.end("t1")],
+            Self.joinedMidTurn + [.ended(reason: "The agent exited.")],
+            Self.askedMidTurn + [.ended(reason: "The agent exited.")],
+            Self.working + [Self.task("bg", running: true, turn: "t1"), Self.end("t1")],
+            [Self.you("u1"), Self.record("sub", .turn(.started), turn: "s", actor: .subagent(id: "s", name: "Helper"))],
+        ]
+        for events in over { #expect(!Self.view(events).isTurnRunning) }
+    }
+
+    @Test func aWorkingRequestMeansThatATurnRuns() {
+        let streams = [
+            Self.working + [Self.task("bg", running: true, turn: "t1"), Self.end("t1"), Self.you("u2"), Self.start("t2"), Self.says("a2", "Done.", turn: "t2"), Self.end("t2")],
+            Self.whyAtWork + [Self.record("q", .ask(.init(kind: .question)), turn: "t2"), Self.end("t2"), Self.held("h"), Self.start("t3"), .ended(reason: "The agent exited.")],
+            Self.joinedMidTurn + [Self.you("u2"), Self.start("t2"), Self.end("t2"), Self.step("s1", turn: "t1")],
+            [.textDelta(id: "a1", delta: "Hi"), .textDelta(id: "a1", delta: " there"), Self.start("t1", actor: .graftty), Self.start("t2"), Self.end("t1"), Self.end("t2")],
+            Self.askedMidTurn + [.ended(reason: "The agent exited."), Self.step("s2", turn: "t1", state: .running), Self.unsent("m", .failed(retrySafe: true)), Self.unsent("m", .sending)],
+        ]
+        for events in streams {
+            var deriver = ConversationDeriver()
+            var followed = ConversationView()
+            for event in events {
+                let change = deriver.apply([event])
+                let works = deriver.view.requests.contains { $0.state == .working }
+                #expect(!works || deriver.view.isTurnRunning, "after \(event)")
+                #expect(followed.apply(change))
+                #expect(followed == deriver.view)
+            }
+        }
+    }
 
     @Test("@spec CHAT-1.7: While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.")
     func aRunningTaskKeepsARequestFromBeingDone() {
@@ -682,6 +772,26 @@ struct ConversationDeriverTests {
             Self.you("u3", "Thanks"), Self.start("t3"), Self.says("a3", "Sure.", turn: "t3"),
         ])
         #expect(view.requests.map { Self.texts($0) } == [["Fix the test"], ["And the guide", "Then the docs", "Both done."], ["Thanks", "Sure."]])
+    }
+
+    @Test(arguments: [false, true])
+    func aMessageThatFailedAndIsSentAgainIsTheNewestRequest(duringATurn: Bool) {
+        let failed = Self.unsent("m", .failed(retrySafe: true))
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(duringATurn ? Self.working + [failed, Self.end("t1")] : Self.working + [Self.end("t1"), failed])
+        _ = deriver.apply([Self.you("u2"), Self.start("t2"), Self.says("a2", "Newer.", turn: "t2"), Self.end("t2")])
+        _ = deriver.apply([Self.unsent("m", .sending), Self.start("t3", cause: "m"), Self.unsent("m", .seen, turn: "t3"),
+                           Self.says("a3", "Docs done.", turn: "t3"), Self.end("t3")])
+        #expect(Self.texts(deriver.view.requests.last) == ["Then the docs", "Docs done."])
+        #expect(Self.texts(deriver.view.requests.dropLast().last) == ["Fix the test", "Newer."])
+        #expect(deriver.view.requests.flatMap { Self.texts($0) }.filter { $0 == "Then the docs" }.count == 1)
+    }
+
+    @Test func aFailedMessageThatATurnTookKeepsItsPlace() {
+        let view = Self.view([Self.unsent("m", .failed(retrySafe: false)), Self.start("t1", cause: "m"), Self.end("t1"),
+                              Self.you("u2"), Self.start("t2"), Self.end("t2"), Self.unsent("m", .seen)])
+        #expect(Self.texts(view.requests.first) == ["Then the docs"])
+        #expect(view.requests.count == 2)
     }
 
     @Test func aMessageSentAgainForLaterWaitsBehindTheOnesQueuedBeforeIt() {

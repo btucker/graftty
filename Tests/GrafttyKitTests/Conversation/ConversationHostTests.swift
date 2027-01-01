@@ -41,7 +41,7 @@ struct ConversationHostTests {
         #expect(await first.perform(.stop) != .accepted)
 
         connections.all[1].disconnect()
-        while await moved.canReuse { await Task.yield() }
+        while !Task.isCancelled, await moved.canReuse { await Task.yield() }
         let again = try #require(try await host.session(for: endpoint("c2")))
         #expect(again !== moved)
         #expect(connections.all.count == 3)

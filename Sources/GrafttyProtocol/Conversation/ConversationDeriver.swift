@@ -43,6 +43,10 @@ public struct ConversationDeriver: Sendable {
         return publish()
     }
 
+    public func record(_ id: String) -> ConversationRecord? {
+        places[id].map { requests[$0.request].entries[$0.entry].record }
+    }
+
     /// The records of the changed files that a results row shows, oldest first.
     public func filesRecordIDs(ofResultsRow rowID: String) -> [String] {
         guard let request = requests.last(where: { $0.shown != nil && $0.resultsRowID == rowID }) else { return [] }
@@ -133,7 +137,8 @@ public struct ConversationDeriver: Sendable {
         if let place = places[record.id] {
             let old = requests[place.request].entries[place.entry]
             guard old.record != record, old.isAbandoned || !old.record.body.isSettled(against: record.body) else { return }
-            if old.record.awaitsSend != record.awaitsSend {
+            let isSentAgain = old.record.failedToSend && !record.failedToSend && old.record.turnID == nil && !causes.contains(record.id)
+            if isSentAgain || old.record.awaitsSend != record.awaitsSend {
                 // It takes its place among the messages as if it just arrived.
                 remove(record.id)
                 requests[place.request].nameOriginAgain()
@@ -176,7 +181,7 @@ public struct ConversationDeriver: Sendable {
     private mutating func show(_ place: Place) {
         changed.insert(place.request)
         guard requests[place.request].entries[place.entry].isVisible else { return hideIfEmpty(place.request) }
-        if requests[place.request].shown == nil, !requests[place.request].isWhy {
+        if requests[place.request].shown == nil, !requests[place.request].isHiddenWhy {
             requests[place.request].shown = shownCount
             shownCount += 1
         }
@@ -455,8 +460,7 @@ private struct DerivedEntry {
 private struct DerivedRequest {
     let id: String
     private(set) var origin: ConversationActor
-    /// Its answer shows where the user asked Why, and not in the conversation.
-    let isWhy: Bool
+    private let isWhy: Bool
     var resultsRowID: String { id + "-results" }
     var entries: [DerivedEntry] = []
     /// In the order they began to work on this request.
@@ -478,6 +482,11 @@ private struct DerivedRequest {
         case .user, .peer: false
         case .agent, .subagent, .graftty, .unknown: true
         }
+    }
+
+    /// Its answer shows where the user asked Why, and not in the conversation. Only here can the user answer what it asks.
+    var isHiddenWhy: Bool {
+        isWhy && !entries.contains { if case .ask = $0.record.body { true } else { false } }
     }
 
     /// The agent has not begun to work on it.

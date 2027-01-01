@@ -16,7 +16,7 @@ struct ConversationSessionTests {
 
     /// Waits until the session has taken everything the connection emitted so far.
     private func settle(_ session: ConversationSession, pending count: Int) async {
-        while await session.pendingEvents < count { await Task.yield() }
+        while !Task.isCancelled, await session.pendingEvents < count { await Task.yield() }
     }
 
     // MARK: Gathering
@@ -40,7 +40,7 @@ struct ConversationSessionTests {
 
         // Nothing came during this pause, so the next text does not wait.
         await time.end(ConversationSession.gathering)
-        while await session.isGathering { await Task.yield() }
+        while !Task.isCancelled, await session.isGathering { await Task.yield() }
         connection.emit(.textDelta(id: "a1", delta: " four"))
         #expect(await device.follow())
         #expect(device.text(of: "a1") == "One two three four")
@@ -73,7 +73,7 @@ struct ConversationSessionTests {
         let connection = ScriptedConnection(history: [Sample.you("u1"), Sample.start("t1")])
         let session = try await session(connection)
         connection.emit(.textDelta(id: "a1", delta: "One"))
-        while await !session.isGathering { await Task.yield() }
+        while !Task.isCancelled, await !session.isGathering { await Task.yield() }
         connection.emit(.textDelta(id: "a1", delta: " two"))
         await settle(session, pending: 1)
         var device = try #require(Device(await session.subscribe(nil)))
@@ -260,7 +260,7 @@ struct ConversationSessionTests {
 
         // It does not have to open again, because the question would still be missing.
         connection.emit(Sample.start("late", cause: "a1", actor: .graftty), Sample.question("ask", turn: "late"))
-        while await session.view.place(ofRow: "ask") == nil { await Task.yield() }
+        while !Task.isCancelled, await session.view.place(ofRow: "ask") == nil { await Task.yield() }
         connection.emit(Sample.says("more", "One more thing.", turn: "t15"))
         while device.text(of: "more") == nil { try #require(await device.follow()) }
 
@@ -301,7 +301,7 @@ struct ConversationSessionTests {
         while await slow.follow() {}
         #expect(slow.text(of: "a1")?.count == ConversationSession.unreadUpdates)
         #expect(slow.resume(await session.subscribe(slow.cursor)))
-        while slow.text(of: "a1")?.count != count { #expect(await slow.follow()) }
+        while slow.text(of: "a1")?.count != count { try #require(await slow.follow()) }
         #expect(slow.view == quick.view)
     }
 
@@ -362,24 +362,35 @@ struct ConversationSessionTests {
         let session = try await session(connection)
         time.skip(ConversationSession.gathering)
         async let first = session.perform(Self.release)
-        while await connection.performed.isEmpty { await Task.yield() }
+        while !Task.isCancelled, await connection.performed.isEmpty { await Task.yield() }
         await gate.open()
         #expect(await first == .accepted)
 
         for round in 1...2 {
-            connection.emit(message(.queued), message(.held))
-            await session.waitForDelivery(.held, of: "m1")
+            connection.emit(message(.queued), message(.held(blocked: nil)))
+            await session.waitForDelivery(.held(blocked: nil), of: "m1")
             async let mac = session.perform(Self.release)
             async let phone = session.perform(Self.release)
             #expect(await [mac, phone] == [.accepted, .accepted])
             // The agent has taken it, and its record does not say so yet, or says again that it was held.
-            connection.emit(message(.held), Sample.you("after\(round)"))
+            connection.emit(message(.held(blocked: nil)), Sample.you("after\(round)"))
             await session.waitForRow("after\(round)")
             #expect(await session.perform(Self.release) == .accepted)
             #expect(await connection.performed.count == round + 1)
-            connection.emit(message(.sent))
-            await session.waitForDelivery(.sent, of: "m1")
+            connection.emit(message(.queued))
+            await session.waitForDelivery(.queued, of: "m1")
         }
+    }
+
+    @Test func aLateReportThatASentMessageWasHeldDoesNotReleaseIt() async throws {
+        let connection = ScriptedConnection(history: [message(.held(blocked: nil))])
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        connection.emit(message(.sent), message(.queued), message(.held(blocked: nil)), Sample.you("after"))
+        await session.waitForRow("after")
+        #expect(await session.perform(Self.release) == .accepted)
+        #expect(await connection.performed.count == 1)
     }
 
     @Test func aKnownMessageThatIsNotHeldIsNotDeliveredAgain() async throws {
@@ -406,6 +417,10 @@ struct ConversationSessionTests {
             async let mac = session.perform(Self.release)
             async let phone = session.perform(Self.release)
             #expect(await [mac, phone] == [.accepted, .accepted])
+            // The record can say again that it failed before it says that the agent has it.
+            connection.emit(message(.failed(retrySafe: true)), Sample.you("after\(round)"))
+            await session.waitForRow("after\(round)")
+            #expect(await session.perform(Self.release) == .accepted)
             #expect(await connection.performed.count == round + 1)
             connection.emit(message(.sending))
             await session.waitForDelivery(.sending, of: "m1")
@@ -414,7 +429,7 @@ struct ConversationSessionTests {
 
     @Test func aRefusedReleaseCanBeTriedAgainAndAnUncertainOneNot() async throws {
         let calls = Counter()
-        let connection = ScriptedConnection(history: [message(.held)]) { _ in
+        let connection = ScriptedConnection(history: [message(.held(blocked: nil))]) { _ in
             calls.next() == 1 ? .refused("The file is gone.") : .uncertain
         }
         let session = try await session(connection)
@@ -472,11 +487,11 @@ final class Counter: @unchecked Sendable {
 
 private extension ConversationSession {
     func waitForRow(_ id: String) async {
-        while !view.requests.contains(where: { $0.rows.contains { $0.id == id } }) { await Task.yield() }
+        while !Task.isCancelled, !view.requests.contains(where: { $0.rows.contains { $0.id == id } }) { await Task.yield() }
     }
 
     func waitForDelivery(_ delivery: ConversationMessage.Delivery, of id: String) async {
-        while true {
+        while !Task.isCancelled {
             for row in view.requests.flatMap(\.rows) where row.id == id {
                 if case .message(let record) = row.content, case .message(let message) = record.body, message.delivery == delivery { return }
             }
@@ -485,6 +500,6 @@ private extension ConversationSession {
     }
 
     func waitForSequence(_ target: Int) async {
-        while sequence < target { await Task.yield() }
+        while !Task.isCancelled, sequence < target { await Task.yield() }
     }
 }
