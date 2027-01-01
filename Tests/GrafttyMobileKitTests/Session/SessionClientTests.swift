@@ -3277,6 +3277,44 @@ struct SessionClientTests {
         #expect(binaryFrames(ws) == (isQueuedBehindInput ? [Data("a".utf8)] : []))
     }
 
+    @Test("@spec IOS-4.86: When the terminal shows after this device gained control of it while it was hidden, the application shall send the terminal's size before any input typed since. When the host already has the size, input shall leave at once and no resize shall follow.",
+          .timeLimit(.minutes(1)))
+    func controlGainedWhileHiddenSendsItsSizeBeforeInput() async throws {
+        let ws = FakeWS(), clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
+        client.start()
+        defer { client.stop() }
+        let clientID = try await waitForHelloClientID(ws)
+        primeViewport(client, columns: 47, rows: 40)
+        func report(_ owner: DisplayClientID?, epoch: UInt64) throws {
+            let snapshot = try ownershipSnapshot(ownerClientID: owner, ownerKind: owner.map { _ in .ios }, epoch: epoch)
+            client.handleTextFrame(WebControlEnvelope.ownership(snapshot).encoded())
+        }
+        try report(nil, epoch: 1)
+        client.setVisibility(.hidden)
+        try report(clientID, epoch: 2)
+        client.physicalViewportDidBecomeReady(InMemoryTerminalViewport(
+            columns: 47, rows: 40, widthPixels: 564, heightPixels: 960, cellWidthPixels: 12, cellHeightPixels: 24))
+        try await passQuietWindow(clock)
+        try await expectNever("a resize while hidden") { !ownerResizes(ws).isEmpty }
+
+        client.setVisibility(.visible)
+        client.sendSoftwareKeyboardText("a")
+        try await expectNever("input before the size") { !binaryFrames(ws).isEmpty }
+        try await passQuietWindow(clock)
+        try await waitUntil("the input") { binaryFrames(ws) == [Data("a".utf8)] }
+        let size = WebControlEnvelope.ownerResize(clientID: clientID, epoch: 2, cols: 47, rows: 40)
+        #expect(ownerResizes(ws) == [size])
+        #expect(ws.sent.last == .binary(Data("a".utf8)))
+
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        client.sendSoftwareKeyboardText("b")
+        try await waitUntil("input at once") { binaryFrames(ws) == [Data("a".utf8), Data("b".utf8)] }
+        try await checkForExtraResizes(clock: clock, ws: ws)
+        #expect(ownerResizes(ws) == [size])
+    }
+
     enum TypingWithoutControl: CaseIterable { case hiddenBeforeTheRequestLeaves, anotherDeviceTakesControl, controlArrivesWhileHidden, neverHidden }
 
     @Test("@spec IOS-4.85: When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands first.",

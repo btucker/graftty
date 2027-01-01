@@ -1881,8 +1881,7 @@ public final class SessionClient {
     private func scheduleCoalescedOwnerResize(cols: UInt16, rows: UInt16, pixels: TerminalPixelSize, epoch: UInt64) {
         pendingOwnerResize = (cols, rows, pixels, epoch)
         ownerResizeCoalescer?.cancel()
-        let hostHasSize = sentOwnerResize?.client == displayClientID && sentOwnerResize?.epoch == epoch
-        let window = hostHasSize && clock.now.timeIntervalSince(shownAt) < Self.showingPeriod
+        let window = hostHasSize(epoch: epoch) && clock.now.timeIntervalSince(shownAt) < Self.showingPeriod
             ? Self.ownerResizeQuietWindowAfterShowing : Self.ownerResizeQuietWindow
         ownerResizeCoalescer = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1904,6 +1903,11 @@ public final class SessionClient {
         }
     }
 
+    /// Whether the host got a size from this device in this term of control.
+    private func hostHasSize(epoch: UInt64) -> Bool {
+        sentOwnerResize?.client == displayClientID && sentOwnerResize?.epoch == epoch
+    }
+
     private func cancelCoalescedOwnerResize() {
         ownerResizeCoalescer?.cancel()
         ownerResizeCoalescer = nil
@@ -1920,6 +1924,8 @@ public final class SessionClient {
             return
         }
         guard isOwner, let epoch = ownershipSnapshot?.epoch else { return }
+        // IOS-4.86: control came while the terminal was hidden, so its first size still goes before input.
+        if !hostHasSize(epoch: epoch) { ownerTransitionResizePending = true }
         scheduleCoalescedOwnerResize(cols: viewport.cols, rows: viewport.rows, pixels: lastIOSViewportPixels, epoch: epoch)
     }
 
