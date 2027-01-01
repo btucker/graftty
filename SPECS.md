@@ -3304,6 +3304,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
 
+**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no ownerResize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one ownerResize with the latest grid, unless the host already has that size.
+
 ### IOS-5.x — Multi-pane layout
 
 **IOS-5.4** When multiple panes exist, only one pane shall be focused at a time. The keyboard accessory bar and hardware keyboard routing shall deliver input only to the focused pane.
@@ -7633,6 +7635,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.536** While an agent shows Chat on iPhone or iPad, when control of its terminal changes, the application shall keep the unsent message, the keyboard, the focus and the scroll position of Chat.
 
 **AGENT-6.537** While an agent shows Chat on Mac and another device controls its terminal, the application shall not show Take Control, and when the user sends a message, the application shall deliver it and leave control and the terminal's size as they were.
+
+**AGENT-6.538** When the user flips to Chat as soon as an agent's terminal opens on iPhone or iPad, the application shall send the terminal no resize while Chat shows, and when the terminal shows again and this device still controls it, shall give it the size it has on screen.
 
 ## CLI — CLI
 

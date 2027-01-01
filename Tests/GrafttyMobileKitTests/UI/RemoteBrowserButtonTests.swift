@@ -1759,8 +1759,14 @@ struct RemoteBrowserButtonTests {
         let client = page.agentClient, socket = page.agentSocket
         try await reportOwner(isOwner ? .thisDevice : .anotherDevice, in: page)
         try page.mount()
-        try await waitUntil("the terminal") { !page.terminals.isEmpty }
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("the terminal") { !page.terminals.isEmpty && page.hostSeesTerminal }
+        if isOwner {
+            try await waitUntil("the first layout's resize") { page.hostHasTerminalSize }
+            // A flip brings the keyboard to the terminal, so it starts there.
+            let open = page.terminalSize
+            try #require(page.terminals.first?.terminalView.becomeFirstResponder())
+            try await waitUntil("the keyboard's resize") { page.terminalSize != open && page.hostHasTerminalSize }
+        }
         for mode in [AgentViewMode.chat, .terminal, .chat, .terminal] {
             let sent = try await sentDuring(socket) {
                 page.state.flipAgentView()
@@ -2247,7 +2253,8 @@ struct RemoteBrowserButtonTests {
         try await waitUntil("the terminal") { !page.terminals.isEmpty && agentViewSwitch(in: page) != nil }
         let draft = page.chats.model(for: .init(hostID: page.panes.host.id, worktreePath: PhonePage.path, sessionName: "agent"))
         draft.draft = "Half a thought"
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("the host to see the terminal") { page.hostSeesTerminal }
+        if isOwner { try await waitUntil("the first layout's resize") { page.hostHasTerminalSize } }
         let requested = requests
         for mode in [AgentViewMode.chat, .terminal, .chat, .terminal] {
             let sent = try await sentDuring(socket) {
@@ -2695,6 +2702,35 @@ struct RemoteBrowserButtonTests {
         #expect(page.agentSocket.sent.count == sent)
     }
 
+    @Test("@spec AGENT-6.538: When the user flips to Chat as soon as an agent's terminal opens on iPhone or iPad, the application shall send the terminal no resize while Chat shows, and when the terminal shows again and this device still controls it, shall give it the size it has on screen.",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func flippingAtOnceKeepsTheResizeForTheTerminal(iPad: Bool) async throws {
+        let page: any AgentTerminalPage
+        if iPad {
+            let pad = try AgentPage(mode: .terminal, reportsControl: true)
+            try await reportOwner(.thisDevice, in: pad)
+            try pad.mount()
+            page = pad
+        } else {
+            let phone = try PhonePage(reportsControl: true)
+            try await reportOwner(.thisDevice, in: phone)
+            phone.open("agent")
+            try phone.mount()
+            page = phone
+        }
+        defer { page.panes.close() }
+        let socket = page.agentSocket
+        try await waitUntil("the first layout") { page.terminalSize != nil }
+        let sent = try await sentDuring(socket) {
+            page.state.flipAgentView()
+            try await waitUntil("Chat") { page.terminals.isEmpty }
+        }
+        #expect(sent.drop { $0 != .visibility(.hidden) } == [.visibility(.hidden)])
+
+        page.state.flipAgentView()
+        try await waitUntil("the terminal's size") { page.hostHasTerminalSize }
+    }
+
     private func terminalContainer(in root: UIView) async throws -> TerminalInputContainerView {
         var container: TerminalInputContainerView?
         func find(_ view: UIView) -> TerminalInputContainerView? {
@@ -2727,6 +2763,18 @@ private protocol AgentTerminalPage: AgentPageViews {
 
 private extension AgentTerminalPage {
     var agentSocket: PreviewLifecycleSocket { panes.sockets[0] }
+    /// The grid that the terminal on screen has room for. Nil before its first layout.
+    var terminalSize: TerminalSize? {
+        // Ghostty starts at 31x10 until it is laid out.
+        terminals.first?.terminalGridMetrics.flatMap {
+            $0.columns > 31 ? .init(cols: Int($0.columns), rows: Int($0.rows)) : nil
+        }
+    }
+    /// The page connects while its terminal is still off screen, so the host hears that it is visible later.
+    var hostSeesTerminal: Bool {
+        agentSocket.sent.last { if case .visibility = $0 { true } else { false } } == .visibility(.visible)
+    }
+    var hostHasTerminalSize: Bool { terminalSize != nil && agentSocket.resizes.last == terminalSize }
     var agentChat: AgentChatModel { chats.model(for: .init(hostID: panes.host.id, worktreePath: "/agents", sessionName: "agent")) }
 }
 
@@ -2753,6 +2801,8 @@ private func suppliedChat(asking: Bool, items: [AgentChatItem] = []) -> (AgentSe
     }
 }
 
+private struct TerminalSize: Equatable { let cols, rows: Int }
+
 private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable {
     /// One thing this device told the host about the terminal.
     enum Sent: Equatable { case input, resize, control, hello(visible: Bool), pause, resume, credit, visibility(TerminalVisibility) }
@@ -2761,6 +2811,7 @@ private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable
     private var closes = 0
     private var log: [Sent] = []
     private var client: DisplayClientID?
+    private var sizes: [TerminalSize] = []
     let supportsWebControlTextFrames: Bool
     init(supportsWebControlTextFrames: Bool = false) { self.supportsWebControlTextFrames = supportsWebControlTextFrames }
     var closeCount: Int { lock.withLock { closes } }
@@ -2768,6 +2819,8 @@ private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable
     var clientID: DisplayClientID? { lock.withLock { client } }
     /// Everything the host was sent, in order.
     var sent: [Sent] { lock.withLock { log } }
+    /// The sizes that this device gave the terminal, in order.
+    var resizes: [TerminalSize] { lock.withLock { sizes } }
     private func record(_ sent: Sent) { lock.withLock { log.append(sent) } }
 
     func send(_ frame: WebSocketFrame) async throws { record(.input) }
@@ -2780,7 +2833,10 @@ private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable
         record(.hello(visible: visible))
     }
     func resize(cols: Int, rows: Int) async { record(.resize) }
-    func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async { record(.resize) }
+    func ownerResize(clientID: DisplayClientID, epoch: UInt64, cols: Int, rows: Int) async {
+        lock.withLock { sizes.append(.init(cols: cols, rows: rows)) }
+        record(.resize)
+    }
     func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async { record(.control) }
     func sendVisibility(_ visibility: TerminalVisibility) async { record(.visibility(visibility)) }
     func sendPause() async { record(.pause) }

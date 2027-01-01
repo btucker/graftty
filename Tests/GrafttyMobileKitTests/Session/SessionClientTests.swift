@@ -3204,6 +3204,79 @@ struct SessionClientTests {
         #expect(resizes == [.ownerResize(clientID: clientID, epoch: 42, cols: 47, rows: 25)])
     }
 
+    private func ownerResizes(_ ws: FakeWS) -> [WebControlEnvelope] {
+        envelopes(ws).filter { if case .ownerResize = $0 { true } else { false } }
+    }
+
+    private func passQuietWindow(_ clock: VirtualClock) async throws {
+        try await waitUntil("a held resize") { clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
+        clock.advance(by: SessionClient.ownerResizeQuietWindow)
+    }
+
+    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no ownerResize, even for a layout from before it was hidden, and shall still send queued input. When the terminal is visible again and this device still controls it, the application shall send one ownerResize with the latest grid, unless the host already has that size.",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func aHiddenTerminalKeepsItsResizeForLater(isQueuedBehindInput: Bool) async throws {
+        let ws = FakeWS(), clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
+        client.start()
+        defer { client.stop(); ws.releaseSend() }
+        let clientID = try await confirmOwner(client, ws: ws, epoch: 42)
+        ws.clearSent()
+        if isQueuedBehindInput {
+            // The quiet window ends in time, but the resize waits behind a slow write.
+            ws.pauseNextSend()
+            client.sendSoftwareKeyboardText("a")
+            try await waitUntil("a slow write") { ws.hasPausedSend }
+        }
+        primeViewport(client, columns: 47, rows: 40)
+        if isQueuedBehindInput {
+            try await passQuietWindow(clock)
+            try await waitUntil("the end of the window") { !clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) }
+            client.sendSoftwareKeyboardText("b")
+            client.setVisibility(.hidden)
+            ws.releaseSend()
+            try await waitUntil("the input") { binaryFrames(ws) == [Data("a".utf8), Data("b".utf8)] }
+        } else {
+            client.setVisibility(.hidden)
+            primeViewport(client, columns: 47, rows: 25)
+            try await passQuietWindow(clock)
+        }
+        try await expectNever("a resize while hidden") { !ownerResizes(ws).isEmpty }
+
+        client.setVisibility(.visible)
+        try await passQuietWindow(clock)
+        let latest = WebControlEnvelope.ownerResize(clientID: clientID, epoch: 42, cols: 47, rows: isQueuedBehindInput ? 40 : 25)
+        try await waitUntil("the resize") { !ownerResizes(ws).isEmpty }
+        #expect(ownerResizes(ws) == [latest])
+
+        // A keyboard that comes back with the terminal ends at the same size.
+        client.setVisibility(.hidden)
+        client.setVisibility(.visible)
+        primeViewport(client, columns: 47, rows: 30)
+        primeViewport(client, columns: 47, rows: isQueuedBehindInput ? 40 : 25)
+        try await passQuietWindow(clock)
+        try await checkForExtraResizes(clock: clock, ws: ws)
+        #expect(ownerResizes(ws) == [latest])
+    }
+
+    @Test("A resize held while the terminal is hidden is dropped when another device takes control", .timeLimit(.minutes(1)))
+    func aHeldResizeEndsWithControl() async throws {
+        let ws = FakeWS(), clock = VirtualClock()
+        let client = SessionClient(sessionName: "s", webSocketFactory: { ws }, clock: clock)
+        client.start()
+        defer { client.stop() }
+        _ = try await confirmOwner(client, ws: ws, epoch: 42)
+        primeViewport(client, columns: 47, rows: 40)
+        client.setVisibility(.hidden)
+        try await passQuietWindow(clock)
+        try await expectNever("a resize while hidden") { !ownerResizes(ws).isEmpty }
+        try confirmFollower(client, epoch: 43)
+        client.setVisibility(.visible)
+        try await expectNever("a resize without control") {
+            clock.hasPendingSleep(for: SessionClient.ownerResizeQuietWindow) || !ownerResizes(ws).isEmpty
+        }
+    }
+
     @Test("@spec IOS-4.41: When owner promotion's confirmed physical viewport is followed within the quiet window by further viewport changes (the software keyboard sliding in), the application shall send one ownerResize carrying the latest grid and then the queued input, preserving the IOS-4.24 ordering without an intermediate resize.")
     func promotionViewportAndKeyboardBurstCollapseIntoOneResizeAheadOfQueuedInput() async throws {
         let ws = FakeWS()

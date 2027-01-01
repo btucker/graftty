@@ -279,6 +279,17 @@ public final class SessionClient {
     /// and leaves with the trailing resize, so the PTY adopts the grid before
     /// any byte and nothing overtakes input queued before promotion.
     private var ownerTransitionResizePending = false
+    /// IOS-4.82: a resize came due while the terminal was hidden. It goes out when the terminal shows.
+    @ObservationIgnored
+    private var owesOwnerResize = false
+    private struct OwnerResize: Equatable {
+        let cols, rows: UInt16
+        let pixels: TerminalPixelSize
+        let epoch, transport: UInt64
+    }
+    /// The size that the host has from this connection and term of control.
+    @ObservationIgnored
+    private var sentOwnerResize: OwnerResize?
 
     private struct PendingInput: Sendable {
         private static let maxBytes = 1_048_576
@@ -1543,6 +1554,7 @@ public final class SessionClient {
         let effective: TerminalVisibility = role == .preview && visibility == .visible ? .preview : visibility
         guard currentVisibility != effective else { return }
         currentVisibility = effective
+        if effective == .visible { sendOwedOwnerResize() }
         guard !stopped, ws != nil else { return }
         pendingVisibilityToSend = effective
         guard visibilitySendTask == nil else { return }
@@ -1800,6 +1812,25 @@ public final class SessionClient {
         ownerResizeCoalescer = nil
         pendingOwnerResize = nil
         ownerTransitionResizePending = false
+        owesOwnerResize = false
+    }
+
+    private func sendOwedOwnerResize() {
+        guard owesOwnerResize else { return }
+        owesOwnerResize = false
+        guard isOwner, let epoch = ownershipSnapshot?.epoch, let viewport = lastIOSViewport else { return }
+        scheduleCoalescedOwnerResize(cols: viewport.cols, rows: viewport.rows, pixels: lastIOSViewportPixels, epoch: epoch)
+    }
+
+    /// The last check before a resize leaves, because the terminal can be hidden while it waits its turn.
+    private func shouldSend(_ resize: OwnerResize) -> Bool {
+        guard currentVisibility == .visible else {
+            owesOwnerResize = true
+            return false
+        }
+        guard sentOwnerResize != resize else { return false }
+        sentOwnerResize = resize
+        return true
     }
 
     private func flushPendingInput() {
@@ -1896,7 +1927,9 @@ public final class SessionClient {
                             #endif
                         }
                     case let .ownerResize(cols, rows, pixels, epoch):
-                        guard ws.supportsWebControlTextFrames, let id = self?.displayClientID else { continue }
+                        guard ws.supportsWebControlTextFrames, let id = self?.displayClientID,
+                              self?.shouldSend(.init(cols: cols, rows: rows, pixels: pixels,
+                                                     epoch: epoch, transport: generation)) == true else { continue }
                         self?.diagnosticOwnerResizeRequests &+= 1
                         await ws.ownerResize(clientID: id, epoch: epoch,
                             cols: Int(cols), rows: Int(rows), pixels: pixels)
