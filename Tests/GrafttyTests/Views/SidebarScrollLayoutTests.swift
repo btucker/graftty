@@ -1259,10 +1259,12 @@ final class SidebarSteppingTests: XCTestCase {
                                 isStepping: hosted.harness.stepController.isStepping) { _ in press(in: hosted) }
     }
 
+    private func pile(in hosted: Hosted) -> WorktreeDragSourceView? {
+        hosted.visibleRows.first { $0.reference == nil }
+    }
+
     /// The same main checkout on two Macs shares one pile.
-    func testExpandingAPileGivesUpThePendingRow() async throws {
-        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
-        defer { hosted.tearDown() }
+    private func makePile(in hosted: Hosted) async throws -> WorktreeDragSourceView {
         let harness = hosted.harness
         harness.state.repos[0].originKey = "example.com/app"
         let main = WorktreePanes(path: "/remote/app", displayName: "main", repoDisplayName: "Sidebar test", repositoryID: "repo",
@@ -1272,9 +1274,148 @@ final class SidebarSteppingTests: XCTestCase {
             SidebarProject(id: "far:repo", repositoryID: "repo", name: "Sidebar test", originKey: "example.com/app"),
         ])
         await SidebarHostController.shared.refreshHostData(state: .constant(harness.state), remoteMacsModel: harness.remotes)
-        func pile() -> WorktreeDragSourceView? { hosted.visibleRows.first { $0.reference == nil } }
-        try await hosted.waitUntil { pile() != nil }
-        let view = try XCTUnwrap(pile(), "The two Macs' main checkouts never became a pile")
+        try await hosted.waitUntil { self.pile(in: hosted) != nil }
+        return try XCTUnwrap(pile(in: hosted), "The two Macs' main checkouts never became a pile")
+    }
+
+    private func isPileOpen(in hosted: Hosted) -> Bool {
+        let paths = stepRows(hosted).map(\.row.row.path)
+        return paths.contains("/sidebar-test") && paths.contains("/remote/app")
+    }
+
+    /// Opens the paired Mac's main checkout and then a task, so neither pile host is selected.
+    private func openRemoteMainThenTask(in hosted: Hosted) async throws {
+        let harness = hosted.harness
+        let mac = try XCTUnwrap(harness.remotes.savedRemoteMacs.first)
+        harness.selectedRemote = (RemoteMacIdentity(mac), "/remote/app")
+        try await hosted.waitUntil { harness.stepController.source?.selectedID()?.hasSuffix("far-main") == true }
+        try await hosted.settle()
+        harness.selectedRemote = nil
+        harness.state.selectedWorktreePath = "/sidebar-test/.worktrees/task-0"
+        try await hosted.waitUntil { harness.stepController.source?.selectedID()?.hasSuffix("far-main") == false }
+        try await hosted.settle()
+    }
+
+    func testClickingAPileOpensItsLastOpenedHostAndKeepsItFannedOut() async throws {
+        for rail in [true, false] {
+            let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: rail)
+            defer { hosted.tearDown() }
+            _ = try await makePile(in: hosted)
+            try await openRemoteMainThenTask(in: hosted)
+            XCTAssertFalse(isPileOpen(in: hosted))
+            try XCTUnwrap(pile(in: hosted)).onClick?()
+            XCTAssertEqual(hosted.harness.remoteSelections, ["/remote/app"], "rail: \(rail)")
+            try await hosted.waitUntil { self.isPileOpen(in: hosted) }
+            try await hosted.settle()
+            XCTAssertTrue(isPileOpen(in: hosted), "rail: \(rail)")
+        }
+    }
+
+    /// Without the rail, opening an agent can also move the selection to its project.
+    func testAPileInAnotherProjectStaysFannedOutWhenItsHostOpens() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: false)
+        defer { hosted.tearDown() }
+        _ = try await makePile(in: hosted)
+        try await addProject(["below"], to: hosted)
+        hosted.harness.state.selectedWorktreePath = "/sidebar-below/.worktrees/below"
+        let shown = hosted.harness.navigation.selectedProjectID
+        try await hosted.waitUntil { hosted.harness.navigation.selectedProjectID != shown }
+        let other = hosted.harness.navigation.selectedProjectID
+        // Selecting a row centres it, which can scroll the first project's tiles away.
+        let scroll = try XCTUnwrap(hosted.visibleRows.first.flatMap(hosted.enclosingScroll))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await hosted.waitUntil { self.pile(in: hosted) != nil }
+        try XCTUnwrap(pile(in: hosted)).onClick?()
+        try await hosted.waitUntil { hosted.harness.navigation.selectedProjectID != other }
+        try await hosted.settle()
+        XCTAssertNotEqual(hosted.harness.navigation.selectedProjectID, other)
+        XCTAssertTrue(isPileOpen(in: hosted))
+    }
+
+    /// @spec LAYOUT-2.379: While a pinned pile is fanned out, when the user clicks, touches, or on Mac types outside the sidebar, the application shall collapse the pile; clicks and touches inside the sidebar and Command shortcuts shall leave it open.
+    func testInteractingOutsideTheSidebarCollapsesAPile() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
+        defer { hosted.tearDown() }
+        _ = try await makePile(in: hosted)
+        hosted.harness.chatDraft = "draft"
+        hosted.harness.state.selectedWorktreePath = "/sidebar-test/.worktrees/task-0"
+        try await hosted.waitUntil { hosted.window.firstResponder is AgentChatPasteTextView.Editor }
+        func reopen() async throws -> SidebarOutsideInteractionView {
+            try await hosted.waitUntil { self.pile(in: hosted) != nil }
+            try XCTUnwrap(pile(in: hosted)).onClick?()
+            try await hosted.waitUntil { self.isPileOpen(in: hosted) }
+            try await hosted.settle()
+            XCTAssertTrue(isPileOpen(in: hosted))
+            return try XCTUnwrap(SidebarScrollLayoutTests.find(SidebarOutsideInteractionView.self, in: hosted.hosting).first)
+        }
+        func key(_ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: hosted.window.windowNumber,
+                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        }
+
+        let observer = try await reopen()
+        let row = try hosted.dragView(named: "task-1")
+        let inside = row.convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        observer.observe(try .syntheticClick(.leftMouseDown, at: inside, in: hosted.window))
+        observer.observe(try key(.command))
+        try await hosted.settle()
+        XCTAssertTrue(isPileOpen(in: hosted))
+
+        let titleBar = CGPoint(x: inside.x, y: hosted.window.frame.height - 4)
+        observer.observe(try .syntheticClick(.leftMouseDown, at: titleBar, in: hosted.window))
+        try await hosted.settle()
+        XCTAssertTrue(isPileOpen(in: hosted), "title bar above the sidebar")
+
+        observer.observe(try .syntheticClick(.leftMouseDown, at: CGPoint(x: 880, y: 200), in: hosted.window))
+        try await hosted.waitUntil { !self.isPileOpen(in: hosted) }
+        XCTAssertFalse(isPileOpen(in: hosted), "click")
+
+        let second = try await reopen()
+        try await hosted.waitUntil { hosted.window.firstResponder is AgentChatPasteTextView.Editor }
+        XCTAssertTrue(hosted.window.firstResponder is AgentChatPasteTextView.Editor)
+        second.observe(try key([]))
+        try await hosted.waitUntil { !self.isPileOpen(in: hosted) }
+        XCTAssertFalse(isPileOpen(in: hosted), "typing")
+    }
+
+    /// Opening an agent's card selects its host's own project rather than the one the hosts share.
+    func testAPileStaysFannedOutWhenItsProjectIsSelectedByOneHost() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: true)
+        defer { hosted.tearDown() }
+        try await makePile(in: hosted).onClick?()
+        try await hosted.waitUntil { self.isPileOpen(in: hosted) }
+        let member = try XCTUnwrap(stepRows(hosted).first { $0.row.row.path == "/remote/app" })
+        let memberProject = SidebarProjection.projectID(member.row.row)
+        XCTAssertNotEqual(memberProject, member.projectID)
+        hosted.harness.navigation.selectedProjectID = memberProject
+        try await hosted.settle()
+        XCTAssertTrue(isPileOpen(in: hosted))
+    }
+
+    /// A waking Mac's rows can arrive after one of them is selected.
+    func testARemoteWorktreeCountsAsOpenedOnceItsRowArrives() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 1, rail: true)
+        defer { hosted.tearDown() }
+        _ = try await makePile(in: hosted)
+        let harness = hosted.harness
+        let identity = RemoteMacIdentity(try XCTUnwrap(harness.remotes.savedRemoteMacs.first))
+        let main = try XCTUnwrap(harness.remotes.worktreePanesByRemote[identity]?.first)
+        harness.selectedRemote = (identity, "/remote/late")
+        try await hosted.settle()
+        let late = WorktreePanes(path: "/remote/late", displayName: "late", repoDisplayName: "Sidebar test", repositoryID: "repo",
+            displayBranch: "late", state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: nil, origin: main.origin, sidebar: .init(id: "far-late", projectID: "far:repo", isPinned: true))
+        harness.remoteRegistry.onPaneSnapshot(identity, [main, late])
+        try await hosted.waitUntil { harness.navigation.recentlyOpenedRowIDs.first?.hasSuffix("far-late") == true }
+        XCTAssertEqual(harness.navigation.recentlyOpenedRowIDs.first, MergedWorktreeList.identity(late))
+    }
+
+    func testExpandingAPileGivesUpThePendingRow() async throws {
+        let hosted = try await Hosted.make(pinnedCount: 0, taskCount: 3, rail: true)
+        defer { hosted.tearDown() }
+        let view = try await makePile(in: hosted)
         press(2, in: hosted)
         XCTAssertNotNil(hosted.harness.stepController.highlightedID)
         view.onClick?()

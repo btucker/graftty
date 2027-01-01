@@ -36,6 +36,8 @@ public struct WorktreeRowInputs {
     public var portBindings: [String: [PortBinding]]?
     /// This host serves Chat to paired viewers. The headless host does not.
     public var offersChat: Bool
+    /// This host runs `GitAutoTracking`. The headless host does not.
+    public var offersAutoTracking: Bool
     /// Nil while this host does not know yet.
     public var installedAgents: Set<TeamHookRuntime>?
 
@@ -52,10 +54,12 @@ public struct WorktreeRowInputs {
         ports: [WorktreePort] = [],
         portBindings: [String: [PortBinding]]? = nil,
         offersChat: Bool = false,
+        offersAutoTracking: Bool = false,
         installedAgents: Set<TeamHookRuntime>? = nil
     ) {
         self.installedAgents = installedAgents
         self.offersChat = offersChat
+        self.offersAutoTracking = offersAutoTracking
         self.origin = origin
         self.projectID = projectID
         self.displayName = displayName
@@ -123,6 +127,9 @@ extension WorktreePanes {
         var sidebar = SidebarHostNavigation.metadata(
             for: entry, projectID: inputs.projectID, folders: inputs.folders?.map(\.name) ?? [],
             repositoryPath: repo.path, folderIDs: inputs.folders?.map(\.id))
+        if inputs.offersAutoTracking, GitAutoTracking.menuTitle(worktree: entry, repo: repo) != nil {
+            sidebar.isAutoTracked = entry.autoTrackEnabled
+        }
         if entry.path == repo.path { sidebar.deletedWorktrees = repo.unmountedDeletions }
         if entry.customName != nil {
             if entry.path == repo.path {

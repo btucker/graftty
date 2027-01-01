@@ -1460,6 +1460,7 @@ struct GrafttyApp: App {
                             return (ZmxLauncher.sessionName(for: session), bindings)
                         }) : nil,
                         offersChat: true,
+                        offersAutoTracking: true,
                         installedAgents: installedAgents
                     ))
                     if includePairedChats {

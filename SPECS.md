@@ -626,6 +626,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
 
+**LAYOUT-2.378** When the user opens a pinned pile, the application shall fan it out and also select its most recently opened reachable host that still has the worktree on disk, or its first such host if none was opened before, unless one of its hosts is already selected.
+
+**LAYOUT-2.379** While a pinned pile is fanned out, when the user clicks, touches, or on Mac types outside the sidebar, the application shall collapse the pile; clicks and touches inside the sidebar and Command shortcuts shall leave it open.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -1467,6 +1471,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
 
 **GIT-6.20** If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting a merge, skip the attempt if the branch changed during the wait, and defer merging while a merge, cherry-pick, or revert remains pending.
+
+**GIT-6.21** While a connected host reports that it can auto-track a worktree, the application shall offer that worktree's auto-tracking toggle in its menu on paired Macs and mobile devices, and shall change the setting on the owning host.
 
 ## ATTN — Attention Notification System
 

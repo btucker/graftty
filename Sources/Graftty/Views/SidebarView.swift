@@ -404,8 +404,7 @@ struct SidebarView: View {
                           selectedRowID: currentID, localDeviceID: owner.deviceID, dirty: hasLocalEdits)
         }.filter {
             // The list doesn't draw a row it has no route to.
-            if case .unreachable = rowOwner($0.row) { return false }
-            return true
+            hasRoute($0.row)
         }
     }
 
@@ -448,6 +447,11 @@ struct SidebarView: View {
         if row.row.cloud != nil { return .cloud }
         if row.hostID == owner.deviceID { return .local }
         return remoteMacsModel.remoteMac(delivering: row.row).map(SidebarRowOwner.pairedMac) ?? .unreachable
+    }
+
+    private func hasRoute(_ row: MergedWorktreeRow) -> Bool {
+        if case .unreachable = rowOwner(row) { return false }
+        return true
     }
 
     private func hostedCloudAgent(_ row: MergedWorktreeRow, hostLabel: String?, projection: Projection) -> HostedWorktree {
@@ -733,7 +737,8 @@ struct SidebarView: View {
                             if current == nil { dragPreview.clearAll() }
                         }
                         .onChange(of: navigation.selectedProjectID) { _, selected in
-                            expandedPinnedPile = nil
+                            // Opening a pile's host can select the pile's own project.
+                            if expandedPinnedPile?.projectID != merged.selectedProjectID(for: selected) { expandedPinnedPile = nil }
                             // Only the rail swaps one project's sections for another's.
                             if showsProjectRail { queueDisclosure = queueDisclosure.keeping(selected: selected, in: merged) }
                             // Rows are identified by host and worktree (LAYOUT-2.233).
@@ -800,6 +805,10 @@ struct SidebarView: View {
         }
         // The source holds this view, which holds the controller.
         .onDisappear { stepController.source = nil }
+        // A waking host's rows arrive after its selection, so this follows the row rather than the selection.
+        .onChange(of: selectedRowID) { _, id in
+            if let id { navigation.recordOpened(id) }
+        }
         .onChange(of: selectedLocalWorktreePath) { old, new in
             rememberSelection(old)
             // STATE-2.13: leaving a worktree means its finished turn was seen.
@@ -838,6 +847,7 @@ struct SidebarView: View {
             guard showsProjectRail else { return }
             appState.sidebarWidth = max(current + 221, appState.sidebarWidth + current - previous)
         }
+        .background(SidebarOutsideInteraction(isObserving: expandedPinnedPile != nil) { expandedPinnedPile = nil })
         .themedSidebarSurface(theme.core)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleDrop(providers)
@@ -1472,6 +1482,10 @@ struct SidebarView: View {
             ifTileSettled {
                 stepController.cancel()
                 expandedPinnedPile = PinnedPileSelection(projectID: project.id, pileID: pile.id)
+                let openRowID = pile.rows.first(where: isOpenPinnedRow)?.id
+                if let row = pile.rowToOpen(openRowID: openRowID, recentRowIDs: navigation.recentlyOpenedRowIDs, hasRoute: hasRoute) {
+                    openMergedRow(row)
+                }
             }
         }
         let anchor = pile.slotAnchor
@@ -2433,10 +2447,8 @@ struct SidebarView: View {
         }
         if let title = GitAutoTracking.menuTitle(worktree: worktree, repo: repo) {
             let item = ClosureMenuItem(title: title) {
-                guard GitAutoTracking.setEnabled(!worktree.autoTrackEnabled, worktreeID: worktree.id, in: &appState.repos) else { return }
-                statsStore.autoTracking.reset(worktreePath: worktree.path)
-                statsStore.refresh(worktreePath: worktree.path, repoPath: repo.path, branch: worktree.branch)
-                statsStore.refreshAutoTracking(repoPath: repo.path)
+                GrafttyApp.setAutoTracking(!worktree.autoTrackEnabled, repositoryID: repo.path, worktreeID: worktree.path,
+                                           appState: $appState, statsStore: statsStore)
             }
             item.state = worktree.autoTrackEnabled ? .on : .off
             menu.addItem(item)

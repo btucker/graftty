@@ -15,6 +15,7 @@ struct PinnedTilePileTests {
         hostLabel: String,
         isMainCheckout: Bool = false,
         branch: String? = nil,
+        state: WorktreeWireState = .running,
         availability: HostAvailability = .reachable,
         rank: String? = nil,
         layout: PaneLayoutNode? = nil,
@@ -28,7 +29,7 @@ struct PinnedTilePileTests {
             displayName: name,
             repoDisplayName: "graftty",
             displayBranch: branch ?? (isMainCheckout ? "main" : name),
-            state: .running,
+            state: state,
             isMainCheckout: isMainCheckout,
             prBadge: nil,
             stats: nil,
@@ -175,6 +176,29 @@ struct PinnedTilePileTests {
         #expect(pile.fannedSubtitle(for: macbook) == nil)
         #expect(pile.fannedSubtitle(for: studio) == "release-1")
         #expect(pile.fannedSubtitle(for: emptyBranch) == nil)
+    }
+
+    @Test("@spec LAYOUT-2.378: When the user opens a pinned pile, the application shall fan it out and also select its most recently opened reachable host that still has the worktree on disk, or its first such host if none was opened before, unless one of its hosts is already selected.")
+    func openingAPilePicksItsMostRecentlyOpenedReachableHost() throws {
+        let rows = [
+            mergedRow(name: "release", hostID: "macbook", hostLabel: "MacBook"),
+            mergedRow(name: "release", hostID: "studio", hostLabel: "Studio"),
+            mergedRow(name: "release", hostID: "mini", hostLabel: "Mini", availability: .wakeable),
+        ]
+        let pile = PinnedTilePile(id: "name:release", rows: rows, isMainCheckout: false)
+        let (macbook, studio, mini) = (rows[0].id, rows[1].id, rows[2].id)
+
+        #expect(pile.rowToOpen(openRowID: "elsewhere", recentRowIDs: ["elsewhere", studio, macbook])?.id == studio)
+        #expect(pile.rowToOpen(openRowID: nil, recentRowIDs: [mini, studio])?.id == studio)
+        #expect(pile.rowToOpen(openRowID: nil, recentRowIDs: [])?.id == macbook)
+        #expect(pile.rowToOpen(openRowID: macbook, recentRowIDs: [macbook, studio]) == nil)
+        #expect(pile.rowToOpen(openRowID: nil, recentRowIDs: [macbook], hasRoute: { $0.id != macbook })?.id == studio)
+        let deleted = mergedRow(name: "release", hostID: "laptop", hostLabel: "Laptop", state: .stale)
+        let partlyDeleted = PinnedTilePile(id: "name:release", rows: [deleted, rows[1]], isMainCheckout: false)
+        #expect(partlyDeleted.rowToOpen(openRowID: nil, recentRowIDs: [deleted.id])?.id == studio)
+        #expect(partlyDeleted.rowToOpen(openRowID: nil, recentRowIDs: [])?.id == studio)
+        let asleep = PinnedTilePile(id: "name:release", rows: [rows[2]], isMainCheckout: false)
+        #expect(asleep.rowToOpen(openRowID: nil, recentRowIDs: [mini]) == nil)
     }
 
     @Test func aggregateStateSurfacesHighestPriorityAcrossHosts() {
