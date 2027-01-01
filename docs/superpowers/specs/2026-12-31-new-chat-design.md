@@ -349,7 +349,7 @@ pane's launch command. It keeps running when Graftty quits or updates.
 
 ### Chat, Terminal and where Claude runs
 
-*(Proposed on 2026-12-31, waiting for the user's answer.)* These are two things:
+Decided by the user on 2026-12-31. These are two things:
 
 - **The Chat and Terminal switch changes only this device's view**, for every agent, as
   designed in `ui-toggle-mode-change`. Flipping it never restarts anything.
