@@ -97,7 +97,7 @@ struct AskSheet: View {
                         Text(lift.name).askText(metrics.shared.small)
                         if stop != .title { Image(systemName: stop == .full ? "chevron.down" : "chevron.up").font(.system(size: metrics.shared.detail.size)) }
                     }
-                    .foregroundStyle(style.palette.yours)
+                    .foregroundStyle(style.palette.link)
                     .frame(minHeight: metrics.shared.mainButtonTarget).contentShape(Rectangle())
                 }
                 .buttonStyle(AskPressStyle())

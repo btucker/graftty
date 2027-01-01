@@ -42,7 +42,7 @@ struct AskViewTests {
         }
 
         init(_ events: [ConversationEvent], size: CGSize, host agent: AskHost, readBack: CGFloat = 0, movesSlowly: Bool = false,
-             outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
+             theme: GhosttyThemeColors = .fallback, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted }) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
             _ = deriver.apply(events)
@@ -57,8 +57,8 @@ struct AskViewTests {
             window.isReleasedWhenClosed = false
             let list = list
             let screen = ConversationScreen(model: model, slots: .init(
-                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: .fallback)) },
-                box: { AnyView(TestBox(model: $0)) }), theme: .fallback)
+                list: { _ in AnyView(list.view(readBack: readBack)) }, question: { AnyView(AskView(model: $0, theme: theme)) },
+                box: { AnyView(TestBox(model: $0)) }), theme: theme)
             let store = store, moment = moment
             func root(_ size: CGSize) -> some View {
                 AtMoment(moment: moment, host: agent, screen: screen).environment(store).environment(\.accessibilityEnabled, true)
@@ -232,9 +232,10 @@ struct AskViewTests {
     private nonisolated static let wide = CGSize(width: 1000, height: 700), narrow = CGSize(width: 393, height: 700)
 
     private func withChat(_ events: [ConversationEvent], size: CGSize = wide, host: AskHost = .init(agentName: "Claude"), readBack: CGFloat = 0,
-                          movesSlowly: Bool = false, outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
+                          movesSlowly: Bool = false, theme: GhosttyThemeColors = .fallback,
+                          outcome: @escaping @Sendable (ConversationCommand) -> ConversationOutcome = { _ in .accepted },
                           _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, outcome: outcome)
+        let chat = await Chat(events, size: size, host: host, readBack: readBack, movesSlowly: movesSlowly, theme: theme, outcome: outcome)
         defer { chat.close() }
         try await body(chat)
     }
@@ -299,6 +300,18 @@ struct AskViewTests {
             #expect(!chat.moment.isEarlier)
             #expect(chat.says("Send “Merge”"))
         }
+    }
+
+    @Test(arguments: [wide, narrow]) func aLongQuestionFoldsToOneLineToo(size: CGSize) async throws {
+        var places: [CGRect] = []
+        for text in ["Now?", Array(repeating: "Should the release wait", count: 40).joined(separator: " ")] {
+            try await withChat(ask(.init(kind: .question, questions: [.init(id: "q", text: text, options: [.init(label: "Yes")])])), size: size) { chat in
+                chat.moment.isEarlier = true
+                await chat.settle()
+                places.append(try #require(chat.frame("open")))
+            }
+        }
+        #expect(places[0] == places[1])
     }
 
     @Test func aQuestionTheUserFoldedStaysFoldedAfterAnEarlierMoment() async throws {
@@ -423,6 +436,20 @@ struct AskViewTests {
             let end = try #require(chat.frame("next.dismiss")).maxX
             #expect(end <= ConversationMetrics.maximumBoxWidth)
         }
+    }
+
+    @Test(arguments: [wide, narrow]) func aLongQuestionOfTheNextAgentTakesOneLine(size: CGSize) async throws {
+        let question = ask(.init(kind: .question, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes")])]))
+        var places: [CGRect] = []
+        for text in ["Now?", Array(repeating: "Should the release wait", count: 40).joined(separator: " ")] {
+            try await withChat(question, size: size, host: .init(agentName: "Claude", next: .init(name: "main", question: text), openNext: {})) { chat in
+                await chat.press("choice.0.0")
+                await chat.press("send")
+                await chat.arrives(.record(.init(id: "ask", turnID: "turn-1", actor: .agent, body: .ask(.init(kind: .question, state: .answered(summary: "Yes"))))))
+                places.append(try #require(chat.frame("next.dismiss")))
+            }
+        }
+        #expect(places[0] == places[1])
     }
 
     @Test(arguments: [wide, narrow]) func aFailedAnswerOffersARestartAsAMessage(size: CGSize) async throws {
@@ -656,8 +683,9 @@ struct AskViewTests {
     }
 
     @Test func theButtonThatRaisesThePlanHasTheColorOfALink() async throws {
-        try await withChat(SampleConversation.plan.events, size: Self.narrow) { chat in
-            let isLink = try chat.draws(ConversationPalette(theme: .fallback).yours, in: #require(chat.frame("lift")))
+        let theme = GhosttyThemeColors(backgroundRGB: .init(r: 0.25, g: 0.25, b: 0.25), foregroundRGB: .init(r: 1, g: 1, b: 1))
+        try await withChat(SampleConversation.plan.events, size: Self.narrow, theme: theme) { chat in
+            let isLink = try chat.draws(ConversationPalette(theme: theme).link, in: #require(chat.frame("lift")))
             #expect(isLink)
         }
     }

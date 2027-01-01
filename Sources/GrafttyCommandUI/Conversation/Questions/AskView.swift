@@ -166,7 +166,7 @@ struct AskBar: View {
         HStack(spacing: metrics.buttonInset) {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Needs you").askText(metrics.shared.detail).foregroundStyle(style.palette.needsYou)
-                Text(title).askText(metrics.shared.body).foregroundStyle(style.palette.text)
+                Text(title).askText(metrics.shared.body).foregroundStyle(style.palette.text).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -203,7 +203,7 @@ public struct AskOffer: View {
                 if let next = host.next {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(next.name).askText(shared.body, ConversationMetrics.strong).foregroundStyle(style.palette.text)
-                        Text(next.question).askText(shared.small).foregroundStyle(style.palette.needsYou)
+                        Text(next.question).askText(shared.small).foregroundStyle(style.palette.needsYou).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
