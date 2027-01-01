@@ -332,12 +332,11 @@ struct ConversationListTests {
         #expect(list.engine.readingLine?.offset == line.offset)
     }
 
-    @Test func loadsBackAlsoWhenTheConnectionWasLostMeanwhile() async throws {
+    @Test func aConnectionLostWhileLoadingBackLeavesThePageAtItsEnd() async throws {
         let (updates, continuation) = AsyncStream<ConversationUpdate>.makeStream()
         let asked = Asked(isHeld: true), commands = Commands()
         let model = await paged(readRowID: "r15", asked: asked, commands: commands, updates: updates)
         let (window, list) = try show(model) { true }
-        defer { close(window) }
         for _ in 0 ..< 200 where await asked.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         continuation.finish()
         try await wait(in: window) { model.connection == .lost }
@@ -348,9 +347,11 @@ struct ConversationListTests {
         }
         await model.open()
         try await wait(in: window) { list.engine.parts.filter(\.setting.startsNew).map(\.id) == ["r16"] }
-        #expect(list.engine.readingLine?.rowID == "r16")
-        for _ in 0 ..< 400 where await commands.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await commands.all.first == .read(rowID: "r28"))
+        #expect(list.engine.isFollowing, "The reader can already read there")
+        close(window)
+        window.contentView = nil
+        for _ in 0 ..< 20 where await commands.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await commands.all.isEmpty, "Nobody saw the rows from r16 on")
     }
 
     @Test func whatCameDuringALostConnectionIsNewAndNotRead() async throws {

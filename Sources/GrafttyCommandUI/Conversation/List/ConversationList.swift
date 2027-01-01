@@ -169,6 +169,8 @@ private struct ConversationListHost {
         private var hold = ConversationFoldHold()
         private var host: ConversationListHost?
         private var hasOpened = false
+        /// The connection was lost before the list knew what is new, so the reader began at the end.
+        private var staysAtEnd = false
         private var newRowID: String?
         private var reading = ConversationReading()
         /// What the host knows from this view, also before it says so.
@@ -193,7 +195,7 @@ private struct ConversationListHost {
                 } else if !hasOpened {
                     hasOpened = true
                     newRowID = firstNew(host)
-                    if host.model.follow == .latest, !engine.isJumping, let newRowID {
+                    if host.model.follow == .latest, !staysAtEnd, !engine.isJumping, let newRowID {
                         host.place.wentElsewhere()
                         engine.restore(rowID: newRowID, offset: 0)
                     }
@@ -227,6 +229,7 @@ private struct ConversationListHost {
         /// The last row the user read can be in a part that is not loaded, also after a reconnection brought a new page.
         private func findWhatWasRead(_ host: ConversationListHost, _ view: ConversationListView) {
             guard host.isLive else {
+                staysAtEnd = true
                 searching?.cancel()
                 return searching = nil
             }
