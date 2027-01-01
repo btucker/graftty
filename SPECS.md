@@ -6596,6 +6596,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
 
+**CHAT-3.35** When the user takes a message back and then sends it again, the application shall pass it to the agent again.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.

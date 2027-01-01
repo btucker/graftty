@@ -526,6 +526,48 @@ struct ConversationSessionTests {
         #expect(await connection.performed.count == 2)
     }
 
+    private static let withdrawal = ConversationCommand.takeBack(id: "m1")
+
+    @Test("@spec CHAT-3.35: When the user takes a message back and then sends it again, the application shall pass it to the agent again.")
+    func aMessageTakenBackCanBeSentAgain() async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        for command in [Self.release, Self.withdrawal, Self.release, Self.release] {
+            #expect(await session.perform(command) == .accepted)
+        }
+        #expect(await connection.performed == [Self.release, Self.withdrawal, Self.release])
+    }
+
+    @Test(arguments: [ConversationOutcome.refused("It was read."), .uncertain])
+    func aMessageThatWasNotTakenBackIsNotSentAgain(answer: ConversationOutcome) async throws {
+        let connection = ScriptedConnection { $0 == Self.withdrawal ? answer : .accepted }
+        let session = try await session(connection)
+        for (command, outcome) in [(Self.release, .accepted), (Self.withdrawal, answer), (Self.release, .accepted)] as [(ConversationCommand, ConversationOutcome)] {
+            #expect(await session.perform(command) == outcome)
+        }
+        #expect(await connection.performed == [Self.release, Self.withdrawal])
+    }
+
+    @Test func aMessageSentAgainWhileItIsTakenBackIsSentOnce() async throws {
+        let gate = Gate()
+        let connection = ScriptedConnection {
+            if $0 == Self.withdrawal { await gate.wait() }
+            return .accepted
+        }
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        async let takenBack = session.perform(Self.withdrawal)
+        while !Task.isCancelled, await connection.performed.count < 2 { await Task.yield() }
+        connection.emit(message(.queued), message(.held(blocked: nil)))
+        await session.waitForDelivery(.held(blocked: nil), of: "m1")
+        #expect(await session.perform(Self.release) == .accepted)
+        await gate.open()
+        #expect(await takenBack == .accepted)
+        #expect(await session.perform(Self.release) == .accepted)
+        #expect(await connection.performed == [Self.release, Self.withdrawal, Self.release])
+    }
+
     @Test func detailComesInPartsThatFitAFrame() async throws {
         let output = Data((0..<1_200_000).map { UInt8(truncatingIfNeeded: $0) })
         let session = try await session(ScriptedConnection(details: ["s1": output]))
