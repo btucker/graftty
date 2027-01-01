@@ -116,6 +116,9 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
             queueAction(submissionID, on: context) { await $0.promoteQueued(binding, submissionID) }
         case .editQueued(let binding, let submissionID, let text):
             queueAction(submissionID, on: context) { await $0.editQueued(binding, submissionID, text) }
+        case .conversation:
+            // No host serves the conversation yet, so no viewer can have attached to it.
+            close(context)
         case .interrupt(let binding):
             guard features.contains(.midTurnSteering) else { close(context); return }
             let connection = connection
@@ -187,7 +190,9 @@ public final class AgentChatChannelHandler: ChannelInboundHandler, @unchecked Se
         guard let body = try? JSONEncoder.shared.encode(message) else { return false }
         do {
             try await channel.eventLoop.flatSubmit { [self] () -> EventLoopFuture<Void> in
-                guard !inactive else { return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
+                guard !inactive, features.allows(message) else {
+                    return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
+                }
                 return channel.writeAndFlush(channel.allocator.buffer(bytes: body))
             }.get()
             return true

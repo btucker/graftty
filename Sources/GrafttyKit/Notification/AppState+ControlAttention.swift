@@ -248,7 +248,7 @@ public extension AppState {
     mutating func recordAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                        reason: AgentHookAttentionReason, sessionID: String?,
                                        paneSessionName: String?, subagentID: String? = nil, toolCall: String? = nil,
-                                       action: String? = nil, now: Date = Date()) -> AgentStopNotificationContent? {
+                                       promptID: UUID? = nil, action: String? = nil, now: Date = Date()) -> AgentStopNotificationContent? {
         guard let sessionKey = AgentHookAttentionIdentity.key(
             runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID
         ), let index = indices(forWorktreePath: callerPath) else { return nil }
@@ -259,7 +259,8 @@ public extension AppState {
         let worktreeName = WorktreeNameSanitizer.sanitize(worktree.branch)
         let attention = Attention(
             text: AgentStopNotification.attentionText(runtime: runtime, reason: reason, action: action),
-            timestamp: now, source: .agentStop, providerSessionKey: providerSessionKey
+            timestamp: now, source: .agentStop, providerSessionKey: providerSessionKey,
+            toolCall: subagentID == nil ? toolCall : nil, promptID: promptID, reason: reason
         )
         let pane: PaneSlotID?
         switch AgentStopAttentionTarget.resolve(worktree: worktree, paneSessionName: paneSessionName) {
@@ -284,18 +285,116 @@ public extension AppState {
     /// Provider progress clears `.agentStop` attention owned by the same session (AGENT-3.4).
     /// A prompt from the user also dismisses that agent's unread notices (CONTEXT-103).
     mutating func clearAgentAttention(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
-                                      sessionID: String?, userPrompted: Bool = false, progressedAt: Date = Date()) {
+                                      sessionID: String?, userPrompted: Bool = false, ended: AgentPromptEnd = .all,
+                                      progressedAt: Date = Date()) {
         let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID)
-        clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, progressedAt: progressedAt)
+        clearAgentStopAttention(worktreePath: callerPath, providerSessionKey: key, ended: ended, progressedAt: progressedAt)
+        endPrompts(ended, callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, at: progressedAt)
         if userPrompted {
             updateWorktree(atPath: callerPath) { $0.dismissNotices(promptedSessionKey: key, at: progressedAt) }
         }
     }
 
+    /// Ends the agent's own prompts wherever its pane is (AGENT-3.70).
+    @discardableResult
+    mutating func endPrompts(_ end: AgentPromptEnd, callerAgentID: String?, runtime: TeamHookRuntime,
+                             sessionID: String?, at date: Date = Date()) -> Bool {
+        guard let key = AgentHookAttentionIdentity.key(
+            runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID) else { return false }
+        return updateEveryWorktree { $0.endPrompts(end, ownedBy: key, at: date) }
+    }
+
+    var openPromptSessionKeys: Set<String> {
+        Set(repos.flatMap(\.worktrees).flatMap(\.openPromptSessionKeys))
+    }
+
+    @discardableResult
+    mutating func endPrompts(observed: [String: AgentPromptObservation]) -> Bool {
+        var changed = false
+        for (key, observation) in observed {
+            changed = updateEveryWorktree { $0.endPrompts(observed: observation, ownedBy: key) } || changed
+        }
+        return changed
+    }
+
+    /// Ends the prompts that cannot outlive this Stop.
+    @discardableResult
+    mutating func endStoppedTurnPrompts(callerAgentID: String?, runtime: TeamHookRuntime, sessionID: String?,
+                                        paneSessionName: String?, subagentsRunning: Bool, agentsInFlight: Bool?,
+                                        at date: Date = Date()) -> Bool {
+        let ownEnded = AgentHookAttentionTransition.stopEndsOwnPrompts(runtime: runtime, subagentsRunning: subagentsRunning)
+            && endPrompts(.all, callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, at: date)
+        if ownEnded {
+            observePromptWaiting(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, paneSessionName: paneSessionName)
+        }
+        let subagentsEnded = !subagentsRunning && agentsInFlight == false
+            && clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, progressedAt: date)
+        return ownEnded || subagentsEnded
+    }
+
+    /// Matches the pane's managed agent to its own prompt, which a sibling tool call leaves open.
+    mutating func observePromptWaiting(callerAgentID: String?, runtime: TeamHookRuntime, sessionID: String?,
+                                       paneSessionName: String?) {
+        guard let paneSessionName,
+              let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID),
+              let path = OpenResourceRouting.worktree(path: "", paneSessionName: paneSessionName, state: self)?.path else { return }
+        updateWorktree(atPath: path) { worktree in
+            guard let slot = worktree.paneSlot(forSessionName: paneSessionName),
+                  let index = worktree.agents.firstIndex(where: {
+                      $0.paneSlotID == slot && ((callerAgentID != nil && $0.nativeAgentID == callerAgentID)
+                          || (sessionID != nil && $0.providerSessionID == sessionID))
+                  }) else { return false }
+            var agent = worktree.agents[index]
+            guard agent.observeWaiting(worktree.hasOpenPrompt(in: slot, ownedBy: key)) else { return false }
+            worktree.agents[index] = agent
+            return true
+        }
+    }
+
+    /// Whether the agent's own prompt is still open once `event` is applied. Its
+    /// pane must not turn busy then, because a busy pane hides its open request.
+    func staysWaiting(after event: TeamHookEvent, toolCall: String?, subagentsRunning: Bool, callerAgentID: String?,
+                      runtime: TeamHookRuntime, sessionID: String?, paneSessionName: String, at date: Date = Date()) -> Bool {
+        guard let key = AgentHookAttentionIdentity.key(runtime: runtime, sessionID: sessionID, callerAgentID: callerAgentID),
+              var worktree = OpenResourceRouting.worktree(path: "", paneSessionName: paneSessionName, state: self),
+              let slot = worktree.paneSlot(forSessionName: paneSessionName),
+              worktree.hasOpenPrompt(in: slot, ownedBy: key) else { return false }
+        if event == .stop,
+           !AgentHookAttentionTransition.stopEndsOwnPrompts(runtime: runtime, subagentsRunning: subagentsRunning) { return true }
+        worktree.endPrompts(AgentHookAttentionTransition.endedPrompts(event: event, toolCall: toolCall), ownedBy: key, at: date)
+        return worktree.hasOpenPrompt(in: slot, ownedBy: key)
+    }
+
+    /// Applies a hook that only raises or ends prompts.
+    @discardableResult
+    mutating func applyPromptHook(_ request: TeamHookRequest, at date: Date = Date())
+        -> (AgentStopNotificationContent, String)? {
+        guard request.subagentID == nil else { return applySubagentHook(request, at: date) }
+        var notification: (AgentStopNotificationContent, String)?
+        if let reason = request.attentionReason {
+            notification = recordOwnPrompt(request, reason: reason, at: date)
+        } else if request.endsPrompts == true {
+            endPrompts(.all, callerAgentID: request.callerAgentID, runtime: request.runtime, sessionID: request.sessionID, at: date)
+        }
+        observePromptWaiting(callerAgentID: request.callerAgentID, runtime: request.runtime,
+                             sessionID: request.sessionID, paneSessionName: request.paneSessionName)
+        return notification
+    }
+
+    /// The pane keeps the prompt when the agent works in another directory (AGENT-3.70).
+    internal mutating func recordOwnPrompt(_ request: TeamHookRequest, reason: AgentHookAttentionReason, at date: Date = Date())
+        -> (AgentStopNotificationContent, String)? {
+        let path = OpenResourceRouting.worktree(path: request.callerWorktree,
+            paneSessionName: request.paneSessionName, state: self)?.path ?? request.callerWorktree
+        return recordAgentAttention(callerPath: path, callerAgentID: request.callerAgentID, runtime: request.runtime,
+            reason: reason, sessionID: request.sessionID, paneSessionName: request.paneSessionName,
+            toolCall: request.toolCall, promptID: request.promptID, action: request.attentionAction, now: date)
+            .map { ($0, path) }
+    }
+
     /// Directory changes do not transfer the pane. Route both the overlay and
     /// the notification to its live owner, even when the project path differs.
-    @discardableResult
-    mutating func applySubagentHook(_ request: TeamHookRequest, at date: Date = Date())
+    private mutating func applySubagentHook(_ request: TeamHookRequest, at date: Date)
         -> (AgentStopNotificationContent, String)? {
         guard request.runtime == .claude, let child = request.subagentID, !child.isEmpty else { return nil }
         guard let reason = request.subagentAttentionReason else {

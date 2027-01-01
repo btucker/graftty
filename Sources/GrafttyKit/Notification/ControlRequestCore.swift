@@ -124,8 +124,8 @@ public enum ControlRequestCore {
             return await teamMembers(callerPath: callerPath, worktree: worktree, repo: repo, platform: platform)
         case .teamList(let callerPath):
             return await teamMembers(callerPath: callerPath, worktree: nil, repo: nil, platform: platform)
-        case .teamHook(let request) where request.subagentID != nil:
-            return subagentHook(request, platform: platform)
+        case .teamHook(let request) where request.subagentID != nil || request.endsPrompts == true:
+            return promptHook(request, platform: platform)
         case .teamHook(let request):
             platform.providerActivity(path: request.callerWorktree, paneSessionName: request.paneSessionName,
                                       sessionID: request.sessionID, activity: request.providerSleepActivity ?? .unknown,
@@ -133,7 +133,7 @@ public enum ControlRequestCore {
             return await teamHook(callerPath: request.callerWorktree, callerAgentID: request.callerAgentID,
                                   runtime: request.runtime, event: request.event, sessionID: request.sessionID,
                                   paneSessionName: request.paneSessionName, attentionReason: request.attentionReason,
-                                  attentionAction: request.attentionAction,
+                                  prompt: request,
                                   stopHookActive: request.stopHookActive, turnID: request.turnID, fallbackReport: request.fallbackReport,
                                   subagentsRunning: request.subagentsRunning, agentsInFlight: request.agentsInFlight,
                                   contextRequired: request.contextRequired == true, platform: platform)
@@ -265,7 +265,8 @@ public enum ControlRequestCore {
                                           attentionReason: AgentHookAttentionReason?, subagentsRunning: Bool = false,
                                           platform: any ControlPlatform) {
         guard let paneSessionName,
-              platform.state.worktree(forPath: callerPath)?.paneSlot(forSessionName: paneSessionName) != nil else { return }
+              OpenResourceRouting.hasPane(paneSessionName, path: callerPath, isPrompt: attentionReason != nil,
+                                          state: platform.state) else { return }
         platform.recordHookLiveness(runtime: runtime, event: event, sessionID: sessionID,
                                     paneSessionName: paneSessionName, attentionReason: attentionReason,
                                     subagentsRunning: subagentsRunning)
@@ -487,10 +488,11 @@ public enum ControlRequestCore {
 
     /// AGENT-3.61: a subagent's hook only raises or clears its own prompt. It
     /// carries the parent's session ID, so the full path would report parent
-    /// activity and could register the subagent as the pane's agent.
-    private static func subagentHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
+    /// activity and could register the subagent as the pane's agent. An agent's
+    /// own finished batch likewise only ends its prompts.
+    private static func promptHook(_ request: TeamHookRequest, platform: any ControlPlatform) -> ResponseMessage {
         let revisionBefore = platform.state.persistenceRevision
-        if let (notification, path) = platform.state.applySubagentHook(request) {
+        if let (notification, path) = platform.state.applyPromptHook(request) {
             platform.postAgentNotification(notification, worktreePath: path)
         }
         if platform.state.persistenceRevision != revisionBefore {
@@ -501,7 +503,7 @@ public enum ControlRequestCore {
 
     private static func teamHook(callerPath: String, callerAgentID: String?, runtime: TeamHookRuntime,
                                  event: TeamHookEvent, sessionID: String?, paneSessionName: String?,
-                                 attentionReason: AgentHookAttentionReason?, attentionAction: String?, stopHookActive: Bool, turnID: String?,
+                                 attentionReason: AgentHookAttentionReason?, prompt: TeamHookRequest, stopHookActive: Bool, turnID: String?,
                                  fallbackReport: AttentionFileRecapEvent?, subagentsRunning: Bool, agentsInFlight: Bool?,
                                  contextRequired: Bool,
                                  platform: any ControlPlatform) async -> ResponseMessage {
@@ -522,9 +524,15 @@ public enum ControlRequestCore {
                 handoff.confirmedAt(worktree: callerPath, agentID: callerAgentID)
             }
         }
-        recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
-                           paneSessionName: paneSessionName, attentionReason: attentionReason,
-                           subagentsRunning: subagentsRunning, platform: platform)
+        let staysWaiting = attentionReason == nil && paneSessionName.map {
+            platform.state.staysWaiting(after: event, toolCall: prompt.toolCall, subagentsRunning: subagentsRunning,
+                                        callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID, paneSessionName: $0)
+        } == true
+        if !staysWaiting {
+            recordHookLiveness(callerPath: callerPath, runtime: runtime, event: event, sessionID: sessionID ?? callerAgentID,
+                               paneSessionName: paneSessionName, attentionReason: attentionReason,
+                               subagentsRunning: subagentsRunning, platform: platform)
+        }
         let revisionBefore = platform.state.persistenceRevision
         func checkDue() -> Bool {
             let worktree = platform.state.worktree(forPath: callerPath)
@@ -538,8 +546,9 @@ public enum ControlRequestCore {
         case .recordStoppedTurn:
             // Saved here because a Stop that asks for a recap returns before the save below.
             // The turn is finished even if this save fails, so record it; the next save includes the clear.
-            if !subagentsRunning, agentsInFlight == false,
-               platform.state.clearSubagentAttention(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID) {
+            if platform.state.endStoppedTurnPrompts(callerAgentID: callerAgentID, runtime: runtime, sessionID: sessionID,
+                                                    paneSessionName: paneSessionName, subagentsRunning: subagentsRunning,
+                                                    agentsInFlight: agentsInFlight) {
                 try? platform.stateDidChange()
             }
             var consumedFallbackReportedAt: Date?
@@ -574,11 +583,9 @@ public enum ControlRequestCore {
                                   stoppedAt: Date(), recapReportedAt: reportedAt, turnID: turnID, platform: platform)
             }
         case .record(let reason):
-            if let notification = platform.state.recordAgentAttention(
-                callerPath: callerPath, callerAgentID: callerAgentID, runtime: runtime, reason: reason,
-                sessionID: sessionID, paneSessionName: paneSessionName, action: attentionAction
-            ) {
-                platform.postAgentNotification(notification, worktreePath: callerPath)
+            if let (notification, path) = platform.state.recordOwnPrompt(
+                prompt, reason: reason, at: min(prompt.askedAt ?? .distantFuture, Date())) {
+                platform.postAgentNotification(notification, worktreePath: path)
             }
         case .clear:
             if event == .sessionStart || event == .userPromptSubmit {
@@ -591,27 +598,16 @@ public enum ControlRequestCore {
             // The hook carries no prompt text, so it cannot tell the user's prompt from a teammate's
             // delivered message: the staged progress event dismisses notices instead (CONTEXT-103).
             platform.state.clearAgentAttention(callerPath: callerPath, callerAgentID: callerAgentID,
-                                                  runtime: runtime, sessionID: sessionID)
+                                                  runtime: runtime, sessionID: sessionID,
+                                                  ended: AgentHookAttentionTransition.endedPrompts(event: event, toolCall: prompt.toolCall))
         case .none:
             break
         }
-        if let index = platform.state.indices(forWorktreePath: callerPath), let session = paneSessionName,
-           let slot = platform.state.repos[index.repo].worktrees[index.worktree].paneSlot(forSessionName: session),
-           let ai = platform.state.repos[index.repo].worktrees[index.worktree].agents.firstIndex(where: {
-               $0.paneSlotID == slot && $0.nativeAgentID == callerAgentID && callerAgentID != nil
-           }) {
-            let targetWaiting: Bool?
-            switch action {
-            case .record: targetWaiting = true
-            case .clear: targetWaiting = false
-            case .none, .recordStoppedTurn: targetWaiting = nil
-            }
-            if let waiting = targetWaiting {
-                var agent = platform.state.repos[index.repo].worktrees[index.worktree].agents[ai]
-                if agent.observeWaiting(waiting) {
-                    platform.state.repos[index.repo].worktrees[index.worktree].agents[ai] = agent
-                }
-            }
+        switch action {
+        case .record, .clear:
+            platform.state.observePromptWaiting(callerAgentID: callerAgentID, runtime: runtime,
+                                                sessionID: sessionID, paneSessionName: paneSessionName)
+        case .none, .recordStoppedTurn: break
         }
         // Only persist when the hook actually mutated AppState, so no-op tool
         // hooks neither bump persistenceRevision nor schedule a save.

@@ -16,11 +16,15 @@ import Foundation
 /// skip per-Stop lifecycle work that should only run for a top-level agent;
 /// a subagent's end only clears its own prompts (AGENT-3.61). So does
 /// `PostToolBatch`, registered with the PostToolUse command: the top-level
-/// agent's own batches must not repeat that hook's work.
+/// agent's own batch ends its prompts (AGENT-3.69) but must not repeat that hook's work.
 public enum AgentStopHookFilter {
     public static func isSubagentStop(stdinJSON: [String: Any]) -> Bool {
         stdinJSON["agent_id"] is String
             || ["SubagentStop", "PostToolBatch"].contains(stdinJSON["hook_event_name"] as? String)
+    }
+
+    public static func endsOwnBatch(stdinJSON: [String: Any]) -> Bool {
+        !(stdinJSON["agent_id"] is String) && stdinJSON["hook_event_name"] as? String == "PostToolBatch"
     }
 
     /// The subagent whose own attention this hook raises or clears, or nil when
@@ -46,7 +50,8 @@ public enum AgentStopHookFilter {
     /// user can edit a proposed diff, so an edit matches by file.
     /// https://code.claude.com/docs/en/hooks#permissionrequest-input
     public static func toolCallKey(stdinJSON: [String: Any]) -> String? {
-        guard let toolName = stdinJSON["tool_name"] as? String else { return nil }
+        guard let toolName = stdinJSON["tool_name"] as? String
+            ?? (stdinJSON["toolCall"] as? [String: Any])?["name"] as? String else { return nil }
         let isQuestion = AgentHookAttentionClassifier.reason(
             runtime: .claude, event: .preToolUse, stdinJSON: stdinJSON) != nil
         var input = isQuestion ? [:] : stdinJSON["tool_input"] as? [String: Any] ?? [:]

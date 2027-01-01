@@ -18,7 +18,26 @@ public final class AddWorktreeFormController {
     public var branchMode: BranchMode = .newBranch
     public var newBranchName: String
     public var existingSelection: BranchPickerEntry?
-    public var agent = WorktreeAgentConfiguration()
+    public var agent = WorktreeAgentConfiguration() {
+        didSet {
+            if oldValue.provider != agent.provider || oldValue.launchAgent != agent.launchAgent {
+                copyRunnerConfiguration = false
+            }
+        }
+    }
+    var copyRunnerConfiguration = false {
+        didSet {
+            if !copyRunnerConfiguration { overwriteExistingSkills = false }
+        }
+    }
+    var overwriteExistingSkills = false
+
+    func providerToCopy(defaultProvider: TeamHookRuntime?, supportsPlugins: Bool) -> TeamHookRuntime? {
+        guard copyRunnerConfiguration, agent.launchAgent,
+              let provider = agent.provider.flatMap(TeamHookRuntime.init(rawValue:)) ?? defaultProvider,
+              supportsPlugins || provider == .claude else { return nil }
+        return provider
+    }
 
     /// Tracks whether the branch field is still mirroring the worktree
     /// name. Once the user types something different in the branch field

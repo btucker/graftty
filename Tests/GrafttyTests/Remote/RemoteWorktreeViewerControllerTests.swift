@@ -1288,15 +1288,13 @@ private final class ViewerHarness {
     /// promotions have run. Bounded, with no wall-clock waits; a viewer
     /// that keeps working past the bound is a test failure.
     ///
-    /// Every task involved (the controller's, the fake pane-control and
-    /// open tasks) is main-actor isolated, so a resumed continuation is
-    /// enqueued on the main executor ahead of this loop's next turn; the
-    /// longest chain (response, handler, dispatch, surface open) is a few
-    /// hops, well inside 20 quiet turns. Positive waits on a request use
-    /// `until` instead.
+    /// A resumed continuation can reach the main actor thousands of turns
+    /// late, so turns are quiet only once every fired sleeper has woken.
+    /// Positive waits on a request use `until` instead.
     func settle() async {
         var quietTurns = 0
         for _ in 0..<2_000 {
+            while clock.waking > 0 { await Task.yield() }
             let before = activity
             await Task.yield()
             surfaces.drainFirstResponders()
@@ -1349,21 +1347,25 @@ private final class ViewerErrorLog {
 @MainActor
 private final class ManualViewerClock {
     private(set) var requested: [Duration] = []
+    private(set) var waking = 0
     private var sleepers: [(Duration, CheckedContinuation<Void, Never>)] = []
 
     func sleep(_ duration: Duration) async {
         requested.append(duration)
         await withCheckedContinuation { sleepers.append((duration, $0)) }
+        waking -= 1
     }
 
     func fireNext(_ duration: Duration) {
         guard let index = sleepers.firstIndex(where: { $0.0 == duration }) else { return }
+        waking += 1
         sleepers.remove(at: index).1.resume()
     }
 
     func fire(_ duration: Duration) {
         let due = sleepers.filter { $0.0 == duration }
         sleepers.removeAll { $0.0 == duration }
+        waking += due.count
         due.forEach { $0.1.resume() }
     }
 }

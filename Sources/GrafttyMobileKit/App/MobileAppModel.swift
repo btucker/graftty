@@ -53,6 +53,9 @@ public final class MobileAppModel {
     public var latestWorktrees: [WorktreePanes] = []
     /// Shared by the iPhone Projects list and each pushed project list.
     let worktreeList = MobileWorktreeListSession()
+    /// Command+Up and Command+Down in this window's iPad sidebar. Here rather than
+    /// in the layout so notifications and links can cancel a row waiting to open.
+    var stepController = SidebarStepController()
     /// Preserve the compact picker across layout changes before iPad data loads.
     /// A different selected project invalidates this fallback; host switches clear it.
     var worktreePickerProject: SidebarProject?

@@ -115,9 +115,11 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout_seconds)
+            # SIGTERM can arrive after Python checks for signals but before
+            # select blocks. Return to the interpreter even if neither pipe moves.
             readable, writable, _ = select.select(
                 [process.stdout] if not pending and not ended else [],
-                [output_fd] if pending else [], [], remaining)
+                [output_fd] if pending else [], [], min(remaining, 0.1))
             if writable:
                 try:
                     pending = pending[os.write(output_fd, pending):]
@@ -157,20 +159,10 @@ def run_swift_testing_batch(command, environment, *, timeout_seconds=180):
             os.set_blocking(output_fd, output_was_blocking)
 
 
-# A higher width starves tests that check short deadlines on a three-core runner.
-PARALLEL_WIDTH = 2
-
-
-def parallelism(lane):
-    if lane:
-        return ["--no-parallel"]
-    return ["--experimental-maximum-parallelization-width", str(PARALLEL_WIDTH)]
-
-
 class SwiftBatch(NamedTuple):
     name: str
     command: list[str]
-    lane: str | None
+    isolated: bool
 
 
 def stop_batches(running):
@@ -187,26 +179,19 @@ def stop_batches(running):
 def run_batches(jobs, evidence, max_workers=4):
     """Supervise launchers directly so cancellation reaches every helper."""
     running = {}
-    waiting = list(jobs)
-
-    def next_job():
-        active = {job.lane for job in running.values()}
-        for job in waiting:
-            if job.lane is None:
-                return job if not active - {None} else None
-            if None not in active and job.lane not in active:
-                return job
-        return None
-
+    index = 0
     try:
-        while waiting or running:
-            while len(running) < max_workers and (job := next_job()):
-                waiting.remove(job)
-                print(f"Starting {job.name} ({len(jobs) - len(waiting)}/{len(jobs)})", flush=True)
+        while index < len(jobs) or running:
+            while index < len(jobs) and len(running) < max_workers:
+                job = jobs[index]
+                if running and (job.isolated or any(active.isolated for active in running.values())):
+                    break
+                print(f"Starting {job.name} ({index + 1}/{len(jobs)})", flush=True)
                 with (evidence / f"{job.name}.log").open("wb") as log, registering_child():
                     process = subprocess.Popen(job.command, stdin=subprocess.DEVNULL,
                                                stdout=log, stderr=subprocess.STDOUT)
                     running[process] = job
+                index += 1
 
             finished = [(process, status) for process in running if (status := process.poll()) is not None]
             if not finished:
@@ -253,9 +238,9 @@ def main():
             result.unlink(missing_ok=True)
             attachments = evidence / "attachments" / name
             attachments.mkdir(parents=True, exist_ok=True)
-            command = [*testing_runners[module], *parallelism(batch.lane), "--filter", batch.pattern,
+            command = [*testing_runners[module], "--no-parallel", "--filter", batch.pattern,
                        "--attachments-path", str(attachments), "--xunit-output", str(result)]
-            jobs.append(SwiftBatch(name, command, batch.lane))
+            jobs.append(SwiftBatch(name, command, batch.isolated))
             result_paths.append(result)
     run_batches(jobs, evidence)
     verified = verify_swift_results(inventory, result_paths)

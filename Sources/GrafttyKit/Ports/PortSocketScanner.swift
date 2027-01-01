@@ -58,21 +58,29 @@ public struct DarwinLibprocSocketScanner: PortSocketScanning {
         forPID pid: pid_t,
         _ body: (_ port: UInt16, _ info: socket_fdinfo) -> Void
     ) {
-        guard pid > 0, let descriptors = listFileDescriptors(forPID: pid) else { return }
-        let socketSize = Int32(MemoryLayout<socket_fdinfo>.stride)
-        for descriptor in descriptors where descriptor.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
-            var info = socket_fdinfo()
-            let read = withUnsafeMutablePointer(to: &info) {
-                proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDSOCKETINFO, $0, socketSize)
-            }
-            guard read == socketSize,
-                  info.psi.soi_kind == Int32(SOCKINFO_TCP),
+        for info in sockets(ofPID: pid) {
+            guard info.psi.soi_kind == Int32(SOCKINFO_TCP),
                   info.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN) else { continue }
             // The kernel reports the port in network byte order in the low 16 bits.
             let port = UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport).bigEndian
             guard port > 0 else { continue }
             body(port, info)
         }
+    }
+
+    static func sockets(ofPID pid: pid_t) -> [socket_fdinfo] {
+        guard pid > 0, let descriptors = listFileDescriptors(forPID: pid) else { return [] }
+        return descriptors.filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) }
+            .compactMap { socket(ofPID: pid, descriptor: $0.proc_fd) }
+    }
+
+    static func socket(ofPID pid: pid_t, descriptor: Int32) -> socket_fdinfo? {
+        var info = socket_fdinfo()
+        let size = Int32(MemoryLayout<socket_fdinfo>.stride)
+        let read = withUnsafeMutablePointer(to: &info) {
+            proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, $0, size)
+        }
+        return read == size ? info : nil
     }
 
     static func listeningSockets(forPID pid: pid_t) -> [LsofOutputParser.Row] {

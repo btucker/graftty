@@ -48,6 +48,7 @@ final class AddWorktreeInteractionTests: XCTestCase {
         create(in: app)
         expectReceipt("Build runner | /runner/fieldnotes | first-worktree | first-worktree | new | none | claude | none", in: app)
         XCTAssertTrue(app.staticTexts["Setups: 1"].exists)
+        XCTAssertTrue(app.staticTexts["Environment copies: 1"].exists)
     }
 
     // The fixture rejects configuration requests to Studio Mac, so any copy fails creation.

@@ -275,6 +275,7 @@ struct GitRelayTests {
         }
 
         func answer(_ request: GitRelayRequest) -> GitRelayResponse {
+            if case .read = request { usleep(1000) }
             lock.lock()
             defer { lock.unlock() }
             switch request {
@@ -284,8 +285,7 @@ struct GitRelayTests {
                 if closed { return .error("The Git transfer ended.") }
                 if offset == 0 { return .data(Data("x".utf8), end: false) }
                 reads += 1
-                usleep(1000)
-                // Ends a transfer that would otherwise poll forever.
+                // Ends a transfer that makes no progress and would otherwise poll forever.
                 return .data(Data(), end: ended || reads == 1000)
             case .write(_, let offset, let data, let end):
                 writes += 1
@@ -293,6 +293,7 @@ struct GitRelayTests {
                 if data.count > largestWrite { return .retry }
                 guard offset == received.count else { return .error("Lost its place.") }
                 received.append(data)
+                reads = 0
                 ended = end
                 return .ok
             }

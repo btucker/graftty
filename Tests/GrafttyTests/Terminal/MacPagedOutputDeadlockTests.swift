@@ -598,13 +598,38 @@ final class MacPagedOutputDeadlockChild: XCTestCase {
 
         // 3. Synchronized updates (DEC mode 2026) suppress intermediate frames
         //    while active and render cleanly once ended.
-        let syncStart = counter.count
-        writeVT("\u{1b}[?2026h\u{1b}]11;rgb:dc/00/00\u{7}\u{1b}[2J\u{1b}[Hsync-intermediate")
-        try await Task.sleep(for: .milliseconds(40))
-        XCTAssertEqual(counter.count - syncStart, 0, "Open DEC 2026 block must not publish intermediate frames")
-        if let midPx = canvas.renderedPixel() {
-            XCTAssertFalse(Int(midPx.red) > Int(midPx.blue) + 100, "Open DEC 2026 block must not tear intermediate color")
+        // Ghostty ends a synchronized update by itself after one second, so a
+        // stalled attempt proves nothing and runs again.
+        let synchronizedUpdateLimit = Duration.seconds(1)
+        var observedOpenUpdate = false
+        for _ in 0..<5 where !observedOpenUpdate {
+            let opened = ContinuousClock.now
+            writeVT("\u{1b}[?2026h\u{1b}]11;rgb:dc/00/00\u{7}\u{1b}[2J\u{1b}[Hsync-intermediate")
+            try await Task.sleep(for: .milliseconds(40))
+            let midPx = canvas.renderedPixel()
+            observedOpenUpdate = opened.duration(to: .now) < synchronizedUpdateLimit
+            guard observedOpenUpdate else {
+                // The layer can still show blue while the stalled attempt's red
+                // frame waits for main, so only a new color proves it arrived.
+                writeVT("\u{1b}]11;rgb:00/dc/dc\u{7}\u{1b}[2J\u{1b}[H\u{1b}[?2026l")
+                try await waitUntil("sync-retry-cyan") {
+                    guard let px = canvas.renderedPixel() else { return false }
+                    return Int(px.green) > Int(px.red) + 100 && Int(px.blue) > Int(px.red) + 100
+                }
+                writeVT("\u{1b}]11;rgb:00/00/dc\u{7}\u{1b}[2J\u{1b}[H")
+                try await waitUntil("sync-retry-blue") {
+                    guard let px = canvas.renderedPixel() else { return false }
+                    return Int(px.blue) > Int(px.green) + 100
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                continue
+            }
+            // Frames are not counted: a cursor blink drawn just before the update
+            // opened can still arrive, and repeats the earlier content.
+            let shown = try XCTUnwrap(midPx)
+            XCTAssertFalse(Int(shown.red) > Int(shown.blue) + 100, "Open DEC 2026 block must not publish intermediate frames")
         }
+        XCTAssertTrue(observedOpenUpdate, "Every attempt outlasted the synchronized update limit")
         writeVT("\u{1b}]11;rgb:00/dc/00\u{7}\u{1b}[2J\u{1b}[Hsync-done\u{1b}[?2026l")
         try await waitUntil("sync-done-green") {
             guard let px = canvas.renderedPixel() else { return false }

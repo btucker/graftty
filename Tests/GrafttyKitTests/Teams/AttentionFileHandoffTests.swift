@@ -242,6 +242,24 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeActivities { _ in } == 1)
     }
 
+    /// The CLI deletes its queued prompt as soon as the socket confirms it.
+    @Test func anEventFileItsWriterAlreadyDeletedIsHandled() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handoff = AttentionFileHandoff(rootDirectory: root)
+        let request = TeamHookRequest(callerWorktree: "/mine", runtime: .claude, event: .permissionRequest,
+                                      sessionID: "session", paneSessionName: nil, attentionReason: .permission)
+        let confirmed = try handoff.prompt(request)
+        let taken = try handoff.takeActivities { _ in }
+        try FileManager.default.removeItem(at: confirmed)
+        #expect(throws: Never.self) { try handoff.remove(taken) }
+
+        let start = Date()
+        let first = try handoff.prompt(request, at: start)
+        try handoff.prompt(request, at: start.addingTimeInterval(1))
+        #expect(try handoff.consumeActivities { _ in try? FileManager.default.removeItem(at: first) } == 2)
+    }
+
     @Test func removeReportsAnEventFileItCannotDeleteAndStillDeletesTheRest() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

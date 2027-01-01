@@ -624,6 +624,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.376** When the application saves a split drawer tab, it shall also keep every shell in the drawer's terminal list, so that a version without drawer splits shows each shell as its own tab.
 
+**LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -2138,6 +2140,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **TECH-6.15** While a macOS test process runs without GRAFTTY_SHOW_TEST_WINDOWS set, the test support shall keep every window transparent and closed to mouse events, so that tests do not cover or interrupt the desktop.
 
+**TECH-6.16** When a macOS test launcher receives a termination signal while its helper is silent, the launcher shall kill the helper process group and reap the helper without waiting for the batch deadline.
+
 ## ZMX — zmx Session Backing
 
 ### ZMX-1.x — Bundling
@@ -2947,6 +2951,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **KBD-5.5** When zero or one on-disk worktree is selectable, Ctrl+Option+Tab and Ctrl+Option+Shift+Tab shall be no-ops (return nil) while their chords remain reserved; non-on-disk worktrees (.stale/.creating/.deleting) shall never be navigation targets even when they carry attention.
 
 **KBD-5.6** When no worktree is selected, Ctrl+Option+Tab shall select the first attention worktree else the first on-disk worktree, and Ctrl+Option+Shift+Tab shall select the first attention worktree scanning backward from the end else the last on-disk worktree.
+
+### KBD-6.x
+
+**KBD-6.1** The application shall list Back, Forward, Previous Worktree and Next Worktree with Command+Left, Command+Right, Command+Up and Command+Down, and shall reserve those shortcuts over Ghostty bindings even when there is nowhere to go.
+
+**KBD-6.2** When the user presses Command+Left or Command+Right, the application shall go Back or Forward through visited worktrees, including those on paired Macs, and shall do nothing when no visited worktree is available in that direction.
+
+**KBD-6.3** When the user presses Command+Down or Command+Up, the application shall select the next or previous row in the order the sidebar shows, skipping collapsed sections and projects, worktrees being created or deleted, and worktrees on hosts that are not connected, and shall stop at the first and last row.
+
+**KBD-6.4** While the user presses Command+Down or Command+Up less than 0.3 seconds apart, or holds either one down on Mac, the application shall move only the sidebar highlight, and shall open the highlighted worktree 0.3 seconds after the last press without acknowledging, waking, or recording the worktrees passed over.
+
+**KBD-6.5** While a web page or an editable text field that contains text has keyboard focus in any window, the application shall apply Command and the arrow keys to its cursor instead of moving between worktrees, except that Command+Up and Command+Down shall keep moving between worktrees within 2 seconds of the last step. While a web page has keyboard focus and no text field in it does, the application shall scroll the page to its beginning on Command+Up and to its end on Command+Down.
+
+**KBD-6.6** The application shall label the Control+Option+Tab commands Next Worktree Needing Attention and Previous Worktree Needing Attention.
+
+**KBD-6.7** While Command+Up moves between worktrees, the application shall load older terminal history on Shift+Command+Up when Ghostty resolves its previous-prompt shortcut to Command+Up.
+
+**KBD-6.8** While an iPad workspace is visible, the application shall offer Back, Forward, Previous Worktree and Next Worktree on a hardware keyboard with the same shortcuts and rules as the Mac.
+
+**KBD-6.9** While the user steps with Command+Up or Command+Down, the application shall keep sidebar rows in place until 2 seconds after the last press.
+
+**KBD-6.10** While a sheet has keyboard focus, the application shall not move between worktrees when the user presses Command and an arrow key.
+
+**KBD-6.11** If the highlight that Command+Up or Command+Down moved ends without opening a worktree, then the application shall show the open worktree's project in the sidebar again.
 
 ## PR — PR/MR Status Display
 
@@ -5040,7 +5068,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-13.101** When a Mac relays a worktree's files, it shall omit and refuse to read every file that the owning host addressed to one device to open.
 
-**REMOTE-13.102** While the user has not chosen a configuration source, mobile Add Worktree shall copy configuration only to a runner, and only from the project's sole other reachable checkout.
+**REMOTE-13.102** When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.
 
 **REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
 
@@ -5590,6 +5618,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.32** When a local user skill changes on the source host, the application shall keep the destination skill and report a collision by default, and replace the destination skill with the new version (including removed files) when overwriting existing skills is enabled, while preserving unrelated destination skills.
 
+**REMOTE-28.33** When copying Codex configuration between hosts, the application shall query installed plugins without fetching the full catalog and fall back to the CLI inventory if the installed-only API is unavailable.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.
@@ -5833,6 +5863,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-33.59** When a paired Mac sets automatic updates on a supported container runner, the runner shall persist the opt-in independently of manual update requests and report its current setting and version.
 
 **REMOTE-33.60** When the Mac receives a runner update capability, the Devices pane shall offer automatic updates and an immediate update check for that runner only.
+
+**REMOTE-33.61** Before the host sends a chat reply or update to a device, the application shall check again that the device is paired, and otherwise send nothing from the conversation.
 
 ### REMOTE-34.x
 
@@ -6432,6 +6464,78 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
+## CHAT — Chat
+
+### CHAT-1.x — Conversation Model
+
+**CHAT-1.1** If a conversation record has a kind this version does not know, then the application shall decode it as unknown and keep the records around it.
+
+**CHAT-1.2** When the user sends a message during the agent's turn, the application shall add it to the request of that turn.
+
+**CHAT-1.3** When the user sends a message after the agent's turn ended, the application shall start a new request, also while a background task still runs.
+
+**CHAT-1.4** When an automatic turn names the task, tool or message that caused it, the application shall add it to the request of that cause.
+
+**CHAT-1.5** If an automatic turn has no known cause, then the application shall show it under a line of its own and leave the state of every request unchanged.
+
+**CHAT-1.6** When the agent follows a text of at most 200 characters in one plain paragraph with another step, the application shall treat the text as a note that folds with the steps.
+
+**CHAT-1.7** While a task that a finished request started still runs, the application shall call the request replied and name the task, and shall call it done when the task ends.
+
+**CHAT-1.8** While the agent waits for an answer, the application shall call its request one that needs the user.
+
+**CHAT-1.9** If a turn is cut off, then the application shall call its request stopped and never working.
+
+**CHAT-1.10** The application shall never show launch text as the user's words, or a command that only reports to Graftty as a step.
+
+**CHAT-1.11** The application shall say that steps changed nothing only when the worktree was compared and no file had changed.
+
+**CHAT-1.12** The application shall derive the same conversation from the same events however they are grouped.
+
+**CHAT-1.13** When something changes in a long conversation, the application shall send only the request it belongs to.
+
+**CHAT-1.14** While a request has thousands of steps, the application shall send only the text or the step that changed.
+
+**CHAT-1.15** If a change does not fit the conversation a device holds, then the application shall load the conversation again.
+
+**CHAT-1.16** When the user holds a message for the agent's next turn, the application shall show it as a request of its own that waits to start, and give that request the turn that takes the message.
+
+**CHAT-1.17** When a message is taken back, the application shall remove it, and its request if that holds nothing else.
+
+**CHAT-1.20** When a device asks for the new conversation and the host is older, the application shall show today's Chat.
+
+**CHAT-1.21** While a viewer has not asked for the new conversation, the host shall never send it one.
+
+**CHAT-1.22** The application shall read and answer a running helper of any earlier version through a message format that never changes.
+
+**CHAT-1.23** When a device opens a conversation again and the host still holds every update it missed, the application shall keep what it shows and load only those updates.
+
+**CHAT-1.30** While the theme's own colors have too little contrast, the application shall adjust conversation text to at least 4.5 to 1.
+
+**CHAT-1.31** While the window has no room for a 380 point conversation beside a 480 point panel, the application shall use the iPhone arrangement.
+
+**CHAT-1.32** While a message waits for the user to send it again, the application shall show it as a request of its own that waits to start, and no turn shall take it.
+
+### CHAT-2.x
+
+**CHAT-2.1** If a process other than the Graftty app connects to the helper, then the helper shall close the connection without reading a request.
+
+**CHAT-2.2** If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.
+
+**CHAT-2.3** If a process connects to the helper and then turns into the Graftty app, then the helper shall ignore every request made through that connection.
+
+**CHAT-2.4** When the helper decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.
+
+**CHAT-2.5** While the helper belongs to a build signed by a team, the helper shall refuse an app that the team did not sign.
+
+**CHAT-2.6** While the helper runs, its socket shall be readable and writable only by its user, in a folder only that user can open.
+
+**CHAT-2.7** If the Graftty app connects to the helper and another program then runs in its process, then the helper shall ignore every request that program makes.
+
+**CHAT-2.8** If the path of the helper's socket is too long for the system, then the helper shall report the length instead of starting.
+
+**CHAT-2.9** If the helper cannot read its own code signature, then the helper shall report it instead of starting.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
@@ -6486,7 +6590,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.3** When the user activates an agent-stop desktop notification, the application shall focus the pane whose session produced it, falling back to the worktree's first pane when the session no longer resolves.
 
-**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn and explicit needs-input attention and older unowned legacy attention while preserving other identified sessions, user notifications, and command-finished markers.
+**AGENT-3.4** When a provider reports SessionStart, UserPromptSubmit, PostToolUse, or PostToolUseFailure, the application shall clear that session's stopped-turn attention and the prompts that AGENT-3.68 says are over, and older unowned legacy attention, while preserving other identified sessions, user notifications, and command-finished markers.
 
 **AGENT-3.5** When a top-level provider hook reports a bare turn Stop, the application shall record an unseen stopped turn for the worktree without creating a needs-input prompt or a waiting-for-you notification.
 
@@ -6611,6 +6715,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.66** When a pane send targets a pane whose agent is waiting on a prompt, the application shall refuse it and type nothing.
 
 **AGENT-3.67** When a pane send on a headless host targets a pane whose agent is waiting on a prompt, the host shall refuse it and type nothing.
+
+**AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
+
+**AGENT-3.69** When Claude reports that an agent's batch of tool calls is over, the application shall end that agent's own open prompts, including one the user declined, and keep its subagents' prompts and its stopped-turn card.
+
+**AGENT-3.70** When an agent's hooks report a worktree other than the one that owns its pane, the application shall record the agent's prompt on its pane and end it there.
+
+**AGENT-3.71** When a provider's prompt hook cannot reach the host, the host shall recover the agent's prompt from the hook's waiting event, count a prompt that arrives both ways once, and end it only through an event that AGENT-3.68 or AGENT-3.69 names.
+
+**AGENT-3.72** While a Claude prompt is open, when the readable session status of the same Claude process changed after the prompt was asked and has shown no open dialog for one second, the application shall end that agent's own prompts and keep its subagents' prompts.
+
+**AGENT-3.73** If Claude's session status is missing, damaged, unknown, older than the prompt, or belongs to another session or process, then the application shall keep the prompt open.
+
+**AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
 
 ### AGENT-4.x
 
