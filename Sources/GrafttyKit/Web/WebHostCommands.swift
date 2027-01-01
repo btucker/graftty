@@ -17,7 +17,7 @@ extension WorktreeManagementRequest {
              .moveProject, .moveWorktree, .setWorktreeOrder, .setPinnedRank, .setWorktreeQueue, .setWorktreePinned,
              .setProjectRank, .projectIcon, .worktreeIcon:
             true
-        case .compute, .hostFile, .agentSkills, .placement, .openResource, .watchAccess, .tailcatEndpoint, .wakeOnLAN,
+        case .compute, .hostFile, .hostApproval, .agentSkills, .placement, .openResource, .watchAccess, .tailcatEndpoint, .wakeOnLAN,
              .runnerUpdate, .projectSetup, .setupProject, .listRemoteMacConnections, .connectRemoteMac,
              .renameRemoteMac, .renameByAddress:
             false

@@ -10,6 +10,12 @@ public enum PairedHostRequest {
         return authorizedComputer(in: store) != nil
     }
 
+    /// Only a phone or tablet held by a person may approve, never another computer.
+    public static func canAnswerApprovals(in store: TrustedPeerStore) -> Bool {
+        guard let identity, let peer = try? store.get(id: identity.deviceID) else { return false }
+        return peer.fingerprint == identity.fingerprint && peer.canAnswerApprovals
+    }
+
     static func authorizedComputer(in store: TrustedPeerStore) -> RemoteDeviceKind? {
         guard let identity, let peer = try? store.get(id: identity.deviceID) else { return nil }
         return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)

@@ -18,6 +18,7 @@ final class RemoteSocketApprovals {
         let operation: Operation
     }
 
+    let requests = HostApprovalRequests()
     private let defaults: UserDefaults?
     private(set) var generation = 0
     private(set) var grants = Set<Grant>()
@@ -43,5 +44,6 @@ final class RemoteSocketApprovals {
     func forgetAll() {
         generation += 1
         grants.removeAll()
+        requests.forget()
     }
 }

@@ -11,21 +11,39 @@ enum MacPushNotifications {
     static func publish(repo: RepoEntry, worktree: WorktreeEntry, kind: RemoteNotificationEvent.Kind,
                         paneSlotID: String?, timestamp: Date, title: String, body: String,
                         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
-        guard service.isSignedIn else { return }
-        do {
-            guard let key = try HostIdentityStore(directory: HostIdentityStore.defaultDirectory).load() else { return }
-            let deviceID = try AppServices.localRemoteDeviceID()
-            let name = AppServices.localHostDisplayName()
-            let fingerprint = RemoteIdentityFingerprint(of: try .init(rawRepresentation: key.publicKey.rawRepresentation))
-            let projectID = "\(deviceID.value):\(repo.id.uuidString)"
+        publish(isCurrent: isCurrent) { origin, fingerprint in
+            let projectID = "\(origin.deviceID.value):\(repo.id.uuidString)"
             let worktreeID = SidebarHostNavigation.worktreeID(for: worktree, projectID: projectID)
-            let event = RemoteNotificationEvent(
-                id: PushNotificationIdentity.eventID(originDeviceID: deviceID, worktreeID: worktreeID,
+            return RemoteNotificationEvent(
+                id: PushNotificationIdentity.eventID(originDeviceID: origin.deviceID, worktreeID: worktreeID,
                     paneID: paneSlotID, kind: kind, timestamp: timestamp),
-                kind: kind, origin: .init(deviceID: deviceID, deviceLabel: String(name.prefix(64)), relayDepth: 0),
+                kind: kind, origin: origin,
                 originFingerprint: fingerprint, worktreeID: worktreeID, paneID: paneSlotID,
                 title: AgentTextPreview.prefix(worktree.brief?.title ?? title, bytes: 160),
                 body: AgentTextPreview.prefix(body, bytes: 480), timestamp: timestamp)
+        }
+    }
+
+    static func publish(_ card: HostApprovalCard, isCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        publish(isCurrent: isCurrent) { origin, fingerprint in
+            RemoteNotificationEvent(
+                id: card.id, kind: .hostApproval, origin: origin, originFingerprint: fingerprint,
+                // Every event needs one. It also groups these alerts on the phone.
+                worktreeID: RemoteNotificationEvent.Kind.hostApproval.rawValue, paneID: nil,
+                title: AgentTextPreview.prefix(card.title, bytes: 160),
+                body: AgentTextPreview.prefix(card.reason, bytes: 480), timestamp: Date())
+        }
+    }
+
+    private static func publish(isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                                event makeEvent: (WorktreeOrigin, RemoteIdentityFingerprint) -> RemoteNotificationEvent) {
+        guard service.isSignedIn else { return }
+        do {
+            guard let key = try HostIdentityStore(directory: HostIdentityStore.defaultDirectory).load() else { return }
+            let origin = WorktreeOrigin(deviceID: try AppServices.localRemoteDeviceID(),
+                                        deviceLabel: String(AppServices.localHostDisplayName().prefix(64)), relayDepth: 0)
+            let fingerprint = RemoteIdentityFingerprint(of: try .init(rawRepresentation: key.publicKey.rawRepresentation))
+            let event = makeEvent(origin, fingerprint)
             let paired = try mobileKeys()
             Task {
                 await service.publish(event, signingKey: key, pairedKeys: paired, isCurrent: {

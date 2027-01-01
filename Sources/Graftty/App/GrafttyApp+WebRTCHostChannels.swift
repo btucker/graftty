@@ -22,7 +22,7 @@ import GrafttyRemoteClient
  extension WorktreeManagementRequest {
     var targetsRelayedResource: Bool {
         switch self {
-        case .runnerUpdate, .compute, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .watchAccess, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
+        case .runnerUpdate, .compute, .hostFile, .hostApproval, .projectSetup, .setupProject, .agentSkills, .placement, .agentCompletions, .watchAccess, .tailcatEndpoint, .wakeOnLAN, .hostPresentation, .listRepositories, .moveProject,
              .listRemoteMacConnections, .connectRemoteMac, .renameRemoteMac, .renameByAddress:
             return false
         case .create(let repositoryID, _, _, _, _, _),
@@ -296,6 +296,12 @@ extension GrafttyApp {
                                                           register: router.registerPairedProject)
             case .hostFile:
                 return .error(code: "file-copy-forbidden", message: "File copy requires a directly paired host connection.", forceAllowed: false, shortStatus: nil)
+            case .hostApproval(let request):
+                guard PairedHostRequest.canAnswerApprovals(in: services.trustedPeerStore) else {
+                    return .error(code: HostApprovalRequest.forbiddenCode, message: "Only a paired iPhone or iPad can answer approvals.",
+                                  forceAllowed: false, shortStatus: nil)
+                }
+                return await services.remoteMacsModel.socketApprovals.requests.respond(to: request)
             case .agentSkills:
                 return .error(code: "skills-unavailable", message: "Skill staging is unavailable on this host.", forceAllowed: false, shortStatus: nil)
             case .compute(let action):
@@ -771,7 +777,8 @@ extension GrafttyApp {
             },
             snapshot: {
                 let projects = SidebarHostController.shared.localProjects(appStateBinding.wrappedValue.repos, owner: localWorktreeOrigin)
-                let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects))
+                let navigation = SidebarSnapshot(projects: (appStateBinding.wrappedValue.sidebarNavigation?.order ?? .init()).sorted(projects),
+                                                 approvalRevision: services.remoteMacsModel.socketApprovals.requests.revision)
                 return .snapshot(buildWorktreePanesSnapshot(), sidebar: navigation)
             }
         )
@@ -780,7 +787,7 @@ extension GrafttyApp {
         let buildRelayedSnapshot: @Sendable @MainActor (Set<RemoteDeviceID>, Bool) async -> PanesStateMessage = { excludedDeviceIDs, mutateAppState in
             let remote = await services.remoteMacsModel.sidebarRelaySnapshot(excludingDeviceIDs: excludedDeviceIDs)
             let savedOwners = Set(services.remoteMacsModel.savedRemoteMacs.map(\.id)).subtracting(excludedDeviceIDs)
-            let navigation: SidebarSnapshot
+            var navigation: SidebarSnapshot
             if mutateAppState && excludedDeviceIDs.isEmpty {
                 navigation = SidebarHostController.shared.snapshot(
                     state: appStateBinding,
@@ -801,6 +808,7 @@ extension GrafttyApp {
                     savedRemoteOwners: savedOwners
                 )
             }
+            navigation.approvalRevision = services.remoteMacsModel.socketApprovals.requests.revision
             let worktrees = buildWorktreePanesSnapshot() + remote.worktrees
             let order = Dictionary(navigation.projects.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
             let sorted = worktrees.enumerated().sorted {

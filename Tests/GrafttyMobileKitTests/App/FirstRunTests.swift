@@ -22,7 +22,7 @@ struct FirstRunTests {
         var prompts = 0
         var deviceHasPasscode = true
         init(error: Error? = LAError(.userCancel)) { self.error = error }
-        func authenticate() async -> Result<Void, Error> {
+        func authenticate(reason: String) async -> Result<Void, Error> {
             prompts += 1
             return error.map { .failure($0) } ?? .success(())
         }

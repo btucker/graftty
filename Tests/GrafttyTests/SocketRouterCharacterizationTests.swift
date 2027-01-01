@@ -392,6 +392,129 @@ struct SocketRouterCharacterizationTests {
         }
     }
 
+    /// Runs `body` as a command from the fixture's first pane, with a paired phone that can approve.
+    private func withPhoneApprover(
+        _ body: (SocketRequestRouter, HostApprovalRequests, StateBox, [PaneSlotID]) async throws -> Void
+    ) async throws {
+        let fixture = try RequestRouter()
+        let (box, slots, _) = Self.fixture()
+        let other = PaneSlotID()
+        var tree = WorktreeEntry(path: "/other", branch: "main", state: .running)
+        tree.splitTree = SplitTree(root: .leaf(other))
+        tree.paneSessions = [other: PaneSessionID()]
+        box.state.repos.append(RepoEntry(path: "/other", displayName: "other", worktrees: [tree]))
+        let listing = try ZmxListFixture()
+        defer { listing.remove() }
+        try listing.setListing([try #require(box.worktree.paneSessions[slots[0]]): getppid()])
+        fixture.terminalManager.zmxLauncher = listing.launcher
+        let requests = fixture.remoteMacsModel.socketApprovals.requests
+        requests.hasApprovers = { true }
+        let start = try #require(ProcessIdentityReader.startTimeMicroseconds(ofPID: getpid()))
+        try await SocketServer.$requestPeer.withValue(.init(pid: getpid(), startTime: start)) {
+            try await body(fixture.router(for: box), requests, box, slots)
+        }
+    }
+
+    /// A blank name fails validation after the approval gate, before anything launches.
+    private static func launchElsewhere(prompt: String = "build", operation: String) -> NotificationMessage {
+        .agent(.init(action: .add, callerWorktree: "/other", name: "", provider: .codex, prompt: prompt, operationID: operation))
+    }
+    private static let passedTheGate = ResponseMessage.error(AgentControlError.invalidRequest.localizedDescription)
+
+    @Test("@spec ATTN-2.45: While a control request waits for approval, the Mac shall accept the first answer from its own prompt or a paired iPhone or iPad, and shall close the prompt when the phone answers.")
+    func phoneAnswersALiveRequest() async throws {
+        try await withPhoneApprover { router, requests, _, _ in
+            var promptClosed = false
+            router.confirmSocketAction = { _ in
+                let card = requests.cards[0]
+                #expect(card.source == "repo / feature")
+                #expect(card.commandIsWaiting)
+                #expect(requests.respond(to: .answer(id: card.id, decision: .once)) == .hostApprovals([]))
+                #expect(!requests.answer(card.id, with: .deny))
+                try? await Task.sleep(for: .seconds(30))
+                promptClosed = Task.isCancelled
+                return .deny
+            }
+            #expect(await router.handleRequest(Self.launchElsewhere(operation: "1")) == Self.passedTheGate)
+            #expect(promptClosed)
+            #expect(requests.isEmpty)
+        }
+    }
+
+    @Test("@spec ATTN-2.46: When a verified control request goes unanswered, the Mac shall keep it open to paired phones for 15 minutes, and shall let one later request with the same content, worktree and target through after a late approval.")
+    func lateApprovalCoversOneRetry() async throws {
+        try await withPhoneApprover { router, requests, _, _ in
+            let isActive = SendableFlag(true)
+            try await SocketServer.$requestIsActive.withValue({ isActive.value }) {
+                // The command is killed while its prompt is open, and the phone answers afterwards.
+                router.confirmSocketAction = { _ in
+                    isActive.value = false
+                    _ = requests.respond(to: .answer(id: requests.cards[0].id, decision: .once))
+                    return .unanswered
+                }
+                #expect(await router.handleRequest(Self.launchElsewhere(operation: "1")) != Self.passedTheGate)
+                isActive.value = true
+                #expect(requests.revision == nil)
+
+                var prompts = 0
+                router.confirmSocketAction = { _ in prompts += 1; return .deny }
+                #expect(await router.handleRequest(Self.launchElsewhere(prompt: "delete", operation: "2")) != Self.passedTheGate)
+                #expect(prompts == 1)
+                #expect(await router.handleRequest(Self.launchElsewhere(operation: "3")) == Self.passedTheGate)
+                #expect(prompts == 1)
+                #expect(await router.handleRequest(Self.launchElsewhere(operation: "4")) != Self.passedTheGate)
+                #expect(prompts == 2)
+            }
+        }
+    }
+
+    @Test("@spec ATTN-2.47: While a request is open only on paired phones, its refusal shall say to run the same command again within 15 minutes.")
+    func secondRequestGetsACard() async throws {
+        try await withPhoneApprover { router, requests, _, _ in
+            router.confirmSocketAction = { _ in
+                let second = await router.handleRequest(Self.launchElsewhere(prompt: "second", operation: "2"))
+                #expect(second == .error(SocketApprovalPrompt.openCardRefusal + SocketApprovalPrompt.worktreeHint))
+                return .deny
+            }
+            let first = await router.handleRequest(Self.launchElsewhere(operation: "1"))
+            #expect(first == .error(SocketApprovalPrompt.worktreeRefusal))
+            #expect(requests.cards.map(\.commandIsWaiting) == [false])
+            #expect(requests.answer(try #require(requests.cards.first?.id), with: .once))
+            #expect(await router.handleRequest(Self.launchElsewhere(prompt: "second", operation: "3")) == Self.passedTheGate)
+        }
+    }
+
+    @Test("@spec ATTN-2.48: If a pane number names a different pane when its approved command runs again, then the Mac shall ask for approval again.")
+    func lateApprovalStaysWithItsPane() async throws {
+        try await withPhoneApprover { router, requests, box, _ in
+            let send = NotificationMessage.sendPane(path: "/other", index: 1, text: "y", pressEnter: true)
+            router.confirmSocketAction = { _ in
+                _ = await router.handleRequest(send)
+                return .deny
+            }
+            _ = await router.handleRequest(Self.launchElsewhere(operation: "1"))
+            #expect(requests.answer(try #require(requests.cards.first?.id), with: .once))
+
+            let replacement = PaneSlotID()
+            box.state.repos[1].worktrees[0].splitTree = SplitTree(root: .leaf(replacement))
+            box.state.repos[1].worktrees[0].paneSessions = [replacement: PaneSessionID()]
+            var asked = false
+            router.confirmSocketAction = { _ in asked = true; return .deny }
+            _ = await router.handleRequest(send)
+            #expect(asked)
+        }
+    }
+
+    private final class SendableFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Bool
+        init(_ value: Bool) { stored = value }
+        var value: Bool {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
     @Test("@spec ATTN-2.33: When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.")
     func remoteApprovalLifetime() async throws {
         let fixture = try RequestRouter()

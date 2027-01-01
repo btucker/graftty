@@ -1501,7 +1501,7 @@ final class RemoteMacsModel: ObservableObject {
         _ request: WorktreeManagementRequest, through router: RemoteWorktreeRelayRouter
     ) async -> WorktreeManagementResponse? {
         switch request {
-        case .compute, .hostFile, .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
+        case .compute, .hostFile, .hostApproval, .projectSetup, .setupProject, .agentSkills, .placement, .renameRemoteMac, .renameByAddress: return nil // Admission belongs to the directly authenticated parent.
         case let .agentModels(provider, target):
             guard let target else { return nil }
             if let route = router.resolveWorktree(target) {

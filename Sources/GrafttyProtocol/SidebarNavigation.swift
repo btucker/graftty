@@ -85,11 +85,16 @@ public struct SidebarSnapshot: Codable, Sendable, Equatable {
     public var projects: [SidebarProject]
     public var supportsNavigationEditing: Bool
     public var hostResources: HostResourceSnapshot?
-    public init(projects: [SidebarProject], supportsNavigationEditing: Bool = true, hostResources: HostResourceSnapshot? = nil) {
+    /// Changes whenever this host's open approval cards do, and is nil while there are none.
+    /// It reaches devices that cannot approve, so it never describes a card.
+    public var approvalRevision: UUID?
+    public init(projects: [SidebarProject], supportsNavigationEditing: Bool = true, hostResources: HostResourceSnapshot? = nil,
+                approvalRevision: UUID? = nil) {
+        self.approvalRevision = approvalRevision
         self.projects = projects; self.supportsNavigationEditing = supportsNavigationEditing
         self.hostResources = hostResources?.isValid == true ? hostResources : nil
     }
-    private enum CodingKeys: String, CodingKey { case projects, supportsNavigationEditing, hostResources }
+    private enum CodingKeys: String, CodingKey { case projects, supportsNavigationEditing, hostResources, approvalRevision }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         projects = try c.decode([SidebarProject].self, forKey: .projects)
@@ -97,6 +102,7 @@ public struct SidebarSnapshot: Codable, Sendable, Equatable {
         // Bad optional telemetry must not discard an otherwise valid pane snapshot.
         let resources = try? c.decode(HostResourceSnapshot.self, forKey: .hostResources)
         hostResources = resources?.isValid == true ? resources : nil
+        approvalRevision = try? c.decode(UUID.self, forKey: .approvalRevision)
     }
 }
 

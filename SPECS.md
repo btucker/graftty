@@ -1620,6 +1620,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.43** If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.
 
+**ATTN-2.44** When a host's open approval cards change, its sidebar snapshot shall carry a new revision that describes no card, and clients shall decode a snapshot whose revision is missing or malformed as having none.
+
+**ATTN-2.45** While a control request waits for approval, the Mac shall accept the first answer from its own prompt or a paired iPhone or iPad, and shall close the prompt when the phone answers.
+
+**ATTN-2.46** When a verified control request goes unanswered, the Mac shall keep it open to paired phones for 15 minutes, and shall let one later request with the same content, worktree and target through after a late approval.
+
+**ATTN-2.47** While a request is open only on paired phones, its refusal shall say to run the same command again within 15 minutes.
+
+**ATTN-2.48** If a pane number names a different pane when its approved command runs again, then the Mac shall ask for approval again.
+
+**ATTN-2.49** If the Mac cannot show or finish its own approval prompt, such as while it is locked, then it shall keep waiting for a paired phone until the prompt would have expired.
+
+**ATTN-2.50** If Graftty cannot verify the worktree behind a request, then the request shall not stay open to paired phones after its command stops waiting.
+
+**ATTN-2.51** When ten requests are open to paired phones, the Mac shall keep further requests on its own prompt only.
+
+**ATTN-2.52** When the user forgets approvals, the Mac shall close requests left open to paired phones and discard late approvals.
+
+**ATTN-2.53** The Mac shall show and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -3799,6 +3819,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.53** When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.
 
 **IOS-13.54** When the viewer moves between worktrees or hosts on GrafttyMobile, the application shall keep the unsent draft of each agent tab with that tab alone.
+
+**IOS-13.55** When a directly paired host reports a changed approval revision or reconnects, the application shall fetch that host's open approval cards without waking it, and when the host reports no revision it shall clear the cards without a request.
+
+**IOS-13.56** If an approval list reply arrives after a newer list was requested, then the application shall discard it, and if a connected host's list request fails, then the application shall request it again.
+
+**IOS-13.57** When the user approves a card, the application shall authenticate the device owner every time and only then send the answer, remembering the approval only when the card offers it and the user left it on.
+
+**IOS-13.58** If device owner authentication fails, is cancelled, or is still pending when the application enters the background, then the application shall send no answer and keep the approval card.
+
+**IOS-13.59** When the user denies a card, the application shall send the denial without authenticating, and if the host cannot be reached it shall keep the card and explain the failure.
+
+**IOS-13.60** If an approval card expired or was answered elsewhere, then the application shall remove it, say so in an open sheet, and send no approval for any other card.
+
+**IOS-13.61** When the user taps an approval notification, the application shall connect to the host that sent it and open the card it names, or say the request expired or was already answered, without opening a worktree.
+
+**IOS-13.62** While more than one host is paired, the application shall answer a card only on the host that listed it, and when a host is removed it shall clear only that host's cards.
 
 ## IPAD — iPad Layout
 

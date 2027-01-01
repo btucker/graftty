@@ -111,6 +111,11 @@ public struct TrustedPeer: Codable, Sendable, Equatable, Hashable, Identifiable 
         RemoteIdentityFingerprint(of: publicKey)
     }
 
+    public var canAnswerApprovals: Bool {
+        (kind == .iphone || kind == .ipad)
+            && capabilities.terminalControl == .allowed && capabilities.worktreeManagement == .allowed
+    }
+
     public init(
         id: RemoteDeviceID,
         kind: RemoteDeviceKind,

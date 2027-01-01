@@ -235,6 +235,11 @@ final class AppServices {
         let remoteMacsModel = RemoteMacsModel(store: RemoteMacStore(), conversationBackup: DelegatedConversationBackup())
         remoteMacsModel.relayOwnershipStore = displayOwnershipStore
         self.remoteMacsModel = remoteMacsModel
+        let approvalRequests = remoteMacsModel.socketApprovals.requests
+        approvalRequests.hasApprovers = { ((try? trustedPeerStore.list()) ?? []).contains(where: \.canAnswerApprovals) }
+        approvalRequests.announce = { [weak approvalRequests] card in
+            MacPushNotifications.publish(card) { approvalRequests?.isOpen(card.id) == true }
+        }
         remoteMacsModel.setTeamRouter(remoteTeamRouter, gitRelay: ParentGitRelay(
             directory: AppState.defaultDirectory.appendingPathComponent("git-relay"), processes: parentMCPProcesses))
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()

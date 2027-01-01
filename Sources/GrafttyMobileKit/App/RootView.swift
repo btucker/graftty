@@ -94,6 +94,7 @@ public struct RootView: View {
             // link must not fall through to the phone's own browser.
             .mobileAgentLinks(host: nil, worktree: nil)
             .environment(\.multiHostFeed, feed)
+            .modifier(HostApprovalSheetPresenter(approvals: feed.approvals))
             .onAppear { updateConnectionAccess() }
             .onDisappear {
                 if notificationIO == nil {
@@ -235,6 +236,9 @@ public struct RootView: View {
             }
             Task { await activateNotification() }
         }
+        .onChange(of: notifications.pendingApproval) { _, _ in
+            Task { await activateNotification() }
+        }
         .task { await activateNotification() }
         .alert("Could not open notification", isPresented: Binding(
             get: { notificationError != nil }, set: { if !$0 { notificationError = nil } }
@@ -246,6 +250,7 @@ public struct RootView: View {
             switch newPhase {
             case .background:
                 gate.applicationDidEnterBackground()
+                feed.approvals.applicationDidEnterBackground()
                 // Only `.background`, not `.inactive`: IPAD-5.1 is scoped to
                 // "enters the background." `.inactive` also fires for
                 // Control Center pulls / app-switcher / call banners, where
@@ -443,7 +448,22 @@ public struct RootView: View {
         if let project { appState.sidebarNavigation.showProject(project.id) }
     }
 
+    private func openPendingApproval() async {
+        guard scenePhase == .active, gate.state == .unlocked, let route = notifications.pendingApproval else { return }
+        await hostStore.loadIfNeeded()
+        guard !Task.isCancelled, scenePhase == .active, gate.state == .unlocked,
+              notifications.pendingApproval == route else { return }
+        notifications.consume(route)
+        guard let host = hostStore.hosts.first(where: { $0.id == route.hostID }),
+              Self.isPushOriginTrusted(route.originDeviceID, fingerprint: route.originFingerprint) else {
+            notificationError = "The host for this notification is no longer paired."
+            return
+        }
+        feed.approvals.open(cardID: route.cardID, on: host)
+    }
+
     private func activateNotification() async {
+        await openPendingApproval()
         guard scenePhase == .active, gate.state == .unlocked,
               let route = notifications.pendingRoute else { return }
         let requestIntent = navigationIntent.current
@@ -518,8 +538,12 @@ public struct RootView: View {
     }
 
     private static func isPushRouteTrusted(_ route: MobileStopNotificationRoute) -> Bool {
-        guard let fingerprint = route.originFingerprint else { return true }
-        guard let origin = route.originDeviceID, let hosts = try? MobilePushNotifications.pinnedHosts()
+        isPushOriginTrusted(route.originDeviceID, fingerprint: route.originFingerprint)
+    }
+
+    private static func isPushOriginTrusted(_ origin: RemoteDeviceID?, fingerprint: RemoteIdentityFingerprint?) -> Bool {
+        guard let fingerprint else { return true }
+        guard let origin, let hosts = try? MobilePushNotifications.pinnedHosts()
         else { return false }
         return hosts.contains { host in
             guard host.deviceID == origin, let key = try? RemoteIdentityPublicKey(rawRepresentation: host.publicKey)
