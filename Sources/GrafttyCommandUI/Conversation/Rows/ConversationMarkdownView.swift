@@ -7,6 +7,7 @@ struct ConversationMarkdownView: View {
     let part: ConversationPart
     let context: ConversationRowContext
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+    @Environment(\.openURL) private var openURL
 
     private typealias Block = AgentChatMarkdown.Block
 
@@ -30,6 +31,7 @@ struct ConversationMarkdownView: View {
             }
         }
         .foregroundStyle(context.palette.text)
+        .environment(\.openURL, .conversationLinks(in: context.model, otherwise: openURL))
     }
 
     private func space(before block: Block, after previous: Block) -> CGFloat {
@@ -70,6 +72,7 @@ struct ConversationMarkdownView: View {
         ConversationLongText(styled(block.text), id: "\(part.id)-\(index)", partID: part.id, context: context)
             .conversationText(context.metrics.body, weight: weight)
             .leading()
+            .modifier(ConversationFileTargets(text: block.text))
     }
 
     private func item(_ block: Block, _ index: Int, @ViewBuilder marker: () -> some View) -> some View {
@@ -92,6 +95,10 @@ struct ConversationMarkdownView: View {
     private func styled(_ text: AttributedString) -> AttributedString {
         var text = text
         for run in text.runs {
+            if let file = run[ConversationFileLinkAttribute.self] {
+                text[run.range].link = file.url
+                text[run.range].foregroundColor = context.palette.yours
+            }
             if run.inlinePresentationIntent?.contains(.code) == true {
                 text[run.range].font = .system(size: context.metrics.inlineCode.size * scale, design: .monospaced)
                 text[run.range].backgroundColor = context.palette.sunk
@@ -102,6 +109,21 @@ struct ConversationMarkdownView: View {
             }
         }
         return text
+    }
+}
+
+/// Says where the links lead whose words name something else.
+private struct ConversationFileTargets: ViewModifier {
+    let text: AttributedString
+
+    func body(content: Content) -> some View {
+        let targets = text.runs[ConversationFileLinkAttribute.self].compactMap { file, range in
+            file.flatMap { file in
+                let words = String(text[range].characters)
+                return file.isNamed(by: words) ? nil : "“\(words)” leads to \(file.path)"
+            }
+        }.joined(separator: "\n")
+        if targets.isEmpty { content } else { content.help(targets).accessibilityHint(targets) }
     }
 }
 
@@ -199,6 +221,7 @@ private struct ConversationTable: View {
             .conversationText(row == 0 ? context.metrics.small : context.metrics.body)
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: alignment.frame)
+            .modifier(ConversationFileTargets(text: column < rows[row].count ? rows[row][column] : ""))
     }
 }
 

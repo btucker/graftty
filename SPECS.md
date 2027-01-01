@@ -6590,6 +6590,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.35** If a conversation has fewer than two key moments, then the application shall not show the row of them.
 
+**CHAT-4.36** When an agent's message links to a file by a path or a file URL, with or without a line, the application shall open that file in the conversation's panel and never through the system.
+
 **CHAT-4.40** When an agent reports an entry for the history to Graftty, the application shall add its headline to the conversation's key moments, at the row before it.
 
 ## AGENT — AGENT
