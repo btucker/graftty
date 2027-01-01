@@ -107,6 +107,62 @@ struct DirectSSHLoopbackTests {
         } catch { await client.close(); await server.close(); throw error }
         await client.close(); await server.close()
     }
+    enum ChatReply: Sendable { case open, resume, explanation, update }
+
+    @Test("@spec REMOTE-33.61: Before the host sends a chat reply or update to a device, the application shall check again that the device is paired, and otherwise send nothing from the conversation.", .timeLimit(.minutes(1)), arguments: [ChatReply.open, .resume, .explanation, .update])
+    func pairingIsCheckedAgainBeforeEachChatReply(_ reply: ChatReply) async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        try f.store.add(f.peer(key: f.clientKey))
+        let unpair: @Sendable () -> Void = { try? f.store.remove(id: .init(value: "client")) }
+        let binding = AgentChatBinding(agentID: "agent", assignmentID: "assignment", conversationID: "conversation")
+        let updates = AsyncStream<AgentChatUpdate>.makeStream()
+        let server = DirectSSHHostServer(
+            hostKey: f.hostKey, trustedPeerStore: f.store, streamFactory: { _, _ in DirectEchoTerminalStream() },
+            panesStateSubscribe: { _ in .init {} }, paneControlMutator: { _ in .ok },
+            agentChatOpener: { _, _, _, _ in
+                AgentChatConnection(
+                    openResuming: { _ in
+                        switch reply {
+                        case .open: unpair()
+                        case .resume:
+                            unpair()
+                            return .resumed(binding, sequence: 1, [], updates.stream)
+                        case .explanation, .update: break
+                        }
+                        var snapshot = AgentChatSnapshot(binding: binding)
+                        snapshot.supportsWhy = true
+                        return .attached(snapshot, updates.stream)
+                    },
+                    submit: { _ in .accepted }, answer: { _, _, _ in true },
+                    explain: { _ in
+                        unpair()
+                        return .busy
+                    })
+            }, displayOwnershipStore: .init())
+        let link = try f.client()
+        do {
+            try await link.connect(host: "127.0.0.1", port: await server.start(host: "127.0.0.1", port: 0))
+            let chat = AgentChatConnection.remote(worktreePath: "/tmp/wt", agentID: "agent") { try await link.makeAgentChatClient() }
+            let feed = await chat.open()
+            switch (reply, feed) {
+            case (.open, .unavailable), (.resume, .unavailable): break
+            case (.explanation, .attached(_, let received)):
+                let question = AgentChatWhy(binding: binding, passage: "Done", evidence: [], previous: [])
+                #expect(await chat.explain(question) == .unavailable)
+                withExtendedLifetime(received) {}
+            case (.update, .attached(_, let received)):
+                var iterator = received.makeAsyncIterator()
+                updates.continuation.yield(.init(sequence: 1, event: .turnState(.active)))
+                #expect(await iterator.next()?.sequence == 1)
+                unpair()
+                updates.continuation.yield(.init(sequence: 2, event: .turnState(.idle)))
+                #expect(await iterator.next() == nil)
+            default: Issue.record("Unexpected reply: \(feed)")
+            }
+        } catch { await link.close(); await server.close(); throw error }
+        await link.close(); await server.close()
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func replicationOnlyRejectsMobilePeersAndMissingReceiver(configured: Bool) async throws {
         let f = Fixture(); defer { f.cleanup() }

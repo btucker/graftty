@@ -5864,6 +5864,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-33.60** When the Mac receives a runner update capability, the Devices pane shall offer automatic updates and an immediate update check for that runner only.
 
+**REMOTE-33.61** Before the host sends a chat reply or update to a device, the application shall check again that the device is paired, and otherwise send nothing from the conversation.
+
 ### REMOTE-34.x
 
 **REMOTE-34.1** The pairing verification code shall be six digits derived from the host key, the device key, the invite secret and the device nonce.
