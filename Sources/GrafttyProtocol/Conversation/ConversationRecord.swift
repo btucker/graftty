@@ -67,15 +67,29 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
     public var startsNextTurn: Bool
     /// Why this is the final answer. Nil while that is not known.
     public var finalAnswer: Evidence?
+    /// The names of its files and images, in order.
+    public var attachments: [String]
 
-    public init(text: String, isComplete: Bool = true, submissionID: String? = nil,
-                delivery: Delivery? = nil, startsNextTurn: Bool = false, finalAnswer: Evidence? = nil) {
+    public init(text: String, isComplete: Bool = true, submissionID: String? = nil, delivery: Delivery? = nil,
+                startsNextTurn: Bool = false, finalAnswer: Evidence? = nil, attachments: [String] = []) {
         self.text = text
         self.isComplete = isComplete
         self.submissionID = submissionID
         self.delivery = delivery
         self.startsNextTurn = startsNextTurn
         self.finalAnswer = finalAnswer
+        self.attachments = attachments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(text: fields.decode(String.self, forKey: .text), isComplete: fields.decode(Bool.self, forKey: .isComplete),
+                      submissionID: fields.decodeIfPresent(String.self, forKey: .submissionID),
+                      delivery: fields.decodeIfPresent(Delivery.self, forKey: .delivery),
+                      startsNextTurn: fields.decode(Bool.self, forKey: .startsNextTurn),
+                      finalAnswer: fields.decodeIfPresent(Evidence.self, forKey: .finalAnswer),
+                      // Older hosts do not send it.
+                      attachments: fields.decodeIfPresent([String].self, forKey: .attachments) ?? [])
     }
 }
 
