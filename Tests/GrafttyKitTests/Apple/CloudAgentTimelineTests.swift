@@ -218,7 +218,8 @@ struct CloudAgentTimelineTests {
         while reads.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(20)) }
         feed = nil
         while !handedOver.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(try await snapshot(chat).items.map(\.text) == ["Done"])
+        // The new viewer can open before the chat has taken in the events, and gets them a moment later.
+        while try await snapshot(chat).items.map(\.text) != ["Done"] { try await Task.sleep(for: .milliseconds(20)) }
         await chat.stop()
     }
 

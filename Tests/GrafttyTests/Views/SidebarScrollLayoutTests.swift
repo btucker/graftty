@@ -12,12 +12,12 @@ private struct LayoutTimeout: Error {}
 
 /// SwiftUI preferences and AppKit layout can update on successive passes.
 /// Wait for the rows to be ready and stable across two more layout passes.
+/// Counts passes, because macOS can block a single one for many seconds.
 @MainActor
 func waitForSidebarLayout<Snapshot: Equatable>(_ host: NSView, snapshot: () -> Snapshot?) async throws {
-    let deadline = ContinuousClock.now + .seconds(4)
     var previous: Snapshot?
     var stable = 0
-    repeat {
+    for _ in 0 ..< 250 {
         try await Task.sleep(for: .milliseconds(16))
         host.window?.contentView?.superview?.layoutSubtreeIfNeeded()
         host.layoutSubtreeIfNeeded()
@@ -25,7 +25,7 @@ func waitForSidebarLayout<Snapshot: Equatable>(_ host: NSView, snapshot: () -> S
         stable = current != nil && current == previous ? stable + 1 : 0
         if stable == 2 { return }
         previous = current
-    } while ContinuousClock.now < deadline
+    }
     throw LayoutTimeout()
 }
 

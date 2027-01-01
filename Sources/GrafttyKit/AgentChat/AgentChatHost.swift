@@ -49,16 +49,19 @@ public actor AgentChatHost {
     /// How long a tab's app-server has to answer the join.
     static let defaultStartTimeout: Duration = .seconds(15)
 
+    /// The agents that the new Chat can connect to. Today's viewers of these agents get the same records.
+    nonisolated let conversations: ConversationHost
     private let makeBackend: MakeBackend
     private let startTimeout: Duration
     private var sessions: [String: (endpoint: AgentChatEndpoint, session: any AgentChatBackend)] = [:]
 
     /// `claudePermissions` is the registry the control socket fills from
     /// Claude's permission hook; `zmx` reaches Claude tabs' terminals.
-    public init(claudePermissions: ClaudeChatPermissionRegistry = ClaudeChatPermissionRegistry(), zmx: ZmxLauncher? = nil) {
+    public init(claudePermissions: ClaudeChatPermissionRegistry = ClaudeChatPermissionRegistry(), zmx: ZmxLauncher? = nil,
+                conversations: ConversationHost = ConversationHost()) {
         self.init(makeBackend: { endpoint in
             try await Self.makeDefaultBackend(endpoint, claudePermissions: claudePermissions, zmx: zmx)
-        })
+        }, conversations: conversations)
     }
 
     /// Chat is served only by the Mac app; other platforms have no backends.
@@ -93,8 +96,13 @@ public actor AgentChatHost {
         #endif
     }
 
-    init(makeBackend: @escaping MakeBackend, startTimeout: Duration = AgentChatHost.defaultStartTimeout) {
-        self.makeBackend = makeBackend
+    init(makeBackend: @escaping MakeBackend, startTimeout: Duration = AgentChatHost.defaultStartTimeout,
+         conversations: ConversationHost = ConversationHost()) {
+        self.conversations = conversations
+        self.makeBackend = { endpoint in
+            if let session = try await conversations.session(for: endpoint) { return LegacyConversationBackend(session: session) }
+            return try await makeBackend(endpoint)
+        }
         self.startTimeout = startTimeout
     }
 
