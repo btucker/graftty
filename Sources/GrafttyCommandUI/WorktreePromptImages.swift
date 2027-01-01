@@ -13,7 +13,7 @@ private let promptImageQueue = DispatchQueue(label: "graftty.prompt-images", qos
 /// out of the form doesn't discard pending files or their errors.
 public struct WorktreePromptPreparation {
     fileprivate var task: Task<Void, Never>?
-    fileprivate var error: String?
+    fileprivate(set) var error: String?
     public var isLoading: Bool { task != nil }
 
     public init() {}
