@@ -100,6 +100,10 @@ struct WorkspaceDrawerContinuityTests {
         try await Task.sleep(for: .milliseconds(150))
         hosting.layoutSubtreeIfNeeded()
         let wrapper = try #require(handle.followerPresentation)
+        // Overlapping suites post display changes, which reach every terminal in
+        // the process and resize it again.
+        NotificationCenter.default.removeObserver(
+            terminal, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let initial = terminal.frame.size
         for visible in [true, false, true, false] {
             harness.setSizeCalls.removeAll()
