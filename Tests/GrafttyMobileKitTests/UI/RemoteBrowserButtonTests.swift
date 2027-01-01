@@ -1578,6 +1578,18 @@ struct RemoteBrowserButtonTests {
         }
     }
 
+    /// Ends the two seconds that a visit outlives its prompt when a test says so.
+    @MainActor
+    private final class VisitClock {
+        private(set) var visitWaits = 0
+        var visitsEnd = false
+        func sleep(_ duration: Duration) async throws {
+            guard duration == .seconds(AgentTerminalVisit.clearedLifetime) else { return try await Task.sleep(for: duration) }
+            visitWaits += 1
+            while !visitsEnd { try await Task.sleep(for: .milliseconds(10)) }
+        }
+    }
+
     /// The iPad's detail column over a live agent and shell, with Chat supplied.
     @MainActor
     private final class AgentPage: AgentTerminalPage {
@@ -1593,11 +1605,13 @@ struct RemoteBrowserButtonTests {
         private var isAsking = false
 
         init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false,
-             items: [AgentChatItem] = []) throws {
+             items: [AgentChatItem] = [], clock: VisitClock? = nil) throws {
             self.connects = connects
             self.items = items
-            panes = try LinkPanes()
-            state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
+            let panes = try LinkPanes()
+            self.panes = panes
+            let views = clock.map { AgentViewStore(defaults: panes.defaults, sleep: $0.sleep) } ?? AgentViewStore(defaults: panes.defaults)
+            state = MobileAppModel(defaults: panes.defaults, agentViews: views)
             state.agentViews.setMode(mode, focusedAgentHasChat: true)
             agentClient = panes.startClient("agent", reportsControl: reportsControl)
             _ = panes.startClient("shell")
@@ -1714,7 +1728,8 @@ struct RemoteBrowserButtonTests {
 
     @Test("@spec AGENT-6.504: When the user presses Answer in Terminal in Chat on iPad, the application shall show that agent's terminal, report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.", .timeLimit(.minutes(1)))
     func aPromptVisitEndsWithItsPrompt() async throws {
-        let page = try AgentPage(mode: .chat)
+        let clock = VisitClock()
+        let page = try AgentPage(mode: .chat, clock: clock)
         defer { page.panes.close() }
         page.show(asking: true)
         try page.mount()
@@ -1725,12 +1740,17 @@ struct RemoteBrowserButtonTests {
         #expect(visit.reason == .prompt && visit.phase == .asking)
         try await waitUntil("the terminal with the keyboard") { page.focusedTerminal != nil }
         page.show(asking: false)
+        try await waitUntil("the two seconds start") { clock.visitWaits == 1 }
+        #expect(page.state.agentViews.state.visits[page.tab] != nil)
+        clock.visitsEnd = true
         try await waitUntil("the visit ends after its prompt") { page.state.agentViews.state.visits.isEmpty && page.terminals.isEmpty }
     }
 
     @Test("@spec AGENT-6.510: When the user presses Show Terminal in Chat on iPad, the application shall show that agent's terminal until the user goes back to Chat, whether or not the agent waits for input.", .timeLimit(.minutes(1)))
     func aChosenVisitStays() async throws {
-        let page = try AgentPage(mode: .chat, connects: false)
+        let clock = VisitClock()
+        clock.visitsEnd = true
+        let page = try AgentPage(mode: .chat, connects: false, clock: clock)
         defer { page.panes.close() }
         page.show(asking: true)
         try page.mount()
@@ -1741,7 +1761,9 @@ struct RemoteBrowserButtonTests {
         #expect(visit.reason == .chosen && visit.phase == .staying)
         try await waitUntil("the terminal with the keyboard") { page.focusedTerminal != nil }
         page.show(asking: false)
-        try await Task.sleep(for: .milliseconds(2_300))
+        // Long enough for the page to report the answered prompt, which starts no wait.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(clock.visitWaits == 0)
         #expect(page.state.agentViews.state.visits[page.tab] != nil && page.terminals.count == 1)
     }
 
