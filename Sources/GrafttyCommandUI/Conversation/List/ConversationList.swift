@@ -9,34 +9,33 @@ public struct ConversationList: View {
     private let model: ConversationModel
     private let render: Render
     private let look: ConversationListLook?
-    private let bottomInset: CGFloat
     private let isUsed: IsUsed
     @State private var ownPlace = ConversationPlace()
     private let place: ConversationPlace?
     @State private var open = ConversationOpenRows()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.conversationBottomInset) private var bottomInset
+    @Environment(ConversationReadBack.self) private var readBack: ConversationReadBack?
 
-    /// `bottomInset` is the height of what lies over the end of the list.
-    public init(model: ConversationModel, bottomInset: CGFloat = 0, row: @escaping (ConversationRow) -> AnyView) {
-        self.init(model: model, bottomInset: bottomInset, look: nil) { part, _ in row(part.row) }
+    public init(model: ConversationModel, row: @escaping (ConversationRow) -> AnyView) {
+        self.init(model: model, look: nil) { part, _ in row(part.row) }
     }
 
     /// The conversation's own rows. Give `place` to the row of key moments too.
     public init(model: ConversationModel, theme: GhosttyThemeColors, agentName: String, place: ConversationPlace,
-                bottomInset: CGFloat = 0, openTerminal: @escaping @MainActor () -> Void) {
+                openTerminal: @escaping @MainActor () -> Void) {
         let palette = ConversationPalette(theme: theme)
-        self.init(model: model, bottomInset: bottomInset, look: .init(theme: theme, agentName: agentName), place: place) { part, open in
+        self.init(model: model, look: .init(theme: theme, agentName: agentName), place: place) { part, open in
             AnyView(ConversationRowView(part: part, context: .init(model: model, open: open, agentName: agentName, theme: theme,
                                                                    palette: palette, openTerminal: openTerminal, place: place)))
         }
     }
 
-    init(model: ConversationModel, open: ConversationOpenRows? = nil, bottomInset: CGFloat = 0, look: ConversationListLook? = nil,
+    init(model: ConversationModel, open: ConversationOpenRows? = nil, look: ConversationListLook? = nil,
          place: ConversationPlace? = nil, isUsed: @escaping IsUsed = { ConversationDeviceUse.isUsed($0) }, render: @escaping Render) {
         self.model = model
         self.render = render
         self.look = look
-        self.bottomInset = bottomInset
         self.place = place
         self.isUsed = isUsed
         if let open { _open = State(initialValue: open) }
@@ -44,7 +43,7 @@ public struct ConversationList: View {
 
     public var body: some View {
         ConversationListHost(model: model, requests: model.view.requests, render: render, look: look, open: open,
-                             openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset,
+                             openIDs: open.ids, outputs: open.outputs, reduceMotion: reduceMotion, bottomInset: bottomInset, readBack: readBack,
                              hasEarlier: model.earlier != nil, place: place ?? ownPlace, isUsed: isUsed)
             .id(ObjectIdentifier(model))
     }
@@ -142,6 +141,7 @@ private struct ConversationListHost {
     let outputs: [String: ConversationStepOutput]
     let reduceMotion: Bool
     let bottomInset: CGFloat
+    let readBack: ConversationReadBack?
     let hasEarlier: Bool
     let place: ConversationPlace
     let isUsed: ConversationList.IsUsed
@@ -332,6 +332,7 @@ private struct ConversationListHost {
         view.engine.loadEarlier = !hasEarlier ? nil : { [model, weak engine = view.engine] in
             Task { if await !model.addsEarlier() { engine?.earlierRowsFailed() } }
         }
+        view.engine.readBack = readBack
         view.engine.setBottomInset(bottomInset)
         view.engine.spokenText = { [agentName = look?.agentName ?? ""] in ConversationSpokenText.text($0, agentName: agentName) }
         view.engine.render = { [render, open] part in AnyView(render(part, open).environment(\.self, environment)) }

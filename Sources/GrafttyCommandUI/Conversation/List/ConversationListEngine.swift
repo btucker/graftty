@@ -69,6 +69,7 @@ struct ConversationListMotion {
     private var wanted: (rowID: String, offset: CGFloat, animated: Bool)?
     private var isMoving = false
     private var bottomInset: CGFloat = 0
+    var readBack: ConversationReadBack?
     /// Room that a smaller inset gave up, kept while the page needs it to stay where it is.
     private var slack: CGFloat = 0
     /// The first row when earlier rows were last asked for.
@@ -332,8 +333,14 @@ struct ConversationListMotion {
         }
         if slack > 0 { trimSlack(); setContentSize() }
         tile()
+        noteReadBack()
         if wanted == nil, glide == nil { rowsShown() }
         askForEarlierRows()
+    }
+
+    private func noteReadBack() {
+        let distance = max(0, placement.height - surface.viewport.maxY)
+        if let readBack, readBack.distance != distance { readBack.distance = distance }
     }
 
     private func askForEarlierRows() {

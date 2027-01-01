@@ -199,6 +199,61 @@ struct ConversationListTests {
         #expect(await asked.all.isEmpty)
     }
 
+    @Test func leavesRoomForWhatCoversItsEnd() async throws {
+        let rows = (0 ..< 20).map { text("a\($0)") }
+        func shown(covered: CGFloat) async throws -> (window: NSWindow, list: ConversationListView) {
+            let list = ConversationList(model: await model(rows).model) { part, _ in
+                AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
+            }
+            return try host(list.environment(\.conversationBottomInset, covered))
+        }
+        let whole = try await shown(covered: 0), covered = try await shown(covered: 120)
+        defer { close(whole.window); close(covered.window) }
+        #expect(covered.list.documentView!.frame.height == whole.list.documentView!.frame.height + 120)
+        #expect(covered.list.contentView.bounds.maxY == covered.list.documentView!.frame.height)
+    }
+
+    @Test("""
+    @spec CHAT-4.48: When the reader scrolls back in a conversation, the application shall know how far the latest text is below the window, without the height that a question covers.
+    """)
+    func knowsHowFarTheReaderScrolledBack() async throws {
+        let readBack = ConversationReadBack()
+        var drawn = 0
+        let (model, send) = await model((0 ..< 40).map { text("a\($0)") }, state: .working)
+        func list(covered: CGFloat) -> some View {
+            ConversationList(model: model) { part, _ in
+                if part.id == "a30" { drawn += 1 }
+                return AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
+            }
+            .environment(readBack).environment(\.conversationBottomInset, covered)
+        }
+        let (window, view) = try host(AnyView(list(covered: 0)))
+        defer { close(window) }
+        let host = try #require(window.contentView as? NSHostingView<AnyView>)
+        #expect(readBack.distance == 0)
+        let end = view.contentView.bounds.minY
+        view.contentView.scroll(to: .init(x: 0, y: end - 200))
+        #expect(readBack.distance == 200)
+        let drawnBefore = drawn
+        view.contentView.scroll(to: .init(x: 0, y: end - 150))
+        #expect(readBack.distance == 150)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(drawn == drawnBefore, "Scrolling redraws no row")
+
+        host.rootView = AnyView(list(covered: 120))
+        host.layoutSubtreeIfNeeded()
+        #expect(view.engine.isFollowing == false)
+        #expect(readBack.distance == 150, "A question that appears is no reading back")
+
+        send(.init(id: "q", state: .working, origin: .user, rows: [.upsert(text("new"), after: "a39")]))
+        try await wait(in: window) { view.engine.parts.contains { $0.id == "new" } }
+        #expect(readBack.distance == 210, "The latest text is one row further down")
+
+        view.engine.scrollToEnd(animated: false)
+        #expect(readBack.distance == 0)
+    }
+
     // MARK: Earlier messages
 
     /// A hundred requests of one row, in pages of 30 that start at the newest.
