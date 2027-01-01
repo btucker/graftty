@@ -357,8 +357,7 @@ public final class HelperSocketConnection: @unchecked Sendable {
         do {
             try line.withUnsafeBytes { bytes in
                 guard let base = bytes.assumingMemoryBound(to: UInt8.self).baseAddress else { return }
-                try SocketIO.writeAllSocket(
-                    fd: fd, bytes: base, count: bytes.count, deadline: .now.advanced(by: Self.sendTimeout))
+                try SocketIO.writeAllSocket(fd: fd, bytes: base, count: bytes.count, within: Self.sendTimeout)
             }
         } catch {
             finish()

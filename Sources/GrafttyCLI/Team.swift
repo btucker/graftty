@@ -1215,8 +1215,16 @@ struct InternalGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "internal",
         abstract: "Internal subcommands invoked by graftty itself; not meant for direct use.",
-        subcommands: [SyncCodexHome.self, ClaudePeerSend.self, SleepGuard.self, GitReceiveCheck.self, GitRelayCommand.self]
+        subcommands: [SyncCodexHome.self, ClaudePeerSend.self, SleepGuard.self, GitReceiveCheck.self, GitRelayCommand.self] + macOnly
     )
+
+    private static var macOnly: [ParsableCommand.Type] {
+        #if os(macOS)
+        [ChatHelperCommand.self]
+        #else
+        []
+        #endif
+    }
 }
 
 /// Temporary live-session harness for AGENT-6.1. Keeping this under

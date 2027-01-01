@@ -1068,7 +1068,7 @@ struct SocketIntegrationTests {
                     fd: sockets[0],
                     bytes: buffer.baseAddress!,
                     count: buffer.count,
-                    deadline: started.advanced(by: .seconds(1))
+                    within: .seconds(1)
                 )
             }
         }
