@@ -291,6 +291,18 @@ public enum ControlRequestCore {
         }
     }
 
+    /// Applies what Codex app servers report about their prompts.
+    public static func applyCodexPrompts(_ sweep: CodexPromptSweep, platform: any ControlPlatform) {
+        var state = platform.state
+        let before = state.persistenceRevision
+        let notifications = state.applyCodexPrompts(sweep)
+        // Assigning unchanged state would republish every pane.
+        guard state.persistenceRevision != before else { return }
+        platform.state = state
+        try? platform.stateDidChange()
+        for (notification, path) in notifications { platform.postAgentNotification(notification, worktreePath: path) }
+    }
+
     /// Applies an attention transition observed on a live Antigravity
     /// `StreamAgentStateUpdates` stream, updating liveness, pane attention,
     /// managed-agent waiting status, and desktop/push notifications.

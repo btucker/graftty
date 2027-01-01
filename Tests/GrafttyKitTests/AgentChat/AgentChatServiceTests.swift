@@ -17,7 +17,7 @@ struct AgentChatServiceTests {
         let servers = Servers()
         private(set) var service: AgentChatService!
 
-        init() throws {
+        init(conversations: ConversationHost? = nil) throws {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("graftty-agent-chat-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -36,7 +36,9 @@ struct AgentChatServiceTests {
 
             let servers = servers
             service = AgentChatService(
-                host: AgentChatHost(connect: { _ in servers.make() }),
+                host: conversations.map {
+                    AgentChatHost(makeBackend: { _ in throw AgentChatHostError.missingCredential }, conversations: $0)
+                } ?? AgentChatHost(connect: { _ in servers.make() }),
                 storage: storage, state: { [unowned self] in self.state }
             )
         }
@@ -94,6 +96,56 @@ struct AgentChatServiceTests {
     private func attached(_ feed: AgentChatFeed) -> AgentChatSnapshot? {
         if case .attached(let snapshot, _) = feed { return snapshot }
         return nil
+    }
+
+    private static let asking = [Sample.you("u1"), Sample.start("t1"), Sample.question("q1", turn: "t1")]
+
+    @Test("@spec CHAT-3.15: When the user answers a request on a device that has only today's Chat, the application shall apply the answer to the same request that the new Chat shows.")
+    func anAnswerFromTodaysChatReachesTheSameRequest() async throws {
+        let connection = ScriptedConnection(history: Self.asking)
+        let fixture = try Fixture(conversations: ConversationHost(connect: { _ in connection }))
+        let chat = fixture.service.conversation(worktreePath: fixture.path, agentID: fixture.agent.id)
+        #expect(Device(await chat.open(nil))?.view.requests.first?.state == .needsYou)
+        let today = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: [])
+        let snapshot = try #require(attached(await today.openResuming(nil)))
+        #expect(snapshot.requests.map(\.id) == ["q1"])
+
+        #expect(await today.answer(snapshot.binding, "q1", .answers(["q": ["Merge"]])))
+        #expect(await chat.perform(.answer(askID: "q1", answerID: "mac", decision: .answers(["q": ["Not yet"]]), mode: nil, note: nil))
+            == .alreadyAnswered(summary: "Merge"))
+        #expect(await connection.performed.count == 1)
+    }
+
+    @Test("@spec CHAT-3.19: While no device shows an agent's conversation, the application shall still send an answer to one of its requests to the agent, and count only the first answer.")
+    func aRequestIsAnsweredWithoutAnOpenViewer() async throws {
+        let connection = ScriptedConnection(history: Self.asking)
+        let fixture = try Fixture(conversations: ConversationHost(connect: { _ in connection }))
+        func answer(_ id: String, _ option: String, ask: String = "q1") async -> ConversationOutcome {
+            await fixture.service.answer(worktreePath: fixture.path, agentID: fixture.agent.id, askID: ask, answerID: id,
+                                         decision: .answers(["q": [option]]))
+        }
+        #expect(await answer("first", "Merge") == .accepted)
+        #expect(await answer("second", "Not yet") == .alreadyAnswered(summary: "Merge"))
+        guard case .refused = await answer("third", "Merge", ask: "other") else { Issue.record("An unknown request was answered"); return }
+        #expect(await connection.performed.count == 1)
+    }
+
+    @Test func aConversationTheAgentLeftTakesNoCommands() async throws {
+        let connection = ScriptedConnection(history: Self.asking)
+        let fixture = try Fixture(conversations: ConversationHost(connect: { _ in connection }))
+        let chat = fixture.service.conversation(worktreePath: fixture.path, agentID: fixture.agent.id)
+        guard case .refused = await chat.perform(.stop) else { Issue.record("It was not open"); return }
+        #expect(Device(await chat.open(nil)) != nil)
+        try fixture.switchConversation(to: "thread-2")
+        guard case .refused = await chat.perform(.stop) else { Issue.record("The other conversation was stopped"); return }
+        #expect(await connection.performed.isEmpty)
+    }
+
+    @Test func theNewChatIsOfferedOnlyToDevicesThatKnowIt() async throws {
+        let fixture = try Fixture()
+        #expect(fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: []).conversation == nil)
+        let new = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: [.conversation])
+        guard case .olderHost? = await new.conversation?.open(nil) else { Issue.record("This agent has only today's Chat"); return }
     }
 
     @Test func whyDiscardsExpiredRequestsLeftByARestart() async throws {

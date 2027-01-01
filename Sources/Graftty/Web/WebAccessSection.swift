@@ -1,105 +1,122 @@
-import SwiftUI
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import GrafttyCommandUI
 import GrafttyKit
-import GrafttyHostAgent
+import GrafttyProtocol
+import SwiftUI
 
-/// The Web Access `Section` of the Advanced pane.
 struct WebAccessSection: View {
     @StateObject private var settings = WebAccessSettings.shared
     @EnvironmentObject private var controller: WebServerController
-
-    @State private var publicPort = 8443
+    @State private var addresses: [WebAddress] = []
+    @State private var invitation: BrowserInvitation?
+    @State private var certificateError: String?
 
     private static let tailscaleAdminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
 
     var body: some View {
         Section {
             Toggle("Enable web access", isOn: $settings.isEnabled)
-            LabeledContent("Port") {
-                TextField("Port", value: $settings.port, format: WebPortFormat.noGrouping)
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .font(.system(.body, design: .monospaced))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 80)
-            }
-            statusRow
-            if case let .listening(_, port) = controller.status,
-               let host = controller.serverHostname {
-                baseURLRow(url: WebURLComposer.baseURL(host: host, port: port))
-                if let local = controller.localApproval {
-                    BrowserGrantRow(title: "Browser on this Mac", grant: local)
+            if settings.isEnabled {
+                LabeledContent("Port") {
+                    TextField("Port", value: $settings.port, format: WebPortFormat.noGrouping)
+                        .labelsHidden().multilineTextAlignment(.trailing)
+                        .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.roundedBorder).frame(width: 80)
+                }
+                HStack {
+                    Text("Listen on")
+                    Spacer()
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        refresh()
+                        controller.refreshAddresses()
+                    }
+                }
+                ForEach(addresses) { address in
+                    Toggle(isOn: selection(address)) {
+                        HStack {
+                            Text(address.label)
+                            Spacer()
+                            Text(verbatim: address.id).font(.system(.callout, design: .monospaced))
+                                .foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }.toggleStyle(.checkbox)
+                    if let error = controller.localErrors[address.id] {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                if controller.status != .stopped { statusRow }
+                if let certificateError { Text(certificateError).foregroundStyle(.red) }
+                ForEach(controller.endpoints) { endpoint in
+                    endpointRow(endpoint)
+                }
+                if let invitation {
+                    InvitationView(dismiss: { self.invitation = nil }, invitation: invitation) { cancelInvitation() }
                 }
             }
+            BrowserRows(controller: controller)
         } header: {
             Text("Web Access")
         } footer: {
-            Text("Private HTTPS requires your Tailscale identity. A browser on this Mac also needs a one-time code because a local proxy can appear as you.")
-                .foregroundStyle(.secondary)
-                .font(.caption)
+            if controller.endpoints.contains(where: { $0.rootDER != nil }) {
+                Text("For LAN access, transfer the certificate directly from this Mac and trust it on the other device before pairing. Never continue past a browser certificate warning.")
+            }
         }
-        if case let .listening(_, port) = controller.status, let host = controller.serverHostname {
-            Section {
-                if let gateway = controller.gateway {
-                    baseURLRow(url: WebURLComposer.baseURL(host: host, port: gateway.externalPort))
-                    LabeledContent("Forward in Terminal") {
-                        Text(verbatim: "tailscale funnel --tcp=\(gateway.externalPort) tcp://127.0.0.1:\(gateway.localPort)")
-                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    }
-                    BrowserGrantRow(title: "Temporary browser", grant: gateway.approval)
-                    Text("Revoke access, then stop Funnel with Control-C and verify the route is gone before releasing this port, changing Web Access or quitting.")
-                        .font(.caption)
-                    Button("Funnel is stopped — release port") { controller.releaseGateway() }
-                } else {
-                    Picker("Public HTTPS port", selection: $publicPort) {
-                        ForEach([443, 8443, 10000].filter { $0 != port }, id: \.self) { value in
-                            Text(verbatim: String(value)).tag(value)
-                        }
-                    }
-                    .onChange(of: port, initial: true) { _, value in
-                        if publicPort == value { publicPort = value == 8443 ? 443 : 8443 }
-                    }
-                    .disabled(controller.startingGateway)
-                    Button("Prepare temporary access…") {
-                        Task { await controller.startGateway(port: publicPort) }
-                    }.disabled(controller.startingGateway)
-                    if controller.gatewayFailed {
-                        Text("Could not open a local port. Try again.").foregroundStyle(.red)
-                    }
-                }
-            } header: {
-                Text("Temporary Web Access via Funnel")
-            } footer: {
-                Text("Opens a loopback HTTPS listener only. Use a dedicated, unused Funnel port. Anyone with the code can control your terminals for up to eight hours. Graftty never starts or stops Funnel.")
-                    .font(.caption)
+        .onAppear { refresh() }
+        .onDisappear { cancelInvitation() }
+    }
+
+    private func refresh() {
+        addresses = WebAddress.available()
+        for ip in (settings.selection ?? []).sorted() where !addresses.contains(where: { $0.id == ip }) {
+            if let network = WebAddress.network(ip) {
+                addresses.append(WebAddress(id: ip, label: "Unavailable", network: network))
             }
         }
     }
 
-    /// "Base URL  <link>  [copy]" — a clickable `Link` that opens in the
-    /// default browser plus an `NSPasteboard` copy button. Falls back to
-    /// plain selectable text if the string somehow isn't a parseable URL
-    /// (shouldn't happen: WebURLComposer always emits a well-formed URL).
-    /// WEB-1.12.
-    @ViewBuilder private func baseURLRow(url: String) -> some View {
-        LabeledContent("Base URL") {
-            HStack(spacing: 8) {
-                Group {
-                    if let parsed = URL(string: url) {
-                        Link(url, destination: parsed)
-                    } else {
-                        Text(url)
-                    }
+    private func selection(_ address: WebAddress) -> Binding<Bool> {
+        Binding(get: {
+            settings.selection?.contains(address.id) ?? (address.network == .tailscale)
+        }, set: { enabled in
+            cancelInvitation()
+            var selected = settings.selection ?? Set(addresses.filter { $0.network == .tailscale }.map(\.id))
+            if enabled { selected.insert(address.id) } else { selected.remove(address.id) }
+            settings.selection = selected
+        })
+    }
+
+    private func cancelInvitation() {
+        invitation?.gate.cancelInvite()
+        invitation = nil
+    }
+
+    private func endpointRow(_ endpoint: WebServerController.Endpoint) -> some View {
+        HStack {
+            if let url = URL(string: endpoint.id) {
+                Link(endpoint.id, destination: url)
+                    .font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            SettingsCopyButton(value: endpoint.id, helpText: "Copy URL", accessibilityText: "Copy URL")
+            Spacer()
+            if let root = endpoint.rootDER {
+                Button("Certificate…") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Graftty LAN " + endpoint.host.replacingOccurrences(of: ":", with: "-") + ".cer"
+                    panel.message = "Send this public certificate directly to your device. On iPhone or iPad, install the profile, then enable trust in Settings → General → About → Certificate Trust Settings."
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    do {
+                        try root.write(to: url, options: .atomic)
+                        certificateError = nil
+                    } catch { certificateError = error.localizedDescription }
                 }
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                SettingsCopyButton(
-                    value: url,
-                    helpText: "Copy URL",
-                    accessibilityText: "Copy URL"
-                )
+                .help(endpoint.expiry.map { "Certificate expires " + $0.formatted(date: .abbreviated, time: .omitted) } ?? "")
+            }
+            Button("Pair Browser") {
+                cancelInvitation()
+                controller.visibility.noteInteraction()
+                invitation = BrowserInvitation(gate: endpoint.approval, link: endpoint.invitationLink())
             }
         }
     }
@@ -172,32 +189,92 @@ struct WebAccessSection: View {
     }
 }
 
-private struct BrowserGrantRow: View {
-    let title: String
-    let grant: WebBrowserApproval
+private struct BrowserInvitation {
+    let gate: WebBrowserApproval
+    let link: String
+}
+
+private struct InvitationView: View {
+    let dismiss: () -> Void
+    let invitation: BrowserInvitation
+    let cancel: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            LabeledContent(title) {
-                switch grant.status {
-                case .off:
-                    Button("Issue one-time code") { grant.issue() }
-                case let .waiting(code, expires):
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text(verbatim: code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        expiry("Unused code", expires)
-                    }
-                case let .redeemed(expires):
-                    expiry("Code used", expires)
+        HStack(spacing: 16) {
+            if let image = qrCode {
+                Image(decorative: image, scale: 1)
+                    .resizable().interpolation(.none).frame(width: 168, height: 168)
+                    .padding(16).background(.white)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Pair a browser").font(.headline)
+                Text("Scan the QR code or copy the private link. Keep Settings visible beside your browser on this Mac. Accept only if the numbers match.")
+                HStack {
+                    Text("One use · 2 minutes").foregroundStyle(.secondary)
+                    SettingsCopyButton(value: invitation.link, helpText: "Copy invitation", accessibilityText: "Copy invitation")
+                    Button("Cancel", action: cancel)
                 }
             }
         }
+        .task(id: invitation.link) {
+            while invitation.gate.isInviting {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+            if !Task.isCancelled { dismiss() }
+        }
     }
 
-    private func expiry(_ label: String, _ date: Date) -> some View {
-        HStack {
-            Text("\(label) · ends \(date.formatted(date: .abbreviated, time: .standard))").font(.caption)
-            Button("Revoke", role: .destructive) { grant.revoke() }
+    private var qrCode: CGImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(invitation.link.utf8)
+        guard let image = filter.outputImage else { return nil }
+        return CIContext().createCGImage(image, from: image.extent)
+    }
+}
+
+struct BrowserApprovalSheet: View {
+    let controller: WebServerController
+    @ObservedObject var queue: PairingRequestQueue
+
+    init(controller: WebServerController) {
+        self.controller = controller
+        queue = controller.requests
+    }
+
+    var body: some View {
+        PairingVisibilityObserver(visibility: controller.visibility, isSelected: SettingsSelection.shared.tab == .advanced)
+            .sheet(item: Binding(get: { queue.current }, set: { _ in })) { request in
+                PairingRequestSheet(request: request, canAccept: { queue.canAccept(request.id) },
+                                    onShown: { queue.noteShown(request.id) },
+                                    onAccept: { queue.accept(request.id) },
+                                    onDecline: { queue.decline(request.id) })
+            }
+    }
+}
+
+private struct BrowserRows: View {
+    @ObservedObject var controller: WebServerController
+
+    var body: some View {
+        let browsers = controller.browserRegistry.paired
+        if !browsers.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Paired browsers").font(.headline)
+                ForEach(browsers) { browser in
+                    HStack {
+                        Image(systemName: "globe")
+                        VStack(alignment: .leading) {
+                            Text(PairingRequestSheet.shownName(browser.name).isEmpty ? "Browser" : PairingRequestSheet.shownName(browser.name)).lineLimit(1)
+                            if let key = try? RemoteIdentityPublicKey(rawRepresentation: browser.key) {
+                                Text(browser.origin + " · " + SettingsFingerprintFormat.short(.init(of: key)))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Revoke", role: .destructive) { controller.forget(browser) }
+                    }
+                }
+            }
         }
     }
 }
@@ -211,9 +288,9 @@ struct WebActivityButton: View {
 
     var body: some View {
         let description = switch activity {
-        case .privateWeb: "Private Web connected"
-        case .temporary: "Temporary Web connected"
-        case .both: "Private and temporary Web connected"
+        case .privateWeb: "Tailscale browser connected"
+        case .lan: "LAN browser connected"
+        case .both: "Tailscale and LAN browsers connected"
         }
         Button { showingDetails.toggle() } label: {
             ViewThatFits(in: .horizontal) {
@@ -228,12 +305,7 @@ struct WebActivityButton: View {
         .popover(isPresented: $showingDetails, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(description).font(.headline)
-                if activity != .privateWeb {
-                    Button("Revoke temporary access", role: .destructive) {
-                        showingDetails = false
-                        controller.gateway?.approval.revoke()
-                    }
-                }
+                BrowserRows(controller: controller)
                 Button("Web Access Settings…") {
                     showingDetails = false
                     SettingsSelection.shared.tab = .advanced

@@ -1632,11 +1632,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.29** When the control socket starts, the application shall require a private user-owned parent directory, publish the socket with mode 0600, and accept only peers with its effective user ID.
 
-**ATTN-2.30** While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, creates a remote worktree, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
+**ATTN-2.30** While no matching remembered approval is active, when a local socket client changes a host MCP connection, opens a remote file for copying, enrolls a runner, or requests a launch or pane input outside its verified local scope, the Mac shall require host-user confirmation before dispatch.
 
 **ATTN-2.31** While a remembered file approval is active, the Mac shall reuse it across paths and both transfer directions only for the same verified source worktree and paired host identity.
 
-**ATTN-2.32** When a verified worktree repeats an approved remote launch during the session, the Mac shall require fresh approval if the connection, project selector or Git origin, launch mode, command, requested runtime or prompt changes.
+**ATTN-2.32** When a local socket client creates a worktree on a paired host, the Mac shall send the request without asking for host-user confirmation.
 
 **ATTN-2.33** When a user declines a remote request, forgets approvals, turns off remembering by default or quits the Mac app, the application shall require fresh approval for the affected operation.
 
@@ -2416,11 +2416,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-1.x — Binding
 
-**WEB-1.1** When private Web Access is enabled, the application shall bind its private HTTPS server to each Tailscale IPv4 and IPv6 address reported by the Tailscale LocalAPI, on the user-configured port (default 8799). The private listener shall not bind to `127.0.0.1`.
+**WEB-1.1** When Web Access is enabled, the application shall bind only selected local and Tailscale addresses on the configured port, defaulting to Tailscale alone before the first selection.
 
 **WEB-1.2** The application shall not bind to `0.0.0.0`.
 
-**WEB-1.3** If no Tailscale addresses are available, the application shall not bind the server and shall surface a "Tailscale unavailable" status in the Settings pane.
+**WEB-1.3** If Tailscale is unavailable, then the application shall keep selected LAN listeners independent of Tailscale startup failures.
 
 **WEB-1.4** The feature shall be off by default.
 
@@ -2430,19 +2430,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-1.7** Every UI surface that renders a TCP port — the Settings pane's Port input `TextField`, the status row, any future port label — shall suppress the locale grouping separator (e.g., `Listening on 100.64.0.5:49161`, never `49,161`; Port field value `8799`, never `8,799`). Input and display formatters go through `WebPortFormat.noGrouping` (an `IntegerFormatStyle<Int>` with `.grouping(.never)`) so every surface is identical.
 
-**WEB-1.8** The diagnostic "Listening on …" row in the Settings pane shall bracket IPv6 hosts per RFC 3986 authority syntax (e.g., `[fd7a:115c::5]:8799`). Copyable URLs (Settings Base URL, sidebar "Copy web URL") no longer contain IP literals — they use the MagicDNS FQDN (WEB-8.1) — so this bracketing rule applies only to the diagnostic list. `WebURLComposer.authority(host:port:)` owns the bracket logic.
+**WEB-1.8** When composing an IPv6 listener address or link, the application shall enclose the IP literal in brackets.
 
 **WEB-1.9** When `WebURLComposer.url(session:host:port:)` percent-encodes the session name for interpolation into the URL path, it shall use `CharacterSet.urlPathAllowed` rather than `urlQueryAllowed`. The latter leaves reserved path/query/fragment separators (`?`, `#`) unescaped, so a session name containing `?` would cause the browser to parse the URL as path-and-query and the client router would see only the prefix. Graftty's own session names per `ZMX-2.1` never include such characters, but socket clients producing custom session names would otherwise silently break.
 
-**WEB-1.10** The Settings pane status row ("Listening on …") shall render each listening address with its port individually (via `WebURLComposer.authority(host:port:)`), bracketing IPv6 hosts. Example: `Listening on [fd7a:115c::5]:49161, 100.64.0.5:49161`. (127.0.0.1 is no longer bound per WEB-1.1.)
+**WEB-1.10** While listening on Tailscale, the application shall render each listening address with its port and bracket IPv6 hosts.
 
 **WEB-1.11** When the server fails to bind because the configured port is already in use (EADDRINUSE), the application shall surface the status as `.portUnavailable` — rendered as "Port in use" in the Settings pane — rather than the raw NIO error string (`"bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)"`). Recognition is locale-stable: classify by the bridged `NSPOSIXErrorDomain` + `EADDRINUSE` errno code, with the NIO string-match kept as a secondary path. Both `WebServer.start` and `WebServerController` use a single shared `WebServer.isAddressInUse(_:)` classifier so they cannot drift on recognising the same error.
 
-**WEB-1.12** While the server is listening, the Settings pane shall render a **Base URL** row distinct from the diagnostic "Listening on" row. The Base URL is the HTTPS URL composed from the machine's MagicDNS FQDN (WEB-8.1) and the listening port — the URL a user copies to open the web client. It renders as a clickable `Link` opening the default browser, plus a copy button (`doc.on.doc`, accessible label "Copy URL") that writes to `NSPasteboard.general`. The "Listening on" row below is informational (which sockets are actually up) and must not be conflated with the Base URL. Plain selectable text is not sufficient for the Base URL — users were expected to triple-click, copy, then switch apps and paste (four steps for one ask).
+**WEB-1.12** While Web Access is listening, the application shall offer a clickable HTTPS link, Copy URL and Pair Browser for each active endpoint.
 
-**WEB-1.14** While web access is enabled and the latest server bring-up attempt failed with a transient dependency error (Tailscale daemon unreachable or not answering status, MagicDNS name not yet published, or certificate not yet mintable), the application shall automatically retry bring-up with capped exponential backoff until it succeeds or web access is disabled.
+**WEB-1.14** While Tailscale Web Access is enabled and the latest server bring-up attempt failed with a transient dependency error (Tailscale daemon unreachable or not answering status, MagicDNS name not yet published, or certificate not yet mintable), the application shall automatically retry bring-up with capped exponential backoff until it succeeds or web access is disabled.
 
-**WEB-1.15** While web access is enabled, the application shall query the Tailscale daemon off the main actor, so constructing the web server controller or applying a Web Access settings change returns without waiting for the daemon to respond.
+**WEB-1.15** While Tailscale Web Access is selected, the application shall query the Tailscale daemon off the main actor, so constructing the web server controller or applying a Web Access settings change returns without waiting for the daemon to respond.
 
 **WEB-1.16** When a LocalAPI request is cancelled, the application shall close its transport and finish with cancellation without waiting for the daemon's status, whois, or certificate receive timeout, while keeping socket I/O off the main actor and cooperative executor.
 
@@ -2458,17 +2458,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-1.22** When a LocalAPI request write completes, the application shall start the endpoint receive deadline on its event loop before resuming the caller's task, so executor delays cannot shorten certificate provisioning time.
 
+**WEB-1.23** When only a local address is selected, the application shall serve HTTPS on that address independently of Tailscale.
+
+**WEB-1.24** While listing local Web Access addresses, the application shall exclude wildcard, public and scoped link-local addresses and distinguish Tailscale from LAN.
+
 ### WEB-2.x — Authorization
 
-**WEB-2.1** While serving private Web Access, the application shall resolve each incoming peer IP via Tailscale LocalAPI `whois` before serving any content at any path.
+**WEB-2.1** While serving Web Access over Tailscale, the application shall resolve each incoming peer through Tailscale whois before serving content.
 
-**WEB-2.2** While serving private Web Access, the application shall accept a connection only when the resolved `UserProfile.LoginName` equals the current Mac's Tailscale `LoginName`.
+**WEB-2.2** While serving Web Access over Tailscale, the application shall require the peer and the Mac to have the same Tailscale login.
 
 **WEB-2.3** When `whois` fails or the resolved LoginName differs, the application shall respond with HTTP `403 Forbidden`.
 
-**WEB-2.4** When Tailscale is not running, the application shall refuse all incoming connections (the server is not bound; connections are refused at TCP).
-
-**WEB-2.5** _(Removed; superseded by WEB-1.1.)_ The prior loopback-bypass carve-out existed because `WEB-1.1` bound `127.0.0.1`; with that bind gone, local connections now arrive as Tailscale peers via the MagicDNS hostname (WEB-8.1) and are accepted under the normal `WEB-2.2` same-user check.
+**WEB-2.4** When Tailscale is unavailable, the application shall refuse to start a Tailscale listener.
 
 **WEB-2.6** When a client sends a POST request, the application shall require the configured Host and HTTPS Origin, same-origin fetch metadata, the Graftty request header, and an application/json content type before invoking a route.
 
@@ -2478,17 +2480,23 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-2.9** When the head of a request arrives, the application shall authorize its peer, shall stop reading a body larger than 64 KiB until the peer is allowed, and shall let an allowed peer that keeps sending finish after the deadline for pending connections.
 
-**WEB-2.10** When the Mac preauthorizes a browser, the application shall throttle redemption attempts, accept the code once for eight hours from issue, and expire access at that same deadline or on revocation or stop.
+**WEB-2.10** When a browser invitation expires after two minutes or is cancelled, the application shall refuse its pending challenges without prompting.
 
-**WEB-2.11** While a temporary gateway is listening, the application shall bind only loopback TLS, use the selected external HTTPS authority, and require browser approval before any host data, command or socket credential.
+**WEB-2.11** While Web Access is listening, the application shall require browser approval before serving host data, commands or socket credentials and validate the HTTPS authority.
 
-**WEB-2.12** When a private Web Access connection comes from the Mac itself, the application shall require both Tailscale owner authorization and a separate Mac browser approval.
+**WEB-2.12** When a Tailscale Web Access connection comes from the Mac itself, the application shall require both Tailscale owner authorization and a separate Mac browser approval.
 
 **WEB-2.13** When browser approval expires or is revoked, the application shall close its WebSockets and refuse the old credentials.
 
-**WEB-2.14** When private Web Access stops or is reconfigured, the application shall revoke local approval and retire the temporary listener.
+**WEB-2.14** When Web Access stops or is reconfigured, the application shall invalidate pending invites and end browser sessions.
 
-**WEB-2.15** While authenticated WebSockets are connected, the Mac shall show private or temporary Web activity in the window header until the last corresponding socket closes.
+**WEB-2.15** While authenticated WebSockets are connected, the Mac shall show Tailscale or LAN Web activity in the window header until the last corresponding socket closes.
+
+**WEB-2.16** When a browser presents an invite, the application shall prompt once only after proof of key ownership, persist accepted keys, and reject replay or revoked keys.
+
+**WEB-2.17** If a browser lacks a valid signature or its request is declined, then the application shall grant no access and refuse replay.
+
+**WEB-2.18** When sharing is stopped, the application shall still list remembered browsers and allow revocation before the listener restarts.
 
 ### WEB-3.x — Protocol
 
@@ -2496,7 +2504,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-3.2** When a client requests a path outside the API and bundled asset routes, the application shall serve `index.html` with `Content-Type: text/html; charset=utf-8` so the web client can resolve routes such as `/session/<name>`.
 
-**WEB-3.3** When a private client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.
+**WEB-3.3** When a Tailscale client requests a WebSocket upgrade to /ws, the application shall require the configured Host and HTTPS Origin, a valid WebSocket credential, Tailscale peer authorization, and a registered pane before starting its terminal attachment.
 
 **WEB-3.4** WebSocket binary frames shall carry raw PTY bytes in both directions.
 
@@ -2510,7 +2518,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-4.x — Lifecycle
 
-**WEB-4.1** When the user enables web access in Settings, the application shall probe Tailscale, bind, and transition status to `.listening(...)` or an error status.
+**WEB-4.1** When the user enables Web Access, the application shall start the selected listeners and report their status.
 
 **WEB-4.2** When the user disables web access, the application shall close all listening sockets and terminate all in-flight `zmx attach` children spawned for the web.
 
@@ -2542,7 +2550,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **WEB-5.3** The client shall enter owner-aware WebSocket sessions by sending a `hello` control frame on open with a fresh display client ID, kind `.web`, role `.interactive`, visibility, and the current terminal grid. Terminal resize events shall be sent as `ownerResize(clientID, epoch, cols, rows)` only after an ownership snapshot confirms this client as display owner; follower resizes shall update local presentation without resizing the remote PTY.
 
-**WEB-5.4** When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. Private access requires Tailscale owner authorization. The temporary gateway requires WEB-2.11.
+**WEB-5.4** When a client requests `GET /sessions`, the application shall respond with a JSON array of the currently-running sessions, one entry per live pane across all running worktrees, with fields `name` (the zmx session name derived per `ZMX-2.1`), `worktreePath`, `repoDisplayName`, and `worktreeDisplayName`. The bundled client's root page (`/`) shall fetch this endpoint and render a clickable picker grouped by `repoDisplayName`, so a user who visits the server's root URL without a session query gets a functional entry point rather than a bare "no session" placeholder. All browsers require WEB-2.11 and Tailscale listeners also require owner authorization.
 
 **WEB-5.5** The client shall size the terminal grid to fill the host element using the renderer's font metrics (`cols = floor(host.clientWidth / metrics.width)`, `rows = floor(host.clientHeight / metrics.height)`) and shall not reserve any horizontal pixels for a native scrollbar, so the canvas occupies the full viewport width and the PTY column count matches the visible grid. Rationale: ghostty-web's bundled `FitAddon` unconditionally subtracts 15 px from available width for a DOM scrollbar (`proposeDimensions()` in `ghostty-web.js`), but Ghostty renders its scrollback scrollbar as a canvas overlay — using `FitAddon` leaves a ~15 px gap on the right edge and narrows wrapping (e.g., 148 cols instead of 150 on a 1200 px viewport with 8 px cells).
 
@@ -2572,15 +2580,19 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-6.x — Security and non-goals
 
-**WEB-6.1** The web server shall bind HTTPS only, using a cert+key pair fetched from Tailscale LocalAPI for the machine's MagicDNS name (WEB-8.2). The application shall not bind any HTTP listener; clients with old `http://` bookmarks will fail to connect until they update the URL.
+**WEB-6.1** While serving Web Access, the application shall require HTTPS with a local address certificate or the Tailscale MagicDNS certificate.
 
 **WEB-6.2** The web client shall not forward terminal mouse events or OSC 52 clipboard sync.
 
 **WEB-6.3** When the bundled web client requests a WebSocket credential, the application shall issue it only to an authorized peer with any required browser approval using the configured host and the Graftty request header, and shall send the credential with Cache-Control: no-store.
 
+**WEB-6.4** When a local address is selected, the application shall generate a dedicated TLS identity that survives a restart and export only its public trust certificate.
+
+**WEB-6.5** When a LAN browser trusts the exported certificate, the application shall complete HTTPS for the selected IP and withhold host data until browser approval.
+
 ### WEB-7.x — Adding worktrees from the web client
 
-**WEB-7.1** When a client requests `GET /repos`, the application shall respond with a JSON array of the currently-tracked repositories (one entry per top-level `RepoEntry` in `AppState.repos`) with fields `path` (opaque absolute path round-tripped on `POST /worktrees`), `displayName` (matching the native sidebar's top-level label), and optional `defaultBranchStatus` (`branchName`, `remoteRef`, `behindCount`) when the default checkout is behind its origin default branch. Private access requires Tailscale owner authorization. The temporary gateway requires WEB-2.11.
+**WEB-7.1** When a client requests `GET /repos`, the application shall respond with a JSON array of the currently-tracked repositories (one entry per top-level `RepoEntry` in `AppState.repos`) with fields `path` (opaque absolute path round-tripped on `POST /worktrees`), `displayName` (matching the native sidebar's top-level label), and optional `defaultBranchStatus` (`branchName`, `remoteRef`, `behindCount`) when the default checkout is behind its origin default branch. All browsers require WEB-2.11 and Tailscale listeners also require owner authorization.
 
 **WEB-7.2** When a client sends `POST /worktrees` with a JSON body `{repoPath, worktreeName, branchName}`, the application shall create a new worktree under `<repoPath>/.worktrees/<worktreeName>` on a fresh branch named `<branchName>`, starting from the repo's resolved default branch (same `GitOriginDefaultBranch` resolution the native sheet uses); discover the new worktree into `AppState.repos` so it appears in the sidebar immediately; spawn its first ghostty surface via the same `TerminalManager.createSurfaces` path the native sheet uses; and respond with `200` and `{sessionName, worktreePath}`. The `sessionName` is the `ZMX-2.1`-derived name of the first leaf, suitable for use as `/session/<sessionName>`.
 
@@ -2628,7 +2640,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### WEB-8.x — Web TLS (HTTPS)
 
-**WEB-8.1** When binding the HTTPS server, the application shall read `Self.DNSName` from Tailscale LocalAPI `/status`, strip the trailing dot, and use the resulting FQDN as the TLS SNI name and as the hostname in every composed Base URL / session URL. If `DNSName` is absent or empty, the application shall enter `.magicDNSDisabled` status and not bind. Settings shall render a "MagicDNS must be enabled on your tailnet" message plus a link to `https://login.tailscale.com/admin/dns`.
+**WEB-8.1** When binding a Tailscale listener, the application shall use the MagicDNS hostname for all its links and refuse startup when the name is unavailable.
 
 **WEB-8.2** The application shall fetch the TLS cert+key pair for the MagicDNS FQDN from Tailscale LocalAPI `/localapi/v0/cert/<fqdn>?type=pair`. If the response is classified (HTTP status ≥ 400 + body mentioning "HTTPS" and "enable") as "HTTPS disabled for this tailnet", the application shall enter `.httpsCertsNotEnabled` status and render an admin-console link without attempting to bind. Any other fetch failure shall enter `.certFetchFailed(<message>)` status.
 
@@ -5598,7 +5610,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-26.35** When a Mac offers Git access to a host, the host shall send only pushes through the Mac if it can read origin by itself, all origin traffic if it cannot, and nothing if a trial push shows that its own sign-in works, and shall leave the user's own push address in place.
 
-**REMOTE-26.36** When an approved remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
+**REMOTE-26.36** When a remote launch matches the caller's Git origin and the host creates the worktree, the Mac shall share Git access for that project and branch and offer it to the host, but shall share nothing for an explicit project or a failed creation, and hosts shall send Git requests only to a Mac that connected to them.
 
 **REMOTE-26.37** If a launch that added Git access for a branch later fails on the host, then the Mac shall withdraw that branch's access without waiting for the caller to check the launch.
 
@@ -6606,6 +6618,96 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.10** When Claude sends a message of a kind this version does not know, the application shall show it as unknown and continue.
 
+**CHAT-2.20** When the helper starts again, it shall hold every message that it had not given to Claude until the user sends it.
+
+**CHAT-2.21** If the helper stopped after it gave a message to Claude and before Claude confirmed it, then the helper shall report the outcome as unknown.
+
+**CHAT-2.22** If a held message had files or images, or the user did not write it, then the helper shall say why it cannot be sent.
+
+**CHAT-2.23** When Graftty connects again to a Claude that runs in Chat, the helper shall send each event after the last one that Graftty has exactly once, while Claude keeps working.
+
+**CHAT-2.24** When Graftty sends a message that the helper already knows and does not hold, the helper shall not give it to Claude again, also after the helper starts again.
+
+**CHAT-2.25** When the user sends a held message, the helper shall give Claude the text of that command, and report that it was sent before its turn starts.
+
+**CHAT-2.26** When the user takes back a message that Claude has not read, the helper shall report it as removed only after Claude confirms that it dropped the message.
+
+**CHAT-2.27** If Claude's process ends during a turn, then the helper shall report within 5 seconds that the turn was cut off.
+
+**CHAT-2.28** When the user forces Claude to stop, the helper shall end Claude and everything it started, and then resume the session.
+
+**CHAT-2.29** When the helper ends, no process of Claude's group shall keep running.
+
+**CHAT-2.30** When the helper starts and a Claude of its session still runs, the helper shall end that Claude first, and leave any other process with the same number alone.
+
+**CHAT-2.31** If Claude cannot start, then the helper shall hold the messages for it and show what Claude said.
+
+**CHAT-2.32** When the user allows a command for the session, the helper shall give Claude the offered rule for that session only, and never one that stays.
+
+**CHAT-2.33** If an answer names a permission mode that Claude did not offer, then the helper shall refuse the answer.
+
+**CHAT-2.34** While Claude runs in Chat, what is typed in its pane shall reach neither Claude nor the shell.
+
+**CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
+
+### CHAT-3.x
+
+**CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
+
+**CHAT-3.2** When a device returns and the host still holds every update it missed, the application shall send only those updates. Otherwise it shall send the newest part of the conversation again.
+
+**CHAT-3.3** When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, but always everything since the first open question when that takes at most 4 MB. It shall load earlier ones on demand.
+
+**CHAT-3.4** While a device holds only the newest part of a conversation, the application shall send it only the changes to that part.
+
+**CHAT-3.5** When an earlier request that a device does not hold begins to wait for the user, the application shall make the device load the conversation again with that request in it.
+
+**CHAT-3.6** While one device reads a conversation slowly, the application shall send updates to the others without delay.
+
+**CHAT-3.7** When a device sends the same message again, the application shall give it the outcome of the first and not send it to the agent twice.
+
+**CHAT-3.8** When several devices open one agent's conversation, the application shall serve them all from one connection to that agent.
+
+**CHAT-3.9** If an agent's connection does not say within 2 seconds that the history is complete, then the application shall show what there is and send the rest as updates.
+
+**CHAT-3.10** When two devices answer one request, the application shall send the first answer to the agent and show the other device which answer was used.
+
+**CHAT-3.11** If an answer allows more than the agent's request offers, then the application shall refuse it and not send it to the agent.
+
+**CHAT-3.12** When a device reports how far the user has read, the application shall keep the furthest position on the Mac that runs the agent and show it on every device.
+
+**CHAT-3.13** While an agent is connected through the new Chat, the application shall show viewers of today's Chat the same messages, steps and requests in their own numbering.
+
+**CHAT-3.14** While a request has its reply and only background work is left, the application shall let viewers of today's Chat send the next message as if the agent were idle.
+
+**CHAT-3.15** When the user answers a request on a device that has only today's Chat, the application shall apply the answer to the same request that the new Chat shows.
+
+**CHAT-3.16** When the user scrolls to the start of what a device holds, the application shall add the earlier part without losing or repeating a change that arrives while it loads.
+
+**CHAT-3.17** When a paired Mac and an iPhone open one agent's conversation, the application shall show both the same conversation and its changes, and send what either does to the agent.
+
+**CHAT-3.18** If a device is no longer paired, then the application shall let it neither open the conversation nor act on it nor load earlier parts or details, also over a channel that is still open.
+
+**CHAT-3.19** While no device shows an agent's conversation, the application shall still send an answer to one of its requests to the agent, and count only the first answer.
+
+**CHAT-3.20** When a device asks for the details of a request's results, the application shall send the diffs of all changed files that the results show, oldest first and as one text.
+
+**CHAT-3.21** While a message is held until the user sends it again, the application shall pass that send to the agent once, also when two devices send it at the same time.
+
+**CHAT-3.22** When the user has read down to the results of a request, the application shall not count what the agent writes in that request afterwards as read.
+
+**CHAT-3.23** When the agent asks something while it answers a Why, the application shall show that work as a request that needs the user, without the Why's instructions, and shall keep it after the answer.
+
+**CHAT-3.24** When the user approves a plan, the application shall accept the mode that asks before each action, also when the plan does not offer it.
+
+**CHAT-3.25** While the agent is in a turn, the application shall count it as working, also while it waits for an answer, answers a Why, or began the turn before Graftty connected.
+
+**CHAT-3.26** While a subagent that outlives a stopped turn waits for an answer, the application shall show that the request needs the user, until the subagent's question is closed or the agent ends.
+
+**CHAT-3.27** When the user sends files or images with a message, the application shall name them with the message on every device, also after the message was held and sent again.
+
+**CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
@@ -6677,6 +6779,94 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-4.43** While a task that an answered request started still runs, the application shall name it below the request and let the user stop it there.
 
 **CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
+
+### CHAT-6.x
+
+**CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
+
+**CHAT-6.2** When the user picks the picked choice again, the application shall clear the pick.
+
+**CHAT-6.3** When a question arrives, the application shall preselect a choice only if the agent suggested it and declared an effect that is reversible, removes nothing and has no limits.
+
+**CHAT-6.4** The application shall let the user send a note as the answer without picking a choice.
+
+**CHAT-6.5** When a question arrives while the user is typing, the application shall keep the draft and shall not send an answer on the next Return.
+
+**CHAT-6.6** When the user chooses to write a message instead of answering, the application shall fold the question to one line and give the message box back without answering.
+
+**CHAT-6.7** If an answer cannot be sent, then the application shall keep the choice and the note, and shall say whether sending again is safe.
+
+**CHAT-6.8** If sending an answer to a question fails twice and the agent can be restarted, then the application shall offer to restart it and send the answer as a message.
+
+**CHAT-6.9** While a choice that deletes something is picked, the application shall show what goes, what stays and what was not checked.
+
+**CHAT-6.10** While the limits of a picked choice need more room than the question has, the application shall let them scroll, keep the send button on screen, and leave a third of the height to the conversation.
+
+**CHAT-6.11** After the user answers, the application shall offer the next agent that needs the user until the user opens it, writes a message or dismisses it.
+
+**CHAT-6.12** When the user sends the same answer again after its outcome was unknown, the application shall send it with the same ID, and shall give a changed answer a new one.
+
+**CHAT-6.13** If another device already answered a question, then the application shall show that answer and shall not say that the user's own was sent.
+
+**CHAT-6.14** When the agent asks an answered question again, the application shall let the user answer it again.
+
+**CHAT-6.15** While the user looks at an earlier moment, the application shall fold an open question to one line, and answering from that line shall return to now and open the question as the user left it.
+
+**CHAT-6.20** When a plan waits for approval beside a side panel that is free, the application shall open the whole plan there once, and shall not replace what the user opened.
+
+**CHAT-6.21** The application shall offer every mode the agent offers for a plan except bypassPermissions, and shall always offer to ask for changes.
+
+**CHAT-6.22** While an approval is open, the application shall show its reason, its command or diff, and its folder, with Approve and Decline.
+
+**CHAT-6.23** The application shall offer to allow an approval for the session only while the agent names the exact rule, and shall show that rule.
+
+**CHAT-6.24** If an ask cannot be answered in Chat, then the application shall say so and offer the agent's terminal.
+
+**CHAT-6.30** The application shall give the question's sheet four heights: only its title, low at no more than two thirds of the space under the header, full, and typing.
+
+**CHAT-6.31** When the user reads back more than 60 points while the question's sheet is low, the application shall drop the sheet to its title.
+
+**CHAT-6.32** While the question is a sheet over the conversation, the application shall leave room for the covered height under the conversation's last text.
+
+**CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
+
+**CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
+
+### CHAT-7.x
+
+**CHAT-7.1** While the agent works, the application shall show Stop in the message box whether or not it holds a draft, show Send beside it once there is something to send, and offer Force stop when nothing has stopped for 5 seconds.
+
+**CHAT-7.2** When the user presses Return in the message box, the application on the Mac shall send the message, or add a line with Shift, and the application on iPhone shall add a line, or send with Command.
+
+**CHAT-7.3** When the host refuses a message, the application shall put its text and attachments back into the message box before anything written since, and say why it was refused.
+
+**CHAT-7.4** If it is not known whether a message arrived, then the application shall keep it, not send it again by itself, say that sending it again can deliver it twice, and send it again under a new ID when the user asks.
+
+**CHAT-7.5** When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
+
+**CHAT-7.6** While the connection is lost, the application shall say so above the message box, keep the draft, and offer to try again, except that on iPhone it shall leave this out while the user types.
+
+**CHAT-7.7** While the connection is lost, the application shall keep each sent message on the device, let the user take it back, and deliver it once, in order, when the connection returns.
+
+**CHAT-7.8** The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
+
+**CHAT-7.20** While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
+
+**CHAT-7.21** When the user takes the suggestion, the application shall put it in the message box without sending it.
+
+**CHAT-7.40** The application shall show the permission mode at the left below the message box, and the model with its effort and the context used at the right, and leave out what the agent does not report.
+
+**CHAT-7.41** While an agent cannot change a setting from Chat, the application shall show its value as text that cannot be pressed.
+
+**CHAT-7.42** The application shall never offer the permission mode that skips every permission, also when the agent does.
+
+**CHAT-7.43** While an agent shares its session with its terminal, the application shall say in the settings menus that a change also applies there.
+
+**CHAT-7.44** The application shall show the share of context used as a number beside its ring while the pointer is over it, and always from 80 percent.
+
+**CHAT-7.45** When the user types a slash as the first character of a message, the application shall list the agent's commands and skills that match until the name ends.
+
+**CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
 
 ## AGENT — AGENT
 
@@ -6868,6 +7058,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.74** When the process of an agent with an open prompt ends, the application shall end the prompts of that agent and its subagents, on the Mac and on a headless host.
 
+**AGENT-3.75** When a Codex app server reports that a conversation waits for approval or input, the application shall show the prompt once in Needs Attention and treat its pane as waiting until a later complete reading reports that the conversation no longer waits.
+
+**AGENT-3.76** If an app server cannot be read or reports a state that the application does not know, then the application shall keep that pane's open Codex prompts.
+
+**AGENT-3.77** While a Codex subagent's conversation waits for the user, the application shall keep its prompt on the pane through the main conversation's own prompts and the end of its turn, and shall end each conversation's prompt on its own.
+
+**AGENT-3.78** When a Codex question that a hook reported is no longer waiting five seconds after it was asked, the application shall end it, including one the user declined.
+
+**AGENT-3.79** When a pane's Codex app server is no longer running, the application shall end the prompts that the server reported.
+
+**AGENT-3.80** When text is about to be typed for the user into a pane with a running Codex app server, the application shall first read that server's prompts again, and shall not type while the reading is incomplete.
+
 ### AGENT-4.x
 
 **AGENT-4.1** When `graftty notify` is given `--session <zmx-session>`, the application shall target that pane's attention overlay.
@@ -6966,7 +7168,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.43** When two agents share a worktree, the host shall retain each agent’s requested model and effort independently, publish the requested model to viewers and reuse that selection on a failed launch retry.
 
-**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile and requesting approval once.
+**AGENT-5.44** When a remote worktree request matches the caller's Git origin and the connected host has no checkout of it, the application shall set up the project on that host, then create the worktree in the prepared checkout, answering polls of the operation as pending meanwhile.
 
 **AGENT-5.45** If automatic remote project setup fails, then the application shall report the reason to the CLI and create no worktree, and a launch sent again with that operation ID shall start over.
 

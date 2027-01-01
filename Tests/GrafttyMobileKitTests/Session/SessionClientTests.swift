@@ -1662,7 +1662,7 @@ struct SessionClientTests {
         client.resume()
         try await waitUntil("replacement paged receive") { second.receiveCalls == 1 }
         second.deliver(binary ? .paged(.checkpoint(checkpoint)) : .text(try PagedTerminalEnvelope(event: .checkpoint(checkpoint)).encoded()))
-        try await waitUntil("replacement checkpoint") { renderer.installed == [1, 1] }
+        try await waitUntil("replacement checkpoint") { renderer.installed == [1, 1] && second.receiveCalls == 2 }
         #expect(client.session === retainedSession)
         #expect(renderer.generations[1] > renderer.generations[0])
         #expect(client.paging?.status == .available)

@@ -55,26 +55,34 @@ public enum SocketIO {
     }
 
     /// Bounds a socket write even when the platform ignores SO_SNDTIMEO.
-    static func writeAllSocket(fd: Int32, bytes: UnsafePointer<UInt8>, count: Int, deadline: ContinuousClock.Instant) throws {
+    /// The time that the machine sleeps doesn't count.
+    static func writeAllSocket<C: Clock>(
+        fd: Int32, bytes: UnsafePointer<UInt8>, count: Int, within limit: Duration, clock: C = SuspendingClock()
+    ) throws where C.Duration == Duration {
+        let deadline = clock.now.advanced(by: limit)
+        // macOS ignores MSG_DONTWAIT when it sends.
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw WriteError.writeFailed(errno: errno) }
+        defer { _ = fcntl(fd, F_SETFL, flags) }
         var offset = 0
         while offset < count {
-            guard ContinuousClock.now < deadline else { throw WriteError.writeFailed(errno: ETIMEDOUT) }
+            guard clock.now < deadline else { throw WriteError.writeFailed(errno: ETIMEDOUT) }
             let sent = GrafttyPOSIX.send(fd, bytes.advanced(by: offset), count - offset, Int32(MSG_DONTWAIT))
             if sent > 0 {
                 offset += sent
             } else if sent == 0 {
                 throw WriteError.writeFailed(errno: EPIPE)
             } else if errno == EAGAIN || errno == EWOULDBLOCK {
-                try waitForSocketWrite(fd, deadline: deadline)
+                try waitForSocketWrite(fd, deadline: deadline, clock: clock)
             } else if errno != EINTR {
                 throw WriteError.writeFailed(errno: errno)
             }
         }
     }
 
-    private static func waitForSocketWrite(_ fd: Int32, deadline: ContinuousClock.Instant) throws {
+    private static func waitForSocketWrite<C: Clock>(_ fd: Int32, deadline: C.Instant, clock: C) throws where C.Duration == Duration {
         while true {
-            let remaining = ContinuousClock.now.duration(to: deadline)
+            let remaining = clock.now.duration(to: deadline)
             guard remaining > .zero else { throw WriteError.writeFailed(errno: ETIMEDOUT) }
             let duration = min(remaining, .seconds(60)).components
             let fractionalMilliseconds = (duration.attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000

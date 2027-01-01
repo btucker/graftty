@@ -107,6 +107,15 @@ public final class WorktreeDecisionStore {
         return form
     }
 
+    @ObservationIgnored private let asks = NSMapTable<ConversationModel, AskAnswers>.weakToStrongObjects()
+
+    func asks(in model: ConversationModel) -> AskAnswers {
+        if let answers = asks.object(forKey: model) { return answers }
+        let answers = AskAnswers()
+        asks.setObject(answers, forKey: model)
+        return answers
+    }
+
     package func hasUnsentReply(to context: SidebarWorktreeContext) -> Bool {
         model(for: context).map { $0.acceptsAnswer && !$0.draft.isEmpty } ?? false
     }

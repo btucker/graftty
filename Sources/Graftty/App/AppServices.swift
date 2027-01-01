@@ -63,6 +63,7 @@ final class AppServices {
     let remoteBranchStore: RemoteBranchStore
     let prStatusStore: PRStatusStore
     let claudeSessionRegistry: ClaudeSessionRegistry
+    let codexPrompts: CodexPromptMonitor
     /// TERM-11.5: per-zmx-session remote client attach counts. Fed by the
     /// web (/ws) and SSH-over-WebRTC attach paths; consulted by Mac pane
     /// backends to scope the IOS-12.1 silent gate to multi-device sessions.
@@ -87,7 +88,10 @@ final class AppServices {
     lazy var agentChatService = AgentChatService(
         host: AgentChatHost(
             claudePermissions: claudeChatPermissions,
-            zmx: ZmxLauncher(executable: ZmxPaths.executable, zmxDir: ZmxPaths.directory)
+            zmx: ZmxLauncher(executable: ZmxPaths.executable, zmxDir: ZmxPaths.directory),
+            conversations: ConversationHost(
+                reads: ConversationReadStore(file: AppState.defaultDirectory.appendingPathComponent("conversation-reading.json"))
+            )
         ),
         storage: CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
         presence: TeamPresenceStorage(rootDirectory: TeamPresenceStorage.defaultRoot()),
@@ -189,12 +193,9 @@ final class AppServices {
             backgroundProcessLimiter: backgroundProcessLimiter
         )
         let codexSessions = CodexAppServerSessionStorage(rootDirectory: TeamPresenceStorage.defaultRoot())
-        let codexLiveness = CodexSessionLiveness()
-        let codexClient = CodexAppServerClient(timeout: 2)
-        self.claudeSessionRegistry = ClaudeSessionRegistry(additionalLiveness: {
-            let records = (try? await OffMainIO.run { try codexSessions.listAll() }) ?? []
-            return await codexLiveness.sample(records: records, client: codexClient)
-        })
+        let codexPrompts = CodexPromptMonitor(storage: codexSessions)
+        self.codexPrompts = codexPrompts
+        self.claudeSessionRegistry = ClaudeSessionRegistry(additionalLiveness: { await codexPrompts.poll() })
         self.remoteAttachmentRegistry = RemoteAttachmentRegistry()
         self.displayOwnershipStore = SessionDisplayOwnershipStore()
         self.cliWorktreeCreations = CLIWorktreeCreationStore()

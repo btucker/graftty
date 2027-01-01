@@ -516,7 +516,7 @@ struct RemoteBrowserButtonTests {
         try activateBrowser(in: fixture.host.view)
         try await waitUntil { fixture.host.presentedViewController != nil }
         let sheet = try #require(fixture.host.presentedViewController)
-        try await waitUntil { !sheet.isBeingPresented && sheet.view.window != nil }
+        try await waitForMountedBrowser(in: sheet)
         fixture.state.active = false
         fixture.state.ready = false
         fixture.state.hasSnapshot = false
@@ -807,7 +807,7 @@ struct RemoteBrowserButtonTests {
         try activateBrowser(in: fixture.host.view)
         try await waitUntil { fixture.host.presentedViewController != nil }
         let sheet = try #require(fixture.host.presentedViewController)
-        try await waitUntil { !sheet.isBeingPresented && sheet.view.window != nil }
+        try await waitForMountedBrowser(in: sheet)
         fixture.state.active = false
         try await Task.sleep(for: .milliseconds(500))
         fixture.state.active = true
@@ -884,12 +884,8 @@ struct RemoteBrowserButtonTests {
         try activateBrowser(in: fixture.host.view)
         try await waitUntil { fixture.host.presentedViewController != nil }
         let sheet = try #require(fixture.host.presentedViewController)
-        try await waitUntil { !sheet.isBeingPresented && sheet.view.window != nil }
         #expect(!(sheet is UIAlertController), "Retry must present the browser rather than silently return")
-        // UIKit can finish presenting before SwiftUI mounts its toolbar.
-        try await waitUntil("retried browser Done control") {
-            accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Done" }
-        }
+        try await waitForMountedBrowser(in: sheet)
         fixture.state.owner = false
         try await waitUntil { fixture.host.presentedViewController == nil }
         // UIKit removes the controller before SwiftUI delivers its dismissal
@@ -900,8 +896,7 @@ struct RemoteBrowserButtonTests {
         try activateBrowser(in: fixture.host.view)
         try await waitUntil { fixture.host.presentedViewController != nil }
         let retry = try #require(fixture.host.presentedViewController)
-        try await waitUntil { !retry.isBeingPresented && retry.view.window != nil }
-        try await waitUntil { accessibilityObjects(in: retry.view).contains { $0.accessibilityLabel == "Done" } }
+        try await waitForMountedBrowser(in: retry)
         try await finishPresentation(in: fixture)
     }
 
@@ -1141,6 +1136,13 @@ struct RemoteBrowserButtonTests {
                 "\(type(of: $0)) label=\($0.accessibilityLabel ?? "nil") value=\($0.accessibilityValue ?? "nil")"
             })
             throw error
+        }
+    }
+    private func waitForMountedBrowser(in sheet: UIViewController) async throws {
+        try await waitUntil { !sheet.isBeingPresented && sheet.view.window != nil }
+        // UIKit can finish presenting before SwiftUI mounts the sheet's content, most often on iPad.
+        try await waitUntil("mounted browser Done control") {
+            accessibilityObjects(in: sheet.view).contains { $0.accessibilityLabel == "Done" }
         }
     }
     private func activateBrowser(in view: UIView) throws {

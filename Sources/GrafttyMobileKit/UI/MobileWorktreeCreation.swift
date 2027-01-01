@@ -113,7 +113,21 @@ public final class MobileWorktreeListSession {
     /// A pending worktree that pending navigation chose; the list opens it.
     var pendingRoute: SidebarActivityItem?
 
+    @ObservationIgnored private var selectionAtLastChoice: String??
+
     public init() {}
+
+    func choose(whileShowing selection: String?) -> UInt64 {
+        selectionGeneration &+= 1
+        selectionAtLastChoice = .some(selection)
+        return selectionGeneration
+    }
+
+    /// SwiftUI can report a selection only after the user has chosen again from it.
+    func selectionMoved(to path: String?) {
+        if selectionAtLastChoice != .some(path) { selectionGeneration &+= 1 }
+        selectionAtLastChoice = nil
+    }
 
     /// Cancels pending opens, as every navigation intent does, but keeps a
     /// creation: going back from a list or browsing to a project chooses no

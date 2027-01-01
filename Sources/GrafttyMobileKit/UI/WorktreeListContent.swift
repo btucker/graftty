@@ -481,7 +481,7 @@ public struct WorktreeListContent: View {
             consumePendingWorktreeRoute()
         }
         .onChange(of: selectedWorktreePath) { _, path in
-            selectionIntentGeneration &+= 1
+            session.selectionMoved(to: path)
             if path != nil, case .loaded(let rows) = state, let worktree = rows.first(where: isSelected) {
                 rememberWorktree(worktree)
             }
@@ -2030,8 +2030,7 @@ public struct WorktreeListContent: View {
             return
         }
         rememberWorktree(worktree)
-        selectionIntentGeneration &+= 1
-        let generation = selectionIntentGeneration
+        let generation = session.choose(whileShowing: selectedWorktreePath)
         let selectionHost = route.host
         if worktree.showsCreationProgress {
             onSelect(selectionHost, worktree)

@@ -1312,6 +1312,8 @@ struct GrafttyApp: App {
             getRepos: { binding.wrappedValue.repos }
         )
 
+        let codexPromptRouter = SocketRequestRouter(appState: binding, terminalManager: tm, services: services)
+        services.codexPrompts.onSweep = { ControlRequestCore.applyCodexPrompts($0, platform: codexPromptRouter) }
         // Keep provider activity current for Mobile while the Mac is inactive.
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()

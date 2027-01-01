@@ -13,7 +13,7 @@ private let promptImageQueue = DispatchQueue(label: "graftty.prompt-images", qos
 /// out of the form doesn't discard pending files or their errors.
 public struct WorktreePromptPreparation {
     fileprivate var task: Task<Void, Never>?
-    fileprivate var error: String?
+    fileprivate(set) var error: String?
     public var isLoading: Bool { task != nil }
 
     public init() {}
@@ -321,8 +321,10 @@ public struct WorktreePromptImages<Editor: View>: View {
             providers.map { provider in
                 // A document may also advertise a thumbnail.
                 let type = provider.composerDocumentType
-                if case .chat(let acceptsDocuments) = destination, let type {
-                    return .chatDocument(provider, type, acceptsDocuments: acceptsDocuments)
+                // A chosen file without an extension, such as a Makefile, has no more exact type.
+                let chatType = type ?? (provider.registeredContentTypes == [.data] ? .data : nil)
+                if case .chat(let acceptsDocuments) = destination, let chatType {
+                    return .chatDocument(provider, chatType, acceptsDocuments: acceptsDocuments)
                 }
                 if isChat || (type == nil && provider.isPromptImage) {
                     return .image(Self.png(from: provider))
