@@ -33,10 +33,11 @@ enum GitIsolation {
     }
 
     static func environment(
-        for args: [String], at directory: String, using runner: CLIRunner, timeout: Duration?
+        for args: [String], at directory: String, using runner: CLIRunner, timeout: Duration?, usesPersonalPrograms: Bool = true
     ) async throws -> [String: String] {
         let inherited = CLIRunner.enrichedEnvironment().merging(runner.environment) { $1 }
-        async let personalSettings = PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout)
+        async let personalSettings = usesPersonalPrograms
+            ? PersonalGitSettings.shared.read(at: directory, using: runner, timeout: timeout) : []
         var environment = [
             // `protocol.*.allow` in the repository would override any such setting made here, but not this variable.
             "GIT_ALLOW_PROTOCOL": "https:http:ssh:git:graftty",

@@ -8,13 +8,14 @@ public enum GitWorktreeIgnoredFiles {
 
     /// Nil when Git fails or takes too long to answer. `mainCheckoutPath` holds the
     /// copies that make a worktree's own unchanged copies, such as `.env`, no loss.
-    public static func list(worktreePath: String, mainCheckoutPath: String, timeout: Duration = defaultTimeout) async -> WorktreeIgnoredFiles? {
+    public static func list(worktreePath: String, mainCheckoutPath: String, timeout: Duration = defaultTimeout,
+                            using executor: CLIExecutor? = nil) async -> WorktreeIgnoredFiles? {
         let deadline = ContinuousClock.now + timeout
         // `matching` names an ignored file instead of its parent directory. Without the
         // optional lock, a commit that an agent makes meanwhile doesn't fail.
         guard let output = try? await GitRunner.run(
-            args: ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"],
-            at: worktreePath, timeout: timeout) else { return nil }
+            args: ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching", "--no-renames"],
+            at: worktreePath, timeout: timeout, usesPersonalPrograms: false, using: executor) else { return nil }
         let paths = output.split(separator: "\0").filter { $0.hasPrefix("!! ") }.map { String($0.dropFirst(3)) }
         return await Task.detached { sorted(paths, worktreePath: worktreePath, mainCheckoutPath: mainCheckoutPath, deadline: deadline) }.value
     }
