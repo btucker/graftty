@@ -1,0 +1,65 @@
+import GrafttyProtocol
+import SwiftUI
+
+/// A question, plan or approval. While it is open its card shows it, and this is only its place.
+struct AskRow: View {
+    let ask: ConversationAsk
+    let part: ConversationPart
+    let context: ConversationRowContext
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ConversationMetrics.blockSpacing) {
+            switch ask.state {
+            case .open: quiet(ConversationAskText.open)
+            case .answered(let summary):
+                question
+                ConversationBubble(context: context) {
+                    Text(verbatim: summary.isEmpty ? "Answered" : summary).conversationText(context.metrics.body).textSelection(.enabled)
+                }
+            case .withdrawn:
+                question
+                quiet("No longer needed")
+            case .interrupted:
+                question
+                quiet("Stopped before you answered")
+            case .unknown:
+                question
+                quiet(UnknownRow.words)
+            }
+        }
+    }
+
+    private func quiet(_ text: String) -> some View {
+        Text(text).conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
+    }
+
+    @ViewBuilder private var question: some View {
+        VStack(alignment: .leading, spacing: ConversationMetrics.spaceBeforeList) {
+            ForEach(ConversationAskText.questions(ask), id: \.self) { question in
+                Text(question).conversationText(context.metrics.body, weight: ConversationMetrics.strong)
+            }
+            if let why = ask.why, !why.isEmpty { Text(why).conversationText(context.metrics.body) }
+        }
+        .foregroundStyle(context.palette.text)
+        .textSelection(.enabled)
+        .leading()
+        if let command = ask.command {
+            ConversationLongText(AttributedString(ConversationStepText.command(command)), id: part.id, partID: part.id, context: context)
+                .conversationText(context.metrics.stepCode, design: .monospaced)
+                .foregroundStyle(context.palette.text)
+                .modifier(ConversationCodeBox(context: context))
+        }
+    }
+}
+
+enum ConversationAskText {
+    static let open = "Asked you"
+
+    static func questions(_ ask: ConversationAsk) -> [String] {
+        switch ask.kind {
+        case .question: ask.questions.map(\.text)
+        case .plan: ["Plan"]
+        case .approval, .unknown: []
+        }
+    }
+}

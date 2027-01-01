@@ -32,6 +32,7 @@ struct ConversationListMotion {
     private struct Shown { let cell: ConversationListCell; var part: ConversationPart }
 
     var render: (ConversationPart) -> AnyView = { _ in AnyView(EmptyView()) }
+    var spokenText: (ConversationPart) -> String = { _ in "" }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
     /// Nil when everything is loaded.
@@ -57,6 +58,8 @@ struct ConversationListMotion {
     private var slack: CGFloat = 0
     /// The first row when earlier rows were last asked for.
     private var askedAbove: String?
+    /// The part someone just opened or closed something in. It may still grow.
+    private var touchedID: String?
 
     private static let overscan: CGFloat = 300
     private static let mostSpareCells = 8
@@ -82,7 +85,7 @@ struct ConversationListMotion {
             heights = heights.filter { index[$0.key] != nil }
         }
         parts = new
-        if rowID != nil { isFollowing = false }
+        if let rowID { isFollowing = false; touchedID = rowID }
         settle(keeping: held)
         if rowID != nil { noteWhetherAtEnd() }
     }
@@ -106,9 +109,12 @@ struct ConversationListMotion {
 
     func heightChanged(_ id: String, to height: CGFloat) {
         guard shown[id] != nil, measured.contains(id), abs((heights[id] ?? 0) - height.rounded(.up)) > 0.5 else { return }
-        let held = anchor()
+        let isTouched = id == touchedID
+        if isTouched { isFollowing = false }
+        let held = isTouched ? anchor(on: id) : anchor()
         heights[id] = height.rounded(.up)
         settle(keeping: held)
+        if isTouched { noteWhetherAtEnd() }
     }
 
     // MARK: Moving
@@ -117,6 +123,7 @@ struct ConversationListMotion {
     func viewportChanged() {
         guard !isMoving else { return }
         if surface.viewport.size != size { return resized() }
+        touchedID = nil
         readerTouched()
         trimSlack()
         noteWhetherAtEnd()
@@ -324,6 +331,13 @@ struct ConversationListMotion {
 
     // MARK: For accessibility and tests
 
+    /// Whether the reader can see any of the row now.
+    func isOnScreen(_ rowID: String) -> Bool {
+        placement.count == parts.count && !isCovered
+            && placement.rows(from: surface.viewport.minY, to: surface.viewport.maxY - bottomInset).contains { parts[$0].place.rowID == rowID }
+    }
+    private var isCovered: Bool { surface.viewport.height <= bottomInset }
+
     var shownIDs: [String] { shown.keys.sorted { index[$0]! < index[$1]! } }
     var keptCells: Int { shown.count + spare.count }
     func shownView(at row: Int) -> PlatformListView? { shown[parts[row].id]?.cell.view }
@@ -333,19 +347,5 @@ struct ConversationListMotion {
     var cellBottomOfLastRow: CGFloat { placement.height }
     func topOfRow(_ id: String) -> CGFloat? { index[id].map { placement.tops[$0] } }
 
-    func spokenText(at row: Int) -> String {
-        switch parts[row].row.content {
-        case .message(let record), .ask(let record):
-            switch record.body {
-            case .message(let message): message.text
-            case .ask(let ask): ask.questions.first?.text ?? ask.command ?? ask.why ?? ""
-            default: ""
-            }
-        case .steps(let group): "\(group.steps.count) steps"
-        case .results(let results): results.map(\.title).joined(separator: ", ")
-        case .automatic(let text): text
-        case .notice(let notice): notice.text
-        case .unknown: ""
-        }
-    }
+    func spokenText(at row: Int) -> String { spokenText(parts[row]) }
 }

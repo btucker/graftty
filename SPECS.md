@@ -6558,6 +6558,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.10** When the reader comes near the start of the loaded conversation, the application shall ask once for the earlier part, and keep the line being read where it is when it appears.
 
+**CHAT-4.20** While the answer is being written, the application shall show no separate line about it.
+
+**CHAT-4.21** When a turn ends, the application shall fold its short remarks into the steps line only once they are off screen.
+
+**CHAT-4.22** When someone opens a step, the application shall show its whole command without the shell around it, and its output.
+
+**CHAT-4.23** When a step changed a file, the application shall show added lines in the green and removed lines in the red of the theme, each with its sign.
+
+**CHAT-4.24** If text has no place to wrap, or a table has many columns, then the application shall keep the row within the width of the conversation.
+
+**CHAT-4.25** When the output of a command has color codes or a line that redraws itself, the application shall draw the colors and show that line's last state.
+
+**CHAT-4.26** If a message of the user is long, then the application shall show its first lines and offer the rest.
+
+**CHAT-4.27** When VoiceOver reads a message that is drawn in parts, the application shall say who sent it and when only once.
+
+**CHAT-4.28** If a conversation has an entry of a kind this version does not know, then the application shall say so in its place and offer the terminal.
+
+**CHAT-4.29** While a question is open, the application shall show only its place in the conversation, and afterwards the question with its answer or why it has none.
+
+**CHAT-4.30** When a message of the user has not reached the agent, the application shall say what became of it and offer only what is safe.
+
+**CHAT-4.31** When someone copies a message, the application shall copy all of it, also when it is drawn in parts.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

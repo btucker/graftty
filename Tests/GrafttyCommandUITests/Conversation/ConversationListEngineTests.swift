@@ -55,6 +55,7 @@ struct ConversationListEngineTests {
             list.autoresizingMask = [.width, .height]
             window.contentView!.addSubview(list)
             window.orderFront(nil)
+            engine.spokenText = { ConversationSpokenText.text($0, agentName: "Claude") }
             engine.render = { [redraws] part in
                 guard case .message(let record) = part.row.content, case .message(let message) = record.body else { return AnyView(EmptyView()) }
                 return AnyView(Line(id: part.id, text: message.text, redraws: redraws))
@@ -226,6 +227,26 @@ struct ConversationListEngineTests {
         #expect(fixture.top == held)
     }
 
+    @Test func whatSomeoneOpensGrowsDownFromWhereItIs() throws {
+        let fixture = Fixture()
+        defer { fixture.close() }
+        let box = Box(), plain = fixture.engine.render
+        fixture.engine.render = { $0.id == "r200" ? AnyView(Growing(box: box)) : plain($0) }
+        fixture.engine.redrawAll()
+        fixture.engine.scroll(to: "r200", animated: false)
+        // Cut by the top edge, where the list would otherwise hold the row below still.
+        fixture.read(to: fixture.top + 20)
+        let start = try #require(fixture.topOnScreen("r200"))
+        fixture.engine.show(fixture.engine.parts, holding: "r200")
+        box.height = 500
+        for _ in 0 ..< 50 where fixture.engine.cellFrame("r200")?.height != 500 {
+            RunLoop.main.run(until: .now + 0.01)
+            fixture.settle()
+        }
+        #expect(fixture.engine.cellFrame("r200")?.height == 500)
+        #expect(fixture.topOnScreen("r200") == start)
+    }
+
     @Test func aNewGlideStartsFromWhereThePageIs() throws {
         let fixture = Fixture()
         defer { fixture.close() }
@@ -272,7 +293,7 @@ struct ConversationListEngineTests {
         let children = try #require(fixture.list.documentView?.accessibilityChildren())
         #expect(children.count == 400)
         let far = try #require(children[20] as? NSAccessibilityElement)
-        #expect(far.accessibilityLabel()?.hasPrefix("word word") == true)
+        #expect(far.accessibilityLabel()?.hasPrefix("Claude. word word") == true)
         far.setAccessibilityFocused(true)
         fixture.settle()
         let top = try #require(fixture.topOnScreen("r20"))
@@ -402,7 +423,7 @@ struct ConversationListEngineTests {
         let start = try #require(fixture.topOnScreen(id))
         let index = try #require(fixture.rows.firstIndex { $0.id == id })
         fixture.rows[index] = Fixture.row(id, words: 2_000)
-        fixture.engine.show(fixture.rows.map { ConversationPart(row: $0) }, holding: id)
+        fixture.engine.show(fixture.rows.map { ConversationPart.parts(of: $0, isOpen: false)[0] }, holding: id)
         fixture.settle()
         #expect(fixture.topOnScreen(id) == start)
     }

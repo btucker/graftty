@@ -51,7 +51,7 @@ struct ConversationPartsTests {
     @Test func partsOfOneTableShareTheirColumnWidths() {
         let parts = split(message(table(rows: 100)))
         let widths = parts.compactMap { part -> [Double]? in
-            if case .table(let widths, _) = part.place.join { widths } else { nil }
+            if case .table(let widths, _, _) = part.place.join { widths } else { nil }
         }
         #expect(widths.count == parts.count)
         #expect(Set(widths).count == 1)
@@ -110,6 +110,51 @@ struct ConversationPartsTests {
             return group.steps.map(\.id)
         }
         #expect(shown == steps.map(\.id))
-        #expect(parts.allSatisfy { $0.place.rowID == "r" && $0.place.count == parts.count })
+        #expect(parts.allSatisfy { $0.place.rowID == "r" })
+        #expect(parts.filter(\.place.isLast).map(\.id) == [parts.last?.id])
+    }
+
+    @Test func aShortColumnKeepsRoomForItsWords() {
+        let weights = [4, 90, 5].map(ConversationMarkdownParts.columnWeight)
+        let width = 500 * weights[0] / weights.reduce(0, +) - ConversationMetrics.cellPadding.trailing
+        #expect(width > 40, "Four letters of body text take about 36 points")
+    }
+
+    @Test func remarksStayBetweenTheStepsTheyWereMadeBetween() {
+        func at(_ seconds: Double) -> Date { .init(timeIntervalSinceReferenceDate: seconds) }
+        func step(_ id: String, _ seconds: Double) -> ConversationRecord { .init(id: id, actor: .agent, at: at(seconds), body: .step(.init(tool: "Bash", state: .finished))) }
+        func say(_ id: String, _ seconds: Double?) -> ConversationRecord { .init(id: id, actor: .agent, at: seconds.map(at), body: .message(.init(text: id))) }
+        let group = ConversationStepGroup(steps: [step("s1", 1), step("s2", 3), step("s3", 5)], notes: [say("n1", 2), say("n2", 4), say("n3", nil)])
+        #expect(group.entries.map(\.id) == ["s1", "n1", "s2", "n2", "s3", "n3"])
+        let shown = split(.init(id: "r", content: .steps(group)), isOpen: true).dropFirst().flatMap { part -> [String] in
+            if case .steps(let group) = part.row.content { group.entries.map(\.id) } else { [] }
+        }
+        #expect(shown == group.entries.map(\.id))
+    }
+
+    @Test func anOpenStepShowsItsPiecesBelowItsOwnLine() throws {
+        let steps = (0 ..< 5).map { ConversationRecord(id: "s\($0)", actor: .agent, body: .step(.init(tool: "Bash", command: "echo \($0)", state: .finished))) }
+        let output = (0 ..< 500).map { ConversationTerminalText.Line(runs: [.init(text: "line \($0)")]) }
+        let parts = ConversationPart.parts(of: .init(id: "r", content: .steps(.init(steps: steps))), isOpen: true, outputs: ["s1": .text(output)])
+        func ids(_ part: ConversationPart) -> [String] { if case .steps(let group) = part.row.content { group.steps.map(\.id) } else { [] } }
+        #expect(ids(parts[1]) == ["s0", "s1"])
+        #expect(parts.last.map(ids) == ["s2", "s3", "s4"])
+        let details = parts.filter { $0.place.detail != nil }
+        #expect(details.first?.place.detail == .command("echo 1"))
+        let shown = details.dropFirst().flatMap { part -> [ConversationTerminalText.Line] in
+            if case .text(let lines)? = part.place.detail { return lines }
+            return []
+        }
+        #expect(shown == output)
+        #expect(details.first?.place.join == .code(above: false, below: true))
+        #expect(details.last?.place.join == .code(above: true, below: false))
+    }
+
+    @Test func aNewPartLeavesTheEarlierOnesAlone() {
+        let paragraphs = (0 ..< 40).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }
+        let before = split(message(paragraphs[..<20].joined(separator: "\n\n")))
+        let after = split(message(paragraphs.joined(separator: "\n\n")))
+        #expect(after.count > before.count)
+        #expect(after.prefix(before.count - 1) == before.dropLast())
     }
 }

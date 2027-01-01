@@ -1,0 +1,250 @@
+#if os(macOS)
+import AppKit
+import GrafttyProtocol
+import GrafttyTestSupport
+import SwiftUI
+import Testing
+@testable import GrafttyCommandUI
+
+@MainActor
+struct ConversationRowsTests {
+    private func context(_ model: ConversationModel, open: ConversationOpenRows? = nil) -> ConversationRowContext {
+        .init(model: model, open: open ?? .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback),
+              detail: { _, _ in nil }, openTerminal: {})
+    }
+
+    private func model(_ sample: SampleConversation) async -> ConversationModel {
+        let model = ConversationModel(client: sample.client())
+        await model.open()
+        return model
+    }
+
+    private func parts(_ model: ConversationModel, isOpen: Bool = false) -> [ConversationPart] {
+        model.view.requests.flatMap { request in
+            zip(request.rows, ConversationRowSetting.all(in: request)).flatMap { ConversationPart.parts(of: $0, setting: $1, isOpen: isOpen) }
+        }
+    }
+
+    private func part(_ content: ConversationRow.Content) -> ConversationPart { ConversationPart.parts(of: .init(id: "r", content: content), isOpen: false)[0] }
+
+    /// Hosts the view for a check of what it says, once `words` are there.
+    private func whenItSays(_ words: String, _ view: some View, width: CGFloat = 600, _ check: (NSView) throws -> Void = { _ in }) async throws {
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: width, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        for _ in 0 ..< 200 where !accessibilityContainsText(words, in: host) {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(accessibilityContainsText(words, in: host))
+        try check(host)
+    }
+
+    @Test("""
+    @spec CHAT-4.22: When someone opens a step, the application shall show its whole command without the shell around it, and its output.
+    """)
+    func opensAStepWhole() async throws {
+        let command = (1 ... 200).map { "echo \($0)" }.joined(separator: "\n")
+        let record = ConversationRecord(id: "s", actor: .agent, body: .step(.init(tool: "Bash", command: "/bin/zsh -lc '\(command)'", outputBytes: 9, state: .finished)))
+        let open = ConversationOpenRows(), output = Data("first\nlast".utf8)
+        open.toggleStep(record, in: "r#1") { id, offset in id == "s" ? output.dropFirst(offset).prefix(4) : nil }
+        #expect(open.outputs["s"] == .loading)
+        for _ in 0 ..< 200 where open.outputs["s"] == .loading { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(open.outputs["s"]?.copyText == "first\nlast")
+        let pieces = ConversationPart.parts(of: .init(id: "r", content: .steps(.init(steps: [record]))), isOpen: true, outputs: open.outputs).compactMap(\.place.detail)
+        let commands = pieces.compactMap { if case .command(let text) = $0 { text } else { nil } }
+        #expect(commands.joined(separator: "\n") == command)
+        open.toggleStep(record, in: "r#1") { _, _ in nil }
+        #expect(open.outputs.isEmpty)
+    }
+
+    @Test func saysWhenOutputIsMissingOrCouldNotLoad() async throws {
+        func output(bytes: Int) async throws -> ConversationStepOutput? {
+            let open = ConversationOpenRows()
+            open.toggleStep(.init(id: "s", actor: .agent, body: .step(.init(tool: "Bash", outputBytes: bytes, state: .finished))), in: "r") { _, _ in nil }
+            for _ in 0 ..< 200 where open.outputs["s"] == .loading { try await Task.sleep(for: .milliseconds(5)) }
+            return open.outputs["s"]
+        }
+        #expect(try await output(bytes: 12) == .missing)
+        #expect(try await output(bytes: 0) == .text([]))
+    }
+
+    @Test func aFailedStepStartsWithTheReason() {
+        let step = ConversationStep(tool: "Bash", command: "make", exitStatus: 2, state: .failed)
+        let pieces = ConversationStepPiece.pieces(of: step, output: .text([.init(runs: [.init(text: "make: *** No rule")]), .init(runs: [.init(text: "other")])]))
+        #expect(pieces.first == .reason(title: "Exit code 2", lines: ["make: *** No rule"]))
+        #expect(pieces.dropFirst().first == .command("make"))
+    }
+
+    @Test("""
+    @spec CHAT-4.23: When a step changed a file, the application shall show added lines in the green and removed lines in the red of the theme, each with its sign.
+    """)
+    func drawsChanges() async throws {
+        let diff = "diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n@@ -1,3 +1,3 @@\n same\n-old\n--- dashes\n+new\n"
+        let step = ConversationStep(tool: "Edit", paths: ["a.swift"], added: 1, removed: 2, state: .finished)
+        guard case .diff(let lines) = ConversationStepOutput(Data(diff.utf8), of: step) else { Issue.record("Not a diff"); return }
+        #expect(lines.map(\.kind) == [.heading, .heading, .same, .removed, .removed, .added])
+        #expect(lines.map(\.text) == ["a.swift", "@@ -1,3 +1,3 @@", "same", "old", "-- dashes", "new"])
+
+        for kind in [ConversationDiffLine.Kind.added, .removed] {
+            let view = StepDetail(piece: .diff([.init(kind: kind, text: "■■■■■■■■")]), part: part(.unknown(kind: "")), context: context(.init(client: SampleConversation.ordinary.client())))
+            try await whenItSays("■■■■■■■■", view) { host in
+                let image = try picture(of: host)
+                let green = count(in: image) { $0.greenComponent > $0.redComponent + 0.08 && $0.greenComponent > $0.blueComponent + 0.08 }
+                let red = count(in: image) { $0.redComponent > $0.greenComponent + 0.15 && $0.redComponent > $0.blueComponent + 0.15 }
+                #expect(kind == .added ? green > 50 && red == 0 : red > 50 && green == 0, "\(green) green, \(red) red")
+            }
+        }
+    }
+
+    private func picture(of host: NSView) throws -> NSBitmapImageRep {
+        let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        return image
+    }
+
+    private func count(in image: NSBitmapImageRep, where matches: (NSColor) -> Bool) -> Int {
+        var count = 0
+        for y in 0 ..< image.pixelsHigh {
+            for x in 0 ..< image.pixelsWide {
+                if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.9, matches(color) { count += 1 }
+            }
+        }
+        return count
+    }
+
+    @Test func aChangedFileIsNamedOnce() {
+        let step = ConversationStep(tool: "Edit", paths: ["a.swift"], added: 1, state: .finished)
+        let pieces = ConversationStepPiece.pieces(of: step, output: .diff([.init(kind: .heading, text: "a.swift"), .init(kind: .added, text: "new")]))
+        #expect(pieces == [.diff([.init(kind: .heading, text: "a.swift"), .init(kind: .added, text: "new")])])
+    }
+
+    @Test func whoAndWhenStandsAboveTheEndOfTheUsersBubble() async throws {
+        let record = ConversationRecord(id: "r", actor: .user, at: .now, body: .message(.init(text: "Hello")))
+        let view = ConversationRowView(part: part(.message(record)), context: context(.init(client: SampleConversation.ordinary.client())))
+        try await whenItSays("You · ", view) { host in
+            let image = try picture(of: host), scale = CGFloat(image.pixelsWide) / host.bounds.width
+            func end(_ rows: Range<Int>) -> Int? {
+                (0 ..< image.pixelsWide).last { x in rows.contains { (image.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.3 } }
+            }
+            let top = try #require((0 ..< image.pixelsHigh).first { y in (0 ..< image.pixelsWide).contains { (image.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.3 } })
+            let sender = try #require(end(top ..< top + Int(10 * scale))), bubble = try #require(end(0 ..< image.pixelsHigh))
+            #expect(abs(CGFloat(bubble - sender)) / scale < 4)
+        }
+    }
+
+    @Test("""
+    @spec CHAT-4.24: If text has no place to wrap, or a table has many columns, then the application shall keep the row within the width of the conversation.
+    """, arguments: [320, 720] as [CGFloat])
+    func staysWithinTheWidth(width: CGFloat) async {
+        let model = await model(.huge), context = context(model)
+        let parts = parts(model, isOpen: true)
+        #expect(parts.count > 15)
+        for part in parts {
+            let host = NSHostingController(rootView: ConversationRowView(part: part, context: context).fixedSize(horizontal: false, vertical: true))
+            let size = host.sizeThatFits(in: .init(width: width, height: 0))
+            #expect(size.width <= width, "\(part.id)")
+            #expect(size.height > 0, "\(part.id)")
+        }
+    }
+
+    @Test("""
+    @spec CHAT-4.27: When VoiceOver reads a message that is drawn in parts, the application shall say who sent it and when only once.
+    """)
+    func saysTheSenderOnce() async throws {
+        let text = (0 ..< 30).map { "Paragraph \($0) " + String(repeating: "word ", count: 60) }.joined(separator: "\n\n")
+        let record = ConversationRecord(id: "m", actor: .agent, at: .now, body: .message(.init(text: text)))
+        let parts = ConversationPart.parts(of: .init(id: "m", content: .message(record)), isOpen: false)
+        #expect(parts.count > 2)
+        let spoken = parts.map { ConversationSpokenText.text($0, agentName: "Claude") }
+        #expect(spoken.filter { $0.contains("Claude") }.count == 1)
+        #expect(spoken[0].hasPrefix("Claude · "))
+        let context = context(.init(client: SampleConversation.ordinary.client()))
+        try await whenItSays("Claude · ", ConversationRowView(part: parts[0], context: context))
+        try await whenItSays("word word", ConversationRowView(part: parts[1], context: context)) { #expect(!accessibilityContainsText("Claude · ", in: $0)) }
+    }
+
+    @Test func aStepsLineSaysWhetherItIsOpen() async throws {
+        let open = ConversationOpenRows()
+        let steps = part(.steps(.init(steps: [.init(id: "s", actor: .agent, body: .step(.init(tool: "Bash", state: .finished)))], changedFiles: 2)))
+        let view = ConversationRowView(part: steps, context: context(.init(client: SampleConversation.ordinary.client()), open: open))
+        try await whenItSays("1 step · changed 2 files", view) { #expect(accessibilityContainsText("Closed", in: $0)) }
+        open.toggle("r", in: "r")
+        try await whenItSays("Open", view) { #expect(!accessibilityContainsText("Closed", in: $0)) }
+    }
+
+    @Test("""
+    @spec CHAT-4.28: If a conversation has an entry of a kind this version does not know, then the application shall say so in its place and offer the terminal.
+    """)
+    func offersTheTerminalForTheUnknown() async throws {
+        try await whenItSays("Something Chat can’t show yet", ConversationRowView(part: part(.unknown(kind: "hologram")), context: context(.init(client: SampleConversation.ordinary.client())))) {
+            #expect(accessibilityContainsText("Open the terminal", in: $0))
+            #expect(!accessibilityContainsText("hologram", in: $0))
+        }
+    }
+
+    @Test("""
+    @spec CHAT-4.29: While a question is open, the application shall show only its place in the conversation, and afterwards the question with its answer or why it has none.
+    """, arguments: [
+        (ConversationAsk.State.open, "Asked you", false), (.answered(summary: "Merge"), "Merge", true),
+        (.withdrawn, "No longer needed", true), (.interrupted, "Stopped before you answered", true),
+    ])
+    func showsWhatBecameOfAQuestion(state: ConversationAsk.State, words: String, showsQuestion: Bool) async throws {
+        let ask = ConversationAsk(kind: .question, state: state, why: "The order matters.", questions: [.init(id: "q", text: "Ship it now?")])
+        let row = part(.ask(.init(id: "r", actor: .agent, body: .ask(ask))))
+        try await whenItSays(words, ConversationRowView(part: row, context: context(.init(client: SampleConversation.ordinary.client())))) {
+            #expect(accessibilityContainsText("Ship it now?", in: $0) == showsQuestion)
+            #expect(accessibilityContainsText("The order matters.", in: $0) == showsQuestion)
+        }
+    }
+
+    @Test("""
+    @spec CHAT-4.30: When a message of the user has not reached the agent, the application shall say what became of it and offer only what is safe.
+    """)
+    func saysWhatBecameOfAMessage() {
+        func words(_ delivery: ConversationMessage.Delivery, next: Bool = false, working: Bool = true) -> (String, [ConversationDeliveryText.Action])? {
+            ConversationDeliveryText.words(.init(text: "Hi", delivery: delivery, startsNextTurn: next), isWorking: working).map { ($0.text, $0.actions) }
+        }
+        #expect(words(.queued)?.1 == [.edit, .takeBack])
+        #expect(words(.queued, next: true)?.0 == "Waits for the next turn")
+        #expect(words(.failed(retrySafe: true))?.1 == [.sendAgain])
+        #expect(words(.failed(retrySafe: false))?.1 == [])
+        #expect(words(.uncertain)?.1 == [], "It may have arrived")
+        #expect(words(.seen)?.0 == "Seen")
+        #expect(words(.seen, working: false) == nil)
+    }
+
+    @Test("""
+    @spec CHAT-4.31: When someone copies a message, the application shall copy all of it, also when it is drawn in parts.
+    """)
+    func copiesTheWholeMessage() async throws {
+        let model = await model(.huge), open = ConversationOpenRows()
+        let host = NSHostingView(rootView: ConversationList(model: model, open: open) { part, _ in AnyView(Text(part.id)) })
+        host.frame = .init(x: 0, y: 0, width: 600, height: 800)
+        host.layoutSubtreeIfNeeded()
+        let split = try #require(parts(model).first { $0.place.index > 0 }?.place.rowID)
+        let whole = try #require(model.view.requests.flatMap(\.rows).first { $0.id == split })
+        guard case .message(let record) = whole.content, case .message(let message) = record.body else { Issue.record("Not a message"); return }
+        #expect(open.wholeText(of: split) == message.text)
+    }
+
+    @Test func rowsKnowWhatIsAroundThem() {
+        func at(_ seconds: Double) -> Date { .init(timeIntervalSinceReferenceDate: seconds) }
+        func message(_ id: String, _ actor: ConversationActor, _ seconds: Double, complete: Bool = true) -> ConversationRow {
+            .init(id: id, content: .message(.init(id: id, actor: actor, at: at(seconds), body: .message(.init(text: id, isComplete: complete)))))
+        }
+        let current = ConversationRow(id: "s", content: .steps(.init(steps: [.init(id: "s", actor: .agent, at: at(9), body: .step(.init(tool: "Bash", state: .running)))], isCurrent: true)))
+        var request = ConversationRequest(id: "r", state: .working, origin: .user, rows: [message("a", .user, 1), message("b", .agent, 2, complete: false), message("c", .user, 3), current])
+        let working = ConversationRowSetting.all(in: request)
+        #expect(working.map(\.next) == [.other, .added, .steps, .other])
+        #expect(working.map(\.isAdded) == [false, false, true, false])
+        #expect(working[3].workingSince == at(3))
+        #expect(!working[1].wasCutOff)
+        request.state = .stopped
+        #expect(ConversationRowSetting.all(in: request)[1].wasCutOff)
+    }
+}
+#endif

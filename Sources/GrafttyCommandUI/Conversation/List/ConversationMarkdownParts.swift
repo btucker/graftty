@@ -78,17 +78,21 @@ enum ConversationMarkdownParts {
             let rows = cellSizes.count - 1, first = block.start + 2
             guard rows > perPiece, first + rows <= lines.count else { return [] }
             let widths = (0 ..< columns).map { column in
-                Double(min(40, max(4, cellSizes.map { column < $0.count ? $0[column] : 0 }.max() ?? 0)))
+                columnWeight(longestCell: cellSizes.map { column < $0.count ? $0[column] : 0 }.max() ?? 0)
             }
             return stride(from: 0, to: rows, by: perPiece).map { start in
                 let body = lines[first + start ..< first + min(start + perPiece, rows)]
                 return .init(text: (lines[block.start ..< first] + body).joined(separator: "\n"),
-                             join: .table(widths: widths, showsHeader: start == 0))
+                             join: .table(widths: widths, above: start > 0, below: start + perPiece < rows))
             }
         default:
             return []
         }
     }
+
+    /// A column's share of the width. Long cells wrap, so they count only up to a point,
+    /// and the space between columns counts as letters.
+    static func columnWeight(longestCell: Int) -> Double { Double(min(24, max(4, longestCell)) + 3) }
 
     private static func longestFence(in text: String) -> Int {
         var longest = 0, run = 0

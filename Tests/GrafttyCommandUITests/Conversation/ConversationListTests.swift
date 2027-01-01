@@ -12,8 +12,8 @@ struct ConversationListTests {
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: 700, height: 800),
                                           styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: ConversationList(model: model, open: open ?? .init()) { row in
-            AnyView(Text(row.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
+        let host = NSHostingView(rootView: ConversationList(model: model, open: open) { part, _ in
+            AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
         })
         window.contentView = host
         window.orderFront(nil)
@@ -64,7 +64,7 @@ struct ConversationListTests {
         })
         list.engine.scroll(to: steps.id, animated: false)
         let before = list.engine.parts.count
-        open.toggle(steps.id)
+        open.toggle(steps.id, in: steps.id)
         for _ in 0 ..< 100 where list.engine.parts.count == before {
             try await Task.sleep(for: .milliseconds(10))
             window.contentView?.layoutSubtreeIfNeeded()
