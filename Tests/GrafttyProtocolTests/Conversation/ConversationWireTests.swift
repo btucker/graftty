@@ -64,7 +64,7 @@ struct ConversationWireTests {
             .send(id: "m", text: "Hi", files: [document], images: [Data([2])], afterThisTurn: true), .edit(id: "m", text: "Ho"), .takeBack(id: "m"),
             .answer(askID: "q", answerID: "n", decision: .answers(["q": ["A"]]), mode: nil, note: "Soon"),
             .answer(askID: "q", answerID: "n", decision: .accept, mode: "acceptEdits", note: nil),
-            .stop, .forceStop, .stopTask(id: "t"), .setModel("opus"), .setEffort("high"), .setMode("plan"), .read(rowID: "1"), .runInChat,
+            .stop, .forceStop, .stopTask(id: "t"), .setModel("opus"), .setEffort("high"), .setMode("plan"), .continueAfterLimit(true), .continueAfterLimit(false), .read(rowID: "1"), .runInChat,
             .openInTerminal(.whenIdle), .openInTerminal(.stopNow), .unknown("dance"),
         ]
         let client = commands.map { AgentChatClientMessage.conversation(.perform(id: id, command: $0)) }
@@ -122,6 +122,41 @@ struct ConversationWireTests {
             let held = ConversationRecord(id: "m", actor: .user, body: .message(.init(text: "Hi", submissionID: "m", delivery: .held(blocked: blocked))))
             #expect(String(decoding: try JSONEncoder().encode(held), as: UTF8.self).contains(wire))
         }
+    }
+
+    private static let causes: [ConversationFailureCause] = [
+        .usageLimit(resetsAt: Date(timeIntervalSinceReferenceDate: 820_000_000)), .usageLimit(resetsAt: nil), .signedOut, .notResponding, .unknown("moonlight"),
+    ]
+
+    @Test(arguments: causes)
+    func aCauseReachesEveryDevice(cause: ConversationFailureCause) throws {
+        let end = ConversationRecord(id: "e", actor: .agent, failureCause: cause, body: .turn(.ended(.cutOff)))
+        #expect(try Self.roundTrip(end) == end)
+        let request = ConversationRequest(id: "u", state: .stopped, failureCause: cause, origin: .user, rows: [])
+        #expect(try Self.roundTrip(request) == request)
+        let change = ConversationRequestChange(id: "u", state: .stopped, failureCause: cause, origin: .user)
+        #expect(try Self.roundTrip(change) == change)
+    }
+
+    @Test func aCauseOfANewerHostIsUnknown() throws {
+        func decode(_ json: String) throws -> ConversationFailureCause { try JSONDecoder().decode(ConversationFailureCause.self, from: Data(json.utf8)) }
+        #expect(try decode(#""moonlight""#) == .unknown("moonlight"))
+        #expect(try decode(#"{"moonlight":{"until":1}}"#) == .unknown("moonlight"))
+        #expect(try decode(#"{"usageLimit":{}}"#) == .usageLimit(resetsAt: nil))
+    }
+
+    @Test func whatOlderHostsLeaveOutIsNil() throws {
+        func decode<T: Decodable>(_ json: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
+        #expect(try decode(#"{"id":"u","state":"done","origin":"user","tasks":[],"rows":[]}"#) as ConversationRequest == .init(id: "u", state: .done, origin: .user, rows: []))
+        #expect(try decode(#"{"id":"opus","label":"Opus","efforts":[]}"#) as ConversationChoice == .init(id: "opus", label: "Opus"))
+    }
+
+    @Test func aWaitReachesEveryDevice() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 820_000_000)
+        let message = ConversationMessage(text: "Hi", delivery: .held(blocked: nil), waitsUntil: date)
+        #expect(try Self.roundTrip(message) == message)
+        let settings = ConversationSettings(models: [.init(id: "opus", label: "Opus", about: "For complex work")], continuesAt: date)
+        #expect(try Self.roundTrip(settings) == settings)
     }
 
     @Test func aMessageWithFilesMayUseTheLargerFrame() {

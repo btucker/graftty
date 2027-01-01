@@ -138,6 +138,73 @@ struct SampleConversationTests {
         #expect(await client.perform(.takeBack(id: "later")) != .accepted)
     }
 
+    // MARK: A usage limit
+
+    private let clock = TestClock()
+
+    /// The sample that hit a limit, which resets in an hour.
+    private func limited() -> ConversationClient {
+        let events = SampleConversation.failure.events.map { event -> ConversationEvent in
+            guard case .record(var record) = event, record.failureCause != nil else { return event }
+            record.failureCause = .usageLimit(resetsAt: clock.start + 3600)
+            return .record(record)
+        }
+        return SampleConversation.client(events: events, now: { [clock] in clock.now }, sleep: clock.sleep)
+    }
+
+    private static func sent(_ view: ConversationView) -> [ConversationMessage] {
+        view.requests.flatMap(\.rows).compactMap {
+            if case .message(let record) = $0.content, record.actor == .user, case .message(let message) = record.body { message } else { nil }
+        }
+    }
+
+    @Test func theFailedAndTheCutOffSampleSayWhy() {
+        guard case .usageLimit(let date?)? = Self.view(.failure).requests.last?.failureCause else { Issue.record("no limit"); return }
+        #expect(date > Date())
+        #expect(Self.view(.cutOff).requests.last?.failureCause == .notResponding)
+        #expect(Self.view(.failure).settings.models.contains { $0.about != nil })
+    }
+
+    @Test func theLimitedSampleContinuesOnceWithoutADevice() async throws {
+        let client = limited()
+        let before = Self.sent(try await Self.attach(client).0.view)
+        #expect(await client.perform(.continueAfterLimit(true)) == .accepted)
+        #expect(try await Self.attach(client).0.view.settings.continuesAt == clock.start + 3600)
+        clock.now = clock.start + 3600
+        var after = before
+        while !Task.isCancelled, after == before { after = Self.sent(try await Self.attach(client).0.view) }
+        #expect(after.dropFirst(before.count).map(\.text) == [ConversationLimitWait.continuation])
+        #expect(try await Self.attach(client).0.view.settings.continuesAt == nil)
+        #expect(await client.perform(.continueAfterLimit(true)) != .accepted)
+    }
+
+    @Test func aMessageToTheLimitedSampleWaitsForTheReset() async throws {
+        let client = limited()
+        let before = try await Self.attach(client).0.view
+        #expect(await client.perform(.send(id: "m", text: "Go on", files: [], images: [], afterThisTurn: false)) == .accepted)
+        let held = try await Self.attach(client).0.view
+        #expect(Self.sent(held).last?.delivery == .held(blocked: nil))
+        #expect(Self.sent(held).last?.waitsUntil == clock.start + 3600)
+        #expect(await client.perform(.takeBack(id: "m")) == .accepted)
+        #expect(try await Self.attach(client).0.view == before)
+        #expect(await client.perform(.send(id: "n", text: "Go on", files: [], images: [], afterThisTurn: false)) == .accepted)
+        clock.now = clock.start + 3600
+        var last = Self.sent(held).last
+        while !Task.isCancelled, last?.delivery != .seen { last = Self.sent(try await Self.attach(client).0.view).last }
+        #expect(last?.text == "Go on")
+        #expect(last?.waitsUntil == nil)
+    }
+
+    @Test func aWaitingMessageCanBeSentAtOnce() async throws {
+        let client = limited()
+        let send = ConversationCommand.send(id: "m", text: "Go on", files: [], images: [], afterThisTurn: false)
+        #expect(await client.perform(send) == .accepted)
+        #expect(await client.perform(send) == .accepted)
+        let message = Self.sent(try await Self.attach(client).0.view).last
+        #expect(message?.delivery == .seen)
+        #expect(message?.waitsUntil == nil)
+    }
+
     @Test func aMessageSentTwiceArrivesOnce() async throws {
         let client = SampleConversation.ordinary.client()
         for _ in 0..<2 {
