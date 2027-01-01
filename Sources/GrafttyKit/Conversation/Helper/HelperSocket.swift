@@ -13,7 +13,7 @@ public final class HelperSocket: @unchecked Sendable {
     private let helperBundle: URL
     private let helperSignature = GrafttyAppIdentity.ownSignature()
     private let onConnection: ConnectionHandler
-    private let acceptQueue = DispatchQueue(label: "com.graftty.chat-helper.accept")
+    let acceptQueue = DispatchQueue(label: "com.graftty.chat-helper.accept")
     private let lock = NSLock()
     private var listener: DispatchSourceRead?
     private var connections: [ObjectIdentifier: HelperSocketConnection] = [:]

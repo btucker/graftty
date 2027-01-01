@@ -46,11 +46,25 @@ struct GrafttyAppIdentityTests {
     func turningIntoTheAppDoesNotHelp() async throws {
         try await withHelper { helper in
             let app = helper.app.mainExecutable.path
-            func request(_ behaviour: String) async throws -> String {
-                try await FakeGrafttyApp.run(helper.app.commandLineTool, [behaviour, helper.path, behaviour, app])
+            @Sendable func marker(_ behaviour: String) -> String {
+                helper.directory.appendingPathComponent(behaviour).path
             }
+            @Sendable func request(_ behaviour: String) async throws -> String {
+                try await FakeGrafttyApp.run(helper.app.commandLineTool, [
+                    behaviour, helper.path, behaviour, app, marker(behaviour)])
+            }
+            // The helper must look at each process only after it became the app.
+            helper.socket.acceptQueue.suspend()
             async let afterwards = request("become")
             async let beforehand = request("ask-then-become")
+            let deadline = ContinuousClock.now + .seconds(30)
+            func haveBecomeTheApp() -> Bool {
+                ["become", "ask-then-become"].allSatisfy { FileManager.default.fileExists(atPath: marker($0)) }
+            }
+            while !haveBecomeTheApp(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let areTheApp = haveBecomeTheApp()
+            helper.socket.acceptQueue.resume()
+            #expect(areTheApp)
             let replies = try await [afterwards, beforehand]
             #expect(replies.allSatisfy { !$0.contains("heard") })
             #expect(helper.heard == [])

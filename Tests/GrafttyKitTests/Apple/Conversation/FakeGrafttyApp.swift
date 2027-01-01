@@ -68,9 +68,10 @@ struct FakeGrafttyApp {
         }
     }
 
-    /// Arguments: how to behave, the socket, the request and the program to
-    /// turn into.
+    /// Arguments: how to behave, the socket, the request, the program to
+    /// turn into and the file by which that program says that it runs.
     private static let clientSource = #"""
+    #include <poll.h>
     #include <signal.h>
     #include <stddef.h>
     #include <stdio.h>
@@ -122,7 +123,11 @@ struct FakeGrafttyApp {
     int main(int argc, char **argv) {
         signal(SIGPIPE, SIG_IGN);
         alarm(60);
-        if (argc < 4) { sleep(5); return 0; }
+        if (argc < 4) {
+            if (argc == 2) fclose(fopen(argv[1], "w"));
+            sleep(5);
+            return 0;
+        }
         if (strcmp(argv[1], "ask-through") == 0) {
             int inherited = atoi(argv[2]);
             send_line(inherited, argv[3]);
@@ -138,14 +143,18 @@ struct FakeGrafttyApp {
             print_until_closed(fd);
         } else if (strcmp(argv[1], "become") == 0) {
             if (fork() == 0) {
+                // Reading at once would already name this process as the peer.
+                struct pollfd greeting = { fd, POLLIN, 0 };
+                poll(&greeting, 1, -1);
                 greet_and_ask(fd, argv[3]);
                 print_until_closed(fd);
                 return 0;
             }
-            execl(argv[4], argv[4], NULL);
+            execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "ask-then-become") == 0) {
+            send_line(fd, "a guess at the greeting");
             send_line(fd, argv[3]);
-            execl(argv[4], argv[4], NULL);
+            execl(argv[4], argv[4], argv[5], NULL);
         } else if (strcmp(argv[1], "greet-then-become") == 0) {
             char number[16];
             snprintf(number, sizeof number, "%d", fd);
