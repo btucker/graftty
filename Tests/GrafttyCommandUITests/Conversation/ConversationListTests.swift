@@ -217,6 +217,23 @@ struct ConversationListTests {
         #expect(place.momentID == "a50-moment")
     }
 
+    @Test func onlyTheReaderEndsAChoice() async throws {
+        let place = ConversationPlace()
+        let (window, list, moments) = try await hostWithMoments(place)
+        defer { close(window) }
+        list.engine.reduceMotion = true
+        place.go(to: moments[1])
+        #expect(place.chosenMomentID == "a50-moment")
+        list.engine.setBottomInset(200)
+        list.engine.setBottomInset(40)
+        window.setContentSize(.init(width: window.frame.width - 60, height: window.frame.height - 60))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(place.chosenMomentID == "a50-moment", "A folding question or a smaller window is no scroll")
+        list.contentView.scroll(to: .init(x: 0, y: list.contentView.bounds.minY + 5))
+        #expect(place.momentID == "a50-moment")
+        #expect(place.chosenMomentID == nil)
+    }
+
     // MARK: Coming back
 
     private func reading(_ text: [String], readRowID: String?) async -> (ConversationModel, Commands) {

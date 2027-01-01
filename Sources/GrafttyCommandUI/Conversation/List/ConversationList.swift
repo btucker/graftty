@@ -268,7 +268,7 @@ private struct ConversationListHost {
         }
 
         func jumpStopped() { host?.place.jumpStopped() }
-        func restored() { if let host { host.place.placeChanged(in: host.model.view.moments) } }
+        func restored() { if let host { host.place.restored(in: host.model.view.moments) } }
 
         /// What was kept open under the reader's eyes folds once it is off screen.
         func placeChanged(in view: ConversationListView) {

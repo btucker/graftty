@@ -9,6 +9,8 @@ import Observation
 
     /// Nil at Now.
     public private(set) var momentID: String?
+    /// The moment someone chose, until they scroll by hand. `momentID` also follows scrolling.
+    public private(set) var chosenMomentID: String?
     private(set) var markedRowID: String?
     @ObservationIgnored weak var list: ConversationListControl?
     @ObservationIgnored private var back: Back?
@@ -19,11 +21,17 @@ import Observation
 
     public func go(to moment: ConversationMoment) {
         momentID = moment.id
-        show(rowID: moment.rowID)
+        chosenMomentID = moment.id
+        jump(to: moment.rowID)
     }
 
     /// Takes the conversation to a row and marks it. `goToNow` goes back.
     public func show(rowID: String) {
+        chosenMomentID = nil
+        jump(to: rowID)
+    }
+
+    private func jump(to rowID: String) {
         guard let list else { return }
         if back == nil { back = list.isFollowing ? .end : list.readingLine.map { .line(rowID: $0.rowID, offset: $0.offset) } }
         arrival = .row(rowID)
@@ -32,6 +40,7 @@ import Observation
 
     public func goToNow() {
         momentID = nil
+        chosenMomentID = nil
         arrival = .now
         switch back {
         case .line(let rowID, let offset): list?.scroll(to: rowID, offset: offset, animated: true)
@@ -47,17 +56,27 @@ import Observation
     }
 
     /// Called whenever the page came to rest or the reader moved it.
-    func placeChanged(in moments: [ConversationMoment]) { if arrival == nil { readerMoved(in: moments) } else { arrived() } }
+    func placeChanged(in moments: [ConversationMoment]) {
+        guard arrival == nil else { return arrived() }
+        chosenMomentID = nil
+        findMoment(in: moments)
+    }
+
+    /// The list came back to where the reader left it.
+    func restored(in moments: [ConversationMoment]) { if arrival == nil { findMoment(in: moments) } else { arrived() } }
 
     /// The reader went elsewhere before the page got there.
-    func jumpStopped() { arrival = nil }
+    func jumpStopped() {
+        arrival = nil
+        chosenMomentID = nil
+    }
 
     func arrived() {
         if case .row(let rowID) = arrival { mark(rowID) }
         arrival = nil
     }
 
-    func readerMoved(in moments: [ConversationMoment]) {
+    private func findMoment(in moments: [ConversationMoment]) {
         guard let list else { return }
         var id: String?
         if list.isFollowing {
