@@ -13,6 +13,8 @@ public struct ConversationDeriver: Sendable {
     private var reportedTurns = 0
     private var settings = ConversationSettings()
     private var changed: Set<Int> = []
+    /// Requests the agent works on in a turn, also those that do not show.
+    private var atWork: Set<Int> = []
     /// Requests that no longer hold anything for a reader.
     private var hidden: [String] = []
     private var usedIDs: Set<String> = []
@@ -321,6 +323,14 @@ public struct ConversationDeriver: Sendable {
         }
         var momentsChanged = !hidden.isEmpty, resultsChanged = !hidden.isEmpty
         hidden = []
+        for index in changed {
+            if requests[index].isAtWork(turns) { atWork.insert(index) } else { atWork.remove(index) }
+        }
+        let isTurnRunning = openTurn != nil || !atWork.isEmpty
+        if view.isTurnRunning != isTurnRunning {
+            view.isTurnRunning = isTurnRunning
+            change.isTurnRunning = isTurnRunning
+        }
         let shown = changed.filter { requests[$0].shown != nil }.sorted { requests[$0].shown! < requests[$1].shown! }
         changed = []
         for index in shown {
@@ -663,8 +673,21 @@ private extension DerivedRequest {
         return names.isEmpty ? .done : .replied(running: names)
     }
 
+    /// Graftty can connect after a turn began. Then only its records say that it runs.
+    func isAtWork(_ turns: [String: DerivedTurn]) -> Bool {
+        let phases = self.turns.compactMap { turns[$0]?.phase }
+        if phases.contains(where: { if case .open = $0 { true } else { false } }) { return true }
+        guard phases.allSatisfy({ if case .unreported = $0 { true } else { false } }) else { return false }
+        return entries.contains { entry in
+            if case .ask(let ask) = entry.record.body { return ask.state == .open }
+            return !entry.record.isInput && entry.record.body.isUnfinished && !entry.isAbandoned
+        }
+    }
+
+    /// A subagent can outlive the turn that started it, and then still waits for its answer.
     private func brokeOff(_ entry: DerivedEntry, _ turns: [String: DerivedTurn]) -> Bool {
-        entry.turn.flatMap { turns[$0]?.brokeOff } ?? false
+        if case .subagent = entry.record.actor { return false }
+        return entry.turn.flatMap { turns[$0]?.brokeOff } ?? false
     }
 
     /// Names what started work that nobody is known to have asked for.

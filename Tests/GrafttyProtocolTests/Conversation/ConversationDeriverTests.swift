@@ -262,7 +262,8 @@ struct ConversationDeriverTests {
                 let change = deriver.apply([event])
                 let works = deriver.view.requests.contains { $0.state == .working }
                 #expect(!works || deriver.view.isTurnRunning, "after \(event)")
-                #expect(followed.apply(change))
+                let applied = followed.apply(change)
+                #expect(applied)
                 #expect(followed == deriver.view)
             }
         }

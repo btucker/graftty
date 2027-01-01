@@ -67,6 +67,8 @@ public actor ConversationSession {
     private var viewers: [UUID: Viewer] = [:]
     private var departures = 0
     private var sends: [String: Task<ConversationOutcome, Never>] = [:]
+    /// The names of the files and images sent with a message, by its ID.
+    private var attachments: [String: [String]] = [:]
     /// By ask. An answer that the agent did not take is not kept.
     private var answers: [String: Answer] = [:]
     private let reads: ConversationReadStore
@@ -118,7 +120,7 @@ public actor ConversationSession {
 
     private func receive(_ event: ConversationEvent) {
         if case .historyLoaded = event { return finishLoading() }
-        pending.append(event)
+        pending.append(namingAttachments(event))
         if case .live = phase, !isGathering { publishAndGather() }
     }
 
@@ -278,13 +280,23 @@ public actor ConversationSession {
         case .disconnected: return .refused("Chat is no longer connected to this agent.")
         }
         switch command {
-        case .send(let id, _, _, _, _): return await send(command, id: id)
+        case .send(let id, _, let files, let images, _):
+            return await send(command, id: id, attachments: files.map(\.name) + images.map { _ in "Image" })
         case .answer(let askID, let answerID, let decision, let mode, let note):
             return await answer(command, askID: askID, answerID: answerID, decision: decision, mode: mode, note: note)
         case .setMode(Self.unguardedMode): return .refused("Graftty doesn't offer this mode.")
         case .unknown: return .refused("The Mac that runs this agent needs a newer version of Graftty for that.")
         default: return await connection.perform(command)
         }
+    }
+
+    /// An agent does not report the names of what it was sent.
+    private func namingAttachments(_ event: ConversationEvent) -> ConversationEvent {
+        guard case .record(var record) = event, case .message(var message) = record.body, message.attachments.isEmpty,
+              let names = attachments[message.submissionID ?? record.id] else { return event }
+        message.attachments = names
+        record.body = .message(message)
+        return .record(record)
     }
 
     /// Lets a message be sent again. A record that only repeats its state does not, because the
@@ -300,8 +312,9 @@ public actor ConversationSession {
 
     /// A message that was sent before gets the same outcome, unless the agent refused it or gave it back.
     /// Also an uncertain one: sending it again could deliver it twice.
-    private func send(_ command: ConversationCommand, id: String) async -> ConversationOutcome {
+    private func send(_ command: ConversationCommand, id: String, attachments names: [String]) async -> ConversationOutcome {
         if let earlier = sends[id] { return await earlier.value }
+        if !names.isEmpty { attachments[id] = names }
         let sending = Task { [connection] in await connection.perform(command) }
         sends[id] = sending
         let outcome = await sending.value
@@ -311,6 +324,8 @@ public actor ConversationSession {
 
     /// Lets an agent act without asking. Nothing in Graftty turns it on.
     private static let unguardedMode = "bypassPermissions"
+    /// Asks before each action.
+    private static let strictestMode = "default"
 
     /// The first answer goes to the agent, and every other device learns which one that was.
     private func answer(_ command: ConversationCommand, askID: String, answerID: String, decision: AgentChatDecision,
@@ -336,7 +351,7 @@ public actor ConversationSession {
         }
         guard ask.answerableInChat else { return .refused("This can only be answered in the agent's terminal.") }
         if decision == .acceptForSession, ask.sessionRule == nil { return .refused("This can't be allowed for the whole session.") }
-        if let mode, mode == Self.unguardedMode || !ask.modes.contains(mode) { return .refused("The agent doesn't offer this mode.") }
+        if let mode, mode == Self.unguardedMode || !(ask.modes.contains(mode) || ask.kind == .plan && mode == Self.strictestMode) { return .refused("The agent doesn't offer this mode.") }
         let sending = Task { [connection] in await connection.perform(command) }
         answers[askID] = .init(id: answerID, summary: ask.summary(of: decision, note: note), sending: sending)
         let outcome = await sending.value

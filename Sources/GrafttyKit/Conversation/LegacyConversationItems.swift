@@ -12,22 +12,20 @@ struct ConversationRecordBatch: Sendable {
 extension ConversationRecordBatch {
     init(events: [ConversationEvent], view: ConversationView) {
         self.events = events
-        var waits = false, works = false
+        var waits = false
         var openAsks: Set<String> = []
         for request in view.requests {
             switch request.state {
-            case .working: works = true
             case .needsYou:
                 waits = true
                 for case .ask(let record) in request.rows.lazy.map(\.content) {
                     if case .ask(let ask) = record.body, ask.state == .open { openAsks.insert(record.id) }
                 }
-            // Work that only runs in the background leaves today's viewers free to send.
-            case .waitingToStart, .replied, .done, .stopped, .failed, .unknown: break
+            case .waitingToStart, .working, .replied, .done, .stopped, .failed, .unknown: break
             }
         }
         self.openAsks = openAsks
-        turnState = waits ? .waitingOnRequest : works ? .active : .idle
+        turnState = waits ? .waitingOnRequest : view.isTurnRunning ? .active : .idle
     }
 }
 

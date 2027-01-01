@@ -288,8 +288,12 @@ private actor SampleHost {
         for viewer in viewers.values { viewer.yield(update) }
     }
 
-    private static func delivery(of record: ConversationRecord) -> ConversationMessage.Delivery? {
-        if case .message(let message) = record.body { message.delivery } else { nil }
+    private static func message(of record: ConversationRecord) -> ConversationMessage? {
+        if case .message(let message) = record.body { message } else { nil }
+    }
+
+    private static func isWaiting(_ message: ConversationMessage) -> Bool {
+        if case .held = message.delivery { true } else { message.startsNextTurn }
     }
 
     private func publish(_ record: ConversationRecord, _ body: ConversationBody) {
@@ -300,11 +304,13 @@ private actor SampleHost {
 
     func perform(_ command: ConversationCommand) -> ConversationOutcome {
         switch command {
-        case .send(let id, let text, _, _, let afterThisTurn):
-            let delivery = records[id].flatMap(Self.delivery(of:))
+        case .send(let id, let text, let files, let images, let afterThisTurn):
+            let known = records[id].flatMap(Self.message(of:)), delivery = known?.delivery
             if case .held(let blocked?) = delivery { return .refused(blocked) }
             if records[id] == nil || delivery == .held(blocked: nil) || delivery == .failed(retrySafe: true) {
-                let message = ConversationMessage(text: text, submissionID: id, delivery: afterThisTurn ? .queued : .seen, startsNextTurn: afterThisTurn)
+                let names = files.map(\.name) + images.map { _ in "Image" }
+                let message = ConversationMessage(text: text, submissionID: id, delivery: afterThisTurn ? .queued : .seen, startsNextTurn: afterThisTurn,
+                                                  attachments: names.isEmpty ? known?.attachments ?? [] : names)
                 publish([.record(.init(id: id, actor: .user, at: Date(), body: .message(message)))])
             }
         case .edit(let id, let text):
@@ -312,7 +318,7 @@ private actor SampleHost {
             message.text = text
             publish(record, .message(message))
         case .takeBack(let id):
-            guard case .message(let message)? = records[id]?.body, message.startsNextTurn else { return Self.alreadySeen }
+            guard let message = records[id].flatMap(Self.message(of:)), Self.isWaiting(message) else { return Self.alreadySeen }
             publish([.removed(id: id)])
         case .answer(let askID, _, let decision, _, let note):
             guard let record = records[askID], case .ask(var ask) = record.body else { return .refused("This question is gone.") }
