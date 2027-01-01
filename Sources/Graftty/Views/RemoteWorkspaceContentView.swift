@@ -93,30 +93,20 @@ struct RemoteWorkspaceContentView: View {
     private func agentTab(_ session: String) -> AgentTabKey {
         identity.agentTab(worktreePath: worktree.path, session: session)
     }
-    /// The drawer shows only terminals, so an agent started in one of its shells stays there.
-    private func offersChat(_ session: String) -> Bool {
-        chatAgent(session) != nil && !layout.terminals.contains(session)
-    }
+    private func offersChat(_ session: String) -> Bool { worktree.offersChat(session, in: layout) }
     private func showsChat(_ session: String) -> Bool {
-        agentViews.state.showsChat(agentTab(session), chatAvailable: offersChat(session))
+        worktree.showsChat(agentTab(session), views: agentViews.state, in: layout)
     }
     private func isCompleted(_ session: String) -> Bool {
         worktree.agents?.contains(where: { $0.presentationSessionName == session && $0.isCompleted }) == true
     }
     private func showsNonTerminalContent(_ session: String) -> Bool { showsChat(session) || isCompleted(session) }
-    /// Shows this agent's terminal while the others stay in Chat.
     private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
-        agentViews.visit(agentTab(session), reason: reason)
-        // The prompt may be answered before the next render reports it.
-        agentViews.needsInput(context.needsInput(session: session), in: agentTab(session))
+        agentViews.visit(agentTab(session), reason: reason, needsInput: context.needsInput(session: session))
         stage(session, clicked: false)
     }
-    /// Whether each agent whose terminal is being visited waits for input.
     private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        let visits = agentViews.state.visits
-        guard !visits.isEmpty else { return [:] }
-        return Dictionary(uniqueKeysWithValues: layout.groups.map(\.selected)
-            .filter { visits[agentTab($0)] != nil }.map { (agentTab($0), context.needsInput(session: $0)) })
+        agentViews.state.visitorsNeedingInput(among: layout.groups.map(\.selected), key: agentTab) { context.needsInput(session: $0) }
     }
     private var tabsOnStage: Set<AgentTabKey> { Set(canvasSessions.filter(layout.isOnStage).map(agentTab)) }
     /// The keyboard follows the focused agent into its new view. It stays put
@@ -125,8 +115,8 @@ struct RemoteWorkspaceContentView: View {
         publishVisibility()
         guard viewer.isSelected(worktreeKey), let session = layout.focusedSession, layout.isOnStage(session),
               !isCompleted(session) else { return }
-        let tab = agentTab(session), offers = offersChat(session)
-        if old.showsChat(tab, chatAvailable: offers) != new.showsChat(tab, chatAvailable: offers) {
+        let tab = agentTab(session)
+        if worktree.showsChat(tab, views: old, in: layout) != worktree.showsChat(tab, views: new, in: layout) {
             focusContent(session, clicked: false)
         }
     }

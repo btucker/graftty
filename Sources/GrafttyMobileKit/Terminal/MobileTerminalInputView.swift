@@ -39,7 +39,6 @@ final class MobileTerminalInputView: UITerminalView {
     /// The terminal library would save an image on this device and type its
     /// path, which means nothing to an agent on the host.
     override func paste(_ sender: Any?) {
-        onUserInput?()
         if let onImagePaste, pasteboardHasImages() { onImagePaste() } else { super.paste(sender) }
     }
 

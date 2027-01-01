@@ -13,7 +13,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+    /// @spec IPAD-1.31: While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it and its More menu, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
     func testWorkspaceLeadsWithIdentityAndItsControls() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires iPad navigation chrome")
         let app = XCUIApplication()
@@ -44,7 +44,7 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(app.buttons["terminal.back"].exists, "Back is shown while the sidebar is visible")
         let drawer = navigation.buttons["workspace.drawer.toggle"]
         XCTAssertFalse(app.buttons["workspace.drawer.close"].exists, "A drawer bar shows while the drawer is closed")
-        if !drawer.exists { // IPAD-1.48
+        if !drawer.exists { // Narrow: IPAD-1.48
             navigation.buttons["More"].tap()
             app.buttons["Terminal"].firstMatch.tap()
         } else {
@@ -92,33 +92,45 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         }
     }
 
-    /// @spec IPAD-1.48: While the iPad's workspace is narrower than 600 points, the application shall offer the terminal drawer in the More menu instead of the toolbar, even when the panes cannot be split, and shall offer Preview and Browser at the same level of that menu where they do not fit in the toolbar.
-    func testDrawerMovesIntoMoreWhenNarrow() throws {
-        let app = try launchAgentView("--long-name", "--resources")
-        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
-        let more = app.navigationBars.buttons["More"].firstMatch, drawer = app.navigationBars.buttons["workspace.drawer.toggle"]
-        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
-            XCUIDevice.shared.orientation = orientation
-            XCTAssertTrue(more.waitForExistence(timeout: 15), app.debugDescription)
-            Thread.sleep(forTimeInterval: 1.5)
-            // The workspace is what the worktree list leaves of the window.
+    /// @spec IPAD-1.48: While the iPad's workspace is narrower than 600 points, the application shall offer Preview, Browser and the terminal drawer in one More menu instead of the toolbar, even when the panes cannot be split, and each shall open what its toolbar button opens. While the workspace is wider, the application shall keep those three in the toolbar with a single More menu beside them.
+    func testResourcesMoveIntoMoreWhenNarrow() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        // 432 leaves just under 600 points of the 13-inch iPad. The list's own maximum leaves the least the system allows.
+        for width in [676, 432, 431, 382] {
+            let app = try launchAgentView("--long-name", "--resources", "--show-list", "--list-width=\(width)")
             let bar = app.navigationBars.containing(.switch, identifier: "workspace.agentView.switch").firstMatch
-            let isNarrow = bar.frame.width < 600
-            XCTAssertEqual(drawer.exists, !isNarrow, "Workspace \(bar.frame.width) points wide")
-            XCTAssertTrue(bar.buttons["workspace.sidebar.toggle"].isHittable)
-            guard isNarrow else {
-                XCTAssertTrue(bar.buttons["Worktree previews"].waitForExistence(timeout: 20) && bar.buttons["Browser"].exists)
-                continue
+            XCTAssertTrue(bar.waitForExistence(timeout: 15), app.debugDescription)
+            Thread.sleep(forTimeInterval: 6)
+            let points = bar.frame.width, isNarrow = points < 600
+            XCTAssertEqual(bar.buttons.matching(NSPredicate(format: "label == %@", "More")).count, 1, "\(points) points")
+            XCTAssertTrue(bar.switches["workspace.agentView.switch"].isHittable && bar.buttons["workspace.sidebar.toggle"].isHittable, "\(points) points")
+            for name in ["Worktree previews", "Browser", "Terminal"] {
+                XCTAssertEqual(bar.buttons[name].exists, !isNarrow, "\(name) at \(points) points")
             }
-            more.tap()
-            let item = app.buttons["Terminal"].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
-            for name in ["Worktree previews", "Browser"] {
-                XCTAssertTrue(app.buttons[name].firstMatch.isHittable, "\(name) is neither in the toolbar nor in More")
+            app.terminate()
+        }
+        for listed in ["--hide-list", "--list-width=676"] {
+            for name in ["Browser", "Worktree previews", "Terminal"] {
+                let app = try launchAgentView("--resources", "--show-list", listed)
+                let bar = app.navigationBars.containing(.switch, identifier: "workspace.agentView.switch").firstMatch
+                XCTAssertTrue(bar.waitForExistence(timeout: 15), app.debugDescription)
+                Thread.sleep(forTimeInterval: 6)
+                if !bar.buttons[name].exists {
+                    XCTAssertLessThan(bar.frame.width, 600)
+                    bar.buttons["More"].tap()
+                    XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 5), "\(name) is not in More: \(app.debugDescription)")
+                }
+                app.buttons[name].firstMatch.tap()
+                // The fixture reaches no host, so opening the page ends with the offer to try elsewhere.
+                let opened = switch name {
+                case "Browser": app.buttons["Open on iPad"]
+                case "Terminal": app.buttons["workspace.drawer.close"]
+                default: app.buttons["sample.png"]
+                }
+                XCTAssertTrue(opened.waitForExistence(timeout: 5), "\(name) opened something else: \(app.debugDescription)")
+                if name == "Browser" { XCTAssertTrue(app.staticTexts["Couldn’t open on iPad"].exists, "Browser listed places instead of opening one") }
+                app.terminate()
             }
-            item.tap()
-            XCTAssertTrue(app.buttons["workspace.drawer.close"].waitForExistence(timeout: 5), "More did not open the drawer")
-            app.buttons["workspace.drawer.close"].tap()
         }
     }
 
@@ -166,21 +178,82 @@ final class IPadWorkspaceInteractionTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
     }
 
-    /// Images for review; the assertions are in the tests above.
+    /// Images for review. Name the arguments to vary, separated by commas, in GRAFTTY_CAPTURE_TOOLBARS,
+    /// for example TEST_RUNNER_GRAFTTY_CAPTURE_TOOLBARS=--hide-list,--list-width=432.
     func testCaptureAgentViewToolbars() throws {
-        for mode in ["--terminal", "--chat"] {
-            for appearance in ["--dark", "--light"] {
-                for list in ["--show-list", "--hide-list"] {
-                    let app = try launchAgentView(mode, appearance, list, "--long-name", "--resources")
+        guard let variants = ProcessInfo.processInfo.environment["GRAFTTY_CAPTURE_TOOLBARS"] else { throw XCTSkip("Set GRAFTTY_CAPTURE_TOOLBARS") }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for variant in variants.split(separator: ",").map(String.init) {
+            for mode in ["--terminal", "--chat"] {
+                for appearance in ["--dark", "--light"] {
+                    let app = try launchAgentView(mode, appearance, variant, "--long-name", "--resources")
+                    XCUIDevice.shared.orientation = variant.contains("landscape") ? .landscapeLeft : .portrait
                     XCTAssertTrue(app.navigationBars.switches["workspace.agentView.switch"].waitForExistence(timeout: 20), app.debugDescription)
                     Thread.sleep(forTimeInterval: 8)
+                    let bar = app.navigationBars.containing(.switch, identifier: "workspace.agentView.switch").firstMatch
                     let shot = XCTAttachment(screenshot: app.screenshot())
-                    shot.name = "agent-view\(mode)\(appearance)\(list)-\(Int(app.frame.width))"
+                    shot.name = "toolbar-\(Int(bar.frame.width))\(mode)\(appearance)\(variant)"
                     shot.lifetime = .keepAlways
                     add(shot)
                     app.terminate()
                 }
             }
+        }
+    }
+
+    /// @spec AGENT-6.514: When the user presses Command-V in a terminal on iPad while the clipboard holds text, the application shall report that the user typed there.
+    func testCommandVCountsAsTyping() throws {
+        let app = try launchAgentView("--no-chat", "--chat", "--pasteboard")
+        defer { app.terminate() }
+        let control = app.navigationBars.switches["workspace.agentView.switch"], status = app.staticTexts["workspace.window"]
+        XCTAssertTrue(control.waitForExistence(timeout: 15), app.debugDescription)
+        Thread.sleep(forTimeInterval: 3)
+        connectKeyboard(app)
+        // A change of mode ends any visit that waking the keyboard started.
+        control.tap()
+        waitForValue("Terminal", of: control, "First change")
+        control.tap()
+        waitForValue("Chat", of: control, "Second change")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(status.label.contains("keyboard=terminal") && status.label.hasSuffix("visits="), status.label)
+        app.typeKey("v", modifierFlags: .command)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(status.label.hasSuffix("visits=agent:typing"), status.label)
+    }
+
+    /// @spec AGENT-6.515: When the user leaves Graftty on iPad and comes back, the application shall keep a visit to an agent's terminal open.
+    func testAVisitSurvivesTheBackground() throws {
+        let app = try launchAgentView("--chat", "--visit")
+        defer { app.terminate() }
+        let status = app.staticTexts["workspace.window"]
+        XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertTrue(status.label.contains("departures=0") && status.label.hasSuffix("visits=agent:chosen"), status.label)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 6)
+        app.activate()
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(status.label.contains("departures=1") && status.label.hasSuffix("visits=agent:chosen"), status.label)
+    }
+
+    /// AGENT-6.513 in two real windows, both on screen. iPadOS reopens them on
+    /// every later launch, so this runs only when TEST_RUNNER_GRAFTTY_TWO_WINDOWS
+    /// is set, on a simulator where the host app is freshly installed.
+    func testOnlyTheActiveWindowTakesTheKeyboard() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GRAFTTY_TWO_WINDOWS"] != nil, "Set GRAFTTY_TWO_WINDOWS")
+        let app = try launchAgentView("--second-window")
+        defer { app.terminate() }
+        let status = app.staticTexts.matching(identifier: "workspace.window")
+        XCTAssertTrue(status.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        Thread.sleep(forTimeInterval: 10)
+        func windows() -> [String] { status.allElementsBoundByIndex.map(\.label).sorted() }
+        XCTAssertTrue(windows().count == 2 && windows().allSatisfy { $0.hasPrefix("active") }, "Two windows are not on screen: \(windows())")
+        for keyboard in ["message", "terminal", "message"] {
+            let control = try XCTUnwrap(app.switches.matching(identifier: "workspace.agentView.switch").allElementsBoundByIndex.first(where: \.isHittable))
+            control.tap()
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertTrue(windows().contains { $0.contains("appearance=1 keyboard=\(keyboard)") }, "\(windows())")
+            XCTAssertTrue(windows().contains { $0.contains("appearance=0 keyboard=nothing") }, "\(windows())")
         }
     }
 

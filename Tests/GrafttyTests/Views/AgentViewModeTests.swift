@@ -248,7 +248,7 @@ struct AgentViewModeTests {
         views.flip(focusedAgentHasChat: true)
         try await check(["clear"])
         let tab = entry.agentTab(slot)
-        views.visit(tab, reason: .chosen)
+        views.visit(tab, reason: .chosen, needsInput: false)
         try await check(["focus agent", "activate agent"])
         views.endVisit(tab)
         try await check(["clear"])

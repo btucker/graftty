@@ -167,8 +167,12 @@ private struct AgentViewFixture: View {
     private static let defaults = UserDefaults(suiteName: suite)!
     private static let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
     private static let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "studio"))
-    @State private var store = HostStore(storeURL: folder.appendingPathComponent("hosts.json"))
-    @State private var state = MobileAppModel(defaults: defaults, agentViews: AgentViewStore(defaults: defaults))
+    /// Every window shares it, as in the app.
+    private static let agentViews = AgentViewStore(defaults: defaults)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var sizeClasses: [String] = []
+    @State private var store = HostStore(storeURL: folder.appendingPathComponent("hosts-\(UUID()).json"))
+    @State private var state = MobileAppModel(defaults: defaults, agentViews: agentViews)
     @State private var coordinator = RemoteConnectionCoordinator(directory: folder, connectionsAllowedInitially: false)
     @State private var feed = MultiHostFeed(coordinator: nil)
     @State private var gate = BiometricGate()
@@ -181,7 +185,7 @@ private struct AgentViewFixture: View {
             .leaf(sessionName: id, title: title, attentionText: nil, isBusy: false, attentionSource: nil)
         }
         var agents = [AgentSessionInfo(id: "agent", name: "Sample agent", provider: "claude", status: "running", sessionName: "agent",
-                                       chatAvailable: true)]
+                                       chatAvailable: !Self.arguments.contains("--no-chat"))]
         if Self.arguments.contains("--finished") {
             agents.append(AgentSessionInfo(id: "done", name: "Finished agent", provider: "codex", status: "closed", sessionName: nil,
                                            completionID: "c", result: "Done.", retainedSessionName: "done"))
@@ -193,11 +197,24 @@ private struct AgentViewFixture: View {
             sidebar: .init(id: "sample", projectID: "sample", emoji: "🧭"), agents: agents)
     }
 
+    /// The app's root view makes the same choice, so a change of size class mounts another layout.
+    @ViewBuilder private var root: some View {
+        switch sizeClass {
+        case .regular: IPadRootLayout(hostStore: store, appState: state)
+        default: Text("Compact")
+        }
+    }
+
     var body: some View {
-        IPadRootLayout(hostStore: store, appState: state)
+        root
+            .onChange(of: sizeClass, initial: true) { _, size in sizeClasses.append(size == .regular ? "regular" : "compact") }
             .overlay(alignment: .bottom) {
-                Text(state.focusedPaneId ?? "none").font(.caption2).opacity(0.02)
-                    .accessibilityIdentifier("workspace.focus").allowsHitTesting(false)
+                HStack {
+                    Text(state.focusedPaneId ?? "none").accessibilityIdentifier("workspace.focus").allowsHitTesting(false)
+                    AgentViewWindowStatus(visits: Self.agentViews.state.visits.map { "\($0.key.session):\($0.value.reason)" }.sorted(),
+                                          sizeClasses: sizeClasses)
+                }
+                .font(.caption2).opacity(0.02)
             }
             .environment(\.multiHostFeed, feed)
             .environment(\.retainedMobilePanes, pool)
@@ -219,6 +236,20 @@ private struct AgentViewFixture: View {
                     if state.theme != Self.theme { state.theme = Self.theme }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
+            }
+            .task {
+                guard Self.arguments.contains("--second-window"), UIApplication.shared.connectedScenes.count == 1 else { return }
+                try? await Task.sleep(for: .seconds(2))
+                // In front of this window, so both stay on screen.
+                let options = UIWindowScene.ActivationRequestOptions()
+                options.placement = UIWindowSceneProminentPlacement.prominent()
+                UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: options) { print("Second window: \($0)") }
+            }
+            .task {
+                // A visit lasts only while its agent is on stage, so it waits for the first layout.
+                guard Self.arguments.contains("--visit") else { return }
+                try? await Task.sleep(for: .seconds(1))
+                Self.agentViews.visit(.init(hostID: Self.host.id, worktreePath: row.path, session: "agent"), reason: .chosen, needsInput: false)
             }
             .task {
                 guard Self.arguments.contains("--resources") else { return }
@@ -249,7 +280,50 @@ private struct AgentViewFixture: View {
             layout.stage(focused)
         }
         if Self.arguments.contains("--chat") { state.agentViews.setMode(.chat, focusedAgentHasChat: true) }
+        if let width = Self.arguments.first(where: { $0.hasPrefix("--list-width=") })?.split(separator: "=").last.flatMap({ Double($0) }) {
+            state.sidebarWidth = width
+        }
+        if Self.arguments.contains("--pasteboard") { UIPasteboard.general.string = "pasted" }
         state.select(hostID: Self.host.id, worktreePath: row.path, paneID: focused)
+    }
+}
+
+/// What a test reads about one window: whether it is active, what has its
+/// keyboard, the size classes it has had, and the terminals being visited.
+private struct AgentViewWindowStatus: View {
+    let visits: [String]
+    let sizeClasses: [String]
+    @State private var window = Reference()
+
+    @MainActor final class Reference {
+        weak var view: UIView?
+        /// How often the window has gone to the background.
+        var departures = 0
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            Text(status).accessibilityIdentifier("workspace.window").allowsHitTesting(false)
+        }
+        .background { Finder(window: window) }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) {
+            if $0.object as? UIScene === window.view?.window?.windowScene { window.departures += 1 }
+        }
+    }
+
+    private var status: String {
+        let departures = window.departures
+        guard let window = window.view?.window else { return "no window" }
+        func holder(in view: UIView) -> UIView? { view.isFirstResponder ? view : view.subviews.lazy.compactMap(holder).first }
+        let keyboard = holder(in: window).map { $0 is UITextView ? "message" : "terminal" } ?? "nothing"
+        let state = window.windowScene?.activationState == .foregroundActive ? "active" : "inactive"
+        return "\(state) key=\(window.isKeyWindow) appearance=\(window.traitCollection.activeAppearance.rawValue) keyboard=\(keyboard) departures=\(departures) sizes=\(sizeClasses.joined(separator: ">")) visits=\(visits.joined(separator: ","))"
+    }
+
+    private struct Finder: UIViewRepresentable {
+        let window: Reference
+        func makeUIView(context: Context) -> UIView { let view = UIView(); window.view = view; return view }
+        func updateUIView(_ view: UIView, context: Context) {}
     }
 }
 

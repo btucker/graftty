@@ -4,6 +4,26 @@ import GrafttyProtocol
 import SwiftUI
 import UIKit
 
+/// The window a page is in, for the choices only the active window may make.
+@MainActor
+private final class WindowReference {
+    weak var view: UIView?
+    /// Side by side, both windows are on screen and each has a key window of
+    /// its own. Only the one in use has the active appearance.
+    var isActive: Bool { view?.traitCollection.activeAppearance != .inactive }
+}
+
+private struct WindowReader: UIViewRepresentable {
+    let window: WindowReference
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        window.view = view
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 /// The regular-width workspace renders device-local tabs, splits, and a drawer.
 /// Terminal attachments are retained by RootView across presentation changes.
 struct MultiPaneDetailView: View {
@@ -38,6 +58,7 @@ struct MultiPaneDetailView: View {
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
     @Environment(\.multiHostFeed) private var feed
+    @State private var window = WindowReference()
     @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
     @State private var ownChatModels = MobileChatTab.makeStore()
@@ -68,7 +89,12 @@ struct MultiPaneDetailView: View {
         }
         .mobileAgentLinks(host: host, worktree: hydratedWorktree)
         .environment(\.chatSessionsOnStage, Set(currentWorkspace.gallerySessions.filter { currentWorkspace.isOnStage($0) && showsChat($0) }))
+        .background { WindowReader(window: window).accessibilityHidden(true) }
         .onChange(of: agentViews.state) { old, new in moveFocus(from: old, to: new) }
+        .onChange(of: focusedChat) { old, _ in
+            // Chat may not have had a message field to take the keyboard yet.
+            if let old { chatModel(old).wantsKeyboard = false }
+        }
         .onChange(of: visitorsNeedingInput, initial: true) { _, visitors in
             for (tab, needsInput) in visitors { agentViews.needsInput(needsInput, in: tab) }
         }
@@ -136,6 +162,7 @@ struct MultiPaneDetailView: View {
         }
         .onAppear { reconcileWorkspace(revealFocused: true) }
         .onDisappear {
+            if let focusedChat { chatModel(focusedChat).wantsKeyboard = false }
             drawerResize = WorkspaceDrawerResize()
             retainedPanes?.retainWorkspace([], owner: retentionOwner)
         }
@@ -301,16 +328,15 @@ struct MultiPaneDetailView: View {
         worktree.workspaceSessionTitle(session)
     }
     private func showsChat(_ session: String) -> Bool {
-        worktree.showsChat(session, hostID: host.id, views: agentViews.state, in: currentWorkspace)
+        worktree.showsChat(agentTab(session), views: agentViews.state, in: currentWorkspace)
     }
+    /// The agent that has focus, while it shows Chat.
+    private var focusedChat: String? { focusedPaneId.flatMap { showsChat($0) ? $0 : nil } }
     private func agentTab(_ session: String) -> AgentTabKey {
         AgentTabKey(hostID: host.id, worktreePath: worktree.path, session: session)
     }
-    /// Shows this agent's terminal while the others stay in Chat.
     private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
-        agentViews.visit(agentTab(session), reason: reason)
-        // The prompt may be answered before the next render reports it.
-        agentViews.needsInput(context.needsInput(session: session), in: agentTab(session))
+        agentViews.visit(agentTab(session), reason: reason, needsInput: context.needsInput(session: session))
         if focusedPaneId != session { stageSession(session) }
     }
     private func terminalVisitStrip(_ session: String) -> AnyView? {
@@ -318,25 +344,23 @@ struct MultiPaneDetailView: View {
                                                       chatAvailable: worktree.offersChat(session, in: currentWorkspace)) else { return nil }
         return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) })
     }
-    /// Whether each agent whose terminal is being visited waits for input.
     private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        let visits = agentViews.state.visits
-        guard !visits.isEmpty else { return [:] }
-        return Dictionary(uniqueKeysWithValues: currentWorkspace.sessions
-            .filter { currentWorkspace.isOnStage($0) && visits[agentTab($0)] != nil }
-            .map { (agentTab($0), context.needsInput(session: $0)) })
+        agentViews.state.visitorsNeedingInput(among: currentWorkspace.sessions.filter(currentWorkspace.isOnStage), key: agentTab) {
+            context.needsInput(session: $0)
+        }
     }
     /// The keyboard follows the focused agent into its new view. It stays put
-    /// for a change elsewhere, and while the drawer has it.
+    /// for a change elsewhere, and while the drawer has it. Every window hears
+    /// of the change, but only the active one may take the keyboard.
     private func moveFocus(from old: AgentViewState, to new: AgentViewState) {
         guard let session = focusedPaneId, currentWorkspace.isOnStage(session) else { return }
-        let showsChat = worktree.showsChat(session, hostID: host.id, views: new, in: currentWorkspace)
-        guard worktree.showsChat(session, hostID: host.id, views: old, in: currentWorkspace) != showsChat else { return }
+        let showsChat = worktree.showsChat(agentTab(session), views: new, in: currentWorkspace)
+        guard worktree.showsChat(agentTab(session), views: old, in: currentWorkspace) != showsChat else { return }
         if showsChat {
             // A request left over from the hidden terminal would take the keyboard back later.
             onFocusRequestsConsumed()
-            chatModel(session).wantsKeyboard = true
-        } else {
+            if window.isActive { chatModel(session).wantsKeyboard = true }
+        } else if window.isActive {
             onFocusTerminal()
         }
     }

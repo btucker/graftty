@@ -75,7 +75,8 @@ struct IPadRootLayoutSelectionTests {
         let rows = [(UUID(), agentRow("/one")), (UUID(), agentRow("/two"))]
         func showsChat() -> [Bool] {
             rows.map { host, row in
-                row.showsChat("agent", hostID: host, views: state.agentViews.state, in: state.workspaceStore.layout(hostID: host, worktree: row))
+                row.showsChat(.init(hostID: host, worktreePath: row.path, session: "agent"), views: state.agentViews.state,
+                              in: state.workspaceStore.layout(hostID: host, worktree: row))
             }
         }
         state.selectedHostId = rows[0].0
@@ -109,7 +110,7 @@ struct IPadRootLayoutSelectionTests {
         IPadRootLayout.applyPaneSelection(appState: state, leaf: row.layout!.leaves[0])
         #expect(state.pendingFocusRequests == 0)
 
-        state.agentViews.visit(.init(hostID: host, worktreePath: row.path, session: "agent"), reason: .chosen)
+        state.agentViews.visit(.init(hostID: host, worktreePath: row.path, session: "agent"), reason: .chosen, needsInput: false)
         #expect(select() == true)
         IPadRootLayout.applyPaneSelection(appState: state, leaf: row.layout!.leaves[0])
         #expect(state.pendingFocusRequests > 0)

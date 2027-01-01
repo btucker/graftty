@@ -76,6 +76,17 @@ public struct AgentViewState: Equatable, Sendable {
         mode == .chat && chatAvailable ? visits[tab] : nil
     }
 
+    /// Whether each of these agents whose terminal is being visited waits for input.
+    public func visitorsNeedingInput<Tab>(
+        among tabs: [Tab], key: (Tab) -> AgentTabKey, needsInput: (Tab) -> Bool
+    ) -> [AgentTabKey: Bool] {
+        guard !visits.isEmpty else { return [:] }
+        return tabs.reduce(into: [:]) { waiting, tab in
+            let key = key(tab)
+            if visits[key] != nil { waiting[key] = needsInput(tab) }
+        }
+    }
+
     public mutating func setMode(_ mode: AgentViewMode) {
         self.mode = mode
         visits = [:]

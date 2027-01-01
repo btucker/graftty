@@ -304,8 +304,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         var layout = storedWorkspaceLayout(key) ?? .initial(for: worktree)
         layout.reconcile(with: worktree, preservingSelection: true)
         func showsChat(_ session: String) -> Bool {
-            agentViews.state.showsChat(identity.agentTab(worktreePath: worktree.path, session: session),
-                                       chatAvailable: worktree.chatAgent(session: session) != nil && !layout.terminals.contains(session))
+            worktree.showsChat(identity.agentTab(worktreePath: worktree.path, session: session), views: agentViews.state, in: layout)
         }
         let rootGroupIDs = Set(layout.root?.groupIDs ?? [])
         var visible = Set<String>()

@@ -2178,7 +2178,7 @@ struct SessionClientTests {
         defer { client.stop() }
         try await confirmOwner(client, ws: ws)
         pasteboard.string = "hello"
-        client.pasteFromClipboard(pasteboard)
+        #expect(client.pasteFromClipboard(pasteboard))
         try await waitUntil("clipboard text") { !binaryFrames(ws).isEmpty }
         let initialFrames = binaryFrames(ws)
         let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
@@ -2186,13 +2186,13 @@ struct SessionClientTests {
             context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         }
         pasteboard.items = [["public.png": try #require(image.pngData()), "public.utf8-plain-text": "image text"]]
-        client.pasteFromClipboard(pasteboard)
+        #expect(!client.pasteFromClipboard(pasteboard))
         // No capability was advertised, so an image produces an error and
         // cannot accidentally fall through to the clipboard's text flavor.
         #expect(client.imagePasteError != nil)
         #expect(binaryFrames(ws) == initialFrames)
         pasteboard.items = []
-        client.pasteFromClipboard(pasteboard)
+        #expect(!client.pasteFromClipboard(pasteboard))
         #expect(binaryFrames(ws) == initialFrames)
     }
 

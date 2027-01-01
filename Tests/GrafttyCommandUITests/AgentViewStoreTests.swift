@@ -20,10 +20,10 @@ struct AgentViewStoreTests {
 
         let store = AgentViewStore(defaults: defaults)
         #expect(store.state.mode == .terminal)
-        store.visit(tab, reason: .chosen)
+        store.visit(tab, reason: .chosen, needsInput: false)
         store.setMode(.chat, focusedAgentHasChat: true)
         #expect(defaults.string(forKey: "agents.viewMode") == "chat")
-        store.visit(tab, reason: .chosen)
+        store.visit(tab, reason: .chosen, needsInput: false)
 
         let relaunched = AgentViewStore(defaults: defaults)
         #expect(relaunched.state.mode == .chat)
@@ -119,7 +119,7 @@ struct AgentViewStoreTests {
         store.setMode(.chat, focusedAgentHasChat: true)
         store.setStage([tab], owner: first)
         store.setStage([tab], owner: second)
-        store.visit(tab, reason: .chosen)
+        store.visit(tab, reason: .chosen, needsInput: false)
 
         store.setStage([], owner: first)
         #expect(store.state.visits[tab] != nil)
@@ -134,7 +134,7 @@ struct AgentViewStoreTests {
         defaults.set("chat", forKey: AgentViewStore.modeKey)
         var waits: [Duration] = []
         let store = AgentViewStore(defaults: defaults, sleep: { waits.append($0) })
-        store.visit(tab, reason: .prompt)
+        store.visit(tab, reason: .prompt, needsInput: false)
         store.needsInput(true, in: tab)
         #expect(store.visitEnd == nil)
         store.needsInput(false, in: tab)
@@ -144,7 +144,7 @@ struct AgentViewStoreTests {
         #expect(waits == [.seconds(2)])
         #expect(store.state.visits[tab] == nil)
 
-        store.visit(tab, reason: .prompt)
+        store.visit(tab, reason: .prompt, needsInput: false)
         store.needsInput(true, in: tab)
         store.needsInput(false, in: tab)
         store.typed(in: tab)
@@ -152,6 +152,23 @@ struct AgentViewStoreTests {
         #expect(store.state.visits[tab]?.phase == .staying)
         store.endVisit(tab)
         #expect(store.state.visits.isEmpty)
+    }
+
+    @Test("@spec AGENT-6.509: When a terminal visit starts, the application shall record at once whether its agent waits for input, so that the visit ends even if the prompt is answered before anything else reports it.")
+    func aVisitStartsWithWhetherItsAgentWaits() async throws {
+        let (defaults, name) = try scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("chat", forKey: AgentViewStore.modeKey)
+        let store = AgentViewStore(defaults: defaults, sleep: { _ in })
+        store.visit(tab, reason: .prompt, needsInput: false)
+        #expect(store.state.visits[tab]?.phase == .beforePrompt)
+        store.visit(tab, reason: .prompt, needsInput: true)
+        #expect(store.state.visits[tab]?.phase == .asking)
+        store.needsInput(false, in: tab)
+        await store.visitEnd?.value
+        #expect(store.state.visits.isEmpty)
+        store.visit(tab, reason: .chosen, needsInput: true)
+        #expect(store.state.visits[tab]?.phase == .staying)
     }
 
     @Test("@spec AGENT-6.477: If typing or an input report changes no terminal visit, then the application shall not notify views observing the view state.")

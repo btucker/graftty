@@ -528,20 +528,12 @@ struct WorkspaceContentView: View {
     }
     private func agent(_ slot: PaneSlotID) -> ManagedAgent? { worktree.agents.first { $0.presentationSlotID == slot } }
     func showsChat(_ slot: PaneSlotID) -> Bool { chatService != nil && worktree.showsChat(in: slot, views: agentViews.state) }
-    /// Shows this agent's terminal while the others stay in Chat.
     func showTerminal(_ slot: PaneSlotID, reason: AgentTerminalVisit.Reason) {
-        let tab = worktree.agentTab(slot)
-        agentViews.visit(tab, reason: reason)
-        // The prompt may be answered before the next render reports it.
-        agentViews.needsInput(needsInput(slot), in: tab)
+        agentViews.visit(worktree.agentTab(slot), reason: reason, needsInput: needsInput(slot))
         stageAgent(slot, clicked: false)
     }
-    /// Whether each agent whose terminal is being visited waits for input.
     private var visitorsNeedingInput: [AgentTabKey: Bool] {
-        let visits = agentViews.state.visits
-        guard !visits.isEmpty else { return [:] }
-        return Dictionary(uniqueKeysWithValues: layout.groups.map(\.selected)
-            .filter { visits[worktree.agentTab($0)] != nil }.map { (worktree.agentTab($0), needsInput($0)) })
+        agentViews.state.visitorsNeedingInput(among: layout.groups.map(\.selected), key: worktree.agentTab, needsInput: needsInput)
     }
     /// The keyboard follows the focused agent into its new view. It stays put
     /// for a change elsewhere, and while the drawer has it.

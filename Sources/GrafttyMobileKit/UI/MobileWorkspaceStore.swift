@@ -66,7 +66,8 @@ final class MobileWorkspaceStore {
         next.select(session)
         save(next, key: key(hostID: hostID, path: worktree.path))
         let isCompleted = worktree.agents?.contains { $0.presentationSessionName == session && $0.isCompleted } == true
-        return !isCompleted && !worktree.showsChat(session, hostID: hostID, views: views.state, in: next)
+        return !isCompleted && !worktree.showsChat(
+            .init(hostID: hostID, worktreePath: worktree.path, session: session), views: views.state, in: next)
     }
 
     func nextPane(hostID: UUID, worktree: WorktreePanes, from session: String, forward: Bool,
@@ -138,13 +139,4 @@ extension AgentTabKey {
 extension WorktreePanes {
     /// Whether the detail column shows this worktree's stage at all.
     var showsStage: Bool { !showsCreationProgress && (!isDeletedOnDisk || keepsContentAfterDeletion) }
-
-    /// The drawer shows only terminals, so an agent started in one of its shells stays there.
-    func offersChat(_ session: String, in layout: WorkspaceLayout<String>) -> Bool {
-        chatAgent(session: session) != nil && !layout.terminals.contains(session)
-    }
-
-    func showsChat(_ session: String, hostID: UUID, views: AgentViewState, in layout: WorkspaceLayout<String>) -> Bool {
-        views.showsChat(.init(hostID: hostID, worktreePath: path, session: session), chatAvailable: offersChat(session, in: layout))
-    }
 }

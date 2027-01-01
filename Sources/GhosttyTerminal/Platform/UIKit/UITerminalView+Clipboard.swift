@@ -65,7 +65,7 @@
             }
             let filesLeaveDevice = onStagedFiles != nil && TerminalPasteboardContent.hasFiles()
             if !filesLeaveDevice, TerminalPasteboardContent.text() != nil {
-                _ = surface?.performBindingAction("paste_from_clipboard")
+                reportingTextPaste { surface?.performBindingAction("paste_from_clipboard") == true }
                 return
             }
             TerminalPasteboardContent.files { [weak self] files in
@@ -75,6 +75,14 @@
                 }
                 deliverStagedFiles(files, protected: false)
             }
+        }
+
+        /// Runs a paste of text and tells ``onTextPaste`` once it has landed.
+        /// Ghostty asks for permission before `paste` returns, so a request
+        /// made meanwhile means the text is still waiting.
+        func reportingTextPaste(_ paste: () -> Bool) {
+            let confirmations = core.bridge.clipboardConfirmationCount
+            if paste(), core.bridge.clipboardConfirmationCount == confirmations { onTextPaste?() }
         }
 
         /// Staged files from a paste or drop: handed to ``onStagedFiles``

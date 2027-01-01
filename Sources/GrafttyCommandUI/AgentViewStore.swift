@@ -66,8 +66,12 @@ public final class AgentViewStore {
         update { $0.keepVisits(onStage: onStage) }
     }
 
-    public func visit(_ tab: AgentTabKey, reason: AgentTerminalVisit.Reason) {
+    /// Shows this agent's terminal while the others stay in Chat. Reports
+    /// `needsInput` at once, because the prompt that opened the terminal may be
+    /// answered before the next render reports it.
+    public func visit(_ tab: AgentTabKey, reason: AgentTerminalVisit.Reason, needsInput: Bool) {
         update { $0.visit(tab, reason: reason) }
+        self.needsInput(needsInput, in: tab)
     }
 
     public func endVisit(_ tab: AgentTabKey) {

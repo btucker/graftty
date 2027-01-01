@@ -166,6 +166,8 @@ struct WorktreePreviewButton: View {
     let host: Host
     let worktree: String
     var usesFloatingStyle = false
+    /// Whether it sits in another menu, which shows its title.
+    var isMenuItem = false
     var openLatest: (() -> Void)? = nil
     var latestFilename: String? = nil
     var isLatestBusy = false
@@ -190,13 +192,15 @@ struct WorktreePreviewButton: View {
             else { menu }
         }
         .disabled(library.loading || isLatestBusy || !library.isReady)
-        .overlay { if library.loading && !usesFloatingStyle { ProgressView().controlSize(.mini) } }
+        .overlay { if library.loading && !usesFloatingStyle && !isMenuItem { ProgressView().controlSize(.mini) } }
     }
 
     private var menu: some View {
         Menu { choices } label: {
             if usesFloatingStyle {
                 TerminalFloatingGlyph(systemName: "doc.richtext", isBusy: library.loading)
+            } else if isMenuItem {
+                Label("Worktree previews", systemImage: "doc.richtext")
             } else {
                 Label("Worktree previews", systemImage: "doc.richtext").labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)

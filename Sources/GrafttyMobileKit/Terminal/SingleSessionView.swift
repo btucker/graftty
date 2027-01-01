@@ -523,7 +523,7 @@ struct SingleSessionView: View {
     }
 
     private var showsChat: Bool { chatAgent != nil && (isEmbeddedPane || compactShowsChat) }
-    /// AGENT-6.187: only this device's stored choice changes. Nothing is sent to the host.
+    /// Only this device's stored choice changes. Nothing is sent to the host.
     private func setCompactShowsChat(_ value: Bool) {
         guard let path = step.worktreePath else { return }
         MobileChatViewChoice.setShowsChat(value, hostID: step.host.id, worktreePath: path, sessionName: step.sessionName)
@@ -1736,13 +1736,17 @@ struct SingleSessionView: View {
             onFontSizeChange: fontSizeChangeHandler(isOwner: client.isOwner),
             preferredInterfaceStyle: preferredStyle,
             onPasteRequested: { [weak client] in
-                client?.pasteFromClipboard()
+                client?.pasteFromClipboard() ?? false
             },
             onUserInput: onUserInput,
             onFilesPasted: { [weak client] files in
-                guard let client else { return SessionClient.discardFiles(files) }
-                client.sendFilePaste(files)
+                guard let client else {
+                    SessionClient.discardFiles(files)
+                    return false
+                }
+                return client.sendFilePaste(files)
             },
+            isTerminalOwner: client.isOwner,
             onBackRequested: terminalBackSwipeAction,
             captureContainer: { [paneContainerBox, client, hostID = step.host.id, terminalCoveredHeight] view in
                 view.topCoveredHeight = terminalCoveredHeight

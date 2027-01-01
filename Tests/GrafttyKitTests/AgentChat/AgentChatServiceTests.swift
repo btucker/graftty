@@ -238,7 +238,7 @@ struct AgentChatServiceTests {
         #expect(await second.answer(fixture.binding(), "7", .accept) == true)
     }
 
-    @Test("@spec AGENT-6.187: When a paired viewer changes between Chat and Terminal, the application shall change the view of every agent on that device only, and preserve each terminal's display ownership.")
+    @Test("@spec AGENT-6.187: When viewers open the Chat of one agent, the application shall share one provider session between them and start no turn.")
     func openingChatSendsNoTurnsAndSharesOneSession() async throws {
         let fixture = try Fixture()
         let viewer = fixture.service.connection(worktreePath: fixture.path, agentID: fixture.agent.id, features: .terminalDraft)

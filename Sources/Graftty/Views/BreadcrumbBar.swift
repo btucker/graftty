@@ -96,6 +96,7 @@ struct BreadcrumbBar: View {
                     .help(agentView.mode == .chat ? "Show agents as Terminal" : "Show agents as Chat")
                     .padding(2)
                     .modifier(WorkspaceControlGlass())
+                    .worktreeHeaderWashControl()
                     .layoutPriority(2)
             }
             if onToggleContext != nil || previewWorktreePath != nil {
@@ -122,6 +123,7 @@ struct BreadcrumbBar: View {
                 .foregroundColor(theme.foreground)
                 .padding(2)
                 .modifier(WorkspaceControlGlass())
+                .worktreeHeaderWashControl()
                 .layoutPriority(2)
             }
         }

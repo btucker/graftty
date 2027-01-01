@@ -294,13 +294,39 @@ struct TerminalPaneViewTests {
         #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
     }
 
-    @Test("@spec AGENT-6.500: When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone or a terminal that takes no keys.")
-    func reportsWhatTheUserPutsIn() {
-        let container = TerminalInputContainerView(frame: .zero)
+    #if !targetEnvironment(macCatalyst)
+    /// Text dragged from another app and dropped on the terminal.
+    private final class TextDrop: NSObject, UIDropSession {
+        let items: [UIDragItem]
+        let progress = Progress()
+        var progressIndicatorStyle = UIDropSessionProgressIndicatorStyle.none
+        let localDragSession: (any UIDragSession)? = nil
+        let allowsMoveOperation = false
+        let isRestrictedToDraggingApplication = false
+        private let text: String
+        init(_ text: String) {
+            self.text = text
+            items = [UIDragItem(itemProvider: NSItemProvider(object: text as NSString))]
+        }
+        func location(in view: UIView) -> CGPoint { .zero }
+        func hasItemsConforming(toTypeIdentifiers identifiers: [String]) -> Bool {
+            items.contains { item in identifiers.contains { item.itemProvider.hasItemConformingToTypeIdentifier($0) } }
+        }
+        func canLoadObjects(ofClass type: any NSItemProviderReading.Type) -> Bool { type == NSString.self }
+        func loadObjects(ofClass _: any NSItemProviderReading.Type, completion: @escaping ([any NSItemProviderReading]) -> Void) -> Progress {
+            completion([text as NSString])
+            return progress
+        }
+    }
+
+    @Test("@spec AGENT-6.500: When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone, a terminal that takes no keys, or a paste or drop that is empty, refused or lands in a terminal another device controls.")
+    func reportsWhatTheUserPutsIn() async throws {
+        let harness = try await TouchSelectionHarness()
+        defer { harness.tearDown() }
+        let container = harness.container
         let view = container.terminalView
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
-        container.onPasteRequested = {}
-        container.onFilesPasted = { _ in }
+        container.isTerminalOwner = true
         let completion = AgentCompletionModel()
         container.agentCompletion = completion
         var typed = 0
@@ -328,10 +354,23 @@ struct TerminalPaneViewTests {
         reports("modifier alone", false) { press(.keyboardLeftShift, "", .shift) }
         reports("Command shortcut", false) { press(.keyboardC, "c", .command) }
         reports("hardware Return command", true) { container.performHardwareKeyboardCommandForTesting(input: "\r", modifierFlags: []) }
-        reports("menu paste", true) { container.performPasteForTesting() }
-        reports("system paste", true) { view.paste(nil) }
-        reports("dropped text", true) { view.onTextDrop?() }
-        reports("dropped files", true) { view.onStagedFiles?([]) }
+        func drop(_ text: String) { view.dropInteraction(UIDropInteraction(delegate: view), performDrop: TextDrop(text)) }
+        for sent in [true, false] {
+            container.onPasteRequested = { sent }
+            container.onFilesPasted = { _ in sent }
+            reports("menu paste, sent \(sent)", sent) { container.performPasteForTesting() }
+            reports("files, sent \(sent)", sent) { view.onStagedFiles?([URL(fileURLWithPath: "/tmp/report.pdf")]) }
+            view.pasteboardHasImages = { true }
+            reports("pasted image, sent \(sent)", sent) { view.paste(nil) }
+            view.pasteboardHasImages = { false }
+        }
+        reports("dropped text", true) { drop("dropped") }
+        // Paste protection holds back several lines, which would run as commands.
+        reports("a drop that is held back", false) { drop("one\ntwo") }
+        container.isTerminalOwner = false
+        reports("drop into another device's terminal", false) { drop("dropped") }
+        container.isTerminalOwner = true
+        reports("an empty drop", false) { drop("") }
         reports("completion the app inserts", false) { completion.onInsertText?("@agent") }
         container.committedSoftwareInput = nil
         reports("a terminal that takes no keys", false) {
@@ -339,6 +378,7 @@ struct TerminalPaneViewTests {
             press(.keyboardA, "a")
         }
     }
+    #endif
 
     @Test("Menu paste clears dictation context before inserting remote text")
     func menuPasteEndsDictationContext() {
@@ -349,6 +389,7 @@ struct TerminalPaneViewTests {
         var contextLengthAtPaste: Int?
         container.onPasteRequested = {
             contextLengthAtPaste = view.offset(from: view.beginningOfDocument, to: view.endOfDocument)
+            return true
         }
         container.performPasteForTesting()
         #expect(contextLengthAtPaste == 0)
@@ -363,6 +404,7 @@ struct TerminalPaneViewTests {
         var contextLengthAtPaste: [Int] = []
         container.onPasteRequested = {
             contextLengthAtPaste.append(view.offset(from: view.beginningOfDocument, to: view.endOfDocument))
+            return true
         }
         view.pasteboardHasImages = { true }
         view.paste(nil)
@@ -378,7 +420,7 @@ struct TerminalPaneViewTests {
         let container = TerminalInputContainerView(frame: .zero)
         let handler = try #require(container.terminalView.onStagedFiles)
         var received: [[URL]] = []
-        container.onFilesPasted = { received.append($0) }
+        container.onFilesPasted = { received.append($0); return true }
         let url = URL(fileURLWithPath: "/tmp/report.pdf")
         handler([url])
         #expect(received == [[url]])
@@ -1842,7 +1884,7 @@ struct TerminalPaneViewTests {
         window.makeKeyAndVisible()
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
         var didRequestPaste = false
-        container.onPasteRequested = { didRequestPaste = true }
+        container.onPasteRequested = { didRequestPaste = true; return true }
 
         let animator = DeferredEditMenuAnimator()
         container.dismissLongPressMenuForTesting(animator: animator)
@@ -1872,7 +1914,7 @@ struct TerminalPaneViewTests {
         window.makeKeyAndVisible()
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
         var didRequestPaste = false
-        container.onPasteRequested = { didRequestPaste = true }
+        container.onPasteRequested = { didRequestPaste = true; return true }
 
         let animator = DeferredEditMenuAnimator()
         container.dismissLongPressMenuForTesting(animator: animator)

@@ -816,8 +816,8 @@ struct IPadDetailColumn: View {
     /// How tests list the worktree's previews.
     var previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
     static let agentViewSwitchSize = CGSize(width: 72, height: 44)
-    /// Narrower than this, the drawer's button moves into the More menu.
-    static let drawerButtonMinimumWidth: CGFloat = 600
+    /// Narrower than this, Preview, Browser and the drawer move into the More menu.
+    static let resourceButtonsMinimumWidth: CGFloat = 600
     @State private var previews = WorktreePreviewLibrary()
     @State private var identityHeight: CGFloat = 0
     /// Mirrors the feed, so only a flip re-evaluates this column.
@@ -827,8 +827,8 @@ struct IPadDetailColumn: View {
     @State private var sidebarToggleRequests = 0
     /// Browser and preview actions reported by each embedded pane.
     @State private var paneControls: [String: PaneResourceControls] = [:]
-    /// Whether the drawer's button is in More. The width is zero until the first layout.
-    private var isNarrow: Bool { detailWidth > 0 && detailWidth < Self.drawerButtonMinimumWidth }
+    /// Whether those buttons are in More. The width is zero until the first layout.
+    private var isNarrow: Bool { detailWidth > 0 && detailWidth < Self.resourceButtonsMinimumWidth }
     private var focusedPaneControls: PaneResourceControls? { appState.focusedPaneId.flatMap { paneControls[$0] } }
 
     var body: some View {
@@ -880,24 +880,19 @@ struct IPadDetailColumn: View {
                 // IPAD-1.31: the actions. Splits dispatch through the
                 // same command context as the keyboard shortcuts; the focused
                 // pane's browser and preview join it instead of a second capsule.
+                // More is the system's own menu. One of ours would sit beside
+                // it, or inside it, as soon as a button did not fit.
                 if let host, let worktree = selectedWorktree {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        resourceButtons(for: worktree, host: host)
-                        if !isNarrow {
-                            drawerButton
-                            Menu { splitButtons } label: { Label("More", systemImage: "ellipsis") }
-                                .disabled(!shouldShowSplitControls)
-                                .accessibilityIdentifier("workspace.more")
-                        }
+                        sidebarButton(for: worktree)
+                        if !isNarrow { resourceButtons(for: worktree, host: host) }
                     }
-                    // The system's own More menu. Buttons that do not fit join
-                    // it, and would otherwise hide our menu inside theirs.
-                    if isNarrow {
-                        ToolbarItemGroup(placement: .secondaryAction) {
-                            drawerButton
+                    ToolbarItemGroup(placement: .secondaryAction) {
+                        if isNarrow {
+                            resourceButtons(for: worktree, host: host)
                             Divider()
-                            splitButtons
                         }
+                        splitButtons
                     }
                 }
             }
@@ -999,8 +994,7 @@ struct IPadDetailColumn: View {
         }) != nil
     }
 
-    /// The sidebar button and what the worktree has to open.
-    @ViewBuilder private func resourceButtons(for worktree: WorktreePanes, host: Host) -> some View {
+    @ViewBuilder private func sidebarButton(for worktree: WorktreePanes) -> some View {
         // IPAD-1.41: the sidebar holds the agents, the purpose and
         // the new-agent tile, so the toolbar only shows and hides it.
         if !worktree.showsCreationProgress {
@@ -1009,22 +1003,38 @@ struct IPadDetailColumn: View {
             }
             .accessibilityIdentifier("workspace.sidebar.toggle")
         }
+    }
+
+    /// What the worktree has to open, as toolbar buttons or as items of More.
+    @ViewBuilder private func resourceButtons(for worktree: WorktreePanes, host: Host) -> some View {
         // One preview control: the worktree menu. Panes still
         // auto-open new previews. The content keeps polling
         // while there is nothing for the button to open.
         if !previews.collections(for: host, worktree: worktree.path).isEmpty {
-            WorktreePreviewButton(library: previews, host: host, worktree: worktree.path,
+            WorktreePreviewButton(library: previews, host: host, worktree: worktree.path, isMenuItem: isNarrow,
                                   managementTransport: previewManagementTransport)
         }
         if let controls = focusedPaneControls, controls.browserAvailable {
-            // Tapping opens the page; holding lists every place it can open.
-            Menu { controls.menu } label: {
-                Label("Browser", systemImage: "globe")
-            } primaryAction: { controls.openBrowser() }
+            Group {
+                if isNarrow {
+                    // Inside a menu, a menu has no tap of its own.
+                    Button(action: controls.openBrowser) { Label("Browser", systemImage: "globe") }
+                    Menu("Browser Options") { controls.menu }
+                } else {
+                    // Tapping opens the page; holding lists every place it can open.
+                    Menu { controls.menu } label: {
+                        Label("Browser", systemImage: "globe")
+                    } primaryAction: { controls.openBrowser() }
+                    .accessibilityValue("\(controls.menu.offers.count) available resources")
+                    .accessibilityIdentifier("workspace.pane.browser")
+                }
+            }
             .disabled(controls.isDownloading)
-            .accessibilityValue("\(controls.menu.offers.count) available resources")
-            .accessibilityIdentifier("workspace.pane.browser")
         }
+        Button { drawerToggleRequests += 1 } label: {
+            Label("Terminal", systemImage: TerminalDrawerIcon.symbol)
+        }
+        .accessibilityIdentifier("workspace.drawer.toggle")
     }
 
     private var splitButtons: some View {
@@ -1043,13 +1053,6 @@ struct IPadDetailColumn: View {
             }
         }
         .disabled(!shouldShowSplitControls)
-    }
-
-    private var drawerButton: some View {
-        Button { drawerToggleRequests += 1 } label: {
-            Label("Terminal", systemImage: TerminalDrawerIcon.symbol)
-        }
-        .accessibilityIdentifier("workspace.drawer.toggle")
     }
 
     private func washBand(for worktree: WorktreePanes, host: Host) -> WorktreeHeaderWashBand? {

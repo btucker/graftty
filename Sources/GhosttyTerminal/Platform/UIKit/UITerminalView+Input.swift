@@ -82,7 +82,14 @@
             if committingMarkedText, inputHandler.hasMarkedText {
                 inputHandler.unmarkText()
             }
-            return surface.sendKeyEvent(event)
+            // A key can be bound to Ghostty's paste, as ⌘V is.
+            let reads = core.bridge.clipboardTextReadCount
+            var handled = false
+            reportingTextPaste {
+                handled = surface.sendKeyEvent(event)
+                return core.bridge.clipboardTextReadCount > reads
+            }
+            return handled
         }
     }
 #endif

@@ -212,6 +212,7 @@ private enum TerminalCallbacks {
             .input,
             "clipboard paste read bytes=\(string.utf8.count) lines=\(TerminalInputText.lineCount(in: string))",
         )
+        terminalRunOnMain { bridge.noteClipboardTextRead() }
         let content = TerminalClipboardContent(mime: "text/plain", data: Data(string.utf8))
         bridge.completeClipboardRead(statePtr: statePtr, contents: [content], available: available)
         TerminalDebugLog.log(.input, "clipboard paste complete")

@@ -27,6 +27,15 @@ public extension WorktreePanes {
         agents?.first { $0.sessionName == session && $0.chatAvailable == true && !$0.isCompleted }
     }
 
+    /// The drawer shows only terminals, so an agent started in one of its shells stays there.
+    func offersChat(_ session: String, in layout: WorkspaceLayout<String>) -> Bool {
+        chatAgent(session: session) != nil && !layout.terminals.contains(session)
+    }
+
+    func showsChat(_ tab: AgentTabKey, views: AgentViewState, in layout: WorkspaceLayout<String>) -> Bool {
+        views.showsChat(tab, chatAvailable: offersChat(tab.session, in: layout))
+    }
+
     func workspaceSessionTitle(_ session: String) -> String {
         let title = layout?.leaves.first { $0.sessionName == session }?.title ?? ""
         guard let agent = agents?.first(where: { $0.presentationSessionName == session }) else {

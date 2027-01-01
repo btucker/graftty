@@ -116,11 +116,14 @@ struct BreadcrumbBarTests {
             }), onOpenPort: onOpenPort, agentView: (mode, flip))
     }
 
-    /// A worktree of its own with a preview, so its header has the Preview button.
+    private static let previewID = UUID(), previewPane = PaneSlotID()
+
+    /// A worktree with a preview, so its header has the Preview button. The
+    /// shared history keeps only 32 entries, so every test uses the same one.
     private func worktreeWithPreview() throws -> String {
-        let path = "/repo/.worktrees/parser-\(UUID().uuidString)"
+        let path = "/repo/.worktrees/parser-\(Self.previewID.uuidString)"
         FilePreviewHistory.shared.record(files: [try FilePreviewFile(.init(filename: "migration-plan.html", bytes: Data("<p>Plan</p>".utf8)))],
-                                         pane: PaneSlotID(), worktreePath: path)
+                                         pane: Self.previewPane, worktreePath: path, id: Self.previewID)
         return path
     }
 
@@ -160,6 +163,11 @@ struct BreadcrumbBarTests {
         typealias RectGetter = @convention(c) (AnyObject, Selector) -> NSRect
         let selector = NSSelectorFromString("accessibilityFrame")
         return unsafeBitCast(element.method(for: selector), to: RectGetter.self)(element, selector)
+    }
+
+    /// Whether the Preview button stands between the switch and the sidebar button. Its menu has no accessibility element here.
+    private func showsPreview(in root: NSObject) throws -> Bool {
+        try #require(frame("worktree.context.open", in: root)).minX - #require(frame("workspace.agentView.switch", in: root)).maxX > 30
     }
 
     @Test("@spec LAYOUT-1.21: While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.",
@@ -224,6 +232,7 @@ struct BreadcrumbBarTests {
         func drawn(_ identity: Identity) async throws -> Data {
             let window = try await hosted(fullBar(sidebarHidden: true, identity: identity, worktreePath: withPreview), width: 480)
             defer { window.contentView = nil; window.close() }
+            #expect(try showsPreview(in: #require(window.contentView)))
             return try #require(try snapshot(window).tiffRepresentation)
         }
         #expect(try await drawn(identity) == drawn(.none))
@@ -365,6 +374,45 @@ struct BreadcrumbBarTests {
         return bitmap
     }
 
+    /// The real header over an empty page, with the watermark of a plain white square.
+    private func page(width: CGFloat, preview: Bool, column: CGFloat? = nil, emoji: String? = nil) async throws -> NSWindow {
+        let square = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { NSColor.white.setFill(); $0.fill(); return true }
+        let icon = try #require(square.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
+        let theme = GhosttyTheme(backgroundRGB: .init(r: 0.157, g: 0.173, b: 0.204), foregroundRGB: .init(r: 0.91, g: 0.92, b: 0.94))
+        let project = SidebarProject(id: "repo", repositoryID: "/repo", name: "Graftty", accentHex: "22cc44")
+        let wash = emoji.map { WorktreeHeaderWash(emoji: $0, background: theme.background, isDark: true) }
+            ?? WorktreeHeaderWash(identity: .project, project: project, iconData: icon, background: theme.background, isDark: true)
+        let bar = fullBar(theme: theme, identity: emoji == nil ? .none : .emoji, worktreePath: preview ? try worktreeWithPreview() : "/repo/.worktrees/parser")
+        return try await hosted(MainWindowDetailLayout(headerWash: wash) { bar } content: {
+            HStack(spacing: 0) {
+                theme.background.worktreeHeaderWatermarkOverflow()
+                if let column { Color.clear.frame(width: column).worktreeColumnWash().background(theme.background) }
+            }
+        }, theme: theme, width: width, height: 200)
+    }
+
+    @Test("@spec LAYOUT-2.378: While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.",
+          arguments: [480.0, 560, 700, 900, 1400], [false, true])
+    func theWatermarkStaysClearOfTheSwitch(width: Double, preview: Bool) async throws {
+        for column in [nil, 280] as [CGFloat?] {
+            let window = try await page(width: width, preview: preview, column: column)
+            defer { window.contentView = nil; window.close() }
+            let content = try #require(window.contentView)
+            #expect(try showsPreview(in: content) == preview)
+            let control = try #require(frame("workspace.agentView.switch", in: content)).minX - window.frame.minX
+            let bitmap = try snapshot(window)
+            let scale = bitmap.pixelsWide / Int(width)
+            // Just below the header nothing else is white.
+            let y = 50 * scale
+            let marked = (0..<bitmap.pixelsWide).filter { (bitmap.colorAt(x: $0, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0) > 0.9 }
+            let end = CGFloat(try #require(marked.last, "no watermark")) / CGFloat(scale)
+            #expect(end <= control, "The watermark ends at \(end), the switch starts at \(control)")
+            // It keeps its full size and still sits beside the controls when it is not anchored to a column.
+            #expect(CGFloat(marked.count) / CGFloat(scale) > 90)
+            if column == nil { #expect(control - end < 40, "The watermark is \(control - end) points from the switch") }
+        }
+    }
+
     /// Set GRAFTTY_TEST_SCREENSHOT_DIR to save the header at four widths, in both modes and two themes,
     /// and the notice below it.
     @Test func headerScreenshots() async throws {
@@ -411,6 +459,14 @@ struct BreadcrumbBarTests {
             defer { window.contentView = nil; window.close() }
             try #require(snapshot(window).representation(using: .png, properties: [:]))
                 .write(to: URL(fileURLWithPath: directory).appendingPathComponent("notice-\(name).png"))
+        }
+        for width in [480, 560, 700, 900] {
+            for preview in [false, true] {
+                let window = try await self.page(width: CGFloat(width), preview: preview, emoji: "\u{1F525}")
+                defer { window.contentView = nil; window.close() }
+                try #require(snapshot(window).representation(using: .png, properties: [:]))
+                    .write(to: URL(fileURLWithPath: directory).appendingPathComponent("watermark-\(width)\(preview ? "-preview" : "").png"))
+            }
         }
     }
 

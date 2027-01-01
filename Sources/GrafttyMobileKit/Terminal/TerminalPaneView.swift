@@ -104,12 +104,17 @@ public struct TerminalPaneView: UIViewRepresentable {
     /// Invoked when the user taps **Paste** in the long-press menu.
     /// `RootView` wires this to read `UIPasteboard.general.string` and
     /// forward to `SessionClient.sendPaste(_:)`. (IOS-11.8)
-    public let onPasteRequested: (() -> Void)?
+    /// Returns whether anything was sent.
+    public let onPasteRequested: (() -> Bool)?
     /// Reports each time the user puts something into this terminal.
     public let onUserInput: (() -> Void)?
     /// Files a paste or drop saved on this device, for the pane's host
     /// (IOS-11.36). Nil discards them rather than typing their device paths.
-    public let onFilesPasted: (([URL]) -> Void)?
+    /// Returns whether the host is taking them.
+    public let onFilesPasted: (([URL]) -> Bool)?
+    /// Whether this device controls the pane, so its host receives what the
+    /// terminal takes in.
+    public let isTerminalOwner: Bool
     public let onBackRequested: (() -> Void)?
     /// Captures the live `TerminalInputContainerView` so the SwiftUI
     /// layer can call `cancelActiveSelectionIfAny()` from elsewhere
@@ -145,9 +150,10 @@ public struct TerminalPaneView: UIViewRepresentable {
         configuredFontSize: Float? = nil,
         onFontSizeChange: ((Float) -> Void)? = nil,
         preferredInterfaceStyle: UIUserInterfaceStyle = .unspecified,
-        onPasteRequested: (() -> Void)? = nil,
+        onPasteRequested: (() -> Bool)? = nil,
         onUserInput: (() -> Void)? = nil,
-        onFilesPasted: (([URL]) -> Void)? = nil,
+        onFilesPasted: (([URL]) -> Bool)? = nil,
+        isTerminalOwner: Bool = false,
         onBackRequested: (() -> Void)? = nil,
         captureContainer: ((TerminalInputContainerView) -> Void)? = nil,
         retainedContainer: TerminalInputContainerView? = nil,
@@ -178,6 +184,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         self.onPasteRequested = onPasteRequested
         self.onUserInput = onUserInput
         self.onFilesPasted = onFilesPasted
+        self.isTerminalOwner = isTerminalOwner
         self.onBackRequested = onBackRequested
         self.captureContainer = captureContainer
         self.retainedContainer = retainedContainer
@@ -246,6 +253,7 @@ public struct TerminalPaneView: UIViewRepresentable {
         view.onPasteRequested = onPasteRequested
         view.onUserInput = onUserInput
         view.onFilesPasted = onFilesPasted
+        view.isTerminalOwner = isTerminalOwner
         view.onBackRequested = onBackRequested
         view.onExplainSelection = onExplainSelection
         view.openURL = onOpenURL ?? { _ in }

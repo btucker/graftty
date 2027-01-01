@@ -640,6 +640,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.377** The application shall draw the terminal drawer's button as a bottom panel, so that it does not look like the terminal side of the Agent view switch.
 
+**LAYOUT-2.378** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -3822,7 +3824,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.30** When MobileAppModel is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.
 
-**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it and its More menu, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
 
 **IPAD-1.32** While an iPad workspace is visible, the application shall show worktree history Back and Forward buttons to the left of the worktree name, enabled only when a visited worktree is available in that direction.
 
@@ -3852,7 +3854,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.47** While a worktree is open on iPad, the application shall show the whole Agent view switch in the toolbar, 72 by 44 points, before the sidebar button and apart from its group, whether an agent, a shell or a finished agent has focus and however narrow the toolbar is.
 
-**IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer the terminal drawer in the More menu instead of the toolbar, even when the panes cannot be split, and shall offer Preview and Browser at the same level of that menu where they do not fit in the toolbar.
+**IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer Preview, Browser and the terminal drawer in one More menu instead of the toolbar, even when the panes cannot be split, and each shall open what its toolbar button opens. While the workspace is wider, the application shall keep those three in the toolbar with a single More menu beside them.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -7064,7 +7066,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.186** When a user switches views with unsent input, the application shall preserve each view's draft in its original input field without submitting it.
 
-**AGENT-6.187** When a paired viewer changes between Chat and Terminal, the application shall change the view of every agent on that device only, and preserve each terminal's display ownership.
+**AGENT-6.187** When viewers open the Chat of one agent, the application shall share one provider session between them and start no turn.
 
 **AGENT-6.188** When the user chooses a command from the command list of an agent tab's Chat view, the application shall insert its invocation into the editable draft, close the list, and wait for the user to send it.
 
@@ -7552,7 +7554,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.499** The application shall offer Control-Command-T on iPad as one command named Switch Chat and Terminal that stays the same in both modes, and shall leave the chord to Ghostty's configuration when that uses it.
 
-**AGENT-6.500** When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone or a terminal that takes no keys.
+**AGENT-6.500** When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone, a terminal that takes no keys, or a paste or drop that is empty, refused or lands in a terminal another device controls.
 
 **AGENT-6.501** When the mode changes on iPad, the application shall move the keyboard to the focused agent's new view, keep an unsent message, take the hidden terminal off screen so that it takes no keys, and select no pane.
 
@@ -7560,7 +7562,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.503** While an agent that offers Chat shows its terminal in Chat mode on iPad, the application shall show the strip with Back to Chat above that terminal, and return to Chat when the user presses it.
 
-**AGENT-6.504** When the user opens a terminal from a Chat prompt on iPad, the application shall report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.
+**AGENT-6.504** When the user presses Answer in Terminal in Chat on iPad, the application shall show that agent's terminal, report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.
 
 **AGENT-6.505** When Chat becomes available on iPad for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
 
@@ -7569,6 +7571,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.507** When the mode changes on iPad, the application shall acknowledge none of the host's notifications, which opening an agent's request does.
 
 **AGENT-6.508** When the user presses Control-Command-T on iPad, the application shall change the mode once for each press, however quickly the presses follow each other, whether a terminal, Chat's message field or nothing has the keyboard.
+
+**AGENT-6.509** When a terminal visit starts, the application shall record at once whether its agent waits for input, so that the visit ends even if the prompt is answered before anything else reports it.
+
+**AGENT-6.510** When the user presses Show Terminal in Chat on iPad, the application shall show that agent's terminal until the user goes back to Chat, whether or not the agent waits for input.
+
+**AGENT-6.511** If an agent on iPad returns to its terminal or loses focus before its Chat could take the keyboard, then the application shall drop that request, so that Chat does not open the keyboard later.
+
+**AGENT-6.512** When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it.
+
+**AGENT-6.513** While two iPad windows are side by side, when the mode changes, the application shall move the keyboard only in the active window.
+
+**AGENT-6.514** When the user presses Command-V in a terminal on iPad while the clipboard holds text, the application shall report that the user typed there.
+
+**AGENT-6.515** When the user leaves Graftty on iPad and comes back, the application shall keep a visit to an agent's terminal open.
 
 ## CLI — CLI
 

@@ -970,7 +970,7 @@ struct RemoteWorktreeViewerControllerTests {
         }
         #expect(try await after { viewer.agentViews.flip(focusedAgentHasChat: true) } == [nil])
         #expect(viewer.surfaces.visibility[agent] == false)
-        #expect(try await after { viewer.agentViews.visit(tab, reason: .chosen) } == [agent])
+        #expect(try await after { viewer.agentViews.visit(tab, reason: .chosen, needsInput: false) } == [agent])
         #expect(viewer.surfaces.visibility[agent] == true)
         #expect(try await after { viewer.agentViews.endVisit(tab) } == [nil])
         #expect(viewer.model.requests.isEmpty)
@@ -1005,7 +1005,7 @@ struct RemoteWorktreeViewerControllerTests {
         let resolving = startSelectingShell()
         let changes: [(change: () -> Void, showsTerminal: Bool)] = [
             ({ viewer.agentViews.flip(focusedAgentHasChat: true) }, false),
-            ({ viewer.agentViews.visit(tab, reason: .chosen) }, true),
+            ({ viewer.agentViews.visit(tab, reason: .chosen, needsInput: false) }, true),
             ({ viewer.agentViews.endVisit(tab) }, false),
             ({ viewer.agentViews.flip(focusedAgentHasChat: true) }, true),
         ]

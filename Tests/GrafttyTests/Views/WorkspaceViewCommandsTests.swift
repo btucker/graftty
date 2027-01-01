@@ -24,7 +24,7 @@ struct WorkspaceViewCommandsTests {
         #expect(items().map(\.isCurrent) == [true, false])
 
         let tab = AgentTabKey(host: nil, worktreePath: "/repo", session: "one")
-        views.visit(tab, reason: .chosen)
+        views.visit(tab, reason: .chosen, needsInput: false)
         items()[0].choose()
         #expect(views.state.mode == .chat)
         #expect(views.state.visits[tab] != nil)

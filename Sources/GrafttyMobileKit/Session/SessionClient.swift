@@ -1142,15 +1142,17 @@ public final class SessionClient {
     }
 
     @MainActor
-    private func sendInput(_ data: Data) {
-        guard role != .preview else { return }
+    /// Returns false when the input goes nowhere.
+    @discardableResult
+    private func sendInput(_ data: Data) -> Bool {
+        guard role != .preview else { return false }
         if let id = imagePasteID {
             guard imagePasteInput.queue(data, replacingOverflow: false) else {
                 finishImagePaste(id: id, error: "\(imagePasteNoun) paste was cancelled because too much input was queued. Queued input was discarded.")
-                return
+                return false
             }
             recordActivity()
-            return
+            return true
         }
         switch ownershipTransportMode {
         case .webControl where isOwner:
@@ -1167,8 +1169,9 @@ public final class SessionClient {
             recordActivity()
             sendBinary(data)
         case .pending:
-            break
+            return false
         }
+        return true
     }
 
     /// IOS-6.4: send literal LF, bypassing the IOS-6.3 translation.
@@ -1218,8 +1221,10 @@ public final class SessionClient {
     /// IOS-11.9: send clipboard text as a single bracketed-paste frame.
     /// Committed software Return normalization does not apply here; the
     /// payload's line endings are part of the paste's meaning.
-    public func sendPaste(_ text: String) {
-        guard !text.isEmpty else { return }
+    /// Returns false when nothing was sent.
+    @discardableResult
+    public func sendPaste(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
         var payload = Data("\u{1B}[200~".utf8)
         let content = text.replacingOccurrences(of: "\u{1B}[200~", with: "")
             .replacingOccurrences(of: "\u{1B}[201~", with: "")
@@ -1230,25 +1235,26 @@ public final class SessionClient {
             }
         }
         payload.append(Data("\u{1B}[201~".utf8))
-        sendInput(payload)
+        return sendInput(payload)
     }
 
-    public func pasteFromClipboard(_ pasteboard: UIPasteboard = .general) {
+    /// Returns false for an empty clipboard or a paste that is refused.
+    @discardableResult
+    public func pasteFromClipboard(_ pasteboard: UIPasteboard = .general) -> Bool {
         if pasteboard.hasImages {
-            guard canStartImagePaste() else { return }
+            guard canStartImagePaste() else { return false }
             guard let image = pasteboard.image,
                   image.size.width * image.scale <= 16_384,
                   image.size.height * image.scale <= 16_384,
                   image.size.width * image.size.height * image.scale * image.scale <= 40_000_000 else {
                 imagePasteError = "This clipboard image could not be prepared for pasting."
-                return
+                return false
             }
-            startImagePaste {
+            return startImagePaste {
                 await Task.detached(priority: .userInitiated) { image.pngData() }.value
             }
-        } else if let text = pasteboard.string, !text.isEmpty {
-            sendPaste(text)
         }
+        return sendPaste(pasteboard.string ?? "")
     }
 
     public func sendImagePaste(_ data: Data) {
@@ -1266,11 +1272,14 @@ public final class SessionClient {
     /// bytes are read. Typing waits behind the whole batch, as it waits
     /// behind an image paste. IOS-11.35: a host without file uploads or a
     /// file over the limit stops the batch before anything is sent.
-    public func sendFilePaste(_ files: [URL]) {
-        guard let first = files.first else { return }
-        func refuse(_ error: String?) {
+    /// Returns false when the files are refused.
+    @discardableResult
+    public func sendFilePaste(_ files: [URL]) -> Bool {
+        guard let first = files.first else { return false }
+        func refuse(_ error: String?) -> Bool {
             Self.discardFiles(files)
             if let error { imagePasteError = error }
+            return false
         }
         guard role != .preview, !stopped, wsReadyTask != nil else { return refuse(nil) }
         guard imagePasteID == nil else {
@@ -1285,10 +1294,11 @@ public final class SessionClient {
         guard !tooLarge else { return refuse("Files must be no larger than 10 MB to paste.") }
         imagePasteError = nil
         pendingFileUploads = Array(files.dropFirst())
-        startFileUpload(first)
+        return startFileUpload(first)
     }
 
-    private func startFileUpload(_ file: URL) {
+    @discardableResult
+    private func startFileUpload(_ file: URL) -> Bool {
         startImagePaste(fileName: TerminalFileStaging.originalName(of: file)) {
             await Task.detached(priority: .userInitiated) {
                 defer { try? FileManager.default.removeItem(at: file) }
@@ -1314,8 +1324,9 @@ public final class SessionClient {
         return true
     }
 
-    private func startImagePaste(fileName: String? = nil, prepare: @escaping @Sendable () async -> Data?) {
-        guard let ready = wsReadyTask else { return }
+    @discardableResult
+    private func startImagePaste(fileName: String? = nil, prepare: @escaping @Sendable () async -> Data?) -> Bool {
+        guard let ready = wsReadyTask else { return false }
         let id = UUID()
         let generation = transportGeneration
         let writeGeneration = terminalWriteGeneration
@@ -1399,6 +1410,7 @@ public final class SessionClient {
                 self?.finishImagePaste(id: id, error: "\(noun) paste was interrupted. Check the connection and pane control.")
             }
         }
+        return true
     }
 
     private func finishImagePaste(id: UUID, error: String?) {

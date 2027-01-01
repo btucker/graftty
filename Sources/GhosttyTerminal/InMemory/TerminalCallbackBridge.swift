@@ -229,11 +229,20 @@ final class TerminalCallbackBridge {
             .terminalDidClose(processAlive: processAlive)
     }
 
+    /// How many times paste protection or a program's clipboard request has
+    /// waited for the host's permission.
+    private(set) var clipboardConfirmationCount = 0
+    /// How many times the terminal has read text from the clipboard.
+    private(set) var clipboardTextReadCount = 0
+
+    func noteClipboardTextRead() { clipboardTextReadCount += 1 }
+
     func handleClipboardConfirmation(
         contents: String,
         kind: TerminalClipboardRequestKind,
         completion: @escaping (Bool) -> Void,
     ) {
+        clipboardConfirmationCount += 1
         guard !isRetiring else {
             completion(false)
             return

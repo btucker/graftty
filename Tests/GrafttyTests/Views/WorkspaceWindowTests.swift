@@ -107,7 +107,7 @@ struct WorkspaceWindowTests {
         selection.coversPanes = false
 
         views.setStage(selection.stage(local: worktree, remote: nil), owner: selection.id)
-        views.visit(worktree.agentTab(slots[0]), reason: .chosen)
+        views.visit(worktree.agentTab(slots[0]), reason: .chosen, needsInput: false)
         #expect(views.state.visits.count == 1)
         windows.detach(selection, from: window)
         #expect(views.state.visits.isEmpty)

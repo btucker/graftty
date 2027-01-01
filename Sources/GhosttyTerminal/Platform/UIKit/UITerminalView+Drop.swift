@@ -24,8 +24,7 @@
         }
 
         private func pasteDropped(_ text: String) {
-            onTextDrop?()
-            _ = surface?.pasteWithProtection(text: text)
+            reportingTextPaste { surface?.pasteWithProtection(text: text) == true }
         }
 
         private func localTextProvider(_ session: any UIDropSession) -> NSItemProvider? {

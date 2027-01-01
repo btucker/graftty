@@ -35,6 +35,37 @@ struct AgentViewStateTests {
         #expect(state.showsChat(tab, chatAvailable: true))
     }
 
+    @Test("An agent in the drawer, without Chat or on a visit shows its terminal")
+    func aWorktreeRowDecidesChat() {
+        func agent(_ session: String, chat: Bool) -> AgentSessionInfo {
+            .init(id: session, name: session, provider: "codex", status: "running", sessionName: session, chatAvailable: chat)
+        }
+        let row = WorktreePanes(path: "/repo/wt", displayName: "wt", repoDisplayName: "repo", displayBranch: "wt", state: .running,
+            isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+            agents: [agent("one", chat: true), agent("two", chat: false), agent("drawer", chat: true)])
+        var layout = WorkspaceLayout<String>()
+        for session in ["one", "two"] { layout.addAgent(session) }
+        layout.addTerminal("drawer")
+        #expect(["one", "two", "drawer", "missing"].filter { row.offersChat($0, in: layout) } == ["one"])
+
+        var state = AgentViewState(mode: .chat)
+        #expect(row.showsChat(tab, views: state, in: layout))
+        state.visit(tab, reason: .chosen)
+        #expect(!row.showsChat(tab, views: state, in: layout))
+        #expect(!row.showsChat(tab, views: AgentViewState(), in: layout))
+    }
+
+    @Test("Only the agents being visited report whether they wait for input")
+    func visitorsNeedingInput() {
+        var state = AgentViewState(mode: .chat)
+        func waiting() -> [AgentTabKey: Bool] { state.visitorsNeedingInput(among: [tab, other], key: { $0 }) { $0 == tab } }
+        #expect(waiting().isEmpty)
+        state.visit(tab, reason: .prompt)
+        #expect(waiting() == [tab: true])
+        state.visit(other, reason: .chosen)
+        #expect(waiting() == [tab: true, other: false])
+    }
+
     @Test("@spec AGENT-6.466: When the mode is set, including to the current mode, the application shall end every terminal visit.")
     func settingModeEndsVisits() {
         var state = promptVisit()

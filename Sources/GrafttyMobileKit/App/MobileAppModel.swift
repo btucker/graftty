@@ -156,8 +156,8 @@ public final class MobileAppModel {
     /// agent showing Chat has no terminal on screen.
     func showsTerminal(_ session: String?, hostID: UUID?, worktree: WorktreePanes) -> Bool {
         guard let session, let hostID else { return true }
-        return !worktree.showsChat(session, hostID: hostID, views: agentViews.state,
-                                   in: workspaceStore.layout(hostID: hostID, worktree: worktree))
+        return !worktree.showsChat(.init(hostID: hostID, worktreePath: worktree.path, session: session),
+                                   views: agentViews.state, in: workspaceStore.layout(hostID: hostID, worktree: worktree))
     }
 
     public func requestActiveTerminal() {

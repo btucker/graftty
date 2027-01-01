@@ -1317,7 +1317,8 @@ struct RemoteBrowserButtonTests {
         private(set) var opened: [MobileAgentLink] = []
         private let suite = "localhost-links-\(UUID())"
         private var clients: [SessionClient] = []
-        private var window: UIWindow?
+        private(set) var sockets: [PreviewLifecycleSocket] = []
+        private(set) var window: UIWindow?
         private var previous: UIWindow?
         var controller: UIViewController { window!.rootViewController! }
 
@@ -1332,9 +1333,9 @@ struct RemoteBrowserButtonTests {
 
         /// `reportsControl` lets the host say which device controls the pane.
         func startClient(_ session: String, reportsControl: Bool = false) -> SessionClient {
-            let client = SessionClient(sessionName: session, webSocketFactory: {
-                PreviewLifecycleSocket(supportsWebControlTextFrames: reportsControl)
-            })
+            let socket = PreviewLifecycleSocket(supportsWebControlTextFrames: reportsControl)
+            sockets.append(socket)
+            let client = SessionClient(sessionName: session, webSocketFactory: { socket })
             client.start()
             clients.append(client)
             _ = pool.acquire(.init(hostID: host.id, sessionName: session)) { RetainedMobilePane(client: client) }
@@ -1575,12 +1576,18 @@ struct RemoteBrowserButtonTests {
         let chats = MobileChatTab.makeStore()
         /// Panes the page asked to select, as a tap on one does.
         private(set) var selected: [String] = []
+        let agentClient: SessionClient
+        /// Whether Chat reaches the agent. Without it Chat has no message field.
+        private let connects: Bool
+        private var isAsking = false
 
-        init(mode: AgentViewMode, chatAvailable: Bool = true) throws {
+        init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false) throws {
+            self.connects = connects
             panes = try LinkPanes()
             state = MobileAppModel(defaults: panes.defaults, agentViews: AgentViewStore(defaults: panes.defaults))
             state.agentViews.setMode(mode, focusedAgentHasChat: true)
-            for session in ["agent", "shell"] { _ = panes.startClient(session) }
+            agentClient = panes.startClient("agent", reportsControl: reportsControl)
+            _ = panes.startClient("shell")
             show(chatAvailable: chatAvailable)
             state.select(hostID: panes.host.id, worktreePath: "/agents", paneID: "agent")
         }
@@ -1589,6 +1596,7 @@ struct RemoteBrowserButtonTests {
         var row: WorktreePanes { state.latestWorktrees[0] }
 
         func show(chatAvailable: Bool = true, asking: Bool = false) {
+            isAsking = asking
             func leaf(_ name: String, asking: Bool = false) -> PaneLayoutNode {
                 .leaf(sessionName: name, title: name, attentionText: asking ? "Pick a color?" : nil, isBusy: false,
                       attentionSource: asking ? .agentStop : nil)
@@ -1603,8 +1611,10 @@ struct RemoteBrowserButtonTests {
         }
 
         func mount() throws {
-            let connection: (AgentSessionInfo) -> AgentChatConnection = { agent in
-                let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: [])
+            let connection: (AgentSessionInfo) -> AgentChatConnection = { [isAsking] agent in
+                let request = AgentChatPendingRequest(id: "1", kind: .other, summary: "Pick a color?", canAnswerInChat: false)
+                let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"),
+                                                 requests: isAsking ? [request] : [])
                 let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
                 return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
             }
@@ -1619,7 +1629,7 @@ struct RemoteBrowserButtonTests {
             }
             .modifier(IPadAgentStage(appState: state))
             .environment(\.mobileChatModels, chats)
-            .environment(\.mobileAgentChatConnection, connection), iPad: true, width: 1000)
+            .environment(\.mobileAgentChatConnection, connects ? connection : nil), iPad: true, width: 1000)
         }
 
         /// Views on screen, looking through every subview.
@@ -1641,9 +1651,11 @@ struct RemoteBrowserButtonTests {
         return buttons.split { $0.accessibilityLabel == nil && $0.title == nil }.map { $0.map { $0.accessibilityLabel ?? $0.title ?? "" } }
     }
 
-    private func backToChat(in page: AgentPage) -> NSObject? {
-        accessibilityObjects(in: page.panes.controller.view).first { $0.accessibilityLabel == "Back to Chat" }
+    private func button(_ label: String, in page: AgentPage) -> NSObject? {
+        page.panes.controller.view.layoutIfNeeded()
+        return accessibilityObjects(in: page.panes.controller.view).first { $0.accessibilityLabel == label }
     }
+    private func backToChat(in page: AgentPage) -> NSObject? { button("Back to Chat", in: page) }
 
     @Test("@spec AGENT-6.501: When the mode changes on iPad, the application shall move the keyboard to the focused agent's new view, keep an unsent message, take the hidden terminal off screen so that it takes no keys, and select no pane.", .timeLimit(.minutes(1)))
     func aChangeOfModeMovesOnlyTheKeyboard() async throws {
@@ -1692,7 +1704,7 @@ struct RemoteBrowserButtonTests {
         defer { page.panes.close() }
         try page.mount()
         try await waitUntil("Chat") { !page.find(UITextView.self).isEmpty }
-        page.state.agentViews.visit(page.tab, reason: .chosen)
+        page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false)
         try await waitUntil("the visited terminal and its strip") {
             page.focusedTerminal != nil && backToChat(in: page) != nil
         }
@@ -1701,17 +1713,110 @@ struct RemoteBrowserButtonTests {
         #expect(page.state.agentViews.state.visits.isEmpty)
     }
 
-    @Test("@spec AGENT-6.504: When the user opens a terminal from a Chat prompt on iPad, the application shall report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.", .timeLimit(.minutes(1)))
+    @Test("@spec AGENT-6.504: When the user presses Answer in Terminal in Chat on iPad, the application shall show that agent's terminal, report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.", .timeLimit(.minutes(1)))
     func aPromptVisitEndsWithItsPrompt() async throws {
         let page = try AgentPage(mode: .chat)
         defer { page.panes.close() }
         page.show(asking: true)
         try page.mount()
-        try await waitUntil("the stage") { !page.find(UITextView.self).isEmpty }
-        page.state.agentViews.visit(page.tab, reason: .prompt)
-        try await waitUntil("the open prompt is reported") { page.state.agentViews.state.visits[page.tab]?.phase == .asking }
+        try await waitUntil("the prompt") { button("Answer in Terminal", in: page) != nil }
+        #expect(page.terminals.isEmpty)
+        _ = button("Answer in Terminal", in: page)?.accessibilityActivate()
+        let visit = try #require(page.state.agentViews.state.visits[page.tab])
+        #expect(visit.reason == .prompt && visit.phase == .asking)
+        try await waitUntil("the terminal with the keyboard") { page.focusedTerminal != nil }
         page.show(asking: false)
-        try await waitUntil("the visit ends after its prompt") { page.state.agentViews.state.visits.isEmpty }
+        try await waitUntil("the visit ends after its prompt") { page.state.agentViews.state.visits.isEmpty && page.terminals.isEmpty }
+    }
+
+    @Test("@spec AGENT-6.510: When the user presses Show Terminal in Chat on iPad, the application shall show that agent's terminal until the user goes back to Chat, whether or not the agent waits for input.", .timeLimit(.minutes(1)))
+    func aChosenVisitStays() async throws {
+        let page = try AgentPage(mode: .chat, connects: false)
+        defer { page.panes.close() }
+        page.show(asking: true)
+        try page.mount()
+        try await waitUntil("Chat without a connection") { button("Show Terminal", in: page) != nil }
+        #expect(page.terminals.isEmpty)
+        _ = button("Show Terminal", in: page)?.accessibilityActivate()
+        let visit = try #require(page.state.agentViews.state.visits[page.tab])
+        #expect(visit.reason == .chosen && visit.phase == .staying)
+        try await waitUntil("the terminal with the keyboard") { page.focusedTerminal != nil }
+        page.show(asking: false)
+        try await Task.sleep(for: .milliseconds(2_300))
+        #expect(page.state.agentViews.state.visits[page.tab] != nil && page.terminals.count == 1)
+    }
+
+    @Test("@spec AGENT-6.511: If an agent on iPad returns to its terminal or loses focus before its Chat could take the keyboard, then the application shall drop that request, so that Chat does not open the keyboard later.", .timeLimit(.minutes(1)))
+    func aStaleKeyboardRequestIsDropped() async throws {
+        let page = try AgentPage(mode: .terminal, connects: false)
+        defer { page.panes.close() }
+        try page.mount()
+        try await waitUntil("the terminal") { !page.terminals.isEmpty }
+        let chat = page.chats.model(for: .init(hostID: page.panes.host.id, worktreePath: "/agents", sessionName: "agent"))
+        page.state.flipAgentView()
+        // Chat has no message field without a connection, so the request waits.
+        try await waitUntil("Chat wants the keyboard") { page.terminals.isEmpty && chat.wantsKeyboard }
+        page.state.flipAgentView()
+        try await waitUntil("the terminal is back") { !page.terminals.isEmpty }
+        #expect(!chat.wantsKeyboard)
+
+        page.state.flipAgentView()
+        try await waitUntil("Chat wants the keyboard again") { page.terminals.isEmpty && chat.wantsKeyboard }
+        page.state.focusedPaneId = "shell"
+        try await waitUntil("the shell takes focus") { !page.terminals.isEmpty }
+        #expect(!chat.wantsKeyboard)
+    }
+
+    @Test("@spec AGENT-6.512: When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func aChangeOfModeKeepsTerminalControl(isOwner: Bool) async throws {
+        let page = try AgentPage(mode: .terminal, reportsControl: true)
+        defer { page.panes.close() }
+        let client = page.agentClient, socket = page.panes.sockets[0]
+        try await waitUntil("a live terminal") { client.connectionState == .live && socket.clientID != nil }
+        let device = try #require(socket.clientID)
+        client.handleTextFrame(WebControlEnvelope.ownership(try DisplayOwnershipSnapshot(
+            sessionName: "agent", ownerClientID: isOwner ? device : .init("desktop"), ownerKind: isOwner ? .ios : .mac,
+            grid: .init(cols: 80, rows: 24), epoch: 1)).encoded())
+        try #require(client.isOwner == isOwner)
+        try page.mount()
+        try await waitUntil("the terminal") { !page.terminals.isEmpty }
+        let requested = socket.controlRequests
+        for _ in 0..<2 {
+            page.state.flipAgentView()
+            try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+            page.state.flipAgentView()
+            try await waitUntil("the terminal again") { !page.terminals.isEmpty }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(socket.controlRequests == requested)
+        #expect(client.isOwner == isOwner)
+    }
+
+    @Test("@spec AGENT-6.513: While two iPad windows are side by side, when the mode changes, the application shall move the keyboard only in the active window.", .timeLimit(.minutes(1)))
+    func onlyTheActiveWindowTakesTheKeyboard() async throws {
+        let page = try AgentPage(mode: .terminal)
+        defer { page.panes.close() }
+        try page.mount()
+        let window = try #require(page.panes.window)
+        try await waitUntil("the terminal") { !page.terminals.isEmpty }
+        page.find(UIView.self) { $0.isFirstResponder }.forEach { $0.resignFirstResponder() }
+        // The trait iPadOS clears in the window the user is not working in.
+        window.traitOverrides.activeAppearance = .inactive
+        window.updateTraitsIfNeeded()
+        page.state.requestActiveTerminal()
+        page.state.flipAgentView()
+        try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(page.focusedComposer == nil && page.state.pendingFocusRequests == 0)
+        page.state.flipAgentView()
+        try await waitUntil("the terminal again") { !page.terminals.isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(page.focusedTerminal == nil && page.state.pendingFocusRequests == 0)
+
+        window.traitOverrides.activeAppearance = .active
+        window.updateTraitsIfNeeded()
+        page.state.flipAgentView()
+        try await waitUntil("the active window's message field has the keyboard") { page.focusedComposer != nil }
     }
 
     @Test("@spec AGENT-6.505: When Chat becomes available on iPad for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.", .timeLimit(.minutes(1)))
@@ -1731,6 +1836,27 @@ struct RemoteBrowserButtonTests {
         #expect(page.terminals.first === terminal)
     }
 
+    /// Reading the clipboard needs an app, so this part of AGENT-6.500 is here.
+    @Test("A system paste counts as typing only when the clipboard has text and this device controls the terminal", .timeLimit(.minutes(1)))
+    func aPasteCountsWhenItLands() async throws {
+        let page = try AgentPage(mode: .chat, chatAvailable: false)
+        defer { page.panes.close(); UIPasteboard.general.items = [] }
+        try page.mount()
+        try await waitUntil("the agent's terminal") { (page.terminals.first?.terminalGridMetrics?.columns ?? 0) > 0 }
+        let terminal = try #require(page.terminals.first)
+        func visit() -> AgentTerminalVisit? { page.state.agentViews.state.visits[page.tab] }
+        UIPasteboard.general.items = []
+        terminal.terminalView.paste(nil)
+        #expect(visit() == nil)
+        UIPasteboard.general.string = "pasted"
+        terminal.isTerminalOwner = false
+        terminal.terminalView.paste(nil)
+        #expect(visit() == nil)
+        terminal.isTerminalOwner = true
+        terminal.terminalView.paste(nil)
+        #expect(visit()?.reason == .typing)
+    }
+
     @Test("@spec AGENT-6.506: While an iPad window is open, the application shall count as on stage only the tabs in the visible stage panes of its selected worktree, keep counting them in the background, and count none after the window closes.", .timeLimit(.minutes(1)))
     func aClosedWindowGivesUpItsStage() async throws {
         let page = try AgentPage(mode: .chat)
@@ -1738,7 +1864,7 @@ struct RemoteBrowserButtonTests {
         try page.mount()
         try await waitUntil("the stage") { !page.find(UITextView.self).isEmpty }
         #expect(page.state.tabsOnStage == [page.tab])
-        page.state.agentViews.visit(page.tab, reason: .chosen)
+        page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false)
         let scene = try #require(page.panes.controller.view.window?.windowScene)
         NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
         NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: nil)
@@ -1750,7 +1876,7 @@ struct RemoteBrowserButtonTests {
         #expect(page.state.agentViews.state.visits.isEmpty)
 
         page.state.agentViews.setStage([page.tab], owner: page.state.agentStageOwner)
-        page.state.agentViews.visit(page.tab, reason: .chosen)
+        page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false)
         page.state.select(hostID: page.panes.host.id, worktreePath: nil, paneID: nil)
         try await waitUntil("leaving the worktree ends its visits") { page.state.agentViews.state.visits.isEmpty }
     }
@@ -1821,7 +1947,7 @@ struct RemoteBrowserButtonTests {
         try await waitUntil("two listings with nothing to show") { lists >= 2 }
         #expect(!showsPreview())
         // The switch stands alone, before the group with the sidebar button.
-        #expect(toolbarGroups(in: panes.controller.view) == [["Agent view"], ["Agents and context", "Terminal", "More"]])
+        #expect(toolbarGroups(in: panes.controller.view) == [["Agent view"], ["Agents and context", "Terminal"]])
         offers = [offer]
         try await waitUntil("the Preview button") { showsPreview() }
         let listed = lists
@@ -1848,14 +1974,24 @@ struct RemoteBrowserButtonTests {
 private final class PreviewLifecycleSocket: WebSocketClient, @unchecked Sendable {
     private let lock = NSLock()
     private var closes = 0
+    private var controls = 0
+    private var client: DisplayClientID?
     let supportsWebControlTextFrames: Bool
     init(supportsWebControlTextFrames: Bool = false) { self.supportsWebControlTextFrames = supportsWebControlTextFrames }
     var closeCount: Int { lock.withLock { closes } }
+    /// What this device calls itself.
+    var clientID: DisplayClientID? { lock.withLock { client } }
+    /// How often this device asked for control of the terminal.
+    var controlRequests: Int { lock.withLock { controls } }
     func send(_ frame: WebSocketFrame) async throws {}
     func receive() async throws -> WebSocketFrame {
         try await Task.sleep(for: .seconds(30))
         throw CancellationError()
     }
+    func sendHello(clientID: DisplayClientID, kind: DisplayClientKind, role: DisplayClientRole, visible: Bool, cols: Int, rows: Int) async {
+        lock.withLock { client = clientID }
+    }
+    func takeControl(clientID: DisplayClientID, kind: DisplayClientKind, cols: Int, rows: Int) async { lock.withLock { controls += 1 } }
     func close() { lock.withLock { closes += 1 } }
 }
 #endif
