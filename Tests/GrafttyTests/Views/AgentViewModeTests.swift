@@ -500,6 +500,29 @@ struct AgentViewModeTests {
         #expect(backend.takeControlCount == 0 && backend.writes.isEmpty)
     }
 
+    @Test("@spec AGENT-6.542: If the Mac of a remote agent is no longer saved when the user chooses Show in terminal, or a message they sent, on Mac, then the application shall say at once that the message is not in the terminal's history, and shall open nothing and start no visit.",
+          arguments: [false, true])
+    func anAgentOfAForgottenMacHasNoTerminal(isSaved: Bool) async throws {
+        func mac(_ name: String) throws -> RemoteMac {
+            RemoteMac(id: .init(value: name), label: name, fingerprint: try .init(rawBytes: Data(repeating: 0x41, count: 32)))
+        }
+        let asked = try mac("studio"), views = scratchAgentViews(.chat), terminal = FakeScrollback()
+        let identity = RemoteMacIdentity(asked)
+        let worktree = Self.context(path: "/repo/chat", history: WorktreeHistory()).worktree
+        let message = "Restore the scrollback after reconnecting"
+        var opened: [String] = [], lookups = 0
+        let found = await MacMessageReveal.reveal(
+            .init(worktree: worktree, paneID: "asked", eventID: "event", messages: [.init(eventID: "event", kind: .input, text: message)]),
+            chatTab: identity.agentTab(worktreePath: "/repo/chat", session: "asked"), views: views, window: UUID(),
+            openAgent: MacMessageReveal.opener(agentID: "asked", worktreePath: "/repo/chat", remoteIdentity: identity,
+                                               savedMacs: try [mac("other")] + (isSaved ? [asked] : []),
+                                               open: { opened.append($0.remoteMac?.label ?? "this Mac") }),
+            terminal: { lookups += 1; return opened.isEmpty ? nil : (terminal, true) })
+        #expect(found == isSaved && opened == (isSaved ? ["studio"] : []))
+        #expect(lookups == (isSaved ? 2 : 1))
+        #expect(views.state.visits.isEmpty == !isSaved)
+    }
+
     private static func context(path: String, history: WorktreeHistory) -> SidebarWorktreeContext {
         let leaf = PaneLayoutNode.leaf(sessionName: "asked", title: "Agent", attentionText: nil, isBusy: false, attentionSource: nil)
         let stop = SidebarAgentStop(agentName: "Agent", stoppedAt: Date(), recap: .init(title: "Agents", completed: "Ready", next: "Review"),

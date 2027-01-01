@@ -973,12 +973,8 @@ struct MainWindow: View {
         let agentID = request.worktree.agents?.first { $0.sessionName == request.paneID }?.id
         return await MacMessageReveal.reveal(request, chatTab: chatTab(agentID, for: request, remoteIdentity: remoteIdentity),
             views: .shared, window: workspaceWindow.id,
-            openAgent: agentID.map { agentID in {
-                let mac = remoteMacsModel.savedRemoteMacs.first { RemoteMacIdentity($0) == remoteIdentity }
-                // Without its Mac, the same path could open a worktree here.
-                guard mac != nil || remoteIdentity == nil else { return }
-                selectAgent(.init(remoteMac: mac, worktreePath: request.worktree.path, agentID: agentID))
-            } },
+            openAgent: MacMessageReveal.opener(agentID: agentID, worktreePath: request.worktree.path, remoteIdentity: remoteIdentity,
+                                               savedMacs: remoteMacsModel.savedRemoteMacs, open: selectAgent),
             terminal: {
                 let handle = if let remoteIdentity {
                     remoteViewer.existingTerminalID(identity: remoteIdentity, worktreePath: request.worktree.path,

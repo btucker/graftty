@@ -94,6 +94,15 @@ enum MacGalleryJump {
 /// which leaves the mode alone.
 @MainActor
 enum MacMessageReveal {
+    /// Opens the agent, on this Mac or on a saved one. Nil when the agent is
+    /// gone, or its Mac is no longer saved: the same path could open a worktree here.
+    static func opener(agentID: String?, worktreePath: String, remoteIdentity: RemoteMacIdentity?, savedMacs: [RemoteMac],
+                       open: @escaping (SidebarAgentSelection) -> Void) -> (() -> Void)? {
+        let mac = savedMacs.first { RemoteMacIdentity($0) == remoteIdentity }
+        guard let agentID, mac != nil || remoteIdentity == nil else { return nil }
+        return { open(.init(remoteMac: mac, worktreePath: worktreePath, agentID: agentID)) }
+    }
+
     /// `chatTab` is the agent's tab while it shows Chat, and `openAgent` puts
     /// it on `window`'s stage. Nil when no agent is left to open.
     static func reveal(_ request: TerminalRevealRequest, chatTab: AgentTabKey?, views: AgentViewStore, window: UUID,

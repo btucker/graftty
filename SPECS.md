@@ -7834,6 +7834,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.541** While two iPad windows show the same agent's terminal, when the user chooses Show in terminal, or a message you sent, in the report of one window, the application shall scroll the terminal only in that window.
 
+**AGENT-6.542** If the Mac of a remote agent is no longer saved when the user chooses Show in terminal, or a message they sent, on Mac, then the application shall say at once that the message is not in the terminal's history, and shall open nothing and start no visit.
+
 ## CLI — CLI
 
 ### CLI-1.x
