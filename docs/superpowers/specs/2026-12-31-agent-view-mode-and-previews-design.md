@@ -87,7 +87,9 @@ keep their finished page in either mode.
   visible and still works while one of them is on stage. The iPhone's shell sheet
   covers the session and has its own header, so it has no switch.
 - A flip sends nothing to any agent or host, keeps each view's unsent text, and
-  does not change who controls a terminal.
+  does not ask for control of a terminal. Showing a terminal again follows the
+  same rule as opening one: the device gets control unless another device has
+  explicitly taken it.
 - After a flip, keyboard focus goes to the focused agent's new view on Mac and
   iPad. On iPhone the keyboard does not open by itself.
 
