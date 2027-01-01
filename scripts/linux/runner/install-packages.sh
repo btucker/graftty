@@ -3,7 +3,12 @@
 set -eu
 sources=${GRAFTTY_APT_SOURCES:-/etc/apt/sources.list.d/ubuntu.sources}
 seconds=${GRAFTTY_APT_SECONDS:-120}
-apt="apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+# Ubuntu's image empties apt's usual folder on every update, which would lose
+# the finished downloads when the server changes.
+downloads=$(mktemp -d)
+trap 'rm -rf "$downloads"' EXIT
+chmod 755 "$downloads"
+apt="apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Dir::Cache::archives=$downloads"
 
 # ARM's packages have only their own server, which this leaves in place.
 use_server() {

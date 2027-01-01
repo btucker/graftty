@@ -74,6 +74,8 @@ class RunnerPackageTests(unittest.TestCase):
             scratch = Path(directory)
             sources, log = scratch / "ubuntu.sources", scratch / "log"
             sources.write_text("URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/\n")
+            usual, used = scratch / "archives", scratch / "used"
+            usual.mkdir()
             apt = scratch / "apt-get"
             apt.write_text(f"#!{sys.executable}\n" + """
 import os, pathlib, sys, time
@@ -81,14 +83,25 @@ sources = pathlib.Path(os.environ['GRAFTTY_APT_SOURCES']).read_text()
 servers = sorted({line.split('/')[2] for line in sources.splitlines()})
 with open(os.environ['LOG'], 'a') as log:
     print(' '.join(servers), 'download' if '--download-only' in sys.argv else 'update' if 'update' in sys.argv else 'install', file=log)
-if '--download-only' in sys.argv and servers[0] in os.environ['SLOW'].split():
-    time.sleep(60)
+usual = pathlib.Path(os.environ['USUAL'])
+folder = pathlib.Path(next((a.split('=', 1)[1] for a in sys.argv if a.startswith('Dir::Cache::archives=')), usual))
+if 'update' in sys.argv:
+    # Ubuntu's image does this in /etc/apt/apt.conf.d/docker-clean.
+    for package in usual.glob('*.deb'): package.unlink()
+elif '--download-only' in sys.argv:
+    (folder / (servers[0] + '.deb')).touch()
+    if servers[0] in os.environ['SLOW'].split(): time.sleep(60)
+else:
+    pathlib.Path(os.environ['USED']).write_text('\\n'.join([str(folder)] + sorted(p.name for p in folder.glob('*.deb'))))
 """)
             apt.chmod(0o755)
             result = subprocess.run(["sh", str(ROOT / "install-packages.sh"), "git"], capture_output=True, text=True, timeout=30,
                                     env={**os.environ, "PATH": str(scratch) + os.pathsep + os.environ["PATH"], "LOG": str(log),
-                                         "SLOW": " ".join(slow), "GRAFTTY_APT_SOURCES": str(sources), "GRAFTTY_APT_SECONDS": "2"})
+                                         "USUAL": str(usual), "USED": str(used), "SLOW": " ".join(slow),
+                                         "GRAFTTY_APT_SOURCES": str(sources), "GRAFTTY_APT_SECONDS": "2"})
             self.assertEqual(result.returncode, 0, result.stderr)
+            folder, *self.downloads = used.read_text().splitlines()
+            self.assertFalse(Path(folder).exists(), "The downloads were left in the image")
             return log.read_text().splitlines()
 
     def test_uses_the_nearest_server_while_it_is_fast(self):
@@ -103,6 +116,7 @@ if '--download-only' in sys.argv and servers[0] in os.environ['SLOW'].split():
     def test_takes_its_time_when_every_server_is_slow(self):
         main = "archive.ubuntu.com"
         self.assertEqual(self.install(["azure.archive.ubuntu.com", main])[-2:], [f"{main} update", f"{main} install"])
+        self.assertEqual(self.downloads, [f"{main}.deb", "azure.archive.ubuntu.com.deb"], "Finished downloads were lost")
 
 
 class RunnerTagTests(unittest.TestCase):
