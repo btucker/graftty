@@ -238,10 +238,12 @@ struct SSHHostSessionConfiguration: Sendable {
                                     interrupt: { allowed() ? await connection.interrupt($0) : false }
                                 )
                                 guarded.conversation = connection.conversation.map { conversation in
-                                    let refusal = "This device may no longer use Chat on the host that runs this agent."
                                     return ConversationClient(
-                                        open: { allowed() ? await conversation.open($0) : .unavailable(refusal) },
-                                        perform: { allowed() ? await conversation.perform($0) : .refused(refusal) },
+                                        open: { cursor in
+                                            guard allowed() else { return .unavailable(chatRefusal) }
+                                            return await conversation.open(cursor).limited(to: allowed)
+                                        },
+                                        perform: { allowed() ? await conversation.perform($0) : .refused(chatRefusal) },
                                         earlier: { token in
                                             guard allowed() else { return nil }
                                             let page = await conversation.earlier(token)
@@ -520,8 +522,10 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
     }
 }
 
+private let chatRefusal = "This device may no longer use Chat on the host that runs this agent."
+
 private extension AgentChatFeed {
-    static let unpaired = Self.unavailable("This device may no longer use Chat on the host that runs this agent.")
+    static let unpaired = Self.unavailable(chatRefusal)
 
     func limited(to allowed: @escaping @Sendable () -> Bool) -> Self {
         guard allowed() else { return .unpaired }
@@ -531,6 +535,17 @@ private extension AgentChatFeed {
         case .resumed(let binding, let sequence, let missed, let updates, let token):
             return .resumed(binding, sequence: sequence, missed, updates.limited(to: allowed), sessionToken: token)
         case .unavailable: return self
+        }
+    }
+}
+
+private extension ConversationFeed {
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> Self {
+        guard allowed() else { return .unavailable(chatRefusal) }
+        switch self {
+        case .attached(let page, let updates): return .attached(page, updates.limited(to: allowed))
+        case .resumed(let updates): return .resumed(updates.limited(to: allowed))
+        case .olderHost, .unavailable: return self
         }
     }
 }

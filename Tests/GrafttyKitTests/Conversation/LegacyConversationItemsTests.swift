@@ -77,6 +77,43 @@ struct LegacyConversationItemsTests {
         #expect(await backend.answer(requestID: "q1", decision: .answers(["q": ["Merge"]])) == false)
     }
 
+    @Test func aSecondMessageIsRefusedWhileTheFirstIsSent() async throws {
+        let gate = Gate()
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...1)) { command in
+            if case .send("m1", _, _, _, _) = command { await gate.wait() }
+            return .accepted
+        }
+        let backend = try await backend(connection)
+        async let first = backend.submit(submission("m1", "One"), features: [])
+        while await connection.performed.isEmpty { await Task.yield() }
+        #expect(await backend.submit(submission("m2", "Two"), features: []) == .rejected(.busy))
+        await gate.open()
+        #expect(await first == .accepted)
+        #expect(await backend.submit(submission("m1", "One"), features: []) == .accepted)
+    }
+
+    @Test func aMessageThatStartedATurnDoesNotJoinItLater() async throws {
+        func message(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+            Sample.record("u1", .message(.init(text: "Go", delivery: delivery)), actor: .user)
+        }
+        let connection = ScriptedConnection(history: [message(.sent), Sample.start("t1"), Sample.says("a1", "Working.", turn: "t1")])
+        let backend = try await backend(connection)
+        connection.emit(message(.seen), Sample.you("u2", "Also this"), Sample.says("a2", "Done.", turn: "t1"))
+        let snapshot = await until(backend) { $0.items.last?.id == "a2" }
+        #expect(snapshot.items.map(\.isSteer) == [nil, nil, true, nil])
+    }
+
+    @Test func aSubagentsTurnIsNotTheAgents() async throws {
+        let subagent = ConversationActor.subagent(id: "s", name: nil)
+        let backend = try await backend(ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"), Sample.says("a1", "Working.", turn: "t1"), Sample.start("s1", actor: subagent),
+            Sample.record("s1-end", .turn(.ended(.cutOff)), turn: "s1", actor: subagent), Sample.you("u2"),
+        ]))
+        let items = await backend.snapshot.items
+        #expect(items.map(\.id) == ["u1", "a1", "u2"])
+        #expect(items.last?.isSteer == true)
+    }
+
     @Test func aMessageFromAnotherAgentKeepsItsSender() async throws {
         let backend = try await backend(ScriptedConnection(history: [
             Sample.record("p1", .message(.init(text: "Please rebase")), actor: .peer(name: "lead")),

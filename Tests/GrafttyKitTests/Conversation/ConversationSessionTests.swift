@@ -129,7 +129,7 @@ struct ConversationSessionTests {
         return page
     }
 
-    @Test("@spec CHAT-3.3: When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, and load earlier ones on demand.")
+    @Test("@spec CHAT-3.3: When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, but always everything since the first open question when that takes at most 4 MB. It shall load earlier ones on demand.")
     func aPageHoldsTheNewestRequests() async throws {
         let session = try await session(ScriptedConnection(history: Sample.finishedRequests(1...70)))
         var device = try #require(Device(await session.subscribe(nil)))
@@ -235,6 +235,52 @@ struct ConversationSessionTests {
         #expect(again.view.requests.first?.state == .needsYou)
     }
 
+    @Test func aWaitingRequestIsInTheFirstPageUpToTheLargestPage() async throws {
+        let big = String(repeating: "x", count: 300_000)
+        let later = (2...13).flatMap { [Sample.you("u\($0)"), Sample.start("t\($0)"), Sample.says("a\($0)", big, turn: "t\($0)"), Sample.end("t\($0)")] }
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...1) + later)
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.first?.id == "u11")
+        connection.emit(Sample.start("late", cause: "a1", actor: .graftty), Sample.question("ask", turn: "late"))
+        while await device.follow() {}
+        let again = try #require(Device(await session.subscribe(device.cursor)))
+        #expect(again.view.requests.map(\.id) == (1...13).map { "u\($0)" })
+        #expect(again.view.requests.first?.state == .needsYou)
+    }
+
+    @Test func aWaitingRequestBehindMoreThanTheLargestPageIsLoadedOnDemand() async throws {
+        let big = String(repeating: "x", count: 300_000)
+        let later = (2...15).flatMap { [Sample.you("u\($0)"), Sample.start("t\($0)"), Sample.says("a\($0)", big, turn: "t\($0)"), Sample.end("t\($0)")] }
+        let connection = ScriptedConnection(history: Sample.finishedRequests(1...1) + later)
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        var device = try #require(Device(await session.subscribe(nil)))
+
+        // It does not have to open again, because the question would still be missing.
+        connection.emit(Sample.start("late", cause: "a1", actor: .graftty), Sample.question("ask", turn: "late"))
+        while await session.view.place(ofRow: "ask") == nil { await Task.yield() }
+        connection.emit(Sample.says("more", "One more thing.", turn: "t15"))
+        while device.text(of: "more") == nil { try #require(await device.follow()) }
+
+        var again = try #require(Device(await session.subscribe(nil)))
+        #expect(again.view.requests.map(\.id) == ["u13", "u14", "u15"])
+        while let token = again.earlier { again.add(try #require(await session.earlier(token))) }
+        #expect(again.view.requests.first?.state == .needsYou)
+    }
+
+    @Test func aQuestionIsInTheFirstPageHoweverMuchItsRequestDidSince() async throws {
+        let big = (1...6).map { Sample.says("a\($0)", String(repeating: "x", count: 300_000), turn: "t1") }
+        let session = try await session(ScriptedConnection(
+            history: [Sample.you("u1"), Sample.start("t1"), Sample.question("ask", turn: "t1")] + big))
+        var device = try #require(Device(await session.subscribe(nil)))
+        #expect(device.view.requests.first?.rows.first?.id == "ask")
+        let token = try #require(device.earlier)
+        device.add(try #require(await session.earlier(token)))
+        #expect(device.view == (await session.view))
+    }
+
     // MARK: Viewers
 
     @Test("@spec CHAT-3.6: While one device reads a conversation slowly, the application shall send updates to the others without delay.")
@@ -300,6 +346,84 @@ struct ConversationSessionTests {
         #expect(await connection.performed.count == 2)
     }
 
+    private func message(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
+        Sample.record("m1", .message(.init(text: "Hi", submissionID: "m1", delivery: delivery, startsNextTurn: true)), actor: .user)
+    }
+
+    private static let release = ConversationCommand.send(id: "m1", text: "Hi", files: [], images: [], afterThisTurn: false)
+
+    @Test("@spec CHAT-3.21: While a message is held until the user sends it again, the application shall pass that send to the agent once, also when two devices send it at the same time.")
+    func aHeldMessageIsReleasedOnce() async throws {
+        let gate = Gate()
+        let connection = ScriptedConnection { _ in
+            await gate.wait()
+            return .accepted
+        }
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        async let first = session.perform(Self.release)
+        while await connection.performed.isEmpty { await Task.yield() }
+        await gate.open()
+        #expect(await first == .accepted)
+
+        for round in 1...2 {
+            connection.emit(message(.queued), message(.held))
+            await session.waitForDelivery(.held, of: "m1")
+            async let mac = session.perform(Self.release)
+            async let phone = session.perform(Self.release)
+            #expect(await [mac, phone] == [.accepted, .accepted])
+            // The agent has taken it, and its record does not say so yet, or says again that it was held.
+            connection.emit(message(.held), Sample.you("after\(round)"))
+            await session.waitForRow("after\(round)")
+            #expect(await session.perform(Self.release) == .accepted)
+            #expect(await connection.performed.count == round + 1)
+            connection.emit(message(.sent))
+            await session.waitForDelivery(.sent, of: "m1")
+        }
+    }
+
+    @Test func aKnownMessageThatIsNotHeldIsNotDeliveredAgain() async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        for delivery in [ConversationMessage.Delivery.queued, .sent, .seen, .uncertain, .failed(retrySafe: false)] {
+            connection.emit(message(delivery))
+            await session.waitForDelivery(delivery, of: "m1")
+            #expect(await session.perform(Self.release) == .accepted)
+        }
+        #expect(await connection.performed.count == 1)
+    }
+
+    @Test func aMessageThatCertainlyDidNotArriveIsSentAgainOnce() async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        for round in 1...2 {
+            connection.emit(message(.sending), message(.failed(retrySafe: true)))
+            await session.waitForDelivery(.failed(retrySafe: true), of: "m1")
+            async let mac = session.perform(Self.release)
+            async let phone = session.perform(Self.release)
+            #expect(await [mac, phone] == [.accepted, .accepted])
+            #expect(await connection.performed.count == round + 1)
+            connection.emit(message(.sending))
+            await session.waitForDelivery(.sending, of: "m1")
+        }
+    }
+
+    @Test func aRefusedReleaseCanBeTriedAgainAndAnUncertainOneNot() async throws {
+        let calls = Counter()
+        let connection = ScriptedConnection(history: [message(.held)]) { _ in
+            calls.next() == 1 ? .refused("The file is gone.") : .uncertain
+        }
+        let session = try await session(connection)
+        #expect(await session.perform(Self.release) == .refused("The file is gone."))
+        #expect(await session.perform(Self.release) == .uncertain)
+        #expect(await session.perform(Self.release) == .uncertain)
+        #expect(await connection.performed.count == 2)
+    }
+
     @Test func detailComesInPartsThatFitAFrame() async throws {
         let output = Data((0..<1_200_000).map { UInt8(truncatingIfNeeded: $0) })
         let session = try await session(ScriptedConnection(details: ["s1": output]))
@@ -312,24 +436,28 @@ struct ConversationSessionTests {
         #expect(await session.detail("s1", offset: -1) == nil)
     }
 
-    @Test("@spec CHAT-3.20: When a device asks for the details of a request's results, the application shall send the newest diff of all files that the request changed.")
-    func theResultsRowGivesTheNewestDiff() async throws {
+    @Test("@spec CHAT-3.20: When a device asks for the details of a request's results, the application shall send the diffs of all changed files that the results show, oldest first and as one text.")
+    func theResultsRowGivesTheDiffsItShows() async throws {
         func files(_ id: String, _ paths: String, turn: String) -> ConversationEvent {
             Sample.record(id, .result(.init(kind: .files, title: "Files", target: paths)), turn: turn)
         }
         func link(_ id: String, turn: String) -> ConversationEvent {
             Sample.record(id, .result(.init(kind: .link, title: "Docs", target: "https://example.com")), turn: turn)
         }
+        let large = String(repeating: "x", count: 600_000)
         let connection = ScriptedConnection(history: [
-            Sample.you("u1"), Sample.start("t1"), files("f1", "a.swift", turn: "t1"), files("f2", "a.swift\nb.swift", turn: "t1"),
-            link("l1", turn: "t1"), Sample.end("t1"),
+            Sample.you("u1"), Sample.start("t1"), files("f1", "a.swift", turn: "t1"), files("f2", "b.swift", turn: "t1"),
+            files("f3", "c.swift", turn: "t1"), link("l1", turn: "t1"), Sample.end("t1"),
             Sample.you("u2"), Sample.start("t2"), link("l2", turn: "t2"), Sample.end("t2"),
-            Sample.you("u3"), Sample.start("t3"), files("f3", "c.swift", turn: "t3"), Sample.end("t3"),
-        ], details: ["f1": Data("old".utf8), "f2": Data("new diff".utf8), "f3": Data("other".utf8)])
+        ], details: ["f1": Data("one".utf8), "f2": Data("two\n".utf8), "f3": Data(large.utf8)])
         let session = try await session(connection)
-        #expect(await session.detail("u1-results", offset: 0) == Data("new diff".utf8))
-        #expect(await session.detail("u1-results", offset: 4) == Data("diff".utf8))
-        #expect(await session.detail("u3-results", offset: 0) == Data("other".utf8))
+        var loaded = Data()
+        while let part = await session.detail("u1-results", offset: loaded.count), !part.isEmpty {
+            #expect(part.count <= 524_288)
+            loaded += part
+        }
+        #expect(loaded == Data("one\ntwo\n\(large)".utf8))
+        #expect(await session.detail("u1-results", offset: 4)?.prefix(3) == Data("two".utf8))
         #expect(await session.detail("u2-results", offset: 0) == nil)
         #expect(await session.detail("u9-results", offset: 0) == nil)
     }
@@ -343,6 +471,19 @@ final class Counter: @unchecked Sendable {
 }
 
 private extension ConversationSession {
+    func waitForRow(_ id: String) async {
+        while !view.requests.contains(where: { $0.rows.contains { $0.id == id } }) { await Task.yield() }
+    }
+
+    func waitForDelivery(_ delivery: ConversationMessage.Delivery, of id: String) async {
+        while true {
+            for row in view.requests.flatMap(\.rows) where row.id == id {
+                if case .message(let record) = row.content, case .message(let message) = record.body, message.delivery == delivery { return }
+            }
+            await Task.yield()
+        }
+    }
+
     func waitForSequence(_ target: Int) async {
         while sequence < target { await Task.yield() }
     }

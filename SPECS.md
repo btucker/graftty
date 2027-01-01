@@ -6542,7 +6542,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.2** When a device returns and the host still holds every update it missed, the application shall send only those updates. Otherwise it shall send the newest part of the conversation again.
 
-**CHAT-3.3** When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, and load earlier ones on demand.
+**CHAT-3.3** When a device opens a conversation, the application shall send the newest 30 requests, or fewer so that they take at most 1 MB, but always everything since the first open question when that takes at most 4 MB. It shall load earlier ones on demand.
 
 **CHAT-3.4** While a device holds only the newest part of a conversation, the application shall send it only the changes to that part.
 
@@ -6576,7 +6576,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.19** While no device shows an agent's conversation, the application shall still send an answer to one of its requests to the agent, and count only the first answer.
 
-**CHAT-3.20** When a device asks for the details of a request's results, the application shall send the newest diff of all files that the request changed.
+**CHAT-3.20** When a device asks for the details of a request's results, the application shall send the diffs of all changed files that the results show, oldest first and as one text.
+
+**CHAT-3.21** While a message is held until the user sends it again, the application shall pass that send to the agent once, also when two devices send it at the same time.
+
+**CHAT-3.22** When the user has read down to the results of a request, the application shall not count what the agent writes in that request afterwards as read.
 
 ### CHAT-4.x
 

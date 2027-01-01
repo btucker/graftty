@@ -48,6 +48,22 @@ struct ConversationAnswerTests {
         #expect(await connection.performed.count == 2)
     }
 
+    @Test func anAnswerGivenElsewhereIsTheOneThatEveryDeviceShows() async throws {
+        let gate = Gate()
+        let connection = ScriptedConnection(history: Self.asking) { _ in
+            await gate.wait()
+            return .alreadyAnswered(summary: "Not yet")
+        }
+        let session = try await session(connection)
+        async let first = session.perform(answer("mac", "Merge"))
+        while await connection.performed.isEmpty { await Task.yield() }
+        async let second = session.perform(answer("phone", "Merge"))
+        for _ in 0..<50 { await Task.yield() }
+        await gate.open()
+        #expect(await first == .alreadyAnswered(summary: "Not yet"))
+        #expect(await second == .alreadyAnswered(summary: "Not yet"))
+    }
+
     @Test func aRequestThatIsOverIsNotAnswered() async throws {
         let connection = ScriptedConnection(history: [
             Sample.you("u1"), Sample.start("t1"),

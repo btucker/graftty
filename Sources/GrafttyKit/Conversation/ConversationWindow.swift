@@ -33,7 +33,7 @@ struct ConversationWindow: Equatable {
         delivered.requests = []
         for request in change.requests {
             if olderRequests.contains(request.id) {
-                if request.state == .needsYou { return .reload }
+                if request.state == .needsYou, !Self.newest(of: view).window.olderRequests.contains(request.id) { return .reload }
             } else if request.id == split?.id, let rows = view.requests.last(where: { $0.id == request.id })?.rows {
                 delivered.requests.append(narrow(request, to: rows.map(\.id)))
             } else {
@@ -69,15 +69,25 @@ struct ConversationWindow: Equatable {
 
     static let pageRequests = 30
     static let pageBytes = 1_000_000
+    private static let waitingPageBytes = 4_000_000
+    /// Room for the page's cursor, tokens and read position.
+    private static let cursorBytes = 1000
 
-    /// The newest requests of `view`, in at most `bytes`, and the window of a device that holds them.
-    static func newest(of view: ConversationView, bytes: Int) -> (requests: [ConversationRequest], window: Self) {
-        let waiting = view.requests.firstIndex { $0.state == .needsYou }.map { view.requests.count - $0 } ?? 0
-        return page(from: view.requests, atMost: max(pageRequests, waiting), bytes: bytes)
+    /// The newest requests of `view`, and the window of a device that holds them.
+    static func newest(of view: ConversationView) -> (requests: [ConversationRequest], window: Self) {
+        var rest = view
+        rest.requests = []
+        let used = encodedSize(rest) + cursorBytes
+        if let first = view.requests.firstIndex(where: { $0.state == .needsYou }) {
+            let waiting = view.requests.count - first
+            let page = page(from: view.requests, atMost: max(pageRequests, waiting), sinceOpenAsk: waiting, bytes: pageBytes - used)
+            if encodedSize(page.requests) <= waitingPageBytes - used { return page }
+        }
+        return page(from: view.requests, atMost: pageRequests, bytes: pageBytes - used)
     }
 
     /// The page before this window, and the window of a device that holds that too.
-    func earlier(of view: ConversationView, bytes: Int = Self.pageBytes) -> (requests: [ConversationRequest], window: Self) {
+    func earlier(of view: ConversationView, bytes: Int = Self.pageBytes - Self.cursorBytes) -> (requests: [ConversationRequest], window: Self) {
         let missing = view.requests.compactMap { request -> ConversationRequest? in
             if olderRequests.contains(request.id) { return request }
             guard let split, split.id == request.id else { return nil }
@@ -88,21 +98,22 @@ struct ConversationWindow: Equatable {
         return Self.page(from: missing, atMost: Self.pageRequests, bytes: bytes)
     }
 
-    private static func page(from requests: [ConversationRequest], atMost count: Int, bytes: Int)
+    /// Takes the newest `waiting` requests whatever their size, the oldest of them from its open ask on.
+    private static func page(from requests: [ConversationRequest], atMost count: Int, sinceOpenAsk waiting: Int = 0, bytes: Int)
         -> (requests: [ConversationRequest], window: Self) {
         var page: [ConversationRequest] = []
         var window = Self()
         var remaining = bytes
         for request in requests.suffix(count).reversed() {
             let size = encodedSize(request)
-            if size <= remaining {
+            if size <= remaining || page.count + 1 < waiting {
                 page.append(request)
                 remaining -= size
                 continue
             }
-            if page.isEmpty {
+            if page.count < max(1, waiting) {
                 var newer = request
-                newer.rows = newestRows(of: request, bytes: remaining)
+                newer.rows = newestRows(of: request, bytes: remaining, sinceOpenAsk: waiting > 0)
                 page.append(newer)
                 let older = request.rows.dropLast(newer.rows.count)
                 if !older.isEmpty { window.split = .init(id: request.id, olderRows: Set(older.map(\.id))) }
@@ -114,7 +125,7 @@ struct ConversationWindow: Equatable {
     }
 
     /// At least one row, because a row is never cut.
-    private static func newestRows(of request: ConversationRequest, bytes: Int) -> [ConversationRow] {
+    private static func newestRows(of request: ConversationRequest, bytes: Int, sinceOpenAsk: Bool) -> [ConversationRow] {
         var frame = request
         frame.rows = []
         var remaining = bytes - encodedSize(frame)
@@ -122,9 +133,16 @@ struct ConversationWindow: Equatable {
             remaining -= encodedSize(row)
             return remaining >= 0
         }
-        return request.rows.suffix(max(1, fitting.count))
+        let needed = sinceOpenAsk ? request.rows.firstIndex(where: \.isOpenAsk).map { request.rows.count - $0 } : nil
+        return request.rows.suffix(max(1, fitting.count, needed ?? 1))
     }
 
     /// With the comma that separates it from the next.
     static func encodedSize(_ value: some Encodable) -> Int { ((try? JSONEncoder().encode(value))?.count ?? 0) + 1 }
+}
+
+private extension ConversationRow {
+    var isOpenAsk: Bool {
+        if case .ask(let record) = content, case .ask(let ask) = record.body { ask.state == .open } else { false }
+    }
 }

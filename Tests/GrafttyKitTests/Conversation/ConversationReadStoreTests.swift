@@ -60,6 +60,21 @@ struct ConversationReadStoreTests {
         #expect(try await readRow(later) == "u3")
     }
 
+    @Test("@spec CHAT-3.22: When the user has read down to the results of a request, the application shall not count what the agent writes in that request afterwards as read.")
+    func textAfterTheResultsWereReadIsNew() async throws {
+        let connection = ScriptedConnection(history: [
+            Sample.you("u1"), Sample.start("t1"), Sample.says("a1", "I opened it.", turn: "t1"),
+            Sample.record("pr", .result(.init(kind: .pullRequest, title: "PR", target: "https://example.com/1")), turn: "t1"),
+        ])
+        let session = ConversationSession(binding: Sample.binding, connection: connection)
+        try await session.start()
+        #expect(await session.view.requests.first?.rows.last?.id == "u1-results")
+        #expect(await session.perform(.read(rowID: "u1-results")) == .accepted)
+        connection.emit(Sample.says("a2", "It is ready.", turn: "t1"))
+        while await session.view.place(ofRow: "a2") == nil { await Task.yield() }
+        #expect(try await readRow(session) == "a1")
+    }
+
     @Test func anUnknownRowIsRefused() async throws {
         let session = try await session(.init(), [Sample.you("u1")])
         guard case .refused = await session.perform(.read(rowID: "nothing")) else { Issue.record("The position moved"); return }

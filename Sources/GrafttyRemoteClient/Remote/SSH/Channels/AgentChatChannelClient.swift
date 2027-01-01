@@ -47,6 +47,8 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     // Snapshots and resume replies can contain hundreds of conversation rows.
     private static let maximumResponseBytes = WireCompression.defaultMaximumOutputBytes
     private static let maximumUpdateBytes = 8 << 20
+    /// The host keeps up to about 1,400 updates for a device that was away and sends them all at once.
+    private static let maximumConversationFrames = 2048
 
     private enum ClientError: Error { case closed, rejected, timedOut }
 
@@ -181,7 +183,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
                 let (stream, continuation, updates) = Self.makeUpdates(unread: 64) { message -> ConversationUpdate? in
                     if case .conversation(.update(let update)) = message { update } else { nil }
                 }
-                let reply = try await openChannel(message, compressed: compressed, updates: updates) {
+                let reply = try await openChannel(message, compressed: compressed, updates: updates, maximumFrames: Self.maximumConversationFrames) {
                     continuation.onTermination = $0
                 }
                 let feed = ConversationFeed(reply: reply, updates: stream)
@@ -233,7 +235,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
 
     /// Returns the host's first reply.
     private func openChannel(
-        _ message: AgentChatClientMessage, compressed: Bool, updates destination: Updates,
+        _ message: AgentChatClientMessage, compressed: Bool, updates destination: Updates, maximumFrames: Int = 64,
         onTermination: (@escaping @Sendable (Any) -> Void) -> Void
     ) async throws -> AgentChatServerMessage {
         let body = try JSONEncoder.shared.encode(message)
@@ -249,7 +251,7 @@ public final class AgentChatChannelClient: @unchecked Sendable {
             pending["open"] = waiter
             updates = destination
         }
-        let inbox = ChatFrameInbox(maximumBytes: Self.maximumResponseBytes + Self.maximumUpdateBytes, maximumFrames: 64)
+        let inbox = ChatFrameInbox(maximumBytes: Self.maximumResponseBytes + Self.maximumUpdateBytes, maximumFrames: maximumFrames)
         do {
             try await candidate.open(
                 onFrame: { bytes in
@@ -342,9 +344,11 @@ public final class AgentChatChannelClient: @unchecked Sendable {
     private static func key(_ id: UUID) -> String { "conversation:\(id)" }
 
     private func conversationRequest(
-        _ id: UUID, _ message: ConversationClientMessage, onWritten: @escaping @Sendable () -> Void = {}
+        _ id: UUID, _ message: ConversationClientMessage,
+        onAbort: @escaping @Sendable () -> Void = {}, onWritten: @escaping @Sendable () -> Void = {}
     ) async -> ConversationServerMessage? {
-        guard case .conversation(let reply)? = try? await request(Self.key(id), .conversation(message), onWritten: onWritten) else { return nil }
+        guard case .conversation(let reply)? = try? await request(
+            Self.key(id), .conversation(message), onAbort: onAbort, onWritten: onWritten) else { return nil }
         return reply
     }
 
@@ -352,14 +356,16 @@ public final class AgentChatChannelClient: @unchecked Sendable {
         let id = UUID()
         // Once it is written, the host may act on it whatever happens to its reply.
         let written = NIOLockedValueBox(false)
-        let reply = await conversationRequest(id, .perform(id: id, command: command)) { written.withLockedValue { $0 = true } }
+        let reply = await conversationRequest(id, .perform(id: id, command: command), onWritten: { written.withLockedValue { $0 = true } })
         if case .performed(_, let outcome)? = reply { return outcome }
         return written.withLockedValue { $0 } ? .uncertain : .refused("Chat could not reach the host that runs this agent.")
     }
 
     fileprivate func earlier(_ token: String) async -> ConversationPage? {
         let id = UUID()
-        guard case .earlier(_, let page)? = await conversationRequest(id, .earlier(id: id, token: token)) else { return nil }
+        // The host already counts the page as held, so without it the two no longer agree.
+        let reply = await conversationRequest(id, .earlier(id: id, token: token), onAbort: { [weak self] in self?.close() })
+        guard case .earlier(_, let page)? = reply else { return nil }
         return page
     }
 

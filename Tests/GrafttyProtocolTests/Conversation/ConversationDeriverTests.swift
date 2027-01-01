@@ -983,22 +983,23 @@ struct ConversationDeriverTests {
         for request in whole.requests { #expect(Set(request.rows.map(\.id)).count == request.rows.count) }
     }
 
-    @Test func aResultsRowNamesItsNewestChangedFiles() {
+    @Test func aResultsRowNamesTheChangedFilesItShows() {
         func files(_ id: String, _ target: String, turn: String) -> ConversationEvent {
             Self.record(id, .result(.init(kind: .files, title: "Files", target: target)), turn: turn)
         }
         var deriver = ConversationDeriver()
         _ = deriver.apply([
-            Self.you("u1"), Self.start("t1"), files("f1", "a", turn: "t1"), files("f2", "a\nb", turn: "t1"),
+            Self.you("u1"), Self.start("t1"), files("f1", "a", turn: "t1"), files("f2", "b", turn: "t1"), files("empty", "", turn: "t1"),
             Self.record("p1", .result(.init(kind: .pullRequest, title: "PR", target: "1")), turn: "t1"), Self.end("t1"),
             Self.you("u2"), Self.start("t2"), files("f3", "", turn: "t2"), Self.end("t2"),
         ])
-        #expect(deriver.filesRecordID(ofResultsRow: "u1-results") == "f2")
-        #expect(deriver.filesRecordID(ofResultsRow: "u2-results") == nil)
-        #expect(deriver.filesRecordID(ofResultsRow: "u9-results") == nil)
-        #expect(deriver.filesRecordID(ofResultsRow: "u1") == nil)
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1-results") == ["f1", "f2"])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u2-results") == [])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u9-results") == [])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1") == [])
 
-        _ = deriver.apply([files("f4", "", turn: "t1")])
-        #expect(deriver.filesRecordID(ofResultsRow: "u1-results") == nil)
+        // The row shows the same files once, as they were last.
+        _ = deriver.apply([files("f4", "a", turn: "t1")])
+        #expect(deriver.filesRecordIDs(ofResultsRow: "u1-results") == ["f2", "f4"])
     }
 }

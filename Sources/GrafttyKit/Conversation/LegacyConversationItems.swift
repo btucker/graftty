@@ -40,6 +40,12 @@ struct RecentConversationRecords {
 
     var events: [ConversationEvent] { order.compactMap { records[$0] }.map(ConversationEvent.record) }
 
+    /// Whether this only repeats that a message is held.
+    func alreadyHolds(_ event: ConversationEvent) -> Bool {
+        guard case .record(let record) = event else { return false }
+        return record.isHeld && records[record.id]?.isHeld == true
+    }
+
     mutating func apply(_ event: ConversationEvent) {
         switch event {
         case .record(let record):
@@ -66,6 +72,10 @@ struct RecentConversationRecords {
 }
 
 private extension ConversationRecord {
+    var isHeld: Bool {
+        if case .message(let message) = body, case .held? = message.delivery { true } else { false }
+    }
+
     var stillMatters: Bool {
         switch body {
         case .ask(let ask): ask.state == .open
@@ -73,6 +83,10 @@ private extension ConversationRecord {
         default: false
         }
     }
+}
+
+private extension ConversationActor {
+    var isSubagent: Bool { if case .subagent = self { true } else { false } }
 }
 
 private extension ConversationMessage {
@@ -139,6 +153,7 @@ struct LegacyConversationItems {
         case .ask(let ask):
             asks[record.id] = ask
             return []
+        case .turn where record.actor.isSubagent: return []
         case .turn(.started):
             turnHasBegun = false
             return []
@@ -173,7 +188,7 @@ struct LegacyConversationItems {
             text = WorktreePromptContent.peerMessage(from: name, text: text)
         case .agent, .subagent, .unknown: kind = .agent
         }
-        let joins = kind == .user && (items[record.id]?.isSteer ?? turnHasBegun)
+        let joins = kind == .user && (items[record.id].map { $0.isSteer == true } ?? turnHasBegun)
         if record.turnID != nil || kind == .agent { turnHasBegun = true }
         return show(.init(id: record.id, turnID: record.turnID, kind: kind, text: text, submissionID: message.submissionID,
                           isComplete: message.isComplete, isSteer: joins ? true : nil))
@@ -248,6 +263,7 @@ actor LegacyConversationBackend: AgentChatBackend {
     private var feed: AgentChatBroadcaster
     private var items = LegacyConversationItems()
     private var following: Task<Void, Never>?
+    private var submitting: Set<String> = []
 
     init(session: ConversationSession) {
         self.session = session
@@ -291,8 +307,10 @@ actor LegacyConversationBackend: AgentChatBackend {
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
         if let earlier = feed.rememberedResult(for: submission.submissionID) { return earlier }
         guard !feed.isEnded else { return .rejected(.ended) }
-        let isIdle = feed.snapshot.canStartTurn
+        let isIdle = feed.snapshot.canStartTurn && submitting.isSubset(of: [submission.submissionID])
         guard isIdle || submission.mode != nil else { return .rejected(.busy) }
+        submitting.insert(submission.submissionID)
+        defer { submitting.remove(submission.submissionID) }
         let outcome = await session.perform(.send(id: submission.submissionID, text: submission.text, files: submission.documents ?? [],
                                                   images: submission.images ?? [],
                                                   afterThisTurn: submission.mode == .queue && !isIdle))

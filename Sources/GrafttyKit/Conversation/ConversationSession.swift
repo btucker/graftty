@@ -163,7 +163,10 @@ public actor ConversationSession {
         let events = pending
         pending = []
         let change = deriver.apply(events)
-        events.forEach { recent.apply($0) }
+        for event in events {
+            if !recent.alreadyHolds(event) { event.idsToSendAgain.forEach { sends[$0] = nil } }
+            recent.apply(event)
+        }
         if !recordFollowers.isEmpty {
             let batch = ConversationRecordBatch(events: events, view: view)
             recordFollowers.values.forEach { $0.yield(batch) }
@@ -179,7 +182,7 @@ public actor ConversationSession {
         if let cursor, let feed = resume(cursor) { return feed }
         var page = ConversationPage(view: view, cursor: .init(binding: binding, sequence: sequence, token: ""))
         page.view.requests = []
-        let newest = ConversationWindow.newest(of: view, bytes: ConversationWindow.pageBytes - ConversationWindow.encodedSize(page) - Self.tokenBytes)
+        let newest = ConversationWindow.newest(of: view)
         let id = UUID()
         viewers[id] = Viewer(window: newest.window, keptSince: sequence)
         page.view.requests = newest.requests
@@ -188,9 +191,6 @@ public actor ConversationSession {
         page.readRowID = readRowID
         return .attached(page, attach(id))
     }
-
-    /// Room for the page's two tokens.
-    private static let tokenBytes = 200
 
     private func resume(_ cursor: ConversationCursor) -> ConversationFeed? {
         guard cursor.binding == binding, let (id, viewer) = viewer(holding: cursor.token),
@@ -203,7 +203,7 @@ public actor ConversationSession {
     public func earlier(_ token: String) -> ConversationPage? {
         publish()
         guard let (id, viewer) = viewer(holding: token), !viewer.window.isWhole else { return nil }
-        let earlier = viewer.window.earlier(of: view, bytes: ConversationWindow.pageBytes - 1000)
+        let earlier = viewer.window.earlier(of: view)
         viewers[id]?.window = earlier.window
         viewers[id]?.pages += 1
         // The device merges the page once it has this update. It never sees the ones it was not sent.
@@ -287,7 +287,8 @@ public actor ConversationSession {
         }
     }
 
-    /// A message that was sent before gets the same outcome, unless the agent refused it.
+    /// A message that was sent before gets the same outcome, unless the agent refused it or gave it back.
+    /// Also an uncertain one: sending it again could deliver it twice.
     private func send(_ command: ConversationCommand, id: String) async -> ConversationOutcome {
         if let earlier = sends[id] { return await earlier.value }
         let sending = Task { [connection] in await connection.perform(command) }
@@ -308,7 +309,8 @@ public actor ConversationSession {
             let outcome = await given.sending.value
             switch outcome {
             case _ where given.id == answerID: return outcome
-            case .accepted, .alreadyAnswered: return .alreadyAnswered(summary: ask(askID)?.answer ?? given.summary)
+            case .accepted: return .alreadyAnswered(summary: ask(askID)?.answer ?? given.summary)
+            case .alreadyAnswered(let summary): return .alreadyAnswered(summary: ask(askID)?.answer ?? summary)
             case .uncertain, .unknown: return .uncertain
             case .refused:
                 forget(given.sending, for: askID)
@@ -358,7 +360,8 @@ public actor ConversationSession {
     /// Only forward, because another device can report late.
     private func moveRead(to rowID: String) async -> ConversationOutcome {
         publish()
-        guard let place = view.place(ofRow: rowID) else { return .refused("This is no longer in the conversation.") }
+        guard view.place(ofRow: rowID) != nil else { return .refused("This is no longer in the conversation.") }
+        guard let rowID = view.readingRowID(for: rowID), let place = view.place(ofRow: rowID) else { return .accepted }
         let at = view.date(upTo: place)
         if let read {
             if let current = view.place(ofRow: read.rowID) {
@@ -395,9 +398,34 @@ public actor ConversationSession {
     public func detail(_ recordID: String, offset: Int) async -> Data? {
         guard offset >= 0 else { return nil }
         publish()
-        let isResultsRow = view.requests.contains { $0.rows.contains { $0.id == recordID && $0.isResults } }
-        guard let source = isResultsRow ? deriver.filesRecordID(ofResultsRow: recordID) : recordID else { return nil }
-        return await connection.detail(source, offset: offset).map { Data($0.prefix(Self.detailPartBytes)) }
+        guard view.requests.contains(where: { $0.rows.contains { $0.id == recordID && $0.isResults } }) else {
+            return await connection.detail(recordID, offset: offset).map { Data($0.prefix(Self.detailPartBytes)) }
+        }
+        return await diff(of: deriver.filesRecordIDs(ofResultsRow: recordID)).map { Data($0.dropFirst(offset).prefix(Self.detailPartBytes)) }
+    }
+
+    /// The whole diffs of these records, as one text.
+    private func diff(of recordIDs: [String]) async -> Data? {
+        var text: Data?
+        for id in recordIDs {
+            var diff = Data()
+            while let part = await connection.detail(id, offset: diff.count), !part.isEmpty { diff += part }
+            guard !diff.isEmpty else { continue }
+            if let end = text?.last, end != UInt8(ascii: "\n") { text?.append(UInt8(ascii: "\n")) }
+            text = (text ?? Data()) + diff
+        }
+        return text
+    }
+}
+
+private extension ConversationEvent {
+    /// The IDs of a message that reaches the agent only when it is sent again.
+    var idsToSendAgain: [String] {
+        guard case .record(let record) = self, case .message(let message) = record.body else { return [] }
+        switch message.delivery {
+        case .held, .failed(retrySafe: true): return [record.id, message.submissionID].compactMap { $0 }
+        case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: return []
+        }
     }
 }
 

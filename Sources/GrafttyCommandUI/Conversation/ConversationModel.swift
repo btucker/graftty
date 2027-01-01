@@ -73,6 +73,7 @@ public final class ConversationModel {
     /// the host already sends changes to rows that are still on their way.
     private enum Loading {
         case idle
+        case opening
         case asked(held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
         /// The page is here, and an update that came before it is not.
         case received(ConversationPage, held: [ConversationUpdate], waiting: [CheckedContinuation<Void, Never>])
@@ -98,11 +99,13 @@ public final class ConversationModel {
     public func open() async {
         following?.cancel()
         discardEarlier()
+        loading = .opening
         opens += 1
         let latest = opens
         if connection != .live { connection = .connecting }
         let feed = await client.open(cursor)
         guard latest == opens else { return }
+        loading = .idle
         switch feed {
         case .attached(let page, let updates):
             view = page.view
@@ -133,6 +136,13 @@ public final class ConversationModel {
         await client.perform(command)
     }
 
+    /// Whether the user has read this row, on any device.
+    public func isRead(_ rowID: String) -> Bool {
+        guard let row = view.place(ofRow: view.readingRowID(for: rowID) ?? rowID),
+              let read = readRowID.flatMap(view.place(ofRow:)) else { return false }
+        return row <= read
+    }
+
     public func detail(_ recordID: String, offset: Int) async -> Data? {
         await client.detail(recordID, offset)
     }
@@ -156,6 +166,7 @@ public final class ConversationModel {
                 waiting.forEach { $0.resume() }
                 if !fits { await reloadWhileFollowing() }
             }
+        case .opening: return
         case .asked, .received: await earlierLoaded()
         }
     }
@@ -169,7 +180,7 @@ public final class ConversationModel {
     private func earlierLoaded() async {
         await withCheckedContinuation { continuation in
             switch loading {
-            case .idle: continuation.resume()
+            case .idle, .opening: continuation.resume()
             case .asked(let held, let waiting): loading = .asked(held: held, waiting: waiting + [continuation])
             case .received(let page, let held, let waiting): loading = .received(page, held: held, waiting: waiting + [continuation])
             }
@@ -197,7 +208,7 @@ public final class ConversationModel {
     /// The host's next answer replaces or continues the view from `cursor`, so nothing held back is lost.
     private func discardEarlier() {
         switch loading {
-        case .idle: return
+        case .idle, .opening: return
         case .asked(_, let waiting), .received(_, _, let waiting):
             loading = .idle
             waiting.forEach { $0.resume() }
@@ -206,7 +217,7 @@ public final class ConversationModel {
 
     private func receive(_ update: ConversationUpdate) -> Bool {
         switch loading {
-        case .idle: return fold(update)
+        case .idle, .opening: return fold(update)
         case .asked(let held, let waiting):
             loading = .asked(held: held + [update], waiting: waiting)
             return true
@@ -217,19 +228,12 @@ public final class ConversationModel {
     }
 
     private func moveRead(to rowID: String) {
-        guard let place = place(ofRow: rowID) else {
-            if readRowID.flatMap(place(ofRow:)) == nil { readRowID = rowID }
+        guard let place = view.place(ofRow: rowID) else {
+            if readRowID.flatMap(view.place(ofRow:)) == nil { readRowID = rowID }
             return
         }
-        if let current = readRowID.flatMap(place(ofRow:)), !current.lexicographicallyPrecedes(place) { return }
+        if let current = readRowID.flatMap(view.place(ofRow:)), place <= current { return }
         readRowID = rowID
-    }
-
-    private func place(ofRow id: String) -> [Int]? {
-        for (index, request) in view.requests.enumerated().reversed() {
-            if let row = request.rows.lastIndex(where: { $0.id == id }) { return [index, row] }
-        }
-        return nil
     }
 
     private func fold(_ update: ConversationUpdate) -> Bool {

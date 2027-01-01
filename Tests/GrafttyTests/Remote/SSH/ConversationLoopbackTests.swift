@@ -34,22 +34,28 @@ struct ConversationLoopbackTests {
         func stop() { continuation.finish() }
     }
 
+    enum Operation: Sendable { case open, earlier, detail }
+
     private final class Host {
         static let binding = AgentChatBinding(agentID: "agent", assignmentID: "A", conversationID: "c")
+        private static let endpoint = AgentChatEndpoint(binding: binding, socketPath: "/tmp/unused.sock")
         let agent: Agent
         let store: TrustedPeerStore
         private let directory = URL.temporaryDirectory.appendingPathComponent("conversation-loopback-\(UUID())")
         private let hostKey = Curve25519.Signing.PrivateKey()
         private let server: DirectSSHHostServer
+        private let conversations: ConversationHost
         private var links: [DirectSSHHostConnection] = []
         private var port = 0
 
-        init(_ history: [ConversationEvent], servesNewChat: Bool = true) async throws {
+        init(_ history: [ConversationEvent], servesNewChat: Bool = true,
+             during: @escaping @Sendable (Operation, TrustedPeerStore) -> Void = { _, _ in }) async throws {
             let agent = Agent(history)
             self.agent = agent
-            store = TrustedPeerStore(directory: directory)
+            let store = TrustedPeerStore(directory: directory)
+            self.store = store
             let conversations = ConversationHost(connect: { _ in agent })
-            let endpoint = AgentChatEndpoint(binding: Self.binding, socketPath: "/tmp/unused.sock")
+            self.conversations = conversations
             server = DirectSSHHostServer(
                 hostKey: hostKey, trustedPeerStore: store, streamFactory: { _, _ in throw CancellationError() },
                 panesStateSubscribe: { _ in .init {} }, paneControlMutator: { _ in .ok },
@@ -58,7 +64,11 @@ struct ConversationLoopbackTests {
                         open: { .attached(AgentChatSnapshot(binding: Self.binding), AsyncStream { _ in }) },
                         submit: { _ in .accepted }, answer: { _, _, _ in true })
                     if servesNewChat, features.contains(.conversation) {
-                        connection.conversation = ConversationViewer(host: conversations, resolve: { .endpoint(endpoint) }).client
+                        let chat = ConversationViewer(host: conversations, resolve: { .endpoint(Self.endpoint) }).client
+                        connection.conversation = ConversationClient(
+                            open: { during(.open, store); return await chat.open($0) }, perform: chat.perform,
+                            earlier: { during(.earlier, store); return await chat.earlier($0) },
+                            detail: { during(.detail, store); return await chat.detail($0, $1) })
                     }
                     return connection
                 }, displayOwnershipStore: .init())
@@ -78,6 +88,10 @@ struct ConversationLoopbackTests {
             return .remote(worktreePath: "/repo/wt", agentID: "agent") { try await link.makeAgentChatClient() }
         }
 
+        func session() async throws -> ConversationSession {
+            try #require(try await conversations.session(for: Self.endpoint))
+        }
+
         func close() async {
             for link in links { await link.close() }
             await server.close()
@@ -85,8 +99,10 @@ struct ConversationLoopbackTests {
         }
     }
 
-    private func withHost(_ history: [ConversationEvent], servesNewChat: Bool = true, _ body: (Host) async throws -> Void) async throws {
-        let host = try await Host(history, servesNewChat: servesNewChat)
+    private func withHost(_ history: [ConversationEvent], servesNewChat: Bool = true,
+                          during: @escaping @Sendable (Operation, TrustedPeerStore) -> Void = { _, _ in },
+                          _ body: (Host) async throws -> Void) async throws {
+        let host = try await Host(history, servesNewChat: servesNewChat, during: during)
         do { try await body(host) } catch { await host.close(); throw error }
         await host.close()
     }
@@ -164,7 +180,9 @@ struct ConversationLoopbackTests {
         let history = Self.asking + (1...5).map { Self.message("a\($0)", big, turn: "t1") }
         try await withHost(history) { host in
             let device = try await host.device("phone", kind: .iphone)
-            guard case .attached(let page, _) = await device.open(nil) else { Issue.record("A paired device could not open Chat"); return }
+            guard case .attached(let page, let updates) = await device.open(nil) else { Issue.record("A paired device could not open Chat"); return }
+            // The channel closes when nobody holds its updates, and then every refusal below would prove nothing.
+            defer { withExtendedLifetime(updates) {} }
             let token = try #require(page.earlier)
             #expect(await device.detail("a1", 0) == Data("output".utf8))
 
@@ -175,6 +193,63 @@ struct ConversationLoopbackTests {
             guard case .unavailable = await device.open(nil) else { Issue.record("It could open Chat"); return }
             #expect(await host.agent.performed.isEmpty)
             #expect(await host.agent.detailsRead == 1)
+        }
+    }
+
+    @Test(arguments: [Operation.open, .earlier, .detail])
+    func aDeviceThatIsUnpairedDuringARequestGetsNoReply(_ operation: Operation) async throws {
+        let big = String(repeating: "x", count: 300_000)
+        let history = Self.asking + (1...5).map { Self.message("a\($0)", big, turn: "t1") }
+        try await withHost(history, during: { if $0 == operation { try? $1.remove(id: .init(value: "phone")) } }) { host in
+            let device = try await host.device("phone", kind: .iphone)
+            let feed = await device.open(nil)
+            defer { withExtendedLifetime(feed) {} }
+            if operation == .open {
+                guard case .unavailable = feed else { Issue.record("It could open Chat"); return }
+                return
+            }
+            guard case .attached(let page, _) = feed else { Issue.record("A paired device could not open Chat"); return }
+            if operation == .earlier {
+                let token = try #require(page.earlier)
+                #expect(await device.earlier(token) == nil)
+            } else {
+                #expect(await device.detail("a1", 0) == nil)
+                #expect(await host.agent.detailsRead == 1)
+            }
+        }
+    }
+
+    @Test func updatesStopWhenADeviceIsNoLongerPaired() async throws {
+        try await withHost(Self.asking) { host in
+            let device = try await host.device("phone", kind: .iphone)
+            guard case .attached(_, let updates) = await device.open(nil) else { Issue.record("A paired device could not open Chat"); return }
+            var iterator = updates.makeAsyncIterator()
+            host.agent.emit(Self.message("a1", "Before", turn: "t1"))
+            #expect(await iterator.next() != nil)
+            try host.store.remove(id: .init(value: "phone"))
+            host.agent.emit(Self.message("a2", "After", turn: "t1"))
+            #expect(await iterator.next() == nil)
+        }
+    }
+
+    @Test func aDeviceThatMissedManyUpdatesReceivesThemAll() async throws {
+        let count = 600
+        let history = Self.asking + (1...count).map { Self.message("a\($0)", "\($0)", turn: "t1") }
+        try await withHost(history) { host in
+            let device = try await host.device("phone", kind: .iphone)
+            guard case .attached(let page, _) = await device.open(nil) else { Issue.record("It could not open Chat"); return }
+            let session = try await host.session()
+            for row in 1...count { #expect(await session.perform(.read(rowID: "a\(row)")) == .accepted) }
+
+            guard case .resumed(let updates) = await device.open(page.cursor) else { Issue.record("It could not resume"); return }
+            // Only a device that is too busy to read at once falls behind. After 250 ms the channel closes.
+            try await Task.sleep(for: .milliseconds(50))
+            var received = 0
+            for await _ in updates {
+                received += 1
+                if received == count { break }
+            }
+            #expect(received == count)
         }
     }
 

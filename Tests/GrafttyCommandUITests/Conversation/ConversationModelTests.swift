@@ -208,6 +208,36 @@ struct ConversationModelTests {
         #expect(text(model) == "Hi there")
     }
 
+    @Test func anEarlierPageIsNotMixedIntoAConversationThatOpensAgain() async {
+        var page = Self.page("Hi", sequence: 3)
+        page.earlier = "k"
+        let shown = page
+        let (opened, opening) = AsyncStream<CheckedContinuation<ConversationFeed, Never>>.makeStream()
+        var client = Host([]).client
+        client.open = { cursor in
+            if cursor == nil { return .attached(shown, AsyncStream { _ in }) }
+            return await withCheckedContinuation { _ = opening.yield($0) }
+        }
+        let (released, release) = AsyncStream<Void>.makeStream()
+        client.earlier = { _ in
+            for await _ in released {}
+            return await Self.earlierPage(sequence: 3)
+        }
+        let model = ConversationModel(client: client)
+        await model.open()
+        let reopen = Task { await model.open() }
+        var openings = opened.makeAsyncIterator()
+        let reply = await openings.next()
+        let load = Task { await model.loadEarlier() }
+        for _ in 0..<200 { await Task.yield() }
+        reply?.resume(returning: .attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in }))
+        await reopen.value
+        release.finish()
+        await load.value
+        #expect(model.view.requests.map(\.id) == ["u"])
+        #expect(text(model) == "Hi there")
+    }
+
     @Test func thereIsNoEarlierPageToAdd() async {
         let (model, feed, asked) = await splitRequest()
         var replies = asked.makeAsyncIterator()
@@ -219,6 +249,23 @@ struct ConversationModelTests {
         reply?.resume(returning: nil)
         await load.value
         #expect(text(model) == "Hi!")
+    }
+
+    @Test func resultsAreReadOnceTheRowBeforeThemIs() async {
+        let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
+        var page = Self.page("Hi", sequence: 3)
+        page.view.requests[0].rows += [.init(id: "u-results", content: .results([]))]
+        let model = ConversationModel(client: Host([.attached(page, updates)]).client)
+        await model.open()
+        #expect(model.isRead("a"))
+        #expect(model.isRead("u-results"))
+        let row = ConversationRow(id: "b", content: .message(.init(id: "b", actor: .agent, body: .message(.init(text: "New")))))
+        feed.yield(.init(sequence: 4, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [.upsert(row, after: "a")])])))
+        await until { model.view.requests[0].rows.count == 3 }
+        #expect(model.isRead("a"))
+        #expect(!model.isRead("b"))
+        #expect(!model.isRead("u-results"))
+        #expect(!model.isRead("nothing"))
     }
 
     @Test func theReadPositionFollowsOtherDevicesAndOnlyForward() async {

@@ -43,13 +43,11 @@ public struct ConversationDeriver: Sendable {
         return publish()
     }
 
-    /// The newest record of the files that a request changed, by its results row. Nil when nothing is changed.
-    public func filesRecordID(ofResultsRow rowID: String) -> String? {
-        let request = requests.last { $0.shown != nil && $0.resultsRowID == rowID }
-        let newest = request?.entries.last { entry in
-            if case .result(let result) = entry.record.body { result.kind == .files } else { false }
-        }
-        return newest?.isVisible == true ? newest?.record.id : nil
+    /// The records of the changed files that a results row shows, oldest first.
+    public func filesRecordIDs(ofResultsRow rowID: String) -> [String] {
+        guard let request = requests.last(where: { $0.shown != nil && $0.resultsRowID == rowID }) else { return [] }
+        let files = Set(request.latestResults().filter { $0.result.kind == .files }.map(\.record.id))
+        return request.entries.map(\.record.id).filter(files.contains)
     }
 
     // MARK: Turns
@@ -774,9 +772,9 @@ private extension DerivedRequest {
         return unchanged
     }
 
-    private struct DatedResult { var result: ConversationResult; var record: ConversationRecord }
+    struct DatedResult { var result: ConversationResult; var record: ConversationRecord }
 
-    private func latestResults() -> [DatedResult] {
+    func latestResults() -> [DatedResult] {
         var results: [DatedResult] = []
         for entry in entries where entry.isVisible {
             guard case .result(let result) = entry.record.body else { continue }
