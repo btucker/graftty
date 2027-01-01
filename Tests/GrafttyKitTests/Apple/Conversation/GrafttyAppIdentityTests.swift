@@ -23,7 +23,7 @@ struct GrafttyAppIdentityTests {
         }
     }
 
-    @Test("@spec CHAT-2.2: If the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.")
+    @Test("@spec CHAT-2.2: While the helper belongs to a release build, if the files of a copy of the Graftty app differ from the original when the copy connects, then the helper shall refuse it, even when the copy was signed again.")
     func changedCopiesAreRefused() async throws {
         try await withHelper { helper in
             let changedPage = try helper.app.copy(to: helper.directory.appendingPathComponent("Page.app"))
@@ -229,7 +229,7 @@ struct GrafttyAppIdentityTests {
         }
     }
 
-    @Test("@spec CHAT-2.4: When the helper decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.")
+    @Test("@spec CHAT-2.4: While the helper belongs to a release build, when it decides whether a process is the Graftty app, it shall use nothing that an agent receives through its environment, arguments or files.")
     func theHelpersEnvironmentChangesNothing() async throws {
         try await withHelper { helper in
             var environment = ProcessInfo.processInfo.environment
