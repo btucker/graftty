@@ -67,7 +67,7 @@ struct BreadcrumbBar: View {
             .modifier(WorkspaceControlGlass())
             .layoutPriority(2)
 
-            HeaderFormLayout(forms: forms, shownIndex: formIndex) {
+            HeaderFormLayout(forms: forms, shownIndex: formIndex, isNarrow: isNarrow) {
                 HStack(spacing: 8) {
                     historyButton { nameLabel(form.name) }
                     ForEach(form.chips, id: \.self) { chip($0).worktreeHeaderWashText().layoutPriority(1) }
@@ -144,9 +144,7 @@ struct BreadcrumbBar: View {
         .animation(.easeInOut(duration: 0.25), value: sidebarHidden)
     }
 
-    private var forms: [HeaderForm] {
-        HeaderForm.all(isNarrow: isNarrow, hasPullRequest: prInfo != nil, portCount: portChips.all.count)
-    }
+    private var forms: [HeaderForm] { HeaderForm.all(hasPullRequest: prInfo != nil, portCount: portChips.all.count) }
 
     /// The only form that is built to be seen, so no chip is cut off or clickable while hidden.
     private var form: HeaderForm {
@@ -154,7 +152,11 @@ struct BreadcrumbBar: View {
         return forms[min(formIndex, forms.count - 1)]
     }
 
-    @ViewBuilder private func chip(_ chip: HeaderForm.Chip) -> some View {
+    private func chip(_ chip: HeaderForm.Chip) -> some View {
+        chipContent(chip).countsBuilds(of: .chip(chip))
+    }
+
+    @ViewBuilder private func chipContent(_ chip: HeaderForm.Chip) -> some View {
         switch chip {
         case .pullRequest:
             if let prInfo {
@@ -174,9 +176,9 @@ struct BreadcrumbBar: View {
 
     @ViewBuilder private func nameLabel(_ name: HeaderForm.Name) -> some View {
         switch name {
-        case .withProject: breadcrumbLabel(showsProject: true)
-        case .worktree: breadcrumbLabel(showsProject: false)
-        case .short: shortLabel
+        case .withProject: breadcrumbLabel(showsProject: true).countsBuilds(of: .name(name))
+        case .worktree: breadcrumbLabel(showsProject: false).countsBuilds(of: .name(name))
+        case .short: shortLabel.countsBuilds(of: .name(name))
         }
     }
 
@@ -345,27 +347,29 @@ struct BreadcrumbBar: View {
 }
 
 /// What the header shows of the names, and which chips stand beside them.
-private struct HeaderForm: Equatable {
+struct HeaderForm: Equatable {
     enum Name { case withProject, worktree, short }
     enum Chip { case pullRequest, ports, foldedPorts, foldedAll, foldedIcon }
     enum Piece: Hashable { case name(Name), chip(Chip) }
 
     let name: Name
     let chips: [Chip]
+    /// Not for a header narrower than 560 points, even where it fits.
+    var needsWideHeader = false
 
     /// Every form, the fullest first. The project name shows only while everything fits whole.
     /// The worktree's icon goes before any chip does, and then its name shortens to about a letter.
-    static func all(isNarrow: Bool, hasPullRequest: Bool, portCount: Int) -> [HeaderForm] {
+    static func all(hasPullRequest: Bool, portCount: Int) -> [HeaderForm] {
         let pullRequest: [Chip] = hasPullRequest ? [.pullRequest] : []
         let whole = pullRequest + (portCount > 0 ? [.ports] : [])
-        guard !whole.isEmpty else {
-            return (isNarrow ? [] : [.init(name: .withProject, chips: [])]) + [.init(name: .worktree, chips: []), .init(name: .short, chips: [])]
+        var chips = [whole]
+        if portCount > 1 { chips.append(pullRequest + [.foldedPorts]) }
+        if !whole.isEmpty { chips += [[.foldedAll], [.foldedIcon]] }
+        func forms(_ name: Name, _ chips: [[Chip]]) -> [HeaderForm] {
+            chips.map { .init(name: name, chips: $0, needsWideHeader: name == .withProject || portCount > 1 && $0 == whole) }
         }
-        let chips = (isNarrow && portCount > 1 ? [] : [whole]) + (portCount > 1 ? [pullRequest + [.foldedPorts]] : []) + [[.foldedAll], [.foldedIcon]]
-        return (isNarrow ? [] : [.init(name: .withProject, chips: whole)])
-            + chips.map { .init(name: .worktree, chips: $0) }
-            // Only a header too narrow for the smallest window goes without chips.
-            + (chips + [[]]).map { .init(name: .short, chips: $0) }
+        // Only a header too narrow for the smallest window goes without chips.
+        return forms(.withProject, [whole]) + forms(.worktree, chips) + forms(.short, chips + (whole.isEmpty ? [] : [[]]))
     }
 
     static func pieces(of forms: [HeaderForm]) -> [Piece] {
@@ -380,10 +384,11 @@ private struct HeaderPieceKey: LayoutValueKey {
 
 /// Lays out the shown form, its first subview, and finds the first form that fits the offered width.
 /// It reports that form's index as the width of its second subview. The others are the pieces it
-/// measures, each once until the content changes.
+/// measures. A resize measures none again until the form changes.
 private struct HeaderFormLayout: Layout {
     let forms: [HeaderForm]
     let shownIndex: Int
+    let isNarrow: Bool
 
     /// The narrowest and the full width of each piece.
     typealias Cache = [HeaderForm.Piece: ClosedRange<CGFloat>]
@@ -410,6 +415,9 @@ private struct HeaderFormLayout: Layout {
         guard cache.isEmpty else { return }
         for subview in subviews {
             guard let piece = subview[HeaderPieceKey.self] else { continue }
+            #if DEBUG
+            HeaderWork.measured.append(piece)
+            #endif
             let full = subview.sizeThatFits(.unspecified).width
             // Only the worktree's name shortens.
             let shortens = piece == .name(.worktree) || piece == .name(.short)
@@ -424,6 +432,44 @@ private struct HeaderFormLayout: Layout {
     }
 
     private func fittingIndex(_ width: CGFloat?, _ cache: Cache) -> Int {
-        forms.firstIndex { range(of: $0, cache).lowerBound <= width ?? .infinity } ?? forms.count - 1
+        forms.firstIndex { !(isNarrow && $0.needsWideHeader) && range(of: $0, cache).lowerBound <= width ?? .infinity } ?? forms.count - 1
+    }
+}
+
+#if DEBUG
+/// The names and chips that the header builds and measures, for its tests.
+enum HeaderWork {
+    nonisolated(unsafe) static var built: [HeaderForm.Piece] = []
+    nonisolated(unsafe) static var measured: [HeaderForm.Piece] = []
+
+    /// Made once for each view that SwiftUI builds, since it is that view's state.
+    final class Mark: ObservableObject {
+        init(_ piece: HeaderForm.Piece) { built.append(piece) }
+    }
+}
+
+private struct HeaderWorkMark<Content: View>: View {
+    @StateObject private var mark: HeaderWork.Mark
+    private let content: Content
+
+    init(_ piece: HeaderForm.Piece, content: Content) {
+        _mark = StateObject(wrappedValue: HeaderWork.Mark(piece))
+        self.content = content
+    }
+
+    var body: some View {
+        let _ = mark
+        content
+    }
+}
+#endif
+
+private extension View {
+    func countsBuilds(of piece: HeaderForm.Piece) -> some View {
+        #if DEBUG
+        HeaderWorkMark(piece, content: self)
+        #else
+        self
+        #endif
     }
 }

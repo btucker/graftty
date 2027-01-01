@@ -152,19 +152,20 @@ struct BreadcrumbBarTests {
         return window
     }
 
-    /// Reads a value until three readings in a row are the same.
+    /// Reads a value until three readings in a row are the same. The limit is a number of readings, so that a slow machine only takes longer.
     private func settled<Value>(_ read: () throws -> Value, isSame: (Value, Value) -> Bool) async throws -> Value {
         var last = try read(), unchanged = 0
-        let deadline = ContinuousClock.now + .seconds(10)
-        while unchanged < 2 {
-            try #require(ContinuousClock.now < deadline, "The header never settled")
+        for _ in 0..<500 {
             try await Task.sleep(for: .milliseconds(2))
             let next = try read()
             unchanged = isSame(last, next) ? unchanged + 1 : 0
             last = next
+            if unchanged == 2 { return last }
         }
-        return last
+        throw NeverSettled()
     }
+
+    private struct NeverSettled: Error {}
 
     private func makeWindow(width: CGFloat, height: CGFloat, isDark: Bool) -> NSWindow {
         _ = NSApplication.shared
@@ -197,12 +198,15 @@ struct BreadcrumbBarTests {
         /// Shows this header, or only changes the width, and reads it once it has stopped changing. A header is always
         /// built new: SwiftUI can keep an element's old accessibility size when its content changes.
         func show(_ bar: BreadcrumbBar? = nil, width: CGFloat) async throws -> Shown {
-            if let bar {
-                host.rootView = AnyView(bar.background(bar.theme.background).frame(maxWidth: .infinity).id(UUID())
-                    .environment(\.accessibilityEnabled, true).environment(\.colorScheme, bar.theme.isDark ? .dark : .light))
-            }
-            window.setContentSize(NSSize(width: width, height: 44))
+            if let bar { place(bar, width: width) } else { resize(to: width) }
             return try await tests.settled { self.read() } isSame: { !$1.frames.isEmpty && $0 == $1 }
+        }
+
+        /// Builds this header in one layout pass.
+        @discardableResult func place(_ bar: BreadcrumbBar, width: CGFloat) -> Shown {
+            host.rootView = AnyView(bar.background(bar.theme.background).frame(maxWidth: .infinity).id(UUID())
+                .environment(\.accessibilityEnabled, true).environment(\.colorScheme, bar.theme.isDark ? .dark : .light))
+            return resize(to: width)
         }
 
         /// Changes the width as a live resize does, in one layout pass.
@@ -464,19 +468,36 @@ struct BreadcrumbBarTests {
         }
     }
 
-    @Test("@spec LAYOUT-1.28: While the user resizes the Mac window, the application shall lay out its header again without building it again, in less than 5 milliseconds of processor time at a typical step, and shall show the form for the new width in the same pass.",
+    @Test("@spec LAYOUT-1.28: While the user resizes the Mac window, the application shall lay out its header again without building any of its names and chips again, shall build only the newly shown ones when the header changes form, and shall show the form for the new width in the same pass.",
           arguments: [480.0, 560, 700, 900], [false, true])
     func resizingDoesNotRebuildTheHeader(width: Double, showsWebActivity: Bool) async throws {
         let stage = Stage(self)
         defer { stage.close() }
         let bar = fullBar(worktreePath: try worktreeWithPreview(), webActivity: showsWebActivity ? .temporary : nil)
-        _ = try await stage.show(bar, width: width)
-        let steps = (1...41).map { step in
-            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            stage.resize(to: width + Double(step % 2))
-            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
+        var shown = try await stage.show(bar, width: width)
+        /// Resizes in one pass. Nothing else can build a header meanwhile.
+        func work(at width: CGFloat) -> (built: [HeaderForm.Piece], measured: [HeaderForm.Piece]) {
+            HeaderWork.built = []
+            HeaderWork.measured = []
+            shown = stage.resize(to: width)
+            return (HeaderWork.built, HeaderWork.measured)
         }
-        #expect(steps.sorted()[20] < 5, "\(steps)")
+
+        // These widths all take the same form.
+        for step in 1...12 {
+            let work = work(at: width + Double(step % 4))
+            #expect(work.built.isEmpty && work.measured.isEmpty, "\(work) at step \(step)")
+        }
+
+        for next in [1300, 700, 570, 480, 400, 330, 480, 700, 1300, 480, 1300, 550, width] {
+            let before = visibleChips(in: shown), built = work(at: next).built, now = visibleChips(in: shown)
+            let chips = built.compactMap { if case .chip(let chip) = $0 { chip == .foldedIcon ? .foldedAll : chip } else { nil } }
+            #expect(now.subtracting(before).isSubset(of: chips) && now.isSuperset(of: chips), "\(built) from \(before) to \(now) at \(next)")
+            // None that was shown already, except that the one chip for everything may drop its number.
+            #expect(before.subtracting([.foldedAll]).isDisjoint(with: chips) && Set(chips).count == chips.count, "\(built) from \(before) at \(next)")
+            // At most the name that is shown now.
+            #expect(built.count - chips.count <= 1, "\(built) at \(next)")
+        }
 
         // At once the same as a header built at the new width, whatever form it had before.
         for next in [1300, width, 330, width] {
@@ -486,6 +507,15 @@ struct BreadcrumbBarTests {
                 #expect(resized[name] == built[name], "\(name) at \(next)")
             }
         }
+    }
+
+    private func visibleChips(in shown: Shown) -> Set<HeaderForm.Chip> {
+        var chips: Set<HeaderForm.Chip> = []
+        if shown["header.pr"] != nil { chips.insert(.pullRequest) }
+        if shown[Self.portLabels[0]] != nil { chips.insert(.ports) }
+        // `foldedAll` also stands for `foldedIcon`, which has the same name.
+        if let folded = shown.folded { chips.insert(folded == "2 ports" ? .foldedPorts : .foldedAll) }
+        return chips
     }
 
     private func snapshot(_ window: NSWindow, in rect: NSRect? = nil) throws -> NSBitmapImageRep {
@@ -527,8 +557,7 @@ struct BreadcrumbBarTests {
                 return ((0..<bitmap.pixelsWide).filter { (bitmap.colorAt(x: $0, y: 0)?.usingColorSpace(.sRGB)?.redComponent ?? 0) > 0.9 }, bitmap.pixelsWide / Int(width))
             }
             var (marked, scale) = try row()
-            let deadline = ContinuousClock.now + .seconds(5)
-            while marked.isEmpty, ContinuousClock.now < deadline {
+            for _ in 0..<100 where marked.isEmpty {
                 try await Task.sleep(for: .milliseconds(10))
                 (marked, scale) = try row()
             }

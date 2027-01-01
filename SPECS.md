@@ -62,7 +62,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.27** While connected browsers show as Web activity in the Mac window header, the application shall keep the Web activity button whole, before the Agent view switch and clear of the names and chips, and shall show its words only where the names and chips are whole.
 
-**LAYOUT-1.28** While the user resizes the Mac window, the application shall lay out its header again without building it again, in less than 5 milliseconds of processor time at a typical step, and shall show the form for the new width in the same pass.
+**LAYOUT-1.28** While the user resizes the Mac window, the application shall lay out its header again without building any of its names and chips again, shall build only the newly shown ones when the header changes form, and shall show the form for the new width in the same pass.
 
 ### LAYOUT-2.x — Sidebar — Repository List
 
