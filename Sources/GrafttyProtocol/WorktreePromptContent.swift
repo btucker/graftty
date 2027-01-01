@@ -47,6 +47,18 @@ public enum WorktreePromptContent {
                      opening: builtinOpenings[""] ?? sharedOpening, keepsNotices: true)
     }
 
+    /// An agent's own name, or its worktree's when the name is a generated one.
+    public static func senderName(_ address: String?) -> String? {
+        guard let address, !address.isEmpty else { return nil }
+        // Only a path is an address. A session outside Graftty has a title, which can hold any character.
+        guard address.hasPrefix("/") else { return address }
+        let components = address.split(separator: "#", maxSplits: 1)
+        if components.count == 2, components[1].range(of: #"^(codex|claude|antigravity)-[0-9a-f]+$"#, options: .regularExpression) == nil {
+            return String(components[1])
+        }
+        return components[0].split(separator: "/").last.map(String.init)
+    }
+
     /// A message in the envelope that names the agent it came from.
     public static func peerMessage(from sender: String?, text: String) -> String {
         let attribute = sender.map { " agent=\"\(escapeAttribute($0))\"" } ?? ""
