@@ -269,14 +269,16 @@ struct ConversationRequestEndTests {
             host.cacheDisplay(in: host.bounds, to: bitmap)
             return bitmap.tiffRepresentation
         }
-        try await Task.sleep(for: .milliseconds(200))
-        let first = try picture()
-        var moved = false
-        for _ in 0 ..< 30 where !moved {
+        let picturesInARound = Int(ConversationMotion.dotRound / 0.05) + 1
+        var last = try picture()
+        var unchanged = 0
+        for _ in 0 ..< 3 * picturesInARound where unchanged < picturesInARound {
             try await Task.sleep(for: .milliseconds(50))
-            moved = try picture() != first
+            let next = try picture()
+            unchanged = next == last ? unchanged + 1 : 0
+            last = next
         }
-        #expect(moved == !reduceMotion)
+        #expect((unchanged == picturesInARound) == reduceMotion)
     }
 }
 #endif
