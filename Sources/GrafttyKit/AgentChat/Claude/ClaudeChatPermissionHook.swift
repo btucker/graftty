@@ -18,6 +18,7 @@ public struct ClaudeChatPermissionHook {
     /// How long to look for the host when Claude shows no dialog.
     static let unreachableLimit: TimeInterval = 5
     static let inputValueLimit = 4_096
+    static let wholeInputLimit = 256 * 1024
 
     private let send: (NotificationMessage) throws -> ResponseMessage
     private let sleep: (TimeInterval) -> Void
@@ -78,6 +79,8 @@ public struct ClaudeChatPermissionHook {
                                      toolInput: input, hookPID: hookPID, questions: questions)
         request.toolCallKey = AgentStopHookFilter.toolCallKey(stdinJSON: payload)
         request.subagentID = payload["agent_id"] as? String
+        let whole = try? JSONSerialization.data(withJSONObject: toolInput, options: .sortedKeys)
+        request.wholeInput = whole.flatMap { $0.count <= wholeInputLimit ? $0 : nil }
         return request
     }
 

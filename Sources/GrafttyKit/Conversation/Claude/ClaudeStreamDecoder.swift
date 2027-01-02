@@ -56,8 +56,7 @@ struct ClaudeStreamDecoder {
     private static let silentBlocks: Set<String> = ["thinking", "redacted_thinking"]
 
     private var settings = ConversationSettings(
-        modes: [.init(id: "default", label: "Ask first"), .init(id: "acceptEdits", label: "Accept edits"),
-                .init(id: "plan", label: "Plan first"), .init(id: "auto", label: "Auto")],
+        modes: ClaudeStream.modes,
         capabilities: ["stop", "stopTask", "setModel", "setEffort", "setMode"])
     /// The step whose whole output or diff to keep. Its record has only the end of it.
     var detailedRecordID: String?
@@ -65,6 +64,7 @@ struct ClaudeStreamDecoder {
     private var folder: String?
     private var turnID: String?
     private var lastTurnID: String?
+    var isInTurn: Bool { turnID != nil }
     /// The `error` of Claude's newest message in this turn.
     private var error: String?
     /// The usage limit that Claude is at. Claude reports it only when it changes.
@@ -782,7 +782,7 @@ struct ClaudeStreamDecoder {
         return events + [.record(.init(id: id, turnID: turnID, actor: .agent, at: at, body: .notice(.init(text: text, technicalDetail: detail))))]
     }
 
-    private static func date(_ text: Any?) -> Date? {
+    static func date(_ text: Any?) -> Date? {
         (text as? String).flatMap { try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
     }
 }
