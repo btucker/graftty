@@ -65,6 +65,8 @@ public enum AgentHookAttentionAction: Sendable, Equatable {
 public enum AgentPromptEnd: Sendable, Equatable {
     /// Nil matches only a prompt whose tool call is unknown.
     case toolCall(String?)
+    /// Also ends what a Claude in Chat waits for, which no hook can tell.
+    case processEnded
     case all
 }
 
