@@ -475,6 +475,7 @@ extension RemoteProjectEnvironment {
         init(directory: URL, environment: [String: String]) throws {
             var environment = environment
             environment["GRAFTTY_CODEX_CONFIG_ADMIN"] = "1"
+            environment["GIT_TERMINAL_PROMPT"] = "0"
             let child = try DuplexSubprocess(executable: URL(fileURLWithPath: "/bin/sh"),
                 arguments: ["-c", #"cd "$1" && exec codex app-server --listen stdio://"#, "graftty", directory.path],
                 environment: environment)

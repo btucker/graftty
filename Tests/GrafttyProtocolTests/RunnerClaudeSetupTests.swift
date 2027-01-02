@@ -41,6 +41,40 @@ struct RunnerClaudeSetupTests {
         #expect(closed == [export, upload])
     }
 
+    @Test func legacySetupFailuresKeepOnlyKnownHints() {
+        let output = "/private/example token=fixture"
+        let agent = ProjectSetupFailure.checkoutMessage(code: "project-setup-failed",
+            message: "/bin/bash failed.\nGRAFTTY_AGENT_INSTALL:agy: " + output)
+        #expect(agent.contains("Antigravity agent setup") && agent.contains("reuse"))
+        #expect(!agent.contains(output))
+        let update = ProjectSetupFailure.checkoutMessage(code: "project-setup-failed",
+            message: "Update Graftty on \(output) to copy committed history.")
+        #expect(update == "Update Graftty on the source host to copy committed history.")
+        let denied = ProjectSetupFailure.checkoutMessage(code: "setup-forbidden", message: output)
+        #expect(denied.contains("permission") && !denied.contains(output))
+    }
+
+    @Test(arguments: [ProjectSetupFailure.Stage.agent, .skills, .plugins, .inventory])
+    func configurationFailureUsesOnlyTheStageCode(stage: ProjectSetupFailure.Stage) throws {
+        let failure = ProjectSetupFailure(stage, provider: .claude, timedOut: true)
+        guard case .error(let code, _, _, _) = failure.response else { Issue.record("Missing error"); return }
+        let decoded = ProjectSetupFailure.configuration(code: code, message: "/private/example token=fixture",
+                                                        fallback: .init(.transfer))
+        #expect(decoded.stage == stage && decoded.provider == .claude && decoded.timedOut)
+        #expect(!decoded.localizedDescription.contains("fixture"))
+    }
+
+    @Test func disconnectedSourceDoesNotImplicateAuthor() async throws {
+        do {
+            _ = try await RunnerClaudeSetup.copyEnvironment(repositoryID: "source", destinationID: "dest",
+                origin: "origin", provider: nil, source: { _ in throw URLError(.networkConnectionLost) },
+                destination: { _ in .ok })
+            Issue.record("Missing connection failure")
+        } catch let error as ProjectSetupFailure {
+            #expect(error.stage == .transfer)
+        }
+    }
+
     @Test("@spec REMOTE-28.26: When copying a Claude profile to a runner, the application shall return the source's list of skipped skills to the client and send the runner only the profile size and digest.")
     func copyReturnsSkippedSkillsWithoutForwardingThem() async throws {
         let skipped = [ClaudeProfileSkippedSkill(name: "broken", reason: "Skill link escapes approved skill roots")]

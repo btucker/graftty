@@ -96,6 +96,7 @@ public final class ProjectSetupSessions {
                        containers: [String: PreparedDevContainer] = [:], generations: [String: UUID] = [:], admittedAt: [String: Date] = [:],
                        backupClientIdentity: (@Sendable () throws -> RemoteIdentityPublicKey)? = nil,
                        register: @MainActor (String) async throws -> RemoteRepositoryInfo) async -> WorktreeManagementResponse {
+        let profileChunk = action.chunkID.flatMap { sessions[$0]?.profileInfo } != nil
         do {
             try Task.checkCancellation()
             if let id = action.chunkID, let stage = sessions[id], let path = stage.worktree,
@@ -226,6 +227,13 @@ public final class ProjectSetupSessions {
         } catch let failure as ProjectSetupFailure {
             return failure.response
         } catch {
+            if profileChunk { return ProjectSetupFailure(.transfer).response }
+            switch action {
+            case .claudeProfile: return ProjectSetupFailure(.profile).response
+            case .exportEnvironment(_, _, let provider): return ProjectSetupFailure(.export, provider: provider).response
+            case .receiveEnvironment, .installEnvironment: return ProjectSetupFailure(.transfer).response
+            default: break
+            }
             return .error(code: "project-setup-failed", message: LinuxHostSetupError.message(for: error), forceAllowed: false, shortStatus: nil)
         }
     }

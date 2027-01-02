@@ -47,7 +47,7 @@ struct RemoteProjectEnvironmentTests {
         #!/bin/sh
         case "$*" in
           "app-server --listen stdio://")
-            [ "$GRAFTTY_CODEX_CONFIG_ADMIN" = 1 ] || exit 1
+            [ "$GRAFTTY_CODEX_CONFIG_ADMIN" = 1 ] && [ "$GIT_TERMINAL_PROMPT" = 0 ] || exit 1
             read -r init
             echo '{"id":1,"result":{}}'
             read -r initialized

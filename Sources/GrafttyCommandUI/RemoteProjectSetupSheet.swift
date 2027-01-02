@@ -14,6 +14,12 @@ public struct RemoteProjectSetupSheet: View {
             self.repositoryID = repositoryID
             self.open = open
         }
+
+        @MainActor func openConfiguration() async throws -> ProjectSetupSend {
+            do { return try await open() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ProjectSetupFailure(.transfer) }
+        }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -228,9 +234,8 @@ public struct RemoteProjectSetupSheet: View {
         if case .error(let code, _, _, _) = start, ["malformed-request", "setup-unavailable"].contains(code) {
             // Older hosts can still perform their original noninteractive clone.
             let legacy = try await send(.setupProject(setup))
-            if case .error(let code, let message, let force, let status) = legacy, code != "malformed-request" {
-                return .error(code: code, message: "Update Graftty on \(host) to use interactive sign-in.\n" + message,
-                              forceAllowed: force, shortStatus: status)
+            if case .error(let code, let message, _, _) = legacy {
+                throw ProjectSetupFailure.legacyClone(code: code, message: message)
             }
             return legacy
         }
@@ -256,7 +261,7 @@ public struct RemoteProjectSetupSheet: View {
         }
         guard supported else { return [] }
         return try await RunnerClaudeSetup.copy(repositoryID: source.repositoryID, destinationID: repository.id,
-            origin: origin, source: source.open(), destination: destination)
+            origin: origin, source: source.openConfiguration(), destination: destination)
     }
 
     @MainActor public static func configure(to repository: RemoteRepositoryInfo, from source: CopySource,
@@ -265,7 +270,7 @@ public struct RemoteProjectSetupSheet: View {
                                             destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         var skipped: [ClaudeProfileSkippedSkill] = []
         if repository.supportsRunnerEnvironment == true {
-            let send = try await source.open()
+            let send = try await source.openConfiguration()
             let selected: [TeamHookRuntime?] = providers.isEmpty ? [nil] : TeamHookRuntime.allCases.filter(providers.contains)
             for provider in selected {
                 skipped += try await RunnerClaudeSetup.copyEnvironment(repositoryID: source.repositoryID, destinationID: repository.id,
@@ -334,7 +339,8 @@ public struct RemoteProjectSetupSheet: View {
             if preparedOrigin != nil {
                 self.error = ProjectSetupFailure.configurationMessage(error) + " Retry configuration to reuse the checkout."
             } else {
-                self.error = "Couldn’t prepare the checkout. Check the connection and retry setup."
+                self.error = (error as? ProjectSetupFailure)?.localizedDescription
+                    ?? "Couldn’t prepare the checkout. Check the connection and retry setup."
             }
         }
     }

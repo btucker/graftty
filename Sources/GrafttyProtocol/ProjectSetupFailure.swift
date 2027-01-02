@@ -2,7 +2,7 @@ import Foundation
 
 package struct ProjectSetupFailure: LocalizedError {
     package enum Stage: String {
-        case sourceAuthor, author, agent, skills, inventory, plugins, profile, export, transfer, configuration, incompatible
+        case sourceAuthor, author, agent, skills, inventory, plugins, profile, export, transfer, configuration, incompatible, permission, interactiveSignIn
     }
 
     let stage: Stage
@@ -22,15 +22,25 @@ package struct ProjectSetupFailure: LocalizedError {
 
     // Only carry known stages and runtimes across the channel. Older peers
     // send arbitrary command output in the message.
-    private init?(code: String) {
+    private init?(code: String, message: String) {
+        if code == "setup-forbidden" {
+            self.init(.permission)
+            return
+        }
+        if code == "project-setup-failed", let agent = TeamHookRuntime.allCases.first(where: {
+            message.contains("GRAFTTY_AGENT_INSTALL:\($0.executable):")
+        }) {
+            self.init(.agent, provider: agent)
+            return
+        }
         let parts = code.components(separatedBy: ".")
         guard parts.count == 4, parts[0] == "project-setup", let stage = Stage(rawValue: parts[1]) else { return nil }
         self.init(stage, provider: TeamHookRuntime(rawValue: parts[2]), timedOut: parts[3] == "timeout")
     }
 
     static func configuration(code: String, message: String, fallback: ProjectSetupFailure) -> ProjectSetupFailure {
-        if let failure = Self(code: code) { return failure }
-        if code == "malformed-request" { return Self(.incompatible) }
+        if let failure = Self(code: code, message: message) { return failure }
+        if code == "malformed-request" || code == "setup-unavailable" { return Self(.incompatible) }
         // Before stage codes, the only uncaught env timeout during environment
         // installation was the provider's installed-plugin query.
         if fallback.stage == .configuration, let provider = fallback.provider,
@@ -40,11 +50,20 @@ package struct ProjectSetupFailure: LocalizedError {
         return fallback
     }
 
+    package static func legacyClone(code: String, message: String) -> Self {
+        Self(code: code, message: message) ?? Self(code == "malformed-request" ? .incompatible : .interactiveSignIn)
+    }
+
     package static func checkoutMessage(code: String, message: String) -> String {
-        if let failure = Self(code: code) { return failure.localizedDescription + " Retry setup to reuse the checkout." }
-        if code == "malformed-request" { return "Update Graftty on the host to set up this project." }
+        if let failure = Self(code: code, message: message) {
+            return failure.stage == .agent ? failure.localizedDescription + " Retry setup to reuse the checkout." : failure.localizedDescription
+        }
+        if code == "malformed-request" || code == "setup-unavailable" { return "Update Graftty on the host to set up this project." }
         switch message {
         case "Update Graftty on the destination host to copy committed history.",
+             "The origin URL contains credentials or URL parameters. Remove private credentials from the local origin before importing.",
+             "The origin URL contains a password. Remove it before importing.",
+             "Enter an HTTPS or SSH Git origin that this host can access.",
              "This checkout has missing Git objects. Fetch its full history on the source or choose Clone from origin.",
              "Check out a local branch on the source before copying this project.",
              "The host needs more free space to receive this Git bundle.",
@@ -52,6 +71,9 @@ package struct ProjectSetupFailure: LocalizedError {
              "Another setup is preparing this project. Retry when it finishes.":
             return message
         default:
+            if message.hasPrefix("Update Graftty on "), message.hasSuffix(" to copy committed history.") {
+                return "Update Graftty on the source host to copy committed history."
+            }
             return "Couldn’t prepare the checkout. Check the Git origin, access and available disk space, then retry setup."
         }
     }
@@ -83,9 +105,13 @@ package struct ProjectSetupFailure: LocalizedError {
         case .export:
             return "Reading \(name)configuration \(result). Check the source checkout and provider settings."
         case .transfer:
-            return "\(name)configuration transfer \(result). Check the connection and that both checkouts still match."
+            return "The \(name)configuration transfer \(result). Check the connection and that both checkouts still match."
         case .configuration:
             return "\(name)configuration \(result). Check the agent CLI and access to user skills and plugins on the host."
+        case .interactiveSignIn:
+            return "Update Graftty on the host to use interactive sign-in."
+        case .permission:
+            return "Check that the paired connection has permission to manage worktrees."
         case .incompatible:
             return "Update Graftty on both hosts to copy project configuration."
         }

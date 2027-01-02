@@ -56,7 +56,7 @@ public enum RunnerClaudeSetup {
             let result: WorktreeManagementResponse
             do { result = try await channel(.projectSetup(action)) }
             catch is CancellationError { throw CancellationError() }
-            catch { throw failure }
+            catch { throw ProjectSetupFailure(.transfer, provider: runtime) }
             if case let .error(code, message, _, _) = result {
                 if case .exportEnvironment = action, code == "malformed-request" { return result }
                 throw ProjectSetupFailure.configuration(code: code, message: message, fallback: failure)
