@@ -1,6 +1,6 @@
 #if os(macOS)
 import AppKit
-import GrafttyProtocol
+@testable import GrafttyProtocol
 import GrafttyTestSupport
 import SwiftUI
 import Testing
@@ -20,13 +20,10 @@ import Testing
         }
 
         func settles(_ isTrue: @MainActor () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(20)
-            while ContinuousClock.now < deadline {
+            await looksUntil {
                 host.layoutSubtreeIfNeeded()
-                if isTrue() { return true }
-                try? await Task.sleep(for: .milliseconds(10))
+                return isTrue()
             }
-            return false
         }
 
         func says(_ words: String) async -> Bool { await settles { accessibilityContainsText(words, in: host) } }
@@ -47,11 +44,11 @@ import Testing
         return view
     }
 
-    private func hosted(_ view: ConversationView, isPhone: Bool = false, isWorking: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
-                        outcome: ConversationOutcome = .accepted, _ check: (Box) async throws -> Void) async throws {
+    private func hosted(_ view: ConversationView, isPhone: Bool = false, menu: MessageBoxMenu.Kind? = nil, draft: String = "",
+                        outcome: ConversationOutcome = .accepted, client: ConversationClient? = nil, _ check: (Box) async throws -> Void) async throws {
         let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
         let updates = AsyncStream<ConversationUpdate>.makeStream()
-        let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in outcome }))
+        let model = ConversationModel(client: client ?? .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in outcome }))
         await model.open()
         model.draft.text = draft
         let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: isPhone ? 393 : 860, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
@@ -59,7 +56,7 @@ import Testing
         let host = NSHostingView(rootView: AnyView(EmptyView())), box = Box(model: model, host: host, updates: updates.continuation)
         host.rootView = AnyView(VStack(spacing: 0) {
             Spacer(minLength: 0)
-            MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", isWorking: isWorking, menu: menu, openTerminal: {}, restart: {})
+            MessageBox(model: model, sent: box.sent, style: .init(theme: .fallback, isPhone: isPhone), agentName: "Claude", menu: menu, openTerminal: {}, restart: {})
         }.background(GhosttyThemeColors.fallback.background).environment(\.accessibilityEnabled, true))
         host.sizingOptions = []
         window.contentView = host
@@ -84,19 +81,22 @@ import Testing
     }
 
     @Test func aTurnAQuestionOrADraftRemovesTheSuggestion() async {
-        func shows(_ sample: SampleConversation, isWorking: Bool = false, draft: String = "") async -> Bool {
-            let page = ConversationPage(view: await view(sample, guessed), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
+        func shows(_ sample: SampleConversation, isTurnRunning: Bool? = nil, draft: String = "") async -> Bool {
+            var view = await view(sample, guessed)
+            if let isTurnRunning { view.isTurnRunning = isTurnRunning }
+            let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
             let updates = AsyncStream<ConversationUpdate>.makeStream()
             let model = ConversationModel(client: .init(open: { _ in .attached(page, updates.stream) }, perform: { _ in .accepted }))
             await model.open()
             model.draft.text = draft
-            return model.suggestion(isWorking: isWorking) != nil
+            return model.suggestion != nil
         }
         #expect(await shows(.ordinary))
-        #expect(await !shows(.ordinary, isWorking: true))
+        #expect(await !shows(.ordinary, isTurnRunning: true))
         #expect(await !shows(.ordinary, draft: "x"))
         #expect(await !shows(.question))
         #expect(await !shows(.working))
+        #expect(await !shows(.working, isTurnRunning: false))
         #expect(await !shows(.failure))
     }
 
@@ -174,8 +174,83 @@ import Testing
         }
     }
 
+    @Test func aTurnThatTheListHidesCanBeStopped() async throws {
+        try await hosted(view { $0.isTurnRunning = true }) { box in
+            @MainActor func hasStop() -> Bool { accessibilityFrame("conversation.box.stop", in: box.host) != nil }
+            #expect(await box.settles(hasStop))
+            box.updates.yield(.init(sequence: 1, change: .init(isTurnRunning: false)))
+            #expect(await box.settles { !hasStop() })
+        }
+    }
+
+    @Test("""
+    @spec CHAT-7.9: While a usage limit with a known reset time stops an agent that can continue by itself, the application shall offer above the message box to continue at that time, and once this is planned, say so and offer to cancel it.
+    """, arguments: [false, true])
+    func continuingAfterALimitCanBePlannedAndCancelled(isPhone: Bool) async throws {
+        let events = SampleConversation.failure.events.map { event -> ConversationEvent in
+            guard case .record(var record) = event, record.failureCause != nil else { return event }
+            record.failureCause = .usageLimit(resetsAt: Date(timeIntervalSinceNow: 86_400))
+            return .record(record)
+        }
+        try await hosted(.init(), isPhone: isPhone, client: SampleConversation.client(events: events)) { box in
+            func press() async -> Bool { await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) } }
+            #expect(await box.says("Usage limit reached"))
+            #expect(await press())
+            #expect(await box.says("Claude continues"))
+            #expect(box.model.view.settings.continuesAt != nil)
+            #expect(await press())
+            #expect(await box.says("Usage limit reached"))
+            #expect(box.model.view.settings.continuesAt == nil)
+        }
+    }
+
+    @Test func aRefusalToContinueIsShown() async throws {
+        let limited = ConversationView(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: .distantFuture), origin: .user, rows: [])],
+                                       settings: .init(capabilities: [ConversationSettings.continueAfterLimit]))
+        for (outcome, words) in [(ConversationOutcome.refused("Not now."), "Not now."), (.uncertain, "It’s not known whether that worked.")] {
+            try await hosted(limited, outcome: outcome) { box in
+                #expect(await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) })
+                #expect(await box.says(words))
+                #expect(accessibilityFrame("conversation.box.notice.action", in: box.host) != nil)
+            }
+        }
+    }
+
+    @Test func aPlanOfUnknownFateCanBeCancelledOnceItIsReported() async throws {
+        let resetsAt = Date(timeIntervalSinceNow: 86_400), able = ConversationSettings(capabilities: [ConversationSettings.continueAfterLimit])
+        let limited = ConversationView(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: resetsAt), origin: .user, rows: [])], settings: able)
+        try await hosted(limited, outcome: .uncertain) { box in
+            box.sent.continueAfterLimit(true, in: box.model)
+            #expect(await box.says("It’s not known whether that worked."))
+            var planned = able
+            planned.continuesAt = resetsAt
+            box.updates.yield(.init(sequence: 1, change: .init(settings: planned)))
+            #expect(await box.says("Claude continues"))
+            #expect(!accessibilityContainsText("It’s not known whether that worked.", in: box.host))
+            #expect(accessibilityFrame("conversation.box.notice.action", in: box.host) != nil)
+        }
+    }
+
+    @Test func aTurnThatTheListHidesIsNotCalledStopped() async throws {
+        let stopped = ConversationRequest(id: "q", state: .stopped, origin: .user, rows: [])
+        try await hosted(.init(requests: [stopped], isTurnRunning: true)) { box in
+            #expect(await box.settles { accessibilityFrame("conversation.box.stop", in: box.host) != nil })
+            #expect(!accessibilityContainsText("Claude is stopped", in: box.host))
+            box.updates.yield(.init(sequence: 1, change: .init(isTurnRunning: false)))
+            #expect(await box.says("Claude is stopped"))
+        }
+    }
+
+    @Test func theLineChangesWhenTheLimitResets() async throws {
+        let resetsAt = Date(timeIntervalSinceNow: 3)
+        try await hosted(.init(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: resetsAt), origin: .user, rows: [])])) { box in
+            #expect(await box.says("The usage limit has reset"))
+            #expect(Date() >= resetsAt)
+        }
+    }
+
     @Test func stopThenForceStop() async throws {
-        try await hosted(view(.working), isWorking: true, draft: "Wait") { box in
+        try await hosted(view(.working), draft: "Wait") { box in
             #expect(await box.settles { accessibilityFrame("conversation.box.stop", in: box.host) != nil })
             #expect(accessibilityFrame("conversation.box.send", in: box.host) != nil)
             box.sent.stop(box.model, at: Date(timeIntervalSinceNow: -4.5))

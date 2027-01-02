@@ -4,23 +4,24 @@ import Testing
 @testable import GrafttyCommandUI
 
 struct MessageBoxNoticeTests {
-    private func notice(_ state: ConversationRequestState? = nil, _ failure: MessageBoxFailure? = nil, connection: ConversationModel.Connection = .live,
-                        buttons: MessageBoxButtons = .send(enabled: false), refusal: String? = nil, terminal: Bool = true, restart: Bool = true) -> MessageBoxNotice? {
-        .init(connection: connection, buttons: buttons, isForcing: false, refusal: refusal,
-              newest: state.map { .init(id: "q", state: $0, origin: .user, rows: []) }, failure: failure, agentName: "Claude", canOpenTerminal: terminal, canRestart: restart)
+    private static let now = Date()
+
+    private func notice(_ state: ConversationRequestState? = nil, _ cause: ConversationFailureCause? = nil, connection: ConversationModel.Connection = .live,
+                        buttons: MessageBoxButtons = .send(enabled: false), refusal: String? = nil,
+                        settings: ConversationSettings = .init(), terminal: Bool = true, restart: Bool = true) -> MessageBoxNotice? {
+        .init(connection: connection, buttons: buttons, isForcing: false, refusal: refusal, planRefusal: nil,
+              newest: state.map { .init(id: "q", state: $0, failureCause: cause, origin: .user, rows: []) }, isWorking: false, settings: settings, now: Self.now, agentName: "Claude", canOpenTerminal: terminal, canRestart: restart)
     }
 
     @Test("""
     @spec CHAT-7.5: When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
     """, arguments: [
-        (.usageLimit(resetsAt: nil), "Usage limit reached", "Send your message again after it resets. Nothing is lost.", nil),
+        (.usageLimit(resetsAt: nil), "Usage limit reached", "words. Nothing is lost.", nil),
         (.signedOut, "Claude is signed out", "Sign in in the terminal, then send your message again.", .openTerminal),
         (.notResponding, "Claude isn’t responding", "The conversation and your files are kept.", .restart),
-        (.unknown("The disk is full"), "Claude couldn’t finish", "The disk is full. Send a message to try again.", nil),
-        (.unknown(" "), "Claude couldn’t finish", "Send a message to try again.", nil),
-    ] as [(MessageBoxFailure, String, String, MessageBoxNotice.Action?)])
-    func aFailureSaysWhatToDoNext(failure: MessageBoxFailure, title: String, text: String, action: MessageBoxNotice.Action?) {
-        let notice = notice(.failed("words"), failure)
+    ] as [(ConversationFailureCause, String, String, MessageBoxNotice.Action?)])
+    func aFailureSaysWhatToDoNext(cause: ConversationFailureCause, title: String, text: String, action: MessageBoxNotice.Action?) {
+        let notice = notice(.failed("words"), cause)
         #expect(notice?.title == title)
         #expect(notice?.text == text)
         #expect(notice?.action == action)
@@ -28,12 +29,31 @@ struct MessageBoxNoticeTests {
 
     @Test func aFailureWithoutAKnownCauseKeepsItsWords() {
         #expect(notice(.failed("You hit your usage limit"))?.text == "You hit your usage limit. Send a message to try again.")
+        #expect(notice(.failed("The disk is full"), .unknown("diskFull"))?.text == "The disk is full. Send a message to try again.")
+        #expect(notice(.failed(" "))?.text == "Send a message to try again.")
+        #expect(notice(.stopped, .unknown("diskFull"))?.title == "Claude is stopped")
+    }
+
+    @Test func aLimitThatWaitingMayNotEndKeepsTheWordsOfTheAgent() {
+        #expect(notice(.failed("Add credits to go on."), .usageLimit(resetsAt: nil))?.text == "Add credits to go on. Nothing is lost.")
+        #expect(notice(.failed(" "), .usageLimit(resetsAt: nil))?.text == "Send your message again after it resets. Nothing is lost.")
+    }
+
+    @Test func continuingIsOfferedOnlyBeforeAKnownReset() {
+        let later = Self.now.addingTimeInterval(3_600), able = ConversationSettings(capabilities: [ConversationSettings.continueAfterLimit])
+        #expect(notice(.failed(""), .usageLimit(resetsAt: later), settings: able)?.action == .continueAfterLimit(resetsAt: later))
+        #expect(notice(.stopped, .usageLimit(resetsAt: later), settings: able)?.action == .continueAfterLimit(resetsAt: later))
+        #expect(notice(.failed(""), .usageLimit(resetsAt: later))?.action == nil)
+        #expect(notice(.failed(""), .usageLimit(resetsAt: nil), settings: able)?.action == nil)
+        let over = notice(.failed(""), .usageLimit(resetsAt: Self.now), settings: able)
+        #expect(over?.title == "The usage limit has reset" && over?.text == "Send a message to go on." && over?.action == nil)
     }
 
     @Test func aResetOnAnotherDayNamesTheDay() {
         let today = Date(), later = today.addingTimeInterval(4 * 86_400)
         let time = today.formatted(date: .omitted, time: .shortened)
-        #expect(notice(.failed(""), .usageLimit(resetsAt: today))?.text == "It resets at \(time). Nothing is lost.")
+        #expect(MessageBoxNotice.moment(today) == "at \(time)")
+        #expect(notice(.failed(""), .usageLimit(resetsAt: later))?.text == "It resets \(MessageBoxNotice.moment(later)). Nothing is lost.")
         #expect(MessageBoxNotice.moment(later).hasPrefix("on \(later.formatted(.dateTime.month().day())) at "))
     }
 

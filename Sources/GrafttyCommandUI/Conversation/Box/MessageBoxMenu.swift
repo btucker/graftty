@@ -119,7 +119,7 @@ private struct MessageBoxMenuRow: View {
                         Text(row.title).conversationText(style.metrics.body, weight: ConversationMetrics.strong).foregroundStyle(style.palette.text)
                         if let trailing = row.trailing {
                             Spacer(minLength: 0)
-                            Text(trailing).conversationText(style.metrics.small).foregroundStyle(style.palette.yours).fixedSize()
+                            Text(trailing).conversationText(style.metrics.small).foregroundStyle(style.palette.link).fixedSize()
                         }
                     }
                     if let about = row.about, !about.isEmpty { Text(about).conversationText(style.metrics.small).foregroundStyle(style.palette.quiet).lineLimit(3) }
@@ -188,7 +188,7 @@ struct MessageBoxMenuSheet: View {
                 HStack {
                     Text(menu.title).conversationText(style.metrics.panelTitle, weight: ConversationMetrics.strong).foregroundStyle(style.palette.text).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Done", action: close).conversationText(style.metrics.body).foregroundStyle(style.palette.yours)
+                    Button("Done", action: close).conversationText(style.metrics.body).foregroundStyle(style.palette.link)
                         .frame(minHeight: style.target).contentShape(Rectangle()).buttonStyle(MessageBoxPressStyle(style: style))
                 }
                 .padding(.horizontal, style.menuInsets.leading).padding(.top, style.pillPadding).padding(.bottom, style.menuSpace)

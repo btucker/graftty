@@ -15,15 +15,19 @@ import Testing
         }
         func connect() { isConnected = true }
         func answer(_ outcome: ConversationOutcome) async {
-            let deadline = ContinuousClock.now + .seconds(20)
-            while waiting.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
-            guard !waiting.isEmpty else { return }
+            guard await looks(until: { !waiting.isEmpty }) else { return }
             waiting.removeFirst().resume(returning: outcome)
         }
         func isAsked(times: Int) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(20)
-            while commands.count < times, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
-            return commands.count >= times
+            await looks(until: { commands.count >= times })
+        }
+        /// Each look gives the main actor a turn, because the commands come from there.
+        private func looks(until isTrue: () -> Bool) async -> Bool {
+            for _ in 0 ..< 4_000 where !isTrue() {
+                await MainActor.run {}
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return isTrue()
         }
     }
 
@@ -37,9 +41,8 @@ import Testing
         return model
     }
 
-    private func until(_ isTrue: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(20)
-        while !isTrue(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+    private func until(_ isTrue: @MainActor () -> Bool) async {
+        _ = await looksUntil(isTrue)
     }
 
     @Test("""
@@ -233,6 +236,14 @@ import Testing
         sent.stop(model, at: .distantPast)
         let waiting = ConversationRequest(id: "q2", state: .waitingToStart, origin: .user, rows: [])
         #expect(sent.stopRequestedAt(in: .init(requests: [working, waiting])) == .distantPast)
+        await host.answer(.accepted)
+    }
+
+    @Test func aStopEndsWithItsRequestAndLeavesAHiddenTurnAlone() async {
+        let model = await model([.init(id: "q1", state: .working, origin: .user, rows: [])])
+        sent.stop(model, at: .distantPast)
+        let hidden = ConversationView(requests: [.init(id: "q1", state: .stopped, origin: .user, rows: [])], isTurnRunning: true)
+        #expect(sent.stopRequestedAt(in: hidden) == nil)
         await host.answer(.accepted)
     }
 
