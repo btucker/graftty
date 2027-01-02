@@ -368,6 +368,8 @@ extension GrafttyApp {
                         }
                     case .keepPort(let port, _):
                         return PageAccess.accessEnded(port)
+                    case .openPage, .checkPage, .closePage:
+                        return .error(code: "unsupported", message: "Connect directly to this worktree's host to open its pages.", forceAllowed: false, shortStatus: nil)
                     case .openOnHost(let id):
                         guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
                         let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
@@ -1089,6 +1091,7 @@ extension GrafttyApp {
                     }
                     return stream
                 },
+                worktreeListeners: .mac(appState: appStateBinding, scanner: panesPortScanner),
                 displayOwnershipStore: displayOwnershipStore,
                 sshConnectionRegistry: sshConnectionRegistry,
                 onTerminalActivity: { [remoteActivity = services.remoteTerminalActivity] event in

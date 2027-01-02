@@ -24,6 +24,8 @@ public actor PortScanner {
     }
     private var snapshots: [PaneSlotID: Snapshot] = [:]
     private var inFlight = false
+    private var startedScans = 0
+    private var finishedScans = 0
     private var scanWaiters: [CheckedContinuation<Void, Never>] = []
     private var queuedForcedPendingIDs: Set<PaneSlotID> = []
 
@@ -153,6 +155,23 @@ public actor PortScanner {
         return listenerBindings(for: paneIDs)
     }
 
+    /// Like `refreshedBindings`, but never answers from a scan that began before this call.
+    /// Calls that wait at the same time share the next scan.
+    public func freshBindings(for paneIDs: [PaneSlotID]) async -> [PortBinding] {
+        guard !paneIDs.isEmpty else { return [] }
+        let requested = Set(paneIDs)
+        let needed = startedScans + 1
+        while finishedScans < needed {
+            if inFlight {
+                queuedForcedPendingIDs.formUnion(requested)
+                await withCheckedContinuation { scanWaiters.append($0) }
+            } else {
+                await tick(forcePendingIDs: requested)
+            }
+        }
+        return listenerBindings(for: paneIDs)
+    }
+
     func listenerBindings(for paneIDs: [PaneSlotID]) -> [PortBinding] {
         paneIDs.flatMap { snapshots[$0]?.listeners ?? [] }
     }
@@ -164,8 +183,10 @@ public actor PortScanner {
     private func tick(forcePendingIDs: Set<PaneSlotID>) async {
         guard !inFlight else { return }
         inFlight = true
+        startedScans += 1
         defer {
             inFlight = false
+            finishedScans = startedScans
             let waiters = scanWaiters
             scanWaiters.removeAll()
             waiters.forEach { $0.resume() }

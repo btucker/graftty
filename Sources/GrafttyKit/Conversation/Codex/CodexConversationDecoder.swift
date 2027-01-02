@@ -365,7 +365,7 @@ struct CodexConversationDecoder {
     }
 
     private mutating func userMessage(_ raw: JSON, type: String, id: String, turnID: String, at: Date?) -> [ConversationEvent] {
-        let message: CodexConversationMessage
+        let message: ConversationUserMessage
         if type == "userMessage" {
             message = .init(id: raw["clientId"] as? String ?? id, input: raw["content"] as? [JSON] ?? [])
         } else {

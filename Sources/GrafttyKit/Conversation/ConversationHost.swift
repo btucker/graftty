@@ -1,6 +1,11 @@
 import Foundation
 import GrafttyProtocol
 
+/// Why Chat can't connect, in words for the user.
+struct ConversationUnavailable: Error {
+    let reason: String
+}
+
 /// Keeps one conversation per agent, however many devices show it.
 public actor ConversationHost {
     /// Nil when the agent has only today's Chat.
@@ -101,6 +106,8 @@ actor ConversationViewer {
                 guard let session = try await host.session(for: endpoint) else { return .olderHost }
                 self.session = session
                 return await session.subscribe(cursor)
+            } catch let error as ConversationUnavailable {
+                return .unavailable(error.reason)
             } catch {
                 return .unavailable("Chat could not connect to this agent. The terminal is still available.")
             }

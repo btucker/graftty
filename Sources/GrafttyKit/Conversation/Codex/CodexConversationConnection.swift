@@ -20,7 +20,7 @@ public actor CodexConversationConnection: ConversationConnection {
 
     private struct Queued {
         let entryID: String
-        var message: CodexConversationMessage
+        var message: ConversationUserMessage
         /// As Codex has it. Another client can attach what Chat has no place for.
         let input: [JSON]
     }
@@ -50,7 +50,7 @@ public actor CodexConversationConnection: ConversationConnection {
     private var skills: [CodexChatDecoder.Skill] = []
     private var lastDelivery: Task<Void, Never>?
 
-    private var held: CodexHeldMessages
+    private var held: ConversationHeldMessages
     /// What waits in the queue of Codex, in its order.
     private var queue: [Queued] = []
     /// Held messages that the queue of Codex may still have.
@@ -58,7 +58,7 @@ public actor CodexConversationConnection: ConversationConnection {
     /// The user sent it, and the queue of Codex can have it before the disk says so.
     private var enqueuing: String?
     /// Given to a turn, in order. Codex reads them later, and forgets them when the turn is stopped before that.
-    private var unread: [CodexConversationMessage] = []
+    private var unread: [ConversationUserMessage] = []
     private var startingTurnID: String?
     private var stopCount = 0
     private var lastDetail: (id: String, content: Data)?
@@ -68,7 +68,7 @@ public actor CodexConversationConnection: ConversationConnection {
         self.transport = transport
         self.patience = patience
         decoder = CodexConversationDecoder(threadID: threadID)
-        held = try CodexHeldMessages(directory: directory)
+        held = try ConversationHeldMessages(directory: directory)
     }
 
     #if os(macOS)
@@ -265,7 +265,7 @@ public actor CodexConversationConnection: ConversationConnection {
     }
 
     /// Devices ignore a report that a message waits when they show it as sent, so it has to come as a new one.
-    private func showHeld(_ messages: [CodexConversationMessage]) {
+    private func showHeld(_ messages: [ConversationUserMessage]) {
         for message in messages { emit([.removed(id: message.id), .record(message.record(.held(blocked: nil)))]) }
     }
 
@@ -385,7 +385,7 @@ public actor CodexConversationConnection: ConversationConnection {
         return .accepted
     }
 
-    private func deliver(_ message: CodexConversationMessage, afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
+    private func deliver(_ message: ConversationUserMessage, afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
         guard stops == stopCount else { return await holdAfterStop(message) }
         guard let turnID = decoder.currentTurnID ?? startingTurnID else { return await startTurn(message) }
         guard !afterThisTurn else { return await enqueue(message, stops: stops) }
@@ -404,11 +404,11 @@ public actor CodexConversationConnection: ConversationConnection {
         } catch { return given(message, as: .uncertain) }
     }
 
-    private func holdAfterStop(_ message: CodexConversationMessage) async -> ConversationOutcome {
+    private func holdAfterStop(_ message: ConversationUserMessage) async -> ConversationOutcome {
         await hold([message]) ? .accepted : .refused(Self.notSaved)
     }
 
-    private func startTurn(_ message: CodexConversationMessage) async -> ConversationOutcome {
+    private func startTurn(_ message: ConversationUserMessage) async -> ConversationOutcome {
         unread.append(message)
         do {
             let reply = try await callThread("turn/start", ["clientUserMessageId": message.id, "input": message.input(skills: skills)])
@@ -422,7 +422,7 @@ public actor CodexConversationConnection: ConversationConnection {
     }
 
     /// Codex can have read it before it says that it took it.
-    private func given(_ message: CodexConversationMessage, as delivery: ConversationMessage.Delivery) -> ConversationOutcome {
+    private func given(_ message: ConversationUserMessage, as delivery: ConversationMessage.Delivery) -> ConversationOutcome {
         let isRead = decoder.hasRead(message.id)
         // When its turn is over already, it is held.
         guard isRead || isUnread(message.id) else { return .accepted }
@@ -432,7 +432,7 @@ public actor CodexConversationConnection: ConversationConnection {
         return delivery == .uncertain && !isRead ? .uncertain : .accepted
     }
 
-    private func enqueue(_ message: CodexConversationMessage, stops: Int) async -> ConversationOutcome {
+    private func enqueue(_ message: ConversationUserMessage, stops: Int) async -> ConversationOutcome {
         enqueuing = message.id
         defer { enqueuing = nil }
         do {
@@ -592,7 +592,7 @@ public actor CodexConversationConnection: ConversationConnection {
     }
 
     /// False when they couldn't be saved. Then Codex keeps them, because a message must not be lost.
-    private func hold(_ messages: [CodexConversationMessage], unread: [CodexConversationMessage] = []) async -> Bool {
+    private func hold(_ messages: [ConversationUserMessage], unread: [ConversationUserMessage] = []) async -> Bool {
         do { try held.hold(messages + unread) } catch { return messages.isEmpty && unread.isEmpty }
         guard !messages.isEmpty else { return true }
         let ids = Set(messages.map(\.id))

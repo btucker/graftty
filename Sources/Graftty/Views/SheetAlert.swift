@@ -215,13 +215,14 @@ enum SheetAlert {
     /// else { return }`. For a single-button
     /// alert (`secondaryButton == nil`), the completion fires with
     /// `.primary` on the lone "OK" click, or `.cancelled` if aborted.
+    @discardableResult
     @MainActor
     static func present(
         _ config: Configuration,
         on window: NSWindow,
         accessory: NSView? = nil,
         completion: @escaping @MainActor (Response) -> Void = { _ in }
-    ) {
+    ) -> NSWindow {
         let alert = NSAlert()
         alert.messageText = config.messageText
         alert.informativeText = config.informativeText
@@ -240,6 +241,7 @@ enum SheetAlert {
                 completion(response(for: code))
             }
         }
+        return alert.window
     }
 
     /// Presents `config` once no other dialog is open, so notices that arrive together appear in turn.
