@@ -78,6 +78,37 @@ check manually from `Graftty → Check for Updates…`.
 
 ## Building
 
+### Linux development
+
+To run a prebuilt host, follow [Remote runners](docs/remote-runner.md).
+The compiler checks below apply only to building and testing Graftty from source.
+
+From a checkout on x86_64 or aarch64 Linux, run `scripts/linux/preflight.sh`
+with Bash. It works before Swift is installed, makes no downloads and exits
+nonzero if a prerequisite is missing. It checks local tools, not network
+access or whether the whole package compiles.
+
+- Use the Swift toolchain with SwiftPM from the [CI image](scripts/linux/SWIFT_IMAGE)
+  as a version reference. The source uses `@concurrent`, which requires at
+  least Swift 6.2 even though the manifest declares an earlier tools version.
+- Provide Clang for Tailcat or set `CC` to an available C compiler. Install
+  zlib development headers (`zlib1g-dev` on Ubuntu) and `flock` (util-linux).
+- Run `scripts/swiftpm test --filter LinuxProcessStatTests` for a first test.
+  The wrapper waits for the shared build lock and prepares patched SSH and
+  Tailcat dependencies. A cold build downloads pinned Go and package sources
+  and can compile the full test target even with a filter. Zig is used for
+  packaging zmx and is unnecessary for this check.
+
+With Python 3.11 or later, these checks run without Swift or a build lock.
+
+```sh
+python3 -B scripts/linux/test-preflight.py
+python3 -B scripts/check-linux-test-allowlist.py
+python3 -B scripts/generate-specs.py --check
+```
+
+### Apple development
+
 Requires Xcode 26 or later to build. Graftty supports macOS 14 Sonoma or later.
 
 ```sh

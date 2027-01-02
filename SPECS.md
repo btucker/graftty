@@ -2430,6 +2430,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **DIST-4.27** When publishing graftty-runner, the image shall keep system packages, bundled libraries and Graftty's executables in separate layers and reuse unchanged layers from the previous release, refreshing system packages at least once per calendar week in which a release is published.
 
+**DIST-4.28** When a contributor checks Linux development prerequisites, the preflight shall report missing build tools together without downloading dependencies or creating caches.
+
 ## WEB — Web Access
 
 ### WEB-1.x — Binding
