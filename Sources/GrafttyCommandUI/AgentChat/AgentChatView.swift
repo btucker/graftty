@@ -25,6 +25,7 @@ public struct AgentChatView: View {
     @State private var composerFocused = false
     /// Below this, half the pane is less than a question needs.
     private static let shortHeight: CGFloat = 400
+    private static let lastLinesHeight: CGFloat = 90
     @State private var isShort = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -58,7 +59,14 @@ public struct AgentChatView: View {
                 unavailable(reason)
             } else if let snapshot = model.snapshot, let presentation = model.presentation(worktreePath: worktreePath) {
                 let expanded = model.isDraftExpanded && snapshot.endedReason == nil
-                if expanded { lastReply(presentation) } else { transcript(snapshot, presentation) }
+                let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
+                let fillsWithQuestion = !expanded && Self.showsOneQuestion(snapshot, ask: ask)
+                if expanded {
+                    lastReply(presentation)
+                } else {
+                    transcript(snapshot, presentation)
+                        .frame(minHeight: fillsWithQuestion && !isShort ? Self.lastLinesHeight : nil)
+                }
                 if model.isReconnecting {
                     ProgressView("Reconnecting…").controlSize(.small).font(.caption).padding(6)
                 } else if let reason = model.unavailable {
@@ -68,9 +76,8 @@ public struct AgentChatView: View {
                         if let showTerminal { showTerminalButton(showTerminal) }
                     }.font(.callout).padding(8)
                 }
-                let ask = attentionContext?.chatAsk(session: session, snapshot: snapshot)
                 // A short pane has no room for both, and the agent waits for the answer (AGENT-6.426).
-                let requestPriority: Double = isShort && (ask != nil || !snapshot.requests.isEmpty) ? 1 : 0
+                let requestPriority: Double = fillsWithQuestion || (isShort && (ask != nil || !snapshot.requests.isEmpty)) ? 1 : 0
                 pendingRequests(snapshot, ask: ask, priority: requestPriority)
                     .disabled(model.isReconnecting || model.unavailable != nil)
                 if let ended = snapshot.endedReason {
@@ -165,13 +172,17 @@ public struct AgentChatView: View {
         }
     }
 
+    private static func showsOneQuestion(_ snapshot: AgentChatSnapshot, ask: SidebarWorktreeContext?) -> Bool {
+        snapshot.requests.count + (ask == nil ? 0 : 1) == 1 && (ask != nil || snapshot.requests[0].questions != nil)
+    }
+
     @ViewBuilder private func pendingRequests(
         _ snapshot: AgentChatSnapshot, ask: SidebarWorktreeContext?, priority: Double
     ) -> some View {
         let hasQuestions = ask != nil || snapshot.requests.contains { $0.questions != nil }
         if hasQuestions || (showTerminal == nil && !snapshot.requests.isEmpty) {
             // One question scrolls inside its own form, so its Send stays on screen (AGENT-6.422).
-            if hasQuestions, snapshot.requests.count + (ask == nil ? 0 : 1) == 1 {
+            if Self.showsOneQuestion(snapshot, ask: ask) {
                 requestForms(snapshot, ask: ask, pinsSend: true)
                     .layoutPriority(priority)
             } else {

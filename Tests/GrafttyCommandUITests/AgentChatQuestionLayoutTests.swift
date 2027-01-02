@@ -333,6 +333,25 @@ struct AgentChatQuestionLayoutTests {
         }
     }
 
+    @Test("@spec AGENT-6.548: While Chat shows one question and has room for some of the conversation but not for both in full, the application shall give the question all but the last lines of the conversation.")
+    func aQuestionTakesAllButTheLastLines() async throws {
+        // What a large iPhone leaves above its keyboard.
+        try await withChat(Self.conversation(), size: CGSize(width: 420, height: 470)) { chat in
+            chat.updates.yield(.init(sequence: 1, event: .requestOpened(Self.request)))
+            chat.updates.yield(.init(sequence: 2, event: .turnState(.waitingOnRequest)))
+            await chat.wait { chat.showsQuestion }
+            try await chat.settle(for: .milliseconds(700))
+            let fields = chat.views(NSTextField.self).filter(\.isEditable)
+            let field: NSView = try #require(fields.first)
+            let scrollViews = sequence(first: field, next: \.superview).compactMap { $0 as? NSScrollView }
+            let choices = try #require(scrollViews.last)
+            #expect(choices.documentVisibleRect.height >= 190, "The choices have \(choices.documentVisibleRect.height) points")
+            let conversation = try #require(chat.transcript).documentVisibleRect.height
+            #expect(conversation >= 80, "The conversation has \(conversation) points")
+            #expect(chat.distanceFromLatest < 60)
+        }
+    }
+
     /// A cloud agent has no terminal, so its approval is in a scroll view that fills what it is offered.
     @Test func aShortPaneKeepsTheConversationAboveASmallApproval() async throws {
         try await withChat(Self.conversation(), size: CGSize(width: 480, height: 380), showTerminal: nil) { chat in

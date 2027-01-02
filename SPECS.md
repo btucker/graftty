@@ -3994,7 +3994,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.49** While a worktree is open on iPad, the application shall show in the toolbar's terminal drawer button whether the drawer is open.
 
-**IPAD-1.50** While an iPad worktree with an emoji or drawing shows an agent's terminal during a visit, the application shall keep the header's watermark off the row with Back to Chat, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.
+**IPAD-1.50** While an iPad worktree with an emoji or drawing shows a row with Back to Chat or a waiting question above an agent, the application shall keep the header's watermark off that row, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -8231,6 +8231,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.546** If a terminal on iPhone or iPad is waiting for an open page to close before it takes the keyboard when the user switches to Chat, then the application shall drop that request, so that the terminal does not take the keyboard from Chat.
 
 **AGENT-6.547** When the mode changes to Terminal on iPhone or iPad while a page covers an agent's Chat, and Chat had the keyboard when the page opened, the application shall give the keyboard to the agent's terminal once the page closes.
+
+**AGENT-6.548** While Chat shows one question and has room for some of the conversation but not for both in full, the application shall give the question all but the last lines of the conversation.
 
 ## CLI — CLI
 

@@ -1660,19 +1660,21 @@ struct RemoteBrowserButtonTests {
         }
     }
 
-    @Test("@spec IPAD-1.50: While an iPad worktree with an emoji or drawing shows an agent's terminal during a visit, the application shall keep the header's watermark off the row with Back to Chat, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.", .timeLimit(.minutes(1)), arguments: [600.0, 834, 1000, 1366])
-    func theWatermarkLeavesBackToChatReadable(width: Double) async throws {
+    @Test("@spec IPAD-1.50: While an iPad worktree with an emoji or drawing shows a row with Back to Chat or a waiting question above an agent, the application shall keep the header's watermark off that row, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.", .timeLimit(.minutes(1)), arguments: [600.0, 834, 1000, 1366], RowAboveAgent.allCases)
+    func theWatermarkLeavesRowsReadable(width: Double, row kind: RowAboveAgent) async throws {
         var rows: [Data] = [], below: [Data] = []
         for emoji in [nil, "\u{1F511}"] as [String?] {
-            let page = try AgentPage(mode: .chat, emoji: emoji)
+            let page = try AgentPage(mode: kind == .questionOverTerminal ? .terminal : .chat, emoji: emoji)
             defer { page.panes.close() }
+            if kind != .backToChat { page.show(asking: true) }
             try page.mount(width: width)
-            page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false)
-            try await waitUntil("the strip") { backToChat(in: page) != nil && !page.terminals.isEmpty }
+            if kind == .backToChat { page.state.agentViews.visit(page.tab, reason: .chosen, needsInput: false) }
+            let title = kind == .backToChat ? "Back to Chat" : "Pick a color?"
+            try await waitUntil("the row") { button(title, in: page) != nil && page.terminals.isEmpty == (kind == .questionOverChat) }
             try await Task.sleep(for: .milliseconds(700))
             let view = page.panes.controller.view!
-            let back = try #require(backToChat(in: page)).accessibilityFrame
-            let row = CGRect(x: 0, y: back.minY, width: width, height: back.height)
+            let words = try #require(button(title, in: page)).accessibilityFrame
+            let row = CGRect(x: 0, y: words.minY, width: width, height: words.height)
             func pixels(_ area: CGRect) throws -> Data {
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
@@ -1682,11 +1684,13 @@ struct RemoteBrowserButtonTests {
                 return try #require(image.cgImage?.dataProvider?.data) as Data
             }
             rows.append(try pixels(row))
-            below.append(try pixels(row.offsetBy(dx: 0, dy: back.height + 8)))
+            below.append(try pixels(row.offsetBy(dx: 0, dy: row.height + 8)))
         }
         #expect(rows[0] == rows[1], "The watermark covers the row at \(width) points")
-        #expect(below[0] != below[1], "No watermark was drawn at \(width) points")
+        // The watermark ends within the taller row of a question.
+        if kind == .backToChat { #expect(below[0] != below[1], "No watermark was drawn at \(width) points") }
     }
+    enum RowAboveAgent: CaseIterable { case backToChat, questionOverChat, questionOverTerminal }
 
     private func trailingButtons(in view: UIView) -> [UIBarButtonItem] {
         func find(_ view: UIView) -> UINavigationBar? { (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(find).first }

@@ -280,6 +280,7 @@ struct MultiPaneDetailView: View {
 
     private var inputRequestBanner: some View {
         WorkspaceInputRequest(context: context, selectedSession: focusedPaneId, onSelect: stageSession)
+            .anchorPreference(key: RowsAboveWatermark.self, value: .bounds) { [$0] }
     }
 
     private var currentWorkspace: WorkspaceLayout<String> { workspaceStore.layout(hostID: host.id, worktree: worktree) }
