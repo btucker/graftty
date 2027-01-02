@@ -42,8 +42,9 @@ struct AskCard: View {
                 .padding(.horizontal, metrics.textInset)
                 AskDetail(content: content, answer: answer, style: style) { actions.model.panel = .diff(answer.askID) }
             }
-            if content.plan != nil, actions.model.panel != actions.panel {
-                AskButton(title: "Open the plan", look: .quiet, style: style) { actions.model.panel = actions.panel }
+            if let panel = actions.panel, actions.model.panel != panel {
+                AskButton(title: content.plan != nil ? "Open the plan" : "Show the picture", look: .quiet, style: style) { actions.model.panel = panel }
+                    .accessibilityIdentifier("conversation.ask.panel")
             }
             switch content.answer {
             case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.send)

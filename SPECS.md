@@ -6892,6 +6892,32 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
 
+### CHAT-8.x
+
+**CHAT-8.1** While a panel is open beside the conversation, the application shall give the conversation 30.3 percent of the whole window, from 380 to 540 points, and shall keep 480 points of its own width for the panel.
+
+**CHAT-8.2** When something opens in the side panel, the application shall slide the panel in over 200 ms from 48 points away, while the conversation keeps its left edge and becomes narrower at once.
+
+**CHAT-8.3** While a question has a picture, the application shall show in the side panel the picture of the picked choice, with its limits in words beneath, and the picture of today while nothing is picked.
+
+**CHAT-8.4** When a question comes from a version that sends no picture, or sends one that this version cannot read, the application shall still show the question.
+
+**CHAT-8.5** When an agent has something to show in the side panel, the application shall open it once, and shall not replace what the user opened or open again what the user closed.
+
+**CHAT-8.6** When the user opens a plan, a diff, a file, an image, a preview or the results, the application shall show it in the side panel under its own title.
+
+**CHAT-8.7** If something cannot be loaded into the side panel, then the application shall say so and offer to try again, and shall offer that only where trying again can help.
+
+**CHAT-8.8** If an agent's drawing holds a script, an event handler, other documents or an address outside itself, or cannot be read, then the application shall not draw it and shall say so.
+
+**CHAT-8.9** While there is no room for the side panel, the application shall open its content in a sheet over the conversation, as high as the content needs, with Done to close it and a way back to the results it was opened from.
+
+**CHAT-8.10** When the user opens the results, the application shall list every result that is loaded, newest first, with its time and only the latest state of each pull request, link and preview.
+
+**CHAT-8.11** When the side panel shows a diff, the application shall list each file with its added and removed lines, a sign beside each changed line, and the line numbers that the diff gives.
+
+**CHAT-8.12** When the user opens something in the side panel, the application shall move the keyboard there, and Escape shall close the panel.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

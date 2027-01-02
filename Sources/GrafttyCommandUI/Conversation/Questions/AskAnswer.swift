@@ -29,7 +29,6 @@ public final class AskAnswer {
     private(set) var isRestarting = false
     /// The question has not been on this device's screen yet.
     @ObservationIgnored var isNew = true
-    @ObservationIgnored var hasOpenedPlan = false
     /// The button pressed last on an approval.
     private(set) var lastDecision: AgentChatDecision?
 
@@ -234,7 +233,6 @@ public final class AskAnswers {
 
     @ObservationIgnored private var answers: [String: AskAnswer] = [:]
     private var lastOffer: Offer?
-    @ObservationIgnored var panelOpenedByApp: ConversationPanelItem?
 
     /// The next agent can be offered until the user writes in this conversation.
     func offer(in model: ConversationModel) -> Offer? {

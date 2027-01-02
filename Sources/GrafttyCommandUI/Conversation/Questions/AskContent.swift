@@ -52,6 +52,7 @@ struct AskContent: Equatable {
     let diff: String?
     var hasDetail: Bool { why?.isEmpty == false || command != nil || diff != nil || folder != nil }
     let plan: String?
+    let hasPicture: Bool
     let sessionRule: String?
     let answer: Answer
     let preselection: [String: [String]]
@@ -63,6 +64,7 @@ struct AskContent: Equatable {
         folder = ask.folder
         diff = ask.diff
         plan = ask.plan
+        hasPicture = ask.picture != nil
         sessionRule = ask.sessionRule
         asker = if case .subagent(_, let name) = actor { name ?? "A subagent" } else { nil }
         var preselection: [String: [String]] = [:]
