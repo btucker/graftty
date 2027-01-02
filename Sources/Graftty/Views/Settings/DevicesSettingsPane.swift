@@ -186,7 +186,7 @@ struct DevicesSettingsPane: View {
                 }
                 LabeledContent {
                     Button("Forget All Approvals") { approvals.forgetAll() }
-                        .disabled(approvals.grants.isEmpty)
+                        .disabled(approvals.grants.isEmpty && approvals.requests.isEmpty)
                 } label: {
                     Text("Remembered until Graftty quits")
                     Text("Compute Expansion stays allowed until you revoke it for each host below.")

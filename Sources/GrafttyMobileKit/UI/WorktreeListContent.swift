@@ -325,6 +325,10 @@ public struct WorktreeListContent: View {
         }
     }
 
+    private func openApproval(_ entry: HostApprovalsModel.Entry) {
+        if pointerGuard.acceptsClick() { feed.approvals.open(entry) }
+    }
+
     private func openAgent(_ logo: AgentLogo, in worktree: WorktreePanes) {
         Task { _ = await openReportTarget(logo.activityItem(in: worktree), worktrees: feed.state.rows) }
     }
@@ -489,6 +493,7 @@ public struct WorktreeListContent: View {
         .onChange(of: projection.waiting) { old, new in
             pointerGuard.waitingChanged(from: old, to: new, listed: listedProjectID)
         }
+        .onChange(of: feed.approvals.entries.map(\.id)) { _, _ in pointerGuard.cardArrived() }
         .onChange(of: isHoldingRows) { _, holding in
             if !holding, let rowHold, rowHold.isMissingCard(in: projection.sections(projectID: listedProjectID)) {
                 pointerGuard.cardArrived()
@@ -848,6 +853,8 @@ public struct WorktreeListContent: View {
                 projects: projects,
                 icons: icons,
                 needingYou: projection.sections(holding: rowHold).needsYou,
+                approvals: feed.approvals.entries,
+                onOpenApproval: openApproval,
                 workingAgents: runningAgents.map { .init(id: $0.id, item: $0.item, worktree: $0.worktree) },
                 projectWorkingCounts: projectWorking,
                 listEditMode: listEditMode,
@@ -876,11 +883,14 @@ public struct WorktreeListContent: View {
                 pendingCreationRows()
                 let needingYou = projection.sections(holding: rowHold).needsYou
                 let askEntries = askDeckEntries(needingYou, projection: projection)
-                if !askEntries.isEmpty {
+                let approvals = feed.approvals.entries
+                if !askEntries.isEmpty || !approvals.isEmpty {
                     Section {
-                        projectAskDeck(askEntries)
+                        HostApprovalRows(entries: approvals, onOpen: openApproval)
+                        if !askEntries.isEmpty { projectAskDeck(askEntries) }
                     } header: {
-                        WorktreeListSectionTitle("Waiting on you", count: askEntries.count, tone: .attention).padding(.bottom, 4)
+                        WorktreeListSectionTitle("Waiting on you", count: approvals.count + askEntries.count,
+                                                 tone: .attention).padding(.bottom, 4)
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -926,7 +936,7 @@ public struct WorktreeListContent: View {
                         moveProject(projects[source].id, projects[target].id, destination > source)
                     }.moveDisabled(orderMutationInFlight)
                 } header: {
-                    if !needingYou.isEmpty {
+                    if !needingYou.isEmpty || !approvals.isEmpty {
                         WorktreeListSectionTitle("All projects", tone: .standard(sectionTitleColor)).padding(.bottom, 4)
                     }
                 }
@@ -1377,6 +1387,14 @@ public struct WorktreeListContent: View {
                                 .listSectionSeparator(.hidden)
                             }
                         } else {
+                            if project == nil, !feed.approvals.entries.isEmpty {
+                                Section {
+                                    HostApprovalRows(entries: feed.approvals.entries, theme: theme, onOpen: openApproval)
+                                } header: {
+                                    WorktreeListSectionTitle("Waiting on you", count: feed.approvals.entries.count, tone: .attention)
+                                }
+                                .listSectionSeparator(.hidden)
+                            }
                             ForEach(projectIDs, id: \.self) { projectID in
                                 let sections = projection.sections(projectID: projectID, holding: heldRows)
                                 Section {

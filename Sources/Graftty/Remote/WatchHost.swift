@@ -142,8 +142,7 @@ final class WatchService {
 
     private func authorized(_ identity: RemoteMacConnectionSummary.ID) -> TrustedPeer? {
         guard let phone = try? peers.get(id: identity.deviceID), phone.kind == .iphone,
-              phone.fingerprint == identity.fingerprint, phone.capabilities.terminalControl == .allowed,
-              phone.capabilities.worktreeManagement == .allowed else { return nil }
+              phone.fingerprint == identity.fingerprint, phone.controlsTerminalsAndWorktrees else { return nil }
         return phone
     }
 

@@ -8,6 +8,8 @@ public struct RemoteNotificationEvent: Codable, Sendable, Hashable, Identifiable
         case agentStop = "agent_stop"
         case agentInput = "agent_input"
         case reconnectSummary = "reconnect_summary"
+        /// The event's `id` is the `HostApprovalCard` to open.
+        case hostApproval = "host_approval"
     }
 
     public let id: UUID

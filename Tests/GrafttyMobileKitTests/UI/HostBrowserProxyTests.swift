@@ -750,7 +750,7 @@ struct HostBrowserProxyTests {
     }
 
     private struct UnlockingAuthenticator: BiometricAuthenticator {
-        func authenticate() async -> Result<Void, Error> { .success(()) }
+        func authenticate(reason: String) async -> Result<Void, Error> { .success(()) }
     }
 
     @MainActor

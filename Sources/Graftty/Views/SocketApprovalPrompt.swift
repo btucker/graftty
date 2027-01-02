@@ -5,20 +5,32 @@ import LocalAuthenticationEmbeddedUI
 /// Only an operation from a verified worktree supplies a scope. Ordinary requests keep
 /// using the system prompt, which has no way to add a checkbox.
 struct SocketApprovalPrompt {
-    enum Decision { case deny, once, remember }
+    enum Decision {
+        case deny, once, remember
+        /// Nobody chose. The prompt expired, was closed from elsewhere, or could not be shown.
+        case unanswered
+
+        var isApproval: Bool { self == .once || self == .remember }
+    }
+
+    static let timeout = Duration.seconds(60)
     static let remoteTitle = "Approve remote operation?"
 
     static let refusal = "Host approval required. The request was declined, or nobody approved it within 60 seconds. "
         + "Run the command again and approve the prompt on this Mac."
     /// For actions that a pane may take in its own worktree without asking.
-    static let worktreeRefusal = refusal
-        + " A command run in a Graftty pane needs no approval for that pane's own worktree. Other worktrees need it."
+    static let worktreeRefusal = refusal + worktreeHint
+    static let openCardRefusal = "Host approval required. Nobody has approved the request yet, but it is still open on the user's "
+        + "iPhone or iPad. Run the same command again within 15 minutes. It goes through once they approve it."
+    static let worktreeHint = " A command run in a Graftty pane needs no approval for that pane's own worktree. Other worktrees need it."
 
-    let reason: String
+    let reason: ApprovalText
     var scope: String?
     var rememberByDefault = false
     var computeTitle: String?
     var title = Self.remoteTitle
+
+    var offersRemember: Bool { scope != nil && computeTitle == nil }
 
     static func compute(host: String, fingerprint: String, origin: String) -> Self {
         let name = String(host.prefix(80)).debugDescription
@@ -31,7 +43,7 @@ struct SocketApprovalPrompt {
     func makeAlert(context: LAContext, scope: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = computeTitle ?? title
-        alert.informativeText = "\(reason)\n\n\(scope)"
+        alert.informativeText = "\(reason.brief)\n\n\(scope)"
         alert.showsSuppressionButton = computeTitle == nil
         alert.suppressionButton?.title = "Remember until Graftty quits"
         alert.suppressionButton?.state = rememberByDefault ? .on : .off
@@ -52,10 +64,10 @@ struct SocketApprovalPrompt {
 
     @MainActor
     func present() async -> Decision {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + Self.timeout
         guard let scope, let window = SheetAlert.readyHostWindow(), !window.isMiniaturized else {
-            let request = computeTitle == nil ? reason : [reason, scope].compactMap { $0 }.joined(separator: " ")
-            return await systemApproval(request, deadline: deadline) ? .once : .deny
+            let request = computeTitle == nil ? reason.brief : [reason.brief, scope].compactMap { $0 }.joined(separator: " ")
+            return await systemApproval(request, deadline: deadline)
         }
 
         let context = LAContext()
@@ -68,41 +80,60 @@ struct SocketApprovalPrompt {
         // Capture the choice at authentication time. A sheet response alone
         // must never authorize an operation.
         let authentication = Task { @MainActor () -> Decision in
-            guard alert.accessoryView != nil, sheet.sheetParent === window else { return .deny }
-            let success = try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
-            guard !Task.isCancelled, sheet.sheetParent === window else { return .deny }
+            guard alert.accessoryView != nil, sheet.sheetParent === window else { return .unanswered }
+            let decision = await Self.authenticate(context, .deviceOwnerAuthenticationWithBiometrics, reason: reason.brief)
+            guard !Task.isCancelled, sheet.sheetParent === window else { return .unanswered }
             let remember = alert.suppressionButton?.state == .on
-            window.endSheet(sheet, returnCode: success == true ? .OK : .cancel)
-            guard success == true else { return .deny }
-            return remember ? .remember : .once
+            window.endSheet(sheet, returnCode: decision.isApproval ? .OK : .cancel)
+            return decision == .once && remember ? .remember : decision
         }
         NSApp.activate()
         // macOS can refuse activation while another app is in use. Without a Dock bounce,
         // the sheet can expire behind that app before anyone sees it.
         let attention = NSApp.isActive ? nil : NSApp.requestUserAttention(.criticalRequest)
-        let response = await alert.beginSheetModal(for: window)
+        let response = await withTaskCancellationHandler {
+            await alert.beginSheetModal(for: window)
+        } onCancel: {
+            Task { @MainActor in
+                if sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
+            }
+        }
         if let attention { NSApp.cancelUserAttentionRequest(attention) }
         expiry.cancel()
         authentication.cancel()
         context.invalidate()
-        guard ContinuousClock.now < deadline else { return .deny }
-        if response == .OK { return await authentication.value }
+        guard ContinuousClock.now < deadline, !Task.isCancelled else { return .unanswered }
+        if response == .OK || response == .cancel { return await authentication.value }
         guard response == .alertFirstButtonReturn else { return .deny }
         let remember = alert.suppressionButton?.state == .on
-        let detail = remember ? "\(scope) \(reason)" : reason
-        guard await systemApproval(detail, deadline: deadline) else { return .deny }
-        return remember ? .remember : .once
+        let detail = remember ? "\(scope) \(reason.brief)" : reason.brief
+        let decision = await systemApproval(detail, deadline: deadline)
+        return decision == .once && remember ? .remember : decision
     }
 
     @MainActor
-    private func systemApproval(_ detail: String, deadline: ContinuousClock.Instant) async -> Bool {
+    private func systemApproval(_ detail: String, deadline: ContinuousClock.Instant) async -> Decision {
         let context = LAContext()
         let expiry = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
             context.invalidate()
         }
         defer { expiry.cancel(); context.invalidate() }
-        let success = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: detail)
-        return success == true && ContinuousClock.now < deadline
+        let decision = await withTaskCancellationHandler {
+            await Self.authenticate(context, .deviceOwnerAuthentication, reason: detail)
+        } onCancel: {
+            Task { @MainActor in context.invalidate() }
+        }
+        return ContinuousClock.now < deadline && !Task.isCancelled ? decision : .unanswered
+    }
+
+    /// Only the user cancelling is a refusal. A locked Mac also fails here, and the phone can still answer.
+    @MainActor
+    private static func authenticate(_ context: LAContext, _ policy: LAPolicy, reason: String) async -> Decision {
+        do {
+            return try await context.evaluatePolicy(policy, localizedReason: reason) ? .once : .unanswered
+        } catch {
+            return (error as? LAError)?.code == .userCancel ? .deny : .unanswered
+        }
     }
 }

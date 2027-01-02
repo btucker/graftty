@@ -81,7 +81,7 @@ final class SplitLayoutFixture {
     }
 
     private struct UnlockedAuthenticator: BiometricAuthenticator {
-        func authenticate() async -> Result<Void, Error> { .success(()) }
+        func authenticate(reason: String) async -> Result<Void, Error> { .success(()) }
     }
 }
 

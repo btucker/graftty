@@ -62,7 +62,7 @@ final class NotificationActivationFixture {
     private var sceneProbeIDs: [UUID] = []
 
     struct FixtureAuthenticator: BiometricAuthenticator {
-        func authenticate() async -> Result<Void, Error> { .success(()) }
+        func authenticate(reason: String) async -> Result<Void, Error> { .success(()) }
     }
 
     init(configuration: Configuration, restoring: Bool) throws {

@@ -4,7 +4,7 @@ import LocalAuthentication
 import Observation
 
 public protocol BiometricAuthenticator: Sendable {
-    func authenticate() async -> Result<Void, Error>
+    func authenticate(reason: String) async -> Result<Void, Error>
     /// Without a passcode nothing can unlock the app once a host is saved.
     var deviceHasPasscode: Bool { get }
 }
@@ -22,13 +22,13 @@ public struct LocalAuthenticationAuthenticator: BiometricAuthenticator {
             || (error as? LAError)?.code != .passcodeNotSet
     }
 
-    public func authenticate() async -> Result<Void, Error> {
+    public func authenticate(reason: String) async -> Result<Void, Error> {
         let context = LAContext()
         context.localizedFallbackTitle = "Use passcode"
         return await withCheckedContinuation { continuation in
             context.evaluatePolicy(
                 .deviceOwnerAuthentication,
-                localizedReason: "Unlock Graftty"
+                localizedReason: reason
             ) { ok, error in
                 if ok { continuation.resume(returning: .success(())) }
                 else { continuation.resume(returning: .failure(error ?? NSError(domain: "LA", code: -1))) }
@@ -91,7 +91,7 @@ public final class BiometricGate {
         repeat {
             let generation = foregroundGeneration
             attemptedThisForeground = true
-            let result = await authenticator.authenticate()
+            let result = await authenticator.authenticate(reason: "Unlock Graftty")
             // A prompt can finish after backgrounding. Only the foreground
             // visit that started it may consume its result.
             if generation == foregroundGeneration {
