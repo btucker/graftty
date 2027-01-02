@@ -9,14 +9,14 @@ struct MessageBoxNoticeTests {
     private func notice(_ state: ConversationRequestState? = nil, _ cause: ConversationFailureCause? = nil, connection: ConversationModel.Connection = .live,
                         buttons: MessageBoxButtons = .send(enabled: false), refusal: String? = nil,
                         settings: ConversationSettings = .init(), terminal: Bool = true, restart: Bool = true) -> MessageBoxNotice? {
-        .init(connection: connection, buttons: buttons, isForcing: false, refusal: refusal,
-              newest: state.map { .init(id: "q", state: $0, failureCause: cause, origin: .user, rows: []) }, settings: settings, now: Self.now, agentName: "Claude", canOpenTerminal: terminal, canRestart: restart)
+        .init(connection: connection, buttons: buttons, isForcing: false, refusal: refusal, planRefusal: nil,
+              newest: state.map { .init(id: "q", state: $0, failureCause: cause, origin: .user, rows: []) }, isWorking: false, settings: settings, now: Self.now, agentName: "Claude", canOpenTerminal: terminal, canRestart: restart)
     }
 
     @Test("""
     @spec CHAT-7.5: When the newest request failed or was stopped, the application shall give the next step for that cause in one line above the message box, with the reset time of a usage limit.
     """, arguments: [
-        (.usageLimit(resetsAt: nil), "Usage limit reached", "Send your message again after it resets. Nothing is lost.", nil),
+        (.usageLimit(resetsAt: nil), "Usage limit reached", "words. Nothing is lost.", nil),
         (.signedOut, "Claude is signed out", "Sign in in the terminal, then send your message again.", .openTerminal),
         (.notResponding, "Claude isn’t responding", "The conversation and your files are kept.", .restart),
     ] as [(ConversationFailureCause, String, String, MessageBoxNotice.Action?)])
@@ -32,6 +32,11 @@ struct MessageBoxNoticeTests {
         #expect(notice(.failed("The disk is full"), .unknown("diskFull"))?.text == "The disk is full. Send a message to try again.")
         #expect(notice(.failed(" "))?.text == "Send a message to try again.")
         #expect(notice(.stopped, .unknown("diskFull"))?.title == "Claude is stopped")
+    }
+
+    @Test func aLimitThatWaitingMayNotEndKeepsTheWordsOfTheAgent() {
+        #expect(notice(.failed("Add credits to go on."), .usageLimit(resetsAt: nil))?.text == "Add credits to go on. Nothing is lost.")
+        #expect(notice(.failed(" "), .usageLimit(resetsAt: nil))?.text == "Send your message again after it resets. Nothing is lost.")
     }
 
     @Test func continuingIsOfferedOnlyBeforeAKnownReset() {

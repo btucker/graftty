@@ -239,6 +239,14 @@ import Testing
         await host.answer(.accepted)
     }
 
+    @Test func aStopEndsWithItsRequestAndLeavesAHiddenTurnAlone() async {
+        let model = await model([.init(id: "q1", state: .working, origin: .user, rows: [])])
+        sent.stop(model, at: .distantPast)
+        let hidden = ConversationView(requests: [.init(id: "q1", state: .stopped, origin: .user, rows: [])], isTurnRunning: true)
+        #expect(sent.stopRequestedAt(in: hidden) == nil)
+        await host.answer(.accepted)
+    }
+
     @Test func aStopRefusedAfterTheWorkEndedIsNoError() async {
         let model = await model()
         sent.stop(model)

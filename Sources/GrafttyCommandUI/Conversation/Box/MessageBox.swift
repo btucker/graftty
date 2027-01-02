@@ -55,8 +55,8 @@ public struct MessageBox: View {
     }
 
     private var notice: MessageBoxNotice? {
-        .init(connection: model.connection, buttons: buttons(suggestion: nil), isForcing: sent.isForcing, refusal: sent.refusal, newest: model.view.requests.last,
-              settings: settings, now: max(clock, Date()), agentName: agentName, canOpenTerminal: openTerminal != nil, canRestart: restart != nil)
+        .init(connection: model.connection, buttons: buttons(suggestion: nil), isForcing: sent.isForcing, refusal: sent.refusal, planRefusal: sent.planRefusal(in: model.view),
+              newest: model.view.requests.last, isWorking: isWorking, settings: settings, now: max(clock, Date()), agentName: agentName, canOpenTerminal: openTerminal != nil, canRestart: restart != nil)
     }
 
     private var suggestion: ConversationSettings.Suggestion? {

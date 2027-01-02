@@ -1,6 +1,6 @@
 #if os(macOS)
 import AppKit
-import GrafttyProtocol
+@testable import GrafttyProtocol
 import GrafttyTestSupport
 import SwiftUI
 import Testing
@@ -187,7 +187,12 @@ import Testing
     @spec CHAT-7.9: While a usage limit with a known reset time stops an agent that can continue by itself, the application shall offer above the message box to continue at that time, and once this is planned, say so and offer to cancel it.
     """, arguments: [false, true])
     func continuingAfterALimitCanBePlannedAndCancelled(isPhone: Bool) async throws {
-        try await hosted(.init(), isPhone: isPhone, client: SampleConversation.failure.client()) { box in
+        let events = SampleConversation.failure.events.map { event -> ConversationEvent in
+            guard case .record(var record) = event, record.failureCause != nil else { return event }
+            record.failureCause = .usageLimit(resetsAt: Date(timeIntervalSinceNow: 86_400))
+            return .record(record)
+        }
+        try await hosted(.init(), isPhone: isPhone, client: SampleConversation.client(events: events)) { box in
             func press() async -> Bool { await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) } }
             #expect(await box.says("Usage limit reached"))
             #expect(await press())
@@ -206,7 +211,33 @@ import Testing
             try await hosted(limited, outcome: outcome) { box in
                 #expect(await box.settles { accessibilityPress("conversation.box.notice.action", in: box.host) })
                 #expect(await box.says(words))
+                #expect(accessibilityFrame("conversation.box.notice.action", in: box.host) != nil)
             }
+        }
+    }
+
+    @Test func aPlanOfUnknownFateCanBeCancelledOnceItIsReported() async throws {
+        let resetsAt = Date(timeIntervalSinceNow: 86_400), able = ConversationSettings(capabilities: [ConversationSettings.continueAfterLimit])
+        let limited = ConversationView(requests: [.init(id: "q", state: .failed(""), failureCause: .usageLimit(resetsAt: resetsAt), origin: .user, rows: [])], settings: able)
+        try await hosted(limited, outcome: .uncertain) { box in
+            box.sent.continueAfterLimit(true, in: box.model)
+            #expect(await box.says("It’s not known whether that worked."))
+            var planned = able
+            planned.continuesAt = resetsAt
+            box.updates.yield(.init(sequence: 1, change: .init(settings: planned)))
+            #expect(await box.says("Claude continues"))
+            #expect(!accessibilityContainsText("It’s not known whether that worked.", in: box.host))
+            #expect(accessibilityFrame("conversation.box.notice.action", in: box.host) != nil)
+        }
+    }
+
+    @Test func aTurnThatTheListHidesIsNotCalledStopped() async throws {
+        let stopped = ConversationRequest(id: "q", state: .stopped, origin: .user, rows: [])
+        try await hosted(.init(requests: [stopped], isTurnRunning: true)) { box in
+            #expect(await box.settles { accessibilityFrame("conversation.box.stop", in: box.host) != nil })
+            #expect(!accessibilityContainsText("Claude is stopped", in: box.host))
+            box.updates.yield(.init(sequence: 1, change: .init(isTurnRunning: false)))
+            #expect(await box.says("Claude is stopped"))
         }
     }
 
