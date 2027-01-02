@@ -50,6 +50,24 @@ struct RemoteWorktreeRelayRouterTests {
         #expect(builds == (stablePane ? 1 : 2))
     }
 
+    @Test("@spec REMOTE-13.104: When a Mac loses its upstream host snapshot, the application shall remove the relay-only worktree and invalidate its pane and worktree aliases.")
+    func relayDisappearsWithoutUpstreamSnapshot() throws {
+        let remote = try makeRemoteMac()
+        let router = RemoteWorktreeRelayRouter()
+        let source = worktree(path: "/repo/feature", repositoryID: "/repo",
+            layout: .leaf(sessionName: "shell", title: "", attentionText: nil, isBusy: false, attentionSource: nil),
+            origin: .init(deviceID: remote.id, deviceLabel: remote.label, relayDepth: 0))
+        let rows = router.promotedWorktrees(snapshots: [RemoteMacIdentity(remote): [source]], remoteMacs: [remote])
+        let row = try #require(rows.first)
+        let alias = try #require(row.layout?.leaves.first?.sessionName)
+        #expect(router.resolvePane(alias)?.sessionName == "shell")
+        #expect(router.resolveWorktree(row.path)?.path == source.path)
+
+        #expect(router.promotedWorktrees(snapshots: [:], remoteMacs: [remote]).isEmpty)
+        #expect(router.resolvePane(alias) == nil)
+        #expect(router.resolveWorktree(row.path) == nil)
+    }
+
     @Test("@spec REMOTE-13.67: When a Mac relays a worktree to a paired viewer, the application shall map live and retained agent sessions and their native previews to the same aliases as pane inventory.")
     func relayedAgentsMatchPaneInventory() throws {
         let remote = try makeRemoteMac()

@@ -433,6 +433,98 @@ struct DirectSSHLoopbackTests {
         await server.close()
     }
 
+    @Test("@spec REMOTE-9.35: When a direct Mac client disconnects from a headless host, the host shall keep one terminal running, replay intervening output to authorized direct clients and deliver each owner's input once while rejecting follower writes.", .timeLimit(.minutes(1)))
+    @MainActor func directHostContinuity() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let tabletKey = Curve25519.Signing.PrivateKey()
+        try f.store.add(f.peer(key: f.clientKey))
+        try f.store.add(f.peer(key: tabletKey, id: "tablet", kind: .ipad))
+        let root = f.directory.resolvingSymlinksInPath()
+        let driver = ContinuityTerminal()
+        let runtime = try HeadlessHostRuntime(
+            configuration: HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"),
+                                             zmxExecutable: URL(fileURLWithPath: "/bin/false")),
+            terminals: driver, initialState: AppState(repos: [
+                RepoEntry(path: root.path, displayName: "project", worktrees: [WorktreeEntry(path: root.path, branch: "main")])
+            ]))
+        let ownership = SessionDisplayOwnershipStore()
+        runtime.displayOwnershipStore = ownership
+        let session = try await runtime.openWorktree(root.path)
+        let server = DirectSSHHostServer(hostKey: f.hostKey, trustedPeerStore: f.store,
+            streamFactory: { target, _ in
+                let config = try await runtime.sessionConfiguration(target)
+                return try await driver.attach(config.sessionName)
+            }, panesStateSubscribe: { publish in
+                await publish(.snapshot(runtime.snapshot()))
+                return .init {}
+            }, paneControlMutator: { await runtime.control($0) },
+            displayOwnershipStore: ownership, sshConnectionRegistry: f.registry)
+        let mac = try f.client(), tablet = try f.client(key: tabletKey), returning = try f.client()
+        let macID = DisplayClientID("desktop"), tabletID = DisplayClientID("tablet")
+        do {
+            let first = try await attach(mac, to: server, path: root.path, session: session, id: macID, kind: .mac)
+            try await first.expectOutput("") { $0.ownerClientID == macID }
+            try await first.send(.binary(Data("start".utf8)))
+            try await first.expectOutput("start")
+            driver.emit(Data("-running".utf8))
+            try await first.expectOutput("-running")
+            await mac.close()
+            try await driver.waitForDetach()
+            driver.emit(Data("-offline".utf8))
+
+            let second = try await attach(tablet, to: server, path: root.path, session: session, id: tabletID, kind: .ios)
+            await second.takeControl(clientID: tabletID, kind: .ios, cols: 80, rows: 24)
+            try await second.expectOutput("start-running-offline") { $0.ownerClientID == tabletID }
+            try await second.send(.binary(Data("-resume".utf8)))
+            try await second.expectOutput("-resume")
+
+            let back = try await attach(returning, to: server, path: root.path, session: session, id: macID, kind: .mac)
+            try await back.expectOutput("start-running-offline-resume") { $0.ownerKind == .ios && $0.ownerClientID != macID }
+            try await back.send(.binary(Data("stale".utf8)))
+            await back.takeControl(clientID: macID, kind: .mac, cols: 80, rows: 24)
+            try await back.expectOutput("") { $0.ownerClientID == macID }
+            try await back.send(.binary(Data("-finish".utf8)))
+            try await back.expectOutput("-finish")
+            try await second.expectOutput("-finish")
+            #expect(driver.inputs == Data("start-resume-finish".utf8))
+            #expect(driver.starts == [session])
+            #expect(runtime.sessions().map(\.name) == [session])
+        } catch {
+            await mac.close(); await tablet.close(); await returning.close(); await server.close()
+            throw error
+        }
+        await tablet.close(); await returning.close(); await server.close()
+    }
+
+    private func attach(_ client: DirectSSHHostConnection, to server: DirectSSHHostServer, path: String,
+                        session: String, id: DisplayClientID, kind: DisplayClientKind) async throws -> TerminalSessionClient {
+        let pipes = SSHHostTestPipes()
+        defer { pipes.close() }
+        try await server.accept(input: pipes.toHost.fileHandleForReading, output: pipes.toClient.fileHandleForWriting)
+        pipes.closeHostHandles()
+        try await client.connect(input: pipes.toClient.fileHandleForReading, output: pipes.toHost.fileHandleForWriting)
+        pipes.closeClientHandles()
+
+        let (rows, sink) = AsyncStream<[WorktreePanes]>.makeStream()
+        let panes = try await client.makePanesStateClient(onSnapshot: { sink.yield($0) }, onClosed: { _ in sink.finish() })
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(5))
+            sink.finish()
+        }
+        defer { deadline.cancel(); panes.close() }
+        try await panes.open()
+        var iterator = rows.makeAsyncIterator()
+        let snapshot = await iterator.next()
+        let row = try #require(snapshot?.first { $0.path == path })
+        #expect(row.state == .running)
+        let leaves = try #require(row.layout?.leaves)
+        try #require(leaves.map(\.sessionName) == [session])
+        let terminal = try await client.openTerminalSession(sessionName: leaves[0].sessionName, preferPaged: false)
+        await terminal.sendHello(clientID: id, kind: kind, role: .interactive, visible: true, cols: 80, rows: 24)
+        return terminal
+    }
+
     private struct Fixture {
         let directory = URL.temporaryDirectory.appendingPathComponent("direct-ssh-\(UUID())")
         let hostKey = Curve25519.Signing.PrivateKey()
@@ -442,8 +534,8 @@ struct DirectSSHLoopbackTests {
         var fingerprint: RemoteIdentityFingerprint {
             get throws { RemoteIdentityFingerprint(of: try RemoteIdentityPublicKey(rawRepresentation: hostKey.publicKey.rawRepresentation)) }
         }
-        func peer(key: Curve25519.Signing.PrivateKey, id: String = "client", allowed: Bool = true, managementAllowed: Bool = true, tunnelAllowed: Bool = false) throws -> TrustedPeer {
-            TrustedPeer(id: RemoteDeviceID(value: id), kind: .mac,
+        func peer(key: Curve25519.Signing.PrivateKey, id: String = "client", kind: RemoteDeviceKind = .mac, allowed: Bool = true, managementAllowed: Bool = true, tunnelAllowed: Bool = false) throws -> TrustedPeer {
+            TrustedPeer(id: RemoteDeviceID(value: id), kind: kind,
                         publicKey: try RemoteIdentityPublicKey(rawRepresentation: key.publicKey.rawRepresentation),
                         displayName: id,
                         capabilities: PairedDeviceCapabilities(terminalControl: allowed ? .allowed : .disabled,
@@ -1506,6 +1598,92 @@ struct DirectSSHLoopbackTests {
             await retry.close()
         } catch { await first.close(); await other.close(); await server.close(); throw error }
         await first.close(); await other.close(); await server.close()
+    }
+}
+
+private extension TerminalSessionClient {
+    func expectOutput(_ expected: String, ownership: ((DisplayOwnershipSnapshot) -> Bool)? = nil) async throws {
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(5))
+            self.close()
+        }
+        defer { deadline.cancel() }
+        var bytes = Data()
+        var matched = ownership == nil
+        let target = Data(expected.utf8)
+        while bytes.count < target.count || !matched {
+            switch try await receive() {
+            case .binary(let data):
+                bytes.append(data)
+                try #require(target.starts(with: bytes))
+            case .paged, .rawPaged:
+                throw CocoaError(.coderInvalidValue)
+            case .text(let text):
+                if case .ownership(let snapshot) = try? WebControlEnvelope.parse(Data(text.utf8)) {
+                    if ownership?(snapshot) == true { matched = true }
+                }
+            }
+        }
+        #expect(bytes == target)
+    }
+}
+
+@MainActor
+private final class ContinuityTerminal: HostTerminalDriver {
+    private(set) var starts: [String] = []
+    private(set) var inputs = Data()
+    private var live: Set<String> = []
+    private var history = Data()
+    private var viewers: [UUID: AsyncStream<Data>.Continuation] = [:]
+
+    func sessions() async throws -> Set<String> { live }
+    func start(_ configuration: ZmxSpawnConfiguration) async throws {
+        starts.append(configuration.sessionName)
+        live.insert(configuration.sessionName)
+    }
+    func kill(_ session: String) async throws { live.remove(session) }
+    func show(_ session: String, lines: Int) async throws -> String { String(decoding: history, as: UTF8.self) }
+    func send(_ text: String, to session: String) async throws { record(Data(text.utf8)) }
+    func detachAll() {
+        for viewer in viewers.values { viewer.finish() }
+        viewers.removeAll()
+    }
+
+    func attach(_ session: String) throws -> any GrafttyKit.TerminalByteStream {
+        try #require(live == [session])
+        let id = UUID()
+        let (stream, sink) = AsyncStream<Data>.makeStream()
+        if !history.isEmpty { sink.yield(history) }
+        viewers[id] = sink
+        return Viewer(inboundBytes: stream, host: self, id: id)
+    }
+
+    func waitForDetach() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !viewers.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(viewers.isEmpty)
+    }
+
+    func emit(_ data: Data) {
+        #expect(live.count == 1)
+        history.append(data)
+        for viewer in viewers.values { viewer.yield(data) }
+    }
+
+    private func record(_ data: Data) {
+        inputs.append(data)
+        emit(data)
+    }
+
+    private func detach(_ id: UUID) { viewers.removeValue(forKey: id)?.finish() }
+
+    private struct Viewer: GrafttyKit.TerminalByteStream {
+        let inboundBytes: AsyncStream<Data>
+        let host: ContinuityTerminal
+        let id: UUID
+        func send(_ bytes: Data) async throws { Issue.record("Input bypassed the SSH owner gate") }
+        func sendOwnerInput(_ bytes: Data) async throws { await host.record(bytes) }
+        func close() async { await host.detach(id) }
     }
 }
 
