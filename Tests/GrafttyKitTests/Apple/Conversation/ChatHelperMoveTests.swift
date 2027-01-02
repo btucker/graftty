@@ -194,7 +194,8 @@ struct ChatHelperMoveTests {
         try await withPaneAtLimit(patienceToEnd: .seconds(1)) { app, clock, reset in
             try await sendWithFile(app)
             async let moved = app.perform(.openInTerminal(.stopNow))
-            while try await placement(app) == "chat" {}
+            let deadline = ContinuousClock.now + .seconds(20)
+            while try await placement(app) == "chat" { try #require(ContinuousClock.now < deadline, "Claude did not begin to move.") }
             clock.now = reset
             #expect(try await moved == .accepted)
             #expect(app.deliveries(b).last != .sending && app.waitsUntil(b) == nil)

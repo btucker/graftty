@@ -694,11 +694,11 @@ struct ChatHelperTests {
 
     @Test func aClaudeThatAnswersAfterSleepIsLeftAlone() async throws {
         var configuration = configuration
-        configuration.patience.forAnswer = .seconds(3)
+        configuration.patience.forAnswer = .seconds(10)
         try await withHelper(configuration) { helper, app in
             try await startTurn(app)
             await helper.machineWoke()
-            try await Task.sleep(for: .milliseconds(3_500))
+            try await Task.sleep(for: .milliseconds(10_500))
             #expect(app.latest(a + "-ended") == nil && !claude.wasStarted(2))
         }
     }
