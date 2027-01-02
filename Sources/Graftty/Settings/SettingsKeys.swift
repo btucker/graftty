@@ -17,6 +17,7 @@ enum SettingsKeys {
     static let teamEventRoutingPreferences = "teamEventRoutingPreferences"
     static let teamPrompt                = "teamPrompt"
     static let defaultCommand            = "defaultCommand"
+    static let newChatEnabled            = "NewChatEnabled"
     // Editor keys are owned by GrafttyKit (so the resolver and the UI never drift).
     static let editorKind                = EditorPreference.Keys.kind
     static let editorAppBundleID         = EditorPreference.Keys.appBundleID

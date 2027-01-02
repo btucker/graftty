@@ -930,7 +930,8 @@ extension SocketRequestRouter {
         }
         if let agentRuntime {
             do {
-                launch = try WorktreeAgentLaunchCommand.prepare(agent: agentRuntime, prompt: agentPrompt, exactCommand: nil, managedAgent: managedAgent)
+                launch = try WorktreeAgentLaunchCommand.prepare(agent: agentRuntime, prompt: agentPrompt, exactCommand: nil, managedAgent: managedAgent,
+                                                                chatHelper: NewChat.helper())
             } catch {
                 return .error("could not stage agent prompt: \(error.localizedDescription)")
             }
