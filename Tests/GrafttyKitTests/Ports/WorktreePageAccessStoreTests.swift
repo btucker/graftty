@@ -14,6 +14,10 @@ struct WorktreePageAccessStoreTests {
             var answer: Bool? = true
             var path = "/project"
             var exactListeners: Set<Int32> = []
+            var finds = 0
+            var walks = 0
+            var holdsNextWalk = false
+            var heldWalk: CheckedContinuation<Void, Never>?
         }
         let state: NIOLockedValueBox<State>
         let store: WorktreePageAccessStore
@@ -31,7 +35,15 @@ struct WorktreePageAccessStoreTests {
                     return server.map { .init(binding: binding, startTime: $0.startTime, arguments: $0.arguments, folder: $0.folder) }
                 } },
                 isListening: { known in state.withLockedValue { $0.servers.contains { $0.isSameProcess(as: known) && $0.binding.port == known.binding.port } } },
-                exactListeners: { _ in state.withLockedValue { $0.exactListeners } }),
+                everyListener: {
+                    let (found, holds) = state.withLockedValue { state in
+                        state.walks += 1
+                        defer { state.holdsNextWalk = false }
+                        return (state.exactListeners, state.holdsNextWalk)
+                    }
+                    if holds { await withCheckedContinuation { held in state.withLockedValue { $0.heldWalk = held } } }
+                    return found.map { .init(processName: "test", pid: $0, address: "127.0.0.1", port: 3000, isIPv6: false) }
+                }),
                 protectedPorts: chromePorts)
         }
 
@@ -55,6 +67,7 @@ struct WorktreePageAccessStoreTests {
         var listeners: WorktreeListeners {
             WorktreeListeners(find: { [state] path in
                 state.withLockedValue { state in
+                    state.finds += 1
                     guard path == state.path, let id = state.worktreeID else { return nil }
                     return .init(worktreeID: id, bindings: state.servers.map(\.binding))
                 }
@@ -287,6 +300,25 @@ struct WorktreePageAccessStoreTests {
         #expect(await host.refusal(page) == nil, "the worktree's own program may answer")
     }
 
+    /// A walk visits every process of the computer.
+    @Test(.timeLimit(.minutes(1))) func connectionsAtTheSameTimeShareAWalkThatStartedAfterThem() async throws {
+        let host = try Host(servers: [Host.server(3000, scope: .lan)])
+        let page = try await host.open()
+        host.state.withLockedValue { $0.holdsNextWalk = true }
+        let earlier = Task { await host.refusal(page) }
+        while host.state.withLockedValue({ $0.heldWalk == nil }) { try await Task.sleep(for: .milliseconds(1)) }
+        let finds = host.state.withLockedValue { state in
+            state.exactListeners = [99]
+            return state.finds
+        }
+        let waiting = (0..<40).map { _ in Task { await host.refusal(page) } }
+        while host.state.withLockedValue({ $0.finds < finds + 40 }) { try await Task.sleep(for: .milliseconds(1)) }
+        host.state.withLockedValue { $0.heldWalk }?.resume()
+        #expect(await earlier.value == nil)
+        for connection in waiting { #expect(await connection.value == .stopped) }
+        #expect(host.state.withLockedValue { $0.walks } <= 6)
+    }
+
     #if canImport(Darwin)
     @Test func findsTheProgramThatSharesAPortWithAServerOnEveryAddress() async throws {
         func listen(on address: String, port: UInt16) throws -> (socket: Int32, port: UInt16) {
@@ -308,11 +340,13 @@ struct WorktreePageAccessStoreTests {
         }
         let everywhere = try listen(on: "0.0.0.0", port: 0)
         defer { close(everywhere.socket) }
-        let binding = PortBinding(port: everywhere.port, scope: .lan, processName: "test", pid: 1, host: "127.0.0.1")
-        #expect(await ListeningServerReader.live.exactListeners(binding).isEmpty)
+        func owners() async -> [pid_t] {
+            await ListeningServerReader.live.everyListener().filter { $0.port == everywhere.port && $0.address == "127.0.0.1" }.map(\.pid)
+        }
+        #expect(await owners().isEmpty)
         let exact = try listen(on: "127.0.0.1", port: everywhere.port)
         defer { close(exact.socket) }
-        #expect(await ListeningServerReader.live.exactListeners(binding) == [getpid()])
+        #expect(await owners() == [getpid()])
     }
     #endif
 

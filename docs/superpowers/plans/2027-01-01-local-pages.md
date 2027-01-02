@@ -200,7 +200,7 @@ public func closePage(_ access: WorktreePageAccess) async
 
 - [ ] **Step 1: Failing test**
 ```swift
-@Test("@spec PORTS-5.130: If graftty open names a localhost port that no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.")
+@Test("@spec PORTS-5.130: If graftty open would send another device a localhost link whose port no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.")
 func openNeedsTheWorktreesServer() async   // no offer, no approval, message == "Port 5432 isn’t part of this worktree. Start the server in this worktree, then try again."
 ```
   Also: a port that the worktree owns is offered, and its approval for older devices carries the known server.
@@ -212,7 +212,7 @@ func openNeedsTheWorktreesServer() async   // no offer, no approval, message == 
 
 **Files:** Modify `Sources/GrafttyKit/Host/HeadlessHostControl.swift` (control message and `.openOnHost`), `Sources/GrafttyKit/Host/HeadlessHostPreview.swift`. Test: `Tests/GrafttyKitTests/Host/HeadlessOpenTests.swift`.
 
-- [ ] **Step 1: Failing test:** `@spec PORTS-5.131: When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, the command shall fail and say so.` Message: "No device controls this pane. Open it in Graftty on your Mac, iPhone or iPad, then try again."
+- [ ] **Step 1: Failing test:** `@spec PORTS-5.131: When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, or the Mac that controls it can't open offers, the command shall fail and say which.` Message: "No device controls this pane. Open it in Graftty on your Mac, iPhone or iPad, then try again."
 - [ ] **Step 2:** Run `--filter HeadlessOpenTests`. Expected: FAIL with "operation is unavailable on this host".
 - [ ] **Step 3:** Route with `OpenResourceRouting.destination`, and use the same `RemoteOpenStore` that previews use. `.host` is the failure above, because a runner has no browser.
 - [ ] **Step 4:** Run again, on Linux too with `graftty remote run --system linux` if it is offered. Expected: PASS. Commit.

@@ -167,6 +167,29 @@ struct WorktreePageLoopbackTests {
         }
     }
 
+    /// Another worktree can use the same port on the other localhost address.
+    @Test(.timeLimit(.minutes(1)))
+    func linkToLocalhostReachesTheServerThatTheHostFound() async throws {
+        let outside = try EchoServer(); defer { outside.stop() }
+        let port = try await outside.start()
+        let own = try EchoServer(on: "::1", port: port); defer { own.stop() }
+        _ = try await own.start()
+        let link = try Link(), approvals = BrowserTunnelApprovalStore.shared
+        defer { approvals.revoke(deviceID: link.peer.id) }
+        let server = try #require(ListeningServerReader.live.read(
+            .init(port: port, scope: .loopback, processName: "test", pid: getpid(), host: "::1")))
+        approvals.approve(deviceID: link.peer.id, port: port, until: .now.addingTimeInterval(60),
+                          server: .init(link: try #require(BrowserDestination(url: url(port))), worktree: "/project", listening: server))
+        try await withLink(link) { client in
+            let sockets = try await SocketPair()
+            defer { sockets.cancel() }
+            try await client.openBrowserTunnel(sockets.device, host: "localhost", port: Int(port), handshakeReply: Data())
+            #expect(try await sockets.exchange(greeting) == greeting)
+        }
+        #expect(own.received == greeting.count)
+        #expect(outside.accepted == 0)
+    }
+
     @Test("@spec PORTS-5.129: If a host doesn't support worktree pages, then the application shall open the page the way it did before.",
           .timeLimit(.minutes(1)), arguments: ["malformed-request", "unsupported"])
     func olderHostGivesNoAccess(code: String) async throws {
@@ -250,9 +273,11 @@ private final class EchoServer: Sendable {
     var accepted: Int { counts.withLockedValue { $0.accepted } }
     var received: Int { counts.withLockedValue { $0.received } }
 
-    init() throws {
+    init(on host: NWEndpoint.Host = "127.0.0.1", port: UInt16 = 0) throws {
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        // Without this, Network refuses a port that is in use at another address.
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: host, port: .init(integerLiteral: port))
         listener = try NWListener(using: parameters)
     }
 

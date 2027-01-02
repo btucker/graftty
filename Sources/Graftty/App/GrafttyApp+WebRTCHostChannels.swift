@@ -324,26 +324,8 @@ extension GrafttyApp {
                         guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
                         return .openResource(.offers(await RemoteOpenStore.shared.list(worktree: worktreeID, deviceID: deviceID)))
                     case .authenticate(let url):
-                        guard let authentication = WorktreeAuthenticationURL(url: url) else {
-                            return .error(code: "invalid-authentication", message: "This link has no supported local sign-in callback.", forceAllowed: false, shortStatus: nil)
-                        }
-                        let paneIDs = await MainActor.run { () -> [PaneSlotID] in
-                            guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
-                                  worktree.state == .running else { return [] }
-                            return worktree.splitTree.allLeaves
-                        }
-                        let bindings = await panesPortScanner.refreshedBindings(for: paneIDs)
-                        let listeners = bindings.filter { $0.scope == .loopback }.map {
-                            WorktreePort(port: $0.port, scope: .loopback, processName: $0.processName, host: $0.host)
-                        }
-                        return await MainActor.run {
-                            guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),
-                                  worktree.state == .running, worktree.splitTree.allLeaves == paneIDs,
-                                  let callbackHost = authentication.resolveCallbackHost(in: listeners) else {
-                                return .error(code: "authentication-unavailable", message: "The sign-in callback is no longer listening in this worktree. Start re-auth again.", forceAllowed: false, shortStatus: nil)
-                            }
-                            return .openResource(.authentication(url: url, callbackHost: callbackHost))
-                        }
+                        return await SignInCallback.resolve(url, worktree: worktreeID,
+                                                            listeners: .mac(appState: appStateBinding, scanner: panesPortScanner))
                     case .port(let port, let host, let session):
                         let livePanes: @MainActor @Sendable () -> [PaneSlotID] = {
                             guard let worktree = appStateBinding.wrappedValue.worktree(forPath: worktreeID),

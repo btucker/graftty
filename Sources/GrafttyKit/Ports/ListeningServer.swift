@@ -36,9 +36,9 @@ public struct ListeningServer: Equatable, Sendable {
 struct ListeningServerReader: Sendable {
     var read: @Sendable (PortBinding) -> ListeningServer?
     var isListening: @Sendable (ListeningServer) async -> Bool
-    /// The programs that listen on exactly this loopback address. macOS lets them share the port with a server that
-    /// listens on every address, and local connections then reach them instead of that server.
-    var exactListeners: @Sendable (PortBinding) async -> Set<Int32> = { _ in [] }
+    /// Every program of the computer that could answer instead of a server on every address. macOS lets another program
+    /// listen on exactly one address at the same port, and local connections then reach that program.
+    var everyListener: @Sendable () async -> [LsofOutputParser.Row] = { [] }
 
     static let live = Self(
         read: { binding in
@@ -56,11 +56,10 @@ struct ListeningServerReader: Sendable {
             return listeners.contains { $0.host == binding.host }
                 && (binding.scope == .lan || listeners.allSatisfy { $0.scope == .loopback })
         },
-        exactListeners: { binding in
+        everyListener: {
             #if canImport(Darwin)
             let everyProcess = Set(ProcessTreeWalker().children().values.joined())
-            let sockets = await PortScanner.platformSocketScanner().listeningSockets(pids: everyProcess) ?? []
-            return Set(sockets.filter { $0.port == binding.port && $0.address == binding.host }.map(\.pid))
+            return await PortScanner.platformSocketScanner().listeningSockets(pids: everyProcess) ?? []
             #else
             return []
             #endif

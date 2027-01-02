@@ -164,6 +164,8 @@ public extension HeadlessHostRuntime {
                     return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset, deviceID: deviceID)))
                 }
                 return .openResource(.chunk(try await previewStore.read(id: id, worktree: worktree.path, offset: offset)))
+            case .openResource(let path, .authenticate(let url)):
+                return await SignInCallback.resolve(url, worktree: try requireWorktree(path).path, listeners: worktreeListeners)
             case .openResource(let path, .port(let port, let host, let session)):
                 await refreshPortBindings(waitForCurrent: true)
                 let worktree = try requireWorktree(path)
@@ -379,6 +381,8 @@ public extension HeadlessHostRuntime {
             switch message {
             case let .previewFiles(path, targets, session):
                 return await previewFiles(path: path, targets: targets, session: session)
+            case let .offerResource(path, target, session):
+                return await offerResource(path: path, target: target, session: session)
             case let .previewImage(path, target, session):
                 return await previewFiles(path: path, targets: [target], session: session)
             case .listPanes(let path):

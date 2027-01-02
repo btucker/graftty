@@ -84,7 +84,7 @@ public extension HeadlessHostRuntime {
                 await portScanner.unregisterPane(slot)
             }
         }
-        registeredPortSessions = current.filter { desired[$0.key] == $0.value }
+        registeredPortSessions = current.filter { desired[$0.key] == $0.value && pids[$0.key] != nil }
         await portScanner.tick()
         let latest = currentPortSessions()
         var bindings: [PaneSlotID: [PortBinding]] = [:]
@@ -126,8 +126,14 @@ extension HeadlessHostRuntime {
         WorktreeListeners(find: { [weak self] path in await self?.runningListeners(inWorktree: path) })
     }
 
+    private func hasUnregisteredPane(inWorktree path: String) -> Bool {
+        let sessions = currentPortSessions()
+        return state.worktree(forPath: path)?.splitTree.allLeaves.contains { registeredPortSessions[$0] != sessions[$0] } ?? false
+    }
+
     private func runningListeners(inWorktree path: String) async -> WorktreeListeners.Running? {
-        if registeredPortSessions != currentPortSessions() { await refreshPortBindings(waitForCurrent: true) }
+        // A refresh that is already running may have begun before the pane's shell.
+        for _ in 0..<2 where hasUnregisteredPane(inWorktree: path) { await refreshPortBindings(waitForCurrent: true) }
         guard let worktree = state.worktree(forPath: path), worktree.state == .running else { return nil }
         let sessions = currentPortSessions()
         let slots = worktree.splitTree.allLeaves.filter { sessions[$0] != nil && registeredPortSessions[$0] == sessions[$0] }
