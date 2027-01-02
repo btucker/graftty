@@ -7126,7 +7126,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-10.3** While Claude runs in its terminal, the application shall report only Stop and Run in Chat as its capabilities, and refuse every command that needs Claude to run in Chat.
 
-**CHAT-10.4** While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there or Claude's own example.
+**CHAT-10.4** While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there, Claude's own example, or a suggestion that Claude cut to fit its box.
 
 **CHAT-10.5** When the user sends a message to an idle Claude in its terminal, the application shall type it into the empty input box and show it under its own ID once Claude has saved it, also after the conversation opens again.
 
@@ -7912,7 +7912,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 

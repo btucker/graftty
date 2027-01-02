@@ -30,7 +30,8 @@ enum ClaudeInputBoxParser {
     /// The message that Claude suggests, which its empty box shows in faint text.
     static func suggestion(vt: String) -> String? {
         guard let faint = read(TerminalScreenRows(vt: vt)).faintText, !hints.contains(where: faint.hasPrefix) else { return nil }
-        return faint
+        let isCutToFit = faint.hasSuffix("…")
+        return isCutToFit ? nil : faint
     }
 
     /// What Claude shows in an empty box when it has nothing to suggest.
@@ -64,8 +65,11 @@ enum ClaudeInputBoxParser {
             let wrapped = previous.text.count + 1 + firstWord.count > width
             draft += (wrapped ? " " : "\n") + line.text
         }
-        // The placeholder is the only faint text the box shows.
-        if visible.allSatisfy(\.faint) { return (.empty, draft) }
+        // Claude's cursor can cover the first letter of the placeholder, which isn't faint then. Only typed text has others.
+        // A letter with marks, or an emoji, fills several cells here.
+        let underCursor = lines[0].cells.prefix { $0.inverse && !$0.char.isWhitespace }
+        let rest = visible.dropFirst(underCursor.count)
+        if !rest.isEmpty, rest.allSatisfy(\.faint) { return (.empty, draft) }
         if lines.contains(where: { $0.text.range(of: pastedToken, options: .regularExpression) != nil }) {
             return (.opaque(draft), nil)
         }

@@ -333,7 +333,7 @@ struct ClaudeTerminalConnectionTests {
 
     // MARK: Suggestions
 
-    @Test("@spec CHAT-10.4: While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there or Claude's own example.")
+    @Test("@spec CHAT-10.4: While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there, Claude's own example, or a suggestion that Claude cut to fit its box.")
     func faintTextIsTheSuggestion() async throws {
         try claude.save([claude.asked("p1", "Hello"), claude.wrote("m1", "Hi.")])
         claude.suggest(#"Try "how does <filepath> work?""#)
@@ -346,6 +346,12 @@ struct ClaudeTerminalConnectionTests {
         try await look(connection, viewer)
         #expect(viewer.settings?.suggestion == nil)
         claude.type("")
+        try await look(connection, viewer)
+        #expect(viewer.settings?.suggestion?.text == "run the tests")
+        claude.suggest("commit src and test, then open …")
+        try await look(connection, viewer)
+        #expect(viewer.settings?.suggestion == nil)
+        claude.suggest("run the tests")
         try await look(connection, viewer)
         #expect(viewer.settings?.suggestion?.text == "run the tests")
         claude.set(.busy)
