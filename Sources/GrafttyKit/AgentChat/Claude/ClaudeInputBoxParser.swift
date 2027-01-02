@@ -104,9 +104,10 @@ enum ClaudeInputBoxParser {
         text.count >= 20 && text.allSatisfy { $0 == "─" }
     }
 
-    /// The box's top border while rows above it are hidden, such as `─── ↑ 26 more ───`.
+    /// The box's top border while rows above it are hidden, such as `─── ↑ 26 more ───`, or `─── ↑ 26 more ── fix-login ─`
+    /// in a named session. A narrow pane leaves no dashes before the name.
     private static func isScrolledRule(_ text: String) -> Bool {
-        text.range(of: #"^─+ ↑ \d+ more ─+$"#, options: .regularExpression) != nil
+        text.range(of: #"^─+ ↑ \d+ more .*─$"#, options: .regularExpression) != nil
     }
 
     /// The box's top border in a named session, such as `──── fix-login ─`.

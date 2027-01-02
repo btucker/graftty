@@ -117,10 +117,15 @@ struct ClaudeInputBoxParserTests {
         #expect(ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n  more\r\n\(rule)") == .unreadable)
     }
 
-    /// Claude Code 2.1.358 shows only the last rows of a long draft, and counts the others in the top border.
-    @Test func aBoxThatScrolledShowsItsEnd() {
-        let rule = String(repeating: "─", count: 60)
-        let scrolled = "─── ↑ 26 more " + String(repeating: "─", count: 46)
+    /// Claude Code 2.1.358 shows only the last rows of a long draft, and counts the others in the top border. A named
+    /// session's name follows the count, without dashes between them in a narrow pane.
+    @Test(arguments: [
+        "─── ↑ 26 more ──────────────────────────────────────────────",
+        "─── ↑ 26 more ────────────────────────────────── fix-login ─",
+        "─── ↑ 33 more  fix-lo… ─",
+    ])
+    func aBoxThatScrolledShowsItsEnd(scrolled: String) {
+        let rule = String(repeating: "─", count: scrolled.count)
         func parse(_ rows: String) -> ClaudeInputBox { ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n\r\n\(rows)\r\n  status") }
         #expect(parse("\(scrolled)\r\n  line 38\r\n\r\n  line 39\r\n\(rule)") == .clipped("  line 38\n\n  line 39"))
         #expect(parse("\(scrolled)\r\n  line 38\r\n─── ↓ 3 more \(rule)") == .unreadable)
