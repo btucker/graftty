@@ -84,6 +84,38 @@ struct SSHConnectionRegistryTests {
         #expect(await registry.count == 0)
     }
 
+    /// The runner's trust command edits the same file from another process.
+    @Test(arguments: [false, true])
+    func permissionChangeByAnotherProcessEndsPageAccess(reconnectsFirst: Bool) async throws {
+        let directories = (0..<2).map { _ in FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+        defer { for directory in directories { try? FileManager.default.removeItem(at: directory) } }
+        let key = try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32))
+        var peer = TrustedPeer(id: .generate(), kind: .mac, publicKey: key, displayName: "Test",
+                               capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        let store = TrustedPeerStore(directory: directories[0])
+        try store.add(peer)
+        let registry = SSHConnectionRegistry(monitoredStore: store)
+        await registry.register(deviceID: peer.id) {}
+        let running = WorktreeListeners.Running(worktreeID: UUID(), bindings: [
+            PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1"),
+        ])
+        let listeners = WorktreeListeners(find: { _ in running })
+        let pages = WorktreePageAccessStore.shared
+        let page = try await pages.open(worktree: "/project-\(peer.id)", port: 3000, host: "localhost", reusing: nil, by: peer, listeners: listeners).get()
+
+        peer.capabilities.portTunnel = .allowedLoopback
+        try TrustedPeerStore(directory: directories[1]).add(peer)
+        let (edited, file) = (directories[1], directories[0])
+        for name in try FileManager.default.contentsOfDirectory(atPath: edited.path) where name.hasSuffix(".json") {
+            _ = try FileManager.default.replaceItemAt(file.appendingPathComponent(name), withItemAt: edited.appendingPathComponent(name))
+        }
+        if reconnectsFirst { await registry.register(deviceID: peer.id) {} }
+        await registry.closeUnauthorizedTransports()
+
+        let result = await pages.connect(access: page.id, port: 3000, host: "localhost", by: peer, listeners: listeners)
+        #expect(throws: PageRefusal.ended) { try result.get() }
+    }
+
     @Test func revokeInvokesCloseAndRemoves() async {
         let registry = SSHConnectionRegistry()
         let device = RemoteDeviceID.generate()

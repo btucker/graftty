@@ -9376,6 +9376,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.122** If a host ends access to the server of a page that is open on an iPhone or iPad, then the application shall close the page and show the host's reason.
 
+**PORTS-5.123** When a device opens a connection for a worktree page, the application shall name the page's access and the unchanged loopback address, in a form that an older host refuses.
+
+**PORTS-5.124** While a device has access to a worktree's page, the host shall connect it to any port that the worktree's own programs listen on, including a port that started later, and to no other port.
+
+**PORTS-5.125** When a page connects, the host shall check the worktree and its server again and dial the address it found, whatever the device asked for.
+
+**PORTS-5.126** If a different server of the worktree took over a port that the page used, then the host shall refuse the connection until the user opens it again.
+
+**PORTS-5.127** If a server also accepts connections from the network, then the host shall follow the device's port permission, and with Ask through host shall ask once for each page.
+
+**PORTS-5.128** When a page closes, its device is unpaired, its port permission changes, its worktree is removed or 24 hours pass without use, the host shall end the page's access and close its open connections.
+
+**PORTS-5.129** If a host doesn't support worktree pages, then the application shall open the page the way it did before.
+
+**PORTS-5.149** While a page has an open connection to its worktree's server, the host shall keep the page's access.
+
 ## PROJECT — PROJECT
 
 ### PROJECT-1.x

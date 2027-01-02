@@ -173,5 +173,6 @@ enum DeleteWorktreeFlow {
             )
         }
         await RemoteOpenStore.shared.worktreeRemoved(wt.path)
+        WorktreePageAccessStore.shared.removeWorktree(wt.path)
     }
 }
