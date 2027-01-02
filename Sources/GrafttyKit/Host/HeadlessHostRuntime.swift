@@ -57,7 +57,7 @@ public final class HeadlessHostRuntime {
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
     private(set) lazy var openPrompts = OpenPromptMonitor(presence: presence)
-    private(set) lazy var codexPrompts: CodexPromptMonitor = {
+    lazy var codexPrompts: CodexPromptMonitor = {
         let monitor = CodexPromptMonitor(storage: CodexAppServerSessionStorage(rootDirectory: presence.rootDirectory))
         monitor.onSweep = { [weak self] in
             guard let self else { return }
@@ -75,6 +75,9 @@ public final class HeadlessHostRuntime {
     package var remoteTeamMembers: (@MainActor @Sendable () async -> [TeamListMember])?
     public var remoteTeamSender: (@MainActor @Sendable (TeamSendRequest) async -> ResponseMessage)?
     var maintenance: HostMaintenance?
+    /// An applied agent event whose save failed. A retry may change nothing, but the event still needs a save.
+    var hasUnsavedAttention = false
+    var appliedPromptFiles = AppliedPromptFiles()
     let remoteBranchStore = RemoteBranchStore()
     lazy var prStatusStore = PRStatusStore(remoteBranchStore: remoteBranchStore)
     let commitStatsCache: GitCommitStatsCache

@@ -6990,6 +6990,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
+**AGENT-3.66** When a pane send targets a pane with a recorded open prompt, the application shall refuse it and type nothing.
+
+**AGENT-3.67** When a pane send on a headless host targets a pane with a recorded open prompt, the host shall refuse it and type nothing.
+
 **AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
 
 **AGENT-3.69** When Claude reports that an agent's batch of tool calls is over, the application shall end that agent's own open prompts, including one the user declined, and keep its subagents' prompts and its stopped-turn card.
@@ -7015,6 +7019,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.79** When a pane's Codex app server is no longer running, the application shall end the prompts that the server reported.
 
 **AGENT-3.80** When text is about to be typed for the user into a pane with a running Codex app server, the application shall first read that server's prompts again, and shall not type while the reading is incomplete.
+
+**AGENT-3.81** If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.
+
+**AGENT-3.82** If the application read and applied every waiting agent event but could not save its state, then it shall still check a pane send against the recorded prompts, and shall type the text when none is open.
+
+**AGENT-3.83** When a pane send targets a pane with a running Codex app server, the application shall first read that server's prompts, and shall type nothing while the reading is incomplete.
 
 ### AGENT-4.x
 

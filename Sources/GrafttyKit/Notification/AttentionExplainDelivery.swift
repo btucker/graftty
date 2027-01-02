@@ -292,8 +292,9 @@ enum AttentionPaneInput {
 
     @MainActor
     static func readPrompts(paneID: String, platform: any ControlPlatform) async -> Bool {
-        guard await platform.refreshPrompts(paneSessionName: paneID) else { return false }
-        return await platform.drainAttentionHandoff()
+        guard await platform.drainAttentionHandoff() else { return false }
+        // The decision uses the provider's newest prompts.
+        return await platform.refreshPrompts(paneSessionName: paneID)
     }
 
     @MainActor
@@ -320,7 +321,10 @@ enum AttentionPaneInput {
         default: input = text
         }
         let message = NotificationMessage.sendPane(path: worktreeID, index: index + 1, text: input, pressEnter: true)
-        switch await platform.handlePlatformRequest(message) {
+        let response = await PaneSendPromptGuard.$promptsAreRead.withValue(true) {
+            await platform.handlePlatformRequest(message)
+        }
+        switch response {
         case .ok?: return .ok
         case .error(let message)?:
             return .error(code: "explain-failed", message: message, forceAllowed: false, shortStatus: nil)

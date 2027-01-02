@@ -242,6 +242,14 @@ struct AttentionFileHandoffTests {
         #expect(try handoff.consumeActivities { _ in } == 1)
     }
 
+    @Test(arguments: [
+        (POSIXErrorCode.EMFILE, false), (.ENFILE, false), (.ENOMEM, false), (.EINTR, false), (.EAGAIN, false),
+        (.ENOENT, false), (.EACCES, false), (.ENXIO, true), (.EOPNOTSUPP, true), (.EIO, true),
+    ])
+    func onlyALastingReadErrorNeedsRepair(code: POSIXErrorCode, needsRepair: Bool) {
+        #expect(AttentionFileHandoff.needsRepair(POSIXError(code)) == needsRepair)
+    }
+
     /// The CLI deletes its queued prompt as soon as the socket confirms it.
     @Test func anEventFileItsWriterAlreadyDeletedIsHandled() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
