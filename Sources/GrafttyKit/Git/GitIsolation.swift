@@ -32,8 +32,9 @@ enum GitIsolation {
     }
 
     /// A submodule has its own configuration, and Git runs its filters to see whether its files changed.
-    static func ignoringSubmoduleFiles(_ args: [String]) -> [String] {
-        guard let index = commandIndex(args), ["diff", "status"].contains(args[index]) else { return args }
+    static func ignoringSubmoduleFiles(_ args: [String], at directory: String) -> [String] {
+        guard let index = commandIndex(args), ["diff", "status"].contains(args[index]),
+              containerCheckout(for: args, at: directory) != nil else { return args }
         return Array(args[...index]) + ["--ignore-submodules=dirty"] + Array(args[(index + 1)...])
     }
 

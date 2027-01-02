@@ -1202,6 +1202,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.25** While a project has been used with a Dev Container, when the application reads the project's Git status or differences, the application shall not run a content filter that a submodule's Git configuration names.
 
+**GIT-2.26** While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.
+
+**GIT-2.27** When the application creates a worktree in a project that has been used with a Dev Container and has a sparse checkout, the application shall give the new worktree the same sparse checkout.
+
+**GIT-2.28** While a project has been used with a Dev Container, when the application checks a worktree for uncommitted work before deleting it, the application shall report each submodule that has uncommitted changes.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.

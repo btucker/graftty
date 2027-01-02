@@ -30,7 +30,7 @@ public enum ComputeCheckout {
     }
 
     private static func git(_ args: [String], at directory: String, index: Index? = nil) async throws -> Data {
-        let args = GitIsolation.containerCheckout(for: args, at: directory) == nil ? args : GitIsolation.ignoringSubmoduleFiles(args)
+        let args = GitIsolation.ignoringSubmoduleFiles(args, at: directory)
         var env = try await GitIsolation.environment(for: args, at: directory, using: CLIRunner(terminatesOnCancellation: true), timeout: .seconds(20))
             .merging(environment) { $1 }
         if let index {

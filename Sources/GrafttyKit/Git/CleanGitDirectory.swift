@@ -16,16 +16,32 @@ struct CleanGitDirectory: Sendable {
     }
 
     let url: URL
-    private let original: [Setting]
+    private let commonDirectory: String
+    private let shared, worktree: [Setting]
 
     func remove() { try? FileManager.default.removeItem(at: url) }
 
     /// Git saves a new branch's upstream and the format of relative worktree links to the copy.
-    func saveNewSettings(to repository: String) async throws {
+    /// It also gives a new worktree the settings of the one that it came from, which the copy merges into its own.
+    func saveNewSettings(to repository: String, worktree path: String) async throws {
+        try nameProject(in: path + "/.git")
         let current = try await Self.settings(in: url.appendingPathComponent("config"), using: CLIRunner(), timeout: nil)
-        for setting in current where !original.contains(setting) && Self.isAllowed(setting.key) {
+        for setting in current where !(shared + worktree).contains(setting) && Self.isAllowed(setting.key) {
             _ = try await GitRunner.run(args: ["config", "--local", "--replace-all", "--", setting.key, setting.value ?? "true"], at: repository)
         }
+        for setting in worktree {
+            _ = try await GitRunner.run(args: ["config", "--worktree", "--add", "--", setting.key, setting.value ?? "true"], at: path)
+        }
+    }
+
+    /// Git before 2.48 links a new worktree to the copy, which is about to be deleted.
+    private func nameProject(in link: String) throws {
+        let text = try Self.contents(of: link).map { String(decoding: $0, as: UTF8.self) }
+        guard let text, let copy = text.range(of: "/" + url.lastPathComponent + "/") else { return }
+        // A container may replace the file meanwhile. Creating a new one never follows a link.
+        try FileManager.default.removeItem(atPath: link)
+        try Data("gitdir: \(commonDirectory)/\(text[copy.upperBound...])".utf8)
+            .write(to: URL(fileURLWithPath: link), options: .withoutOverwriting)
     }
 
     fileprivate struct Source: Equatable { let shared, worktree: Data? }
@@ -49,21 +65,32 @@ struct CleanGitDirectory: Sendable {
             let config = url.appendingPathComponent("config")
             func settings(_ data: Data?) async throws -> [Setting] {
                 guard let data else { return [] }
-                try data.write(to: config)
+                // `CLIRunner` returns nothing at all when any of the output is not UTF-8.
+                try Data(String(decoding: data, as: UTF8.self).utf8).write(to: config)
                 return try await Self.settings(in: config, using: runner, timeout: timeout)
             }
-            let shared = try await settings(source.shared).filter { isAllowed($0.key) }
-            let worktree = try await settings(source.worktree).filter { sparseKeys.contains($0.key) }
+            let all = try await settings(source.shared)
+            // Git 2.54 and later also accept an address here, and then write every branch to it.
+            guard !all.contains(where: { $0.key == "extensions.refstorage" && $0.value?.contains(":") == true }) else {
+                throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: checkout.commonDirectory + "/config"])
+            }
+            let shared = all.filter { isAllowed($0.key) }
+            let readsWorktreeFile = all.last { $0.key == "extensions.worktreeconfig" }
+                .map { ["true", "yes", "on", "1"].contains($0.value?.lowercased() ?? "true") } ?? false
+            let worktree = readsWorktreeFile ? try await settings(source.worktree).filter { isAllowedForWorktree($0.key) } : []
             try Data((shared + worktree).map(line).joined().utf8).write(to: config)
-            for name in ["info", "logs", "worktrees"] {
-                try files.createDirectory(atPath: checkout.commonDirectory + "/" + name, withIntermediateDirectories: true)
+            // Without this check, polling a deleted project would bring its folder back.
+            if files.fileExists(atPath: checkout.commonDirectory + "/HEAD") {
+                for name in ["info", "logs", "worktrees"] {
+                    try files.createDirectory(atPath: checkout.commonDirectory + "/" + name, withIntermediateDirectories: true)
+                }
             }
             // `shallow` and `packed-refs` may not exist yet. Git then creates them through the link.
             for name in ["HEAD", "info", "lfs", "logs", "objects", "packed-refs", "refs", "reftable", "shallow", "worktrees"] {
                 try files.createSymbolicLink(atPath: url.appendingPathComponent(name).path,
                                              withDestinationPath: checkout.commonDirectory + "/" + name)
             }
-            return Self(url: url, original: shared + worktree)
+            return Self(url: url, commonDirectory: checkout.commonDirectory, shared: shared, worktree: worktree)
         } catch {
             try? files.removeItem(at: url)
             throw error
@@ -89,21 +116,29 @@ struct CleanGitDirectory: Sendable {
         return "[\(parts[0])\(subsection)]\n\t\(parts.last ?? "")" + (setting.value.map { " = " + quoted($0) } ?? "") + "\n"
     }
 
-    private static let sparseKeys: Set = ["core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse"]
-    private static let allowedKeys = sparseKeys.union([
-        "branch.autosetupmerge", "branch.autosetuprebase", "commit.gpgsign", "core.autocrlf", "core.bare", "core.bigfilethreshold",
-        "core.eol", "core.filemode", "core.ignorecase", "core.logallrefupdates", "core.longpaths", "core.precomposeunicode",
-        "core.protecthfs", "core.protectntfs", "core.quotepath", "core.repositoryformatversion", "core.safecrlf",
-        "core.sharedrepository", "core.symlinks", "diff.algorithm", "diff.renames", "fetch.prune", "gpg.format", "http.extraheader",
-        "http.followredirects", "http.postbuffer", "http.proxy", "http.sslverify", "http.version", "index.version",
-        "merge.conflictstyle", "merge.ff", "merge.renames", "pull.ff", "pull.rebase", "push.autosetupremote", "push.default",
-        "status.showuntrackedfiles", "user.email", "user.name", "user.signingkey",
-    ])
+    private static let allowedKeys = Set([
+        "branch.autosetupmerge", "branch.autosetuprebase", "commit.gpgsign", "core.attributesfile", "core.autocrlf", "core.bare",
+        "core.bigfilethreshold", "core.eol", "core.excludesfile", "core.filemode", "core.ignorecase", "core.logallrefupdates",
+        "core.longpaths", "core.precomposeunicode", "core.protecthfs", "core.protectntfs", "core.quotepath",
+        "core.repositoryformatversion", "core.safecrlf", "core.sharedrepository", "core.sparsecheckout", "core.sparsecheckoutcone",
+        "core.symlinks", "diff.algorithm", "diff.renames", "fetch.prune", "gpg.format", "http.extraheader", "http.followredirects",
+        "http.postbuffer", "http.proxy", "http.sslcainfo", "http.sslcapath", "http.sslcert", "http.sslkey", "http.sslverify",
+        "http.version", "index.sparse", "index.version", "merge.conflictstyle", "merge.ff", "merge.renames", "pull.ff", "pull.rebase",
+        "push.autosetupremote", "push.default", "status.showuntrackedfiles", "user.email", "user.name", "user.signingkey",
+    ]).union(lfsKeys)
+    /// The settings that Git LFS accepts from a repository's `.lfsconfig` file.
+    private static let lfsKeys: Set = [
+        "lfs.allowincompletepush", "lfs.fetchexclude", "lfs.fetchinclude", "lfs.gitprotocol", "lfs.locksverify", "lfs.pushurl",
+        "lfs.skipdownloaderrors", "lfs.url",
+    ]
     private static let allowedNamedKeys: [String: Set<String>] = [
         "branch": ["description", "merge", "pushremote", "rebase", "remote"],
         "credential": ["usehttppath", "username"],
-        "http": ["extraheader", "followredirects", "postbuffer", "proxy", "sslverify", "version"],
-        "remote": ["fetch", "partialclonefilter", "promisor", "prune", "push", "pushurl", "tagopt", "url"],
+        "http": ["extraheader", "followredirects", "postbuffer", "proxy", "sslcainfo", "sslcapath", "sslcert", "sslkey", "sslverify", "version"],
+        "lfs": ["access"],
+        // `GIT_ALLOW_PROTOCOL` limits `vcs`. The relay helper reads the names that start with `graftty`.
+        "remote": ["fetch", "grafttyorigin", "grafttyparent", "lfspushurl", "lfsurl", "partialclonefilter", "promisor", "prune", "push",
+                   "pushurl", "tagopt", "url", "vcs"],
         "url": ["insteadof", "pushinsteadof"],
     ]
 
@@ -115,6 +150,11 @@ struct CleanGitDirectory: Sendable {
         case "extensions": return name != "worktreeconfig"
         default: return parts.count == 2 ? allowedKeys.contains(key) : allowedNamedKeys[section]?.contains(name) == true
         }
+    }
+
+    /// The repository's format and whether it is bare concern every worktree, so Git does not copy them to a new one.
+    private static func isAllowedForWorktree(_ key: String) -> Bool {
+        isAllowed(key) && !key.hasPrefix("extensions.") && !["core.bare", "core.repositoryformatversion"].contains(key)
     }
 
     /// Reads a file that a container may replace with a link, a pipe or something very large.
@@ -136,18 +176,21 @@ struct CleanGitDirectory: Sendable {
 /// Reuses a copy until the settings that it came from change.
 actor CleanGitDirectories {
     static let shared = CleanGitDirectories()
-    private struct Entry { let source: CleanGitDirectory.Source; let copy: CleanGitDirectory; let previous: CleanGitDirectory? }
+    private struct Entry { let source: CleanGitDirectory.Source; let copy: Task<CleanGitDirectory, Error> }
     private var entries: [DevContainerProjects.Checkout: Entry] = [:]
 
     func path(for checkout: DevContainerProjects.Checkout, using runner: CLIRunner, timeout: Duration?) async throws -> String {
         let source = try CleanGitDirectory.source(for: checkout)
-        if let entry = entries[checkout], entry.source == source,
-           FileManager.default.fileExists(atPath: entry.copy.url.appendingPathComponent("config").path) { return entry.copy.url.path }
-        let copy = try await CleanGitDirectory.make(for: checkout, from: source, using: runner, timeout: timeout)
-        // A command that started before the change may still be using the last copy.
-        let last = entries[checkout]
-        last?.previous?.remove()
-        entries[checkout] = Entry(source: source, copy: copy, previous: last?.copy)
-        return copy.url.path
+        if let entry = entries[checkout], entry.source == source, let url = try? await entry.copy.value.url,
+           FileManager.default.fileExists(atPath: url.appendingPathComponent("config").path) { return url.path }
+        let copy = Task { try await CleanGitDirectory.make(for: checkout, from: source, using: runner, timeout: timeout) }
+        if let last = entries.updateValue(Entry(source: source, copy: copy), forKey: checkout) {
+            Task {
+                // Commands that started before the change may still be using the last copy. The longest time limit is 10 minutes.
+                try? await Task.sleep(for: .seconds(900))
+                try? await last.copy.value.remove()
+            }
+        }
+        return try await copy.value.url.path
     }
 }

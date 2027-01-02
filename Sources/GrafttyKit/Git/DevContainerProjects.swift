@@ -22,21 +22,34 @@ final class DevContainerProjects: @unchecked Sendable {
         guard !repositories.isEmpty else { return nil }
         let directory = CanonicalPath.canonicalize(directory)
         let gitDirectory = Self.gitDirectory(above: directory)
-        func isInside(_ path: String, _ parent: String) -> Bool { path == parent || path.hasPrefix(parent + "/") }
-        let containing = repositories.filter { isInside(directory, $0) }.max { $0.count < $1.count }
-        if let containing {
-            let common = Self.commonDirectory(of: containing)
-            return Checkout(commonDirectory: common, gitDirectory: gitDirectory ?? common)
-        }
-        guard let gitDirectory else { return nil }
-        return repositories.lazy.map(Self.commonDirectory).first { isInside(gitDirectory, $0) }
-            .map { Checkout(commonDirectory: $0, gitDirectory: gitDirectory) }
+        let containing = repositories.filter { Self.isInside(directory, $0) }.max { $0.count < $1.count }
+        // A container can replace an outside worktree's folder in the Git directory with a link into the project.
+        guard let project = containing ?? gitDirectory.flatMap({ linked in
+            repositories.first { Self.isInside(linked, $0) || Self.isInside(linked, Self.commonDirectory(of: $0)) }
+        }) else { return nil }
+        let common = Self.commonDirectory(for: gitDirectory, in: project)
+        return Checkout(commonDirectory: common, gitDirectory: gitDirectory ?? common)
+    }
+
+    private static func isInside(_ path: String, _ parent: String) -> Bool { path == parent || path.hasPrefix(parent + "/") }
+
+    /// A submodule, or another repository inside the project, has its own branches and objects.
+    private static func commonDirectory(for gitDirectory: String?, in project: String) -> String {
+        let common = commonDirectory(of: project)
+        guard let gitDirectory else { return common }
+        let isLinkedWorktree = (gitDirectory as NSString).deletingLastPathComponent == common + "/worktrees"
+        guard gitDirectory != common, !isLinkedWorktree, isInside(gitDirectory, common) || isInside(gitDirectory, project) else { return common }
+        return sharedDirectory(of: gitDirectory)
     }
 
     private static func commonDirectory(of repository: String) -> String {
         guard let gitDirectory = gitDirectory(above: repository) else { return repository }
-        guard let common = text(gitDirectory + "/commondir") else { return gitDirectory }
-        return resolve(common, in: gitDirectory)
+        // Git writes `commondir` only for linked worktrees, but a container can write one here.
+        return gitDirectory == CanonicalPath.canonicalize(repository + "/.git") ? gitDirectory : sharedDirectory(of: gitDirectory)
+    }
+
+    private static func sharedDirectory(of gitDirectory: String) -> String {
+        text(gitDirectory + "/commondir").map { resolve($0, in: gitDirectory) } ?? gitDirectory
     }
 
     private static func gitDirectory(above directory: String) -> String? {

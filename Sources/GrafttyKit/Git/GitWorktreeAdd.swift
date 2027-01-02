@@ -106,7 +106,7 @@ public enum GitWorktreeAdd {
                 stderr: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
-        try await copy?.saveNewSettings(to: repoPath)
+        try await copy?.saveNewSettings(to: repoPath, worktree: worktreePath)
     }
 
     /// Where a new worktree's branch starts, on the Mac and the headless
