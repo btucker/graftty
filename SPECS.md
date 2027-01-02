@@ -7124,6 +7124,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-9.33** When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.
 
+**CHAT-9.34** If the rule that Antigravity names is not the whole command, then the application shall show the command that runs and the rule apart, and if it can not tell what runs, then the application shall offer the terminal.
+
 ### CHAT-10.x
 
 **CHAT-10.1** When a device opens a Claude that the user started in a shell, the application shall show what Claude saved and follow what it does next, without a permission hook.

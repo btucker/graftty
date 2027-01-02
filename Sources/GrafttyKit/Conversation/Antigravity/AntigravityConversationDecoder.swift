@@ -488,11 +488,12 @@ struct AntigravityConversationDecoder {
     private mutating func asks(_ step: JSON, status: String, at index: Int, place: Place) -> [ConversationEvent] {
         func suffix(_ position: Int) -> String { position == 0 ? "-ask" : "-ask-\(position + 1)" }
         let completed = step["completedInteractions"] as? [JSON] ?? [], arguments = Self.arguments(step)
+        let command = (step["runCommand"] as? JSON)?["commandLine"] as? String
         var events: [ConversationEvent] = []
         func settle(_ position: Int, _ interaction: JSON, as state: ConversationAsk.State) {
             let id = self.id(index) + suffix(position)
             requests[id] = nil
-            var ask = AntigravityConversationAsk(interaction, arguments: arguments, folder: folder).ask
+            var ask = AntigravityConversationAsk(interaction, arguments: arguments, command: command, folder: folder).ask
             if case .ask(let before)? = shown[id]?.body { ask = before }
             ask.state = state
             events += show(place.record(.ask(ask), suffix: suffix(position)))
@@ -502,7 +503,7 @@ struct AntigravityConversationDecoder {
         }
         let next = completed.count, id = self.id(index) + suffix(next)
         if status == "WAITING", let interaction = step["requestedInteraction"] as? JSON {
-            let request = AntigravityConversationAsk(interaction, arguments: arguments, folder: folder)
+            let request = AntigravityConversationAsk(interaction, arguments: arguments, command: command, folder: folder)
             requests[id] = .step(index: index, request)
             events += show(place.record(.ask(request.ask), suffix: suffix(next)))
         } else if Self.isOver(status) {

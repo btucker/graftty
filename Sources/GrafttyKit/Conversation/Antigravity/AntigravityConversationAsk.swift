@@ -16,17 +16,19 @@ struct AntigravityConversationAsk {
     let ask: ConversationAsk
     private let content: Content
 
-    /// `arguments` are those of the tool that asks.
-    init(_ interaction: JSON, arguments: JSON, folder: String?) {
+    /// `arguments` are those of the tool that asks. `command` is what the step says that it runs.
+    init(_ interaction: JSON, arguments: JSON, command: String?, folder: String?) {
         if let permission = interaction["permission"] as? JSON {
             let resource = permission["resource"] as? JSON ?? [:], action = resource["action"] as? String ?? ""
             let target = resource["target"] as? String ?? "", about = permission["actionDescription"] as? String
             content = .permission
             switch action {
             case "command":
-                let isUnprotected = Self.isTrue(arguments["BypassSandbox"])
-                ask = .init(kind: .approval, why: Self.joined([about, isUnprotected ? "This runs outside the sandbox." : nil]), command: target,
-                            folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : target, answerableInChat: !target.isEmpty)
+                let isUnprotected = Self.isTrue(arguments["BypassSandbox"]), runs = Self.command(arguments["CommandLine"], command)
+                let others = arguments.filter { !Self.commandArguments.contains($0.key) }, isClear = runs != nil && !target.isEmpty
+                ask = .init(kind: .approval, why: Self.joined([about, isUnprotected ? "This runs outside the sandbox." : nil, runs == nil ? "command: \(target)" : nil]
+                                                              + Self.described(others)),
+                            command: runs, folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : target, answerableInChat: isClear)
             case "write_file":
                 let diff = Self.diff(arguments, target: target, folder: folder)
                 let replaces = arguments["Content"] != nil && Self.isTrue(arguments["Overwrite"])
@@ -121,6 +123,18 @@ struct AntigravityConversationAsk {
             optionIDs.append(ids)
         }
         return questions.isEmpty ? nil : (questions, optionIDs)
+    }
+
+    private static let commandArguments: Set<String> = [
+        "CommandLine", "Cwd", "BypassSandbox", "IsDaemon", "WaitMsBeforeAsync", "NotificationTimeoutSeconds",
+    ]
+
+    /// Nil when it is not certain what runs.
+    private static func command(_ argument: Any?, _ ofStep: String?) -> String? {
+        guard argument == nil || argument is String else { return nil }
+        let lines = Set([argument as? String, ofStep].compactMap { $0 })
+        guard lines.count == 1, let line = lines.first, line.contains(where: { !$0.isWhitespace }) else { return nil }
+        return line
     }
 
     /// What the agent says about its own call.

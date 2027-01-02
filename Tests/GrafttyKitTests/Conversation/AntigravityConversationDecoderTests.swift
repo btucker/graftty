@@ -336,6 +336,24 @@ struct AntigravityConversationDecoderTests {
         #expect(records(events).compactMap { if case .step(let step) = $0.body { step.folder } else { nil } } == ["/other"])
     }
 
+    @Test("@spec CHAT-9.34: If the rule that Antigravity names is not the whole command, then the application shall show the command that runs and the rule apart, and if it can not tell what runs, then the application shall offer the terminal.")
+    func aCommandIsShownWhole() {
+        func ask(_ args: JSON, _ fields: JSON = [:]) -> ConversationAsk? {
+            var decoder = AntigravityConversationDecoder()
+            let step = waiting("command", "git status", args: args).merging(fields) { $1 }
+            return asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: step], status: "RUNNING"))).first
+        }
+        let whole = "git status && rm -rf build"
+        #expect(ask(["CommandLine": whole]) == .init(kind: .approval, why: "Do it", command: whole, sessionRule: "git status"))
+        #expect(ask([:], ["runCommand": ["commandLine": whole]])?.command == whole)
+        #expect(ask(["CommandLine": "make", "Env": "CC=other", "WaitMsBeforeAsync": "500"])?.why == "Do it\nEnv: CC=other")
+        for unclear in [ask([:]), ask(["CommandLine": " "]), ask(["CommandLine": 7]), ask(["CommandLine": "ls"], ["runCommand": ["commandLine": whole]])] {
+            #expect(unclear?.answerableInChat == false)
+            #expect(unclear?.command == nil)
+            #expect(unclear?.why == "Do it\ncommand: git status")
+        }
+    }
+
     @Test("@spec CHAT-9.10: When Antigravity asks before it changes a file, the application shall show the change, and if it can not show the whole change, then the application shall offer the terminal.")
     func aFileChangeShowsItsDiff() throws {
         let ask = try #require(asks("approval").first { $0.diff != nil })
