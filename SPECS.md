@@ -9458,6 +9458,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.129** If a host doesn't support worktree pages, then the application shall open the page the way it did before.
 
+**PORTS-5.130** If graftty open would send another device a localhost link whose port no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.
+
+**PORTS-5.131** When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, the command shall fail and say so.
+
+**PORTS-5.132** When a sign-in on a runner returns to localhost, the runner shall approve the return address only if a program in that worktree listens there.
+
 **PORTS-5.149** While a page has an open connection to its worktree's server, the host shall keep the page's access.
 
 ## PROJECT — PROJECT

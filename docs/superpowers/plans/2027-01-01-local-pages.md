@@ -200,7 +200,7 @@ public func closePage(_ access: WorktreePageAccess) async
 
 - [ ] **Step 1: Failing test**
 ```swift
-@Test("@spec PORTS-5.130: If graftty open names a localhost port that no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.")
+@Test("@spec PORTS-5.130: If graftty open would send another device a localhost link whose port no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.")
 func openNeedsTheWorktreesServer() async   // no offer, no approval, message == "Port 5432 isn’t part of this worktree. Start the server in this worktree, then try again."
 ```
   Also: a port that the worktree owns is offered, and its approval for older devices carries the known server.

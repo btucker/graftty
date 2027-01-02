@@ -13,12 +13,16 @@ struct OpenResourceTargetTests {
         let device = RemoteDeviceID(value: UUID().uuidString)
         let owner = DisplayClientID("ssh-\(device.value)-\(UUID().uuidString)")
         defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: device) }
-        let offer = try await store.offer(file: url, worktree: "/project", browserOwnerClientID: owner, paneSessionName: "pane", now: now)
+        let endpoint = try #require(BrowserDestination(url: url))
+        let server = BrowserTunnelApprovalStore.KnownServer(link: endpoint, worktree: "/project", listening: .init(
+            binding: .init(port: endpoint.port, scope: .loopback, processName: "test", pid: 1, host: "127.0.0.1"),
+            startTime: 1, arguments: [], folder: nil))
+        let offer = try await store.offer(file: url, worktree: "/project", browserOwnerClientID: owner, paneSessionName: "pane",
+                                          server: endpoint.isLoopback ? server : nil, now: now)
         #expect(offer.url == url)
         #expect(offer.paneSessionName == "pane")
         #expect(offer.browserOwnerDeviceID == device)
         #expect(await store.list(worktree: "/project") == [offer])
-        let endpoint = try #require(BrowserDestination(url: url))
         #expect(BrowserTunnelApprovalStore.shared.isApproved(
             deviceID: device, host: endpoint.host, port: Int(endpoint.port), now: now.addingTimeInterval(899)
         ) == endpoint.isLoopback)

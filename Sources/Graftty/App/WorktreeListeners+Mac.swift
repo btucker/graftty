@@ -3,13 +3,13 @@ import GrafttyProtocol
 import SwiftUI
 
 extension WorktreeListeners {
-    static func mac(appState: Binding<AppState>, scanner: PortScanner) -> Self {
+    static func mac(appState: Binding<AppState>, scanner: PortScanner?) -> Self {
         let running: @MainActor @Sendable (String) -> (id: UUID, panes: [PaneSlotID])? = { path in
             guard let worktree = appState.wrappedValue.worktree(forPath: path), worktree.state == .running else { return nil }
             return (worktree.id, worktree.splitTree.allLeaves)
         }
         return Self(find: { path in
-            guard let before = await running(path) else { return nil }
+            guard let scanner, let before = await running(path) else { return nil }
             let bindings = await scanner.freshBindings(for: before.panes)
             guard let after = await running(path), after == before else { return nil }
             return Running(worktreeID: before.id, bindings: bindings)

@@ -1220,6 +1220,34 @@ struct SocketRouterCharacterizationTests {
         #expect(stored.allSatisfy { $0.browserOwnerDeviceID == laptop && $0.controlEpoch == epoch && $0.paneSessionName == sessions[0] })
     }
 
+    @Test func openSendsOnlyTheWorktreesOwnPortsToAnotherDevice() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore(), recorder = OpenRecorder()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        router.resourceOpener = recorder.opener
+        let binding = PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        router.worktreeListeners = WorktreeListeners(find: { path in
+            path == Self.worktreePath ? .init(worktreeID: UUID(), bindings: [binding]) : nil
+        })
+        func open(_ port: Int) async -> ResponseMessage? {
+            await router.handlePaneRequest(.offerResource(path: "", target: "http://localhost:\(port)/", paneSessionName: sessions[0]))
+        }
+        let laptop = RemoteDeviceID(value: "laptop-\(UUID().uuidString)")
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: laptop) }
+        _ = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await open(5432) == .error("Port 5432 isn’t part of this worktree. Start the server in this worktree, then try again."))
+        #expect(await open(3000) == .ok)
+        #expect(await offers.list(worktree: Self.worktreePath, deviceID: laptop).map(\.url?.port) == [3000])
+        #expect(recorder.urls.isEmpty)
+
+        _ = try Self.lead(sessions[0], in: ownership, as: nil)
+        #expect(await open(5432) == .ok, "this host can open any link of its own")
+        #expect(recorder.urls.map(\.port) == [5432])
+    }
+
     @Test("@spec PORTS-5.75: If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].", arguments: [
         ("http://0.0.0.0:3000/docs", "http://localhost:3000/docs"), ("http://[::]:3000", "http://localhost:3000"), ("http://169.254.10.1/", nil),
         ("http://0:3000/docs", "http://localhost:3000/docs"), ("http://[::ffff:0:0]:3000", "http://localhost:3000"), ("http://2852039166/", nil)

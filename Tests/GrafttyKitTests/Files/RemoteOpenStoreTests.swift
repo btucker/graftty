@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 import GrafttyProtocol
@@ -5,6 +10,69 @@ import GrafttyProtocol
 
 @Suite("@spec IOS-12.1: When graftty open offers a regular file, the application shall retain a bounded temporary snapshot scoped to the caller's worktree and allow paired clients to retrieve only that offered snapshot in bounded chunks.")
 struct RemoteOpenStoreTests {
+    /// This test process stands in for the worktree's servers.
+    private static func listeners(_ ports: UInt16...) -> WorktreeListeners {
+        let running = WorktreeListeners.Running(worktreeID: UUID(), bindings: ports.map {
+            PortBinding(port: $0, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        })
+        return WorktreeListeners(find: { _ in running })
+    }
+
+    @Test("@spec PORTS-5.130: If graftty open would send another device a localhost link whose port no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.")
+    func openNeedsTheWorktreesServer() async throws {
+        let store = RemoteOpenStore(), approvals = BrowserTunnelApprovalStore.shared
+        let phone = RemoteDeviceID.generate()
+        let client = DisplayClientID("ssh-\(phone.value)-\(UUID().uuidString)")
+        defer { approvals.revoke(deviceID: phone) }
+        func open(_ link: String, listeners: WorktreeListeners) async throws {
+            _ = try await store.offer(OpenResourceTarget.prepare(link), to: client, fileRecipient: nil, worktree: "/repo",
+                                      paneSessionName: "pane", listeners: listeners)
+        }
+        for listeners in [Self.listeners(3000), WorktreeListeners(find: { _ in nil })] {
+            let refusal = await #expect(throws: RemoteOpenStore.Failure.outsideWorktree(5432)) {
+                try await open("http://localhost:5432/", listeners: listeners)
+            }
+            #expect(refusal?.localizedDescription == "Port 5432 isn’t part of this worktree. Start the server in this worktree, then try again.")
+        }
+        #expect(await store.list(worktree: "/repo").isEmpty)
+        #expect(!approvals.isApproved(deviceID: phone, host: "localhost", port: 5432))
+
+        try await open("http://localhost:3000/docs", listeners: Self.listeners(3000))
+        try await open("https://example.com/", listeners: WorktreeListeners(find: { _ in nil }))
+        #expect(await store.list(worktree: "/repo").count == 2)
+        #expect(approvals.isApproved(deviceID: phone, host: "localhost", port: 3000))
+        // Nothing listens there now, so the host looks for the link's server again.
+        let peer = TrustedPeer(id: phone, kind: .iphone, publicKey: try .init(rawRepresentation: Data(repeating: 1, count: 32)),
+                               displayName: "phone", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        let answer = await approvals.access(by: peer, host: "localhost", port: 3000, pageIsOpen: true) { request in
+            #expect(request == .openResource(worktreeID: "/repo", request: .port(3000, host: "localhost", session: nil)))
+            return PageAccess.serverStopped(3000)
+        }
+        #expect(answer == PageAccess.serverStopped(3000))
+    }
+
+    /// An older device connects to the address in the link, and the server answers on a numeric one.
+    @Test func accessFromALinkFollowsTheServerAndNotThePort() async throws {
+        let peer = TrustedPeer(id: .generate(), kind: .iphone, publicKey: try .init(rawRepresentation: Data(repeating: 1, count: 32)),
+                               displayName: "phone", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        func server(pid: Int32, command: String = "board.js") -> ListeningServer {
+            .init(binding: .init(port: 3000, scope: .loopback, processName: "node", pid: pid, host: "127.0.0.1"),
+                  startTime: Int64(pid), arguments: ["node", command], folder: "/repo")
+        }
+        for (next, isSameServer) in [(server(pid: 11), true), (server(pid: 12, command: "other.js"), false)] {
+            let approvals = BrowserTunnelApprovalStore(servers: .init(read: { _ in next }, isListening: { $0.isSameProcess(as: next) }))
+            approvals.approve(deviceID: peer.id, host: "localhost", port: 3000, until: .now.addingTimeInterval(900),
+                              server: .init(link: BrowserDestination(host: "localhost", port: 3000)!, worktree: "/repo", listening: server(pid: 10)))
+            let answer = await approvals.access(by: peer, host: "localhost", port: 3000, pageIsOpen: true) { request in
+                guard case .openResource("/repo", .port(3000, "localhost", nil)) = request else { return PageAccess.serverStopped(3000) }
+                let listener = WorktreePort(port: 3000, scope: .loopback, processName: "node", host: "127.0.0.1")
+                _ = approvals.admits(listener, among: [next.binding])
+                return .openResource(.url(listener.url!))
+            }
+            #expect((answer == .ok) == isSameServer)
+        }
+    }
+
     @Test("@spec REMOTE-13.83: When a preview names a recipient, the host shall disclose its offer and bytes only to that authenticated device or a local viewer.")
     func recipientLimitsListAndRead() async throws {
         let store = RemoteOpenStore()
@@ -34,12 +102,13 @@ struct RemoteOpenStoreTests {
         defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: mac) }
 
         let document = try OpenResourceTarget.prepare(file.path)
-        let addressed = try await store.offer(document, to: client, fileRecipient: mac, worktree: "/repo", paneSessionName: "pane")
+        let addressed = try await store.offer(document, to: client, fileRecipient: mac, worktree: "/repo", paneSessionName: "pane",
+                                              listeners: Self.listeners())
         #expect(addressed.browserOwnerDeviceID == mac)
         #expect(addressed.paneSessionName == "pane")
         #expect(!addressed.isNativePreview)
         let link = try await store.offer(OpenResourceTarget.prepare("http://localhost:43117/"), to: client, fileRecipient: mac,
-                                         worktree: "/repo", paneSessionName: "pane")
+                                         worktree: "/repo", paneSessionName: "pane", listeners: Self.listeners(43117))
         #expect(link.browserOwnerDeviceID == mac)
         let approvals = BrowserTunnelApprovalStore.shared
         #expect(approvals.isApproved(deviceID: mac, host: "localhost", port: 43117))
@@ -58,7 +127,7 @@ struct RemoteOpenStoreTests {
         }
 
         let shared = try await store.offer(OpenResourceTarget.prepare(file.path), to: DisplayClientID("phone"), fileRecipient: nil,
-                                           worktree: "/phone", paneSessionName: "pane")
+                                           worktree: "/phone", paneSessionName: "pane", listeners: Self.listeners())
         #expect(shared == RemoteOpenOffer(id: shared.id, filename: file.lastPathComponent, byteCount: bytes.count,
                                           paneSessionName: "pane", createdAt: shared.createdAt))
         #expect(await store.list(worktree: "/phone", deviceID: other) == [shared])
@@ -135,7 +204,11 @@ struct RemoteOpenStoreTests {
         await #expect(throws: RemoteOpenStore.Failure.self) {
             try await store.offer(file: localURL, worktree: "/project")
         }
-        let offer = try await store.offer(file: localURL, worktree: "/project", browserOwnerClientID: owner, now: now)
+        let binding = PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        let server = BrowserTunnelApprovalStore.KnownServer(
+            link: try #require(BrowserDestination(url: localURL)), worktree: "/project",
+            listening: .init(binding: binding, startTime: 1, arguments: [], folder: nil))
+        let offer = try await store.offer(file: localURL, worktree: "/project", browserOwnerClientID: owner, server: server, now: now)
         #expect(await store.list(worktree: "/project", deviceID: phone) == [offer])
         #expect(await store.list(worktree: "/project", deviceID: other).isEmpty)
         await #expect(throws: RemoteOpenStore.Failure.self) {

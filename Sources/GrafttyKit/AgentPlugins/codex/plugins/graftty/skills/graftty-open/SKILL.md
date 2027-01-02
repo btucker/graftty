@@ -14,12 +14,12 @@ graftty open './output/report.pdf'
 graftty open 'http://localhost:3000'
 ```
 
-Links and files open on the device controlling the pane: a phone, a tablet, or a Mac, including a Mac controlling the pane from another Mac. Otherwise, or if that Mac's Graftty is older, they open on the host where you run the command.
+Links and files open on the device controlling the pane: a phone, a tablet, or a Mac, including a Mac controlling the pane from another Mac. Otherwise, or if that Mac's Graftty is older, they open on the host where you run the command. A remote runner can't open anything itself, so there the command fails until a device controls the pane.
 
 - **Mac:** opens links and files on arrival, with the default browser or app. A localhost page from another Mac opens in Chrome. That Mac asks its user first if an item may have waited over a minute.
 - **Phone or tablet:** opens a link by itself while its pane is in front and unlocked. Links that couldn't open yet, and all files, wait under **Browser** for that pane. Files open in Quick Look or the share sheet.
 
-`localhost` always means your host, whichever device opens the link. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials.
+`localhost` always means your host, whichever device opens the link. To reach another device, the port must belong to a program that runs in your worktree, so start the server there first. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials.
 
 If the user reaches this worktree through another Mac, `graftty open` opens links and files on your host, not on their device. Links they tap in the terminal or Chat still open for them.
 

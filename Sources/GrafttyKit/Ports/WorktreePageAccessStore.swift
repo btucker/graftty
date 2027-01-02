@@ -204,6 +204,13 @@ public final class WorktreePageAccessStore: Sendable {
         }
     }
 
+    /// The worktree's own server at this address.
+    func server(at address: BrowserDestination, in worktree: String, listeners: WorktreeListeners) async -> ListeningServer? {
+        guard let destination = destination(host: address.host, port: address.port),
+              case .success(let found) = await find(destination, in: worktree, listeners: listeners) else { return nil }
+        return found.server
+    }
+
     private func destination(host: String, port: UInt16) -> BrowserDestination? {
         guard !protectedPorts.contains(port: Int(port)),
               let host = WorktreeAuthenticationURL.canonicalLoopbackHost(host) else { return nil }

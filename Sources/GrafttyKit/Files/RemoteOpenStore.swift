@@ -135,6 +135,7 @@ public actor RemoteOpenStore {
         case invalidFile, invalidBrowserOwner, tooLarge, expired, invalidOffset, superseded, notControlling
         /// The device can't open this link's address.
         case unopenableAddress(URL)
+        case outsideWorktree(UInt16)
         public var errorDescription: String? {
             switch self {
             case .invalidFile: "Choose a readable regular file."
@@ -145,6 +146,8 @@ public actor RemoteOpenStore {
             case .superseded: "A newer request already replaced this preview."
             case .notControlling: "Take control of the pane that opened this link and try again."
             case .unopenableAddress(let url): BrowserPlace.cannotOpen(url, on: "The device that controls this pane")
+            case .outsideWorktree(let port):
+                "Port \(port) isn’t part of this worktree. Start the server in this worktree, then try again."
             }
         }
     }
@@ -155,6 +158,7 @@ public actor RemoteOpenStore {
         browserOwnerClientID: DisplayClientID? = nil,
         paneSessionName: String? = nil,
         controlEpoch: UInt64? = nil,
+        server: BrowserTunnelApprovalStore.KnownServer? = nil,
         now: Date = Date()
     ) throws -> RemoteOpenOffer {
         if !file.isFileURL {
@@ -167,9 +171,9 @@ public actor RemoteOpenStore {
                   let deviceID = BrowserTunnelApprovalStore.deviceID(for: browserOwnerClientID) else {
                 throw Failure.invalidBrowserOwner
             }
-            if destination.isLoopback {
+            if let server {
                 BrowserTunnelApprovalStore.shared.approve(
-                    deviceID: deviceID, host: destination.host, port: destination.port, until: expires
+                    deviceID: deviceID, host: destination.host, port: destination.port, until: expires, server: server
                 )
             }
             if entries.count >= 20 { evictOldest() }
@@ -195,12 +199,20 @@ public actor RemoteOpenStore {
         fileRecipient: RemoteDeviceID?,
         worktree: String,
         paneSessionName: String?,
-        controlEpoch: UInt64? = nil
+        controlEpoch: UInt64? = nil,
+        listeners: WorktreeListeners
     ) async throws -> RemoteOpenOffer {
         switch target {
         case .web(let url):
+            var server: BrowserTunnelApprovalStore.KnownServer?
+            if let link = BrowserDestination(url: url), link.isLoopback {
+                guard let listening = await WorktreePageAccessStore.shared.server(at: link, in: worktree, listeners: listeners) else {
+                    throw Failure.outsideWorktree(link.port)
+                }
+                server = .init(link: link, worktree: worktree, listening: listening)
+            }
             return try await offer(file: url, worktree: worktree, browserOwnerClientID: client,
-                                   paneSessionName: paneSessionName, controlEpoch: controlEpoch)
+                                   paneSessionName: paneSessionName, controlEpoch: controlEpoch, server: server)
         case .document(let document):
             let snapshot = try await OffMainIO.run { try document.snapshot() }
             return try await offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
@@ -422,6 +434,16 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
     public struct KnownServer: Sendable {
         var listening: ListeningServer
         let request: WorktreeManagementRequest
+
+        init(listening: ListeningServer, request: WorktreeManagementRequest) {
+            self.listening = listening
+            self.request = request
+        }
+
+        init(link: BrowserDestination, worktree: String, listening: ListeningServer) {
+            self.init(listening: listening, request: .openResource(worktreeID: worktree,
+                                                                   request: .port(link.port, host: link.host, session: nil)))
+        }
     }
 
     public func serverFound(by context: PortRequestContext, for request: WorktreeManagementRequest) -> KnownServer? {
@@ -470,7 +492,9 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
                 if case .error = response { return response }
                 return PageAccess.serverStopped(destination.port)
             }
-            guard BrowserDestination(url: url).map(Self.shared) == destination else {
+            // A link to localhost can lead to a server on a numeric address.
+            guard let answered = BrowserDestination(url: url), answered.port == destination.port,
+                  Self.shared(answered) == destination || AgentLink.accepts(answered, for: destination.host) else {
                 return PageAccess.serverStopped(destination.port)
             }
             if let found = serverFound(by: context, for: known.request)?.listening {

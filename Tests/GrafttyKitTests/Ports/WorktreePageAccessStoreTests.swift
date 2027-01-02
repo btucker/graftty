@@ -301,7 +301,7 @@ struct WorktreePageAccessStoreTests {
     }
 
     /// A walk visits every process of the computer.
-    @Test func connectionsAtTheSameTimeShareAWalkThatStartedAfterThem() async throws {
+    @Test(.timeLimit(.minutes(1))) func connectionsAtTheSameTimeShareAWalkThatStartedAfterThem() async throws {
         let host = try Host(servers: [Host.server(3000, scope: .lan)])
         let page = try await host.open()
         host.state.withLockedValue { $0.holdsNextWalk = true }
