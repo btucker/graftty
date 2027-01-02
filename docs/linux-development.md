@@ -7,7 +7,12 @@ the binary will run on older distributions.
 
 Start in a checkout with Bash, curl, CA certificates, GnuPG (including
 gpgv), tar, gzip, Git, Python 3, flock, GCC, the C and C++ development
-libraries and zlib headers. Allow several GiB on an executable home
+libraries and zlib headers. On minimal Ubuntu 26.04 hosts, check that
+`libncurses6`, `libtinfo6`, `libxml2-16`, `libcurl4t64`, `libsqlite3-0`,
+`libuuid1` and `libzstd1` are available. Ask the host administrator to
+provision any missing system prerequisites before continuing.
+
+Allow several GiB on an executable home
 filesystem. The repository downloads pinned Go for Tailcat. Swift includes
 Clang. You need network access to Swift, Ubuntu's keyserver, GitHub and Go
 module and toolchain hosts. The isolated home assumes public dependency
@@ -47,6 +52,10 @@ cat > swiftpm <<'LAUNCHER'
 #!/bin/bash
 set -eu
 umask 077
+if [[ $(cat scripts/linux/SWIFT_IMAGE) != swift:6.4.2-noble ]]; then
+  echo 'Run from a checkout pinned to swift:6.4.2-noble or provision its matching toolchain.' >&2
+  exit 1
+fi
 root="$(dirname "$0")"
 name=swift-6.4.2-RELEASE-ubuntu26.04
 export HOME="$root/home" TMPDIR="$root/tmp" GRAFTTY_SWIFTPM_SHARED_DIR="$root/SwiftPM" GRAFTTY_DEPS_CACHE="$root/deps" GOMAXPROCS=2
@@ -74,7 +83,9 @@ driver="$HOME/.cache/Graftty/linux-development/swiftpm"
 ```
 
 Use the same absolute launcher path in every worktree. It gives the build
-a private home and temporary directory, limits Go concurrency and calls
+a private home and temporary directory, limits Go concurrency and uses
+`--force-resolved-versions` to prevent Linux resolution from dropping
+Apple-only pins from `Package.resolved`. It calls
 [the shared wrapper](../scripts/swiftpm). The wrapper serializes commands
 with flock and prepares SSH and Tailcat. Waiting for another worktree is
 expected. Check that the test summary reports at least one passing test.
