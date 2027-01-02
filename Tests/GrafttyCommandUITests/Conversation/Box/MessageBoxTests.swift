@@ -20,13 +20,10 @@ import Testing
         }
 
         func settles(_ isTrue: @MainActor () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(20)
-            while ContinuousClock.now < deadline {
+            await looksUntil {
                 host.layoutSubtreeIfNeeded()
-                if isTrue() { return true }
-                try? await Task.sleep(for: .milliseconds(10))
+                return isTrue()
             }
-            return false
         }
 
         func says(_ words: String) async -> Bool { await settles { accessibilityContainsText(words, in: host) } }

@@ -21,12 +21,9 @@ import Testing
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil); window.close() }
-        let deadline = ContinuousClock.now + .seconds(20)
-        var isDrawn = false
-        while !isDrawn, ContinuousClock.now < deadline {
+        let isDrawn = try await looksUntil {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-            isDrawn = try draws(palette.link, in: host)
+            return try draws(palette.link, in: host)
         }
         #expect(isDrawn)
     }
