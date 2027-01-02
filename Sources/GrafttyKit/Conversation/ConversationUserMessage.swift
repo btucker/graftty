@@ -1,15 +1,15 @@
 import Foundation
 import GrafttyProtocol
 
-/// The user's words and attachments, as Graftty gives them to Codex and reads them back.
-struct CodexConversationMessage: Codable, Equatable, Sendable {
+/// The user's words and attachments, as Graftty gives them to an agent and reads them back.
+struct ConversationUserMessage: Codable, Equatable, Sendable {
     typealias JSON = [String: Any]
 
     private static let filesHeading = "Attached documents:\n"
 
     let id: String
     var text: String
-    /// The paths of files that Codex reads by itself.
+    /// The paths of files that the agent reads by itself.
     var files: [String] = []
     var images: [String] = []
 

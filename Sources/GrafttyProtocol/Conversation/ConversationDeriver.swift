@@ -146,11 +146,11 @@ public struct ConversationDeriver: Sendable {
                 requests[place.request].nameOriginAgain()
                 return upsert(record, isLaunch: old.isLaunch)
             }
-            let wasHeld = requests[place.request].isHeld
+            let wasWaiting = requests[place.request].isHeld || requests[place.request].isUntouched
             requests[place.request].entries[place.entry].record = record
             if let turn = record.takenBy {
                 requests[place.request].entries[place.entry].turn = turn
-                if wasHeld || turns[turn]?.request == nil { assign(turn, to: place.request) }
+                if wasWaiting || turns[turn]?.request == nil { assign(turn, to: place.request) }
                 turns[turn]?.requests.insert(place.request)
             }
             show(place)

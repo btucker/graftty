@@ -12,7 +12,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     /// A message on its way into the input box.
     private struct Sending {
-        var message: CodexConversationMessage
+        var message: ConversationUserMessage
         /// Of this attempt. `ClaudeChatSession` takes each ID only once.
         let submissionID: String
         /// Counts up, in the order in which messages began to wait. Nil when this one doesn't wait.
@@ -421,7 +421,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         }
     }
 
-    private func given(_ id: String, _ message: CodexConversationMessage, isCertain: Bool) {
+    private func given(_ id: String, _ message: ConversationUserMessage, isCertain: Bool) {
         // Its submission ID is still needed when Claude saves the message.
         sending[id]?.place = nil
         messages.forget(id)
@@ -458,7 +458,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     }
 
     /// Devices ignore a report that a message waits when they show it as sent, so it has to come as a new one.
-    private func showHeld(_ message: CodexConversationMessage) {
+    private func showHeld(_ message: ConversationUserMessage) {
         emit([.removed(id: message.id), .record(message.record(.held(blocked: nil)))])
     }
 

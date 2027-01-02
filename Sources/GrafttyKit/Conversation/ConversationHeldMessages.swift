@@ -1,12 +1,12 @@
 import Foundation
 import GrafttyProtocol
 
-/// The messages of one Codex conversation that only the user's Send may send, on disk.
-struct CodexHeldMessages {
+/// The messages of one conversation that only the user's Send may send, on disk.
+struct ConversationHeldMessages {
     /// Not private: Swift 6.4.4 crashes when a struct that other files use stores a generic of its private type.
     struct Saved: Codable {
-        var held: [CodexConversationMessage] = []
-        /// What Graftty put in the queue of Codex. The terminal uses the same queue.
+        var held: [ConversationUserMessage] = []
+        /// What Graftty put in the queue of the agent. The terminal uses the same queue.
         var queued: [String] = []
     }
 
@@ -24,10 +24,10 @@ struct CodexHeldMessages {
         removeOldAttachments()
     }
 
-    var held: [CodexConversationMessage] { saved.held }
+    var held: [ConversationUserMessage] { saved.held }
     var queued: [String] { saved.queued }
 
-    subscript(id: String) -> CodexConversationMessage? { saved.held.first { $0.id == id } }
+    subscript(id: String) -> ConversationUserMessage? { saved.held.first { $0.id == id } }
 
     func isQueuedByGraftty(_ id: String) -> Bool { saved.queued.contains(id) }
 
@@ -35,7 +35,7 @@ struct CodexHeldMessages {
         try change { if !$0.queued.contains(id) { $0.queued.append(id) } }
     }
 
-    mutating func hold(_ messages: [CodexConversationMessage]) throws {
+    mutating func hold(_ messages: [ConversationUserMessage]) throws {
         try change { saved in
             for message in messages {
                 saved.queued.removeAll { $0 == message.id }

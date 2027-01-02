@@ -16,13 +16,13 @@ struct ClaudeTerminalMessages {
 
     private let store: JSONFileStore<Saved>
     private var saved: Saved
-    private(set) var held: CodexHeldMessages
+    private(set) var held: ConversationHeldMessages
 
     init(directory: URL) throws {
         store = JSONFileStore(fileURL: directory.appendingPathComponent("typed.json"), ownsDirectory: true, posixPermissions: 0o600,
                               readData: { try PrivateFile.read(from: $0) })
         saved = try store.loadMovingAsideCorruptFile() ?? .init()
-        held = try CodexHeldMessages(directory: directory)
+        held = try ConversationHeldMessages(directory: directory)
     }
 
     var names: [String: String] { saved.names }
@@ -41,7 +41,7 @@ struct ClaudeTerminalMessages {
 
     mutating func name(_ claudeID: String, _ id: String) { try? change { $0.names[claudeID] = id } }
 
-    mutating func hold(_ message: CodexConversationMessage) throws { try held.hold([message]) }
+    mutating func hold(_ message: ConversationUserMessage) throws { try held.hold([message]) }
     mutating func forget(_ id: String) { try? held.forget(id) }
 
     private mutating func change(_ edit: (inout Saved) -> Void) throws {
@@ -52,7 +52,7 @@ struct ClaudeTerminalMessages {
     }
 
     /// What goes into Claude's input box.
-    static func text(of message: CodexConversationMessage) -> String {
+    static func text(of message: ConversationUserMessage) -> String {
         [message.text, message.files.isEmpty ? "" : documents + message.files.joined(separator: "\n"),
          message.images.isEmpty ? "" : AgentChatSubmission.imageReferences(message.images)].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
