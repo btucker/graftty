@@ -232,7 +232,7 @@ struct AntigravityConversationDecoderTests {
         var events = decoder.decode(update(steps: [0: user("m1", "Go")], status: "RUNNING"))
         events += decoder.decode(try JSONSerialization.data(withJSONObject: ["update": ["trajectoryId": "t", "pendingAgentMessagesUpdate": waits] as JSON]))
         events += decoder.decode(update(status: "IDLE", ended: "USER_CANCELED"))
-        if isFromChat { events.append(.record(CodexConversationMessage(id: "m3", input: [["type": "text", "text": "Hello"]]).record(.sent))) }
+        if isFromChat { events.append(.record(ConversationUserMessage(id: "m3", input: [["type": "text", "text": "Hello"]]).record(.sent))) }
         events += decoder.decode(update(steps: [1: user("m3", "Hello", turn: "run-2")], status: "RUNNING"))
         events += decoder.decode(update(steps: [2: step("PLANNER_RESPONSE", turn: "run-2").merging(["plannerResponse": ["response": "Hi."]]) { $1 }]))
         let requests = view(events).requests
@@ -243,7 +243,7 @@ struct AntigravityConversationDecoderTests {
     /// The first message was sent while the earlier turn ran, and nobody read it before that turn was stopped.
     @Test func aMessageReadTogetherWithAnEarlierOneIsNotLeftWaiting() {
         var decoder = AntigravityConversationDecoder()
-        func sent(_ id: String) -> ConversationEvent { .record(CodexConversationMessage(id: id, input: [["type": "text", "text": id]]).record(.sent)) }
+        func sent(_ id: String) -> ConversationEvent { .record(ConversationUserMessage(id: id, input: [["type": "text", "text": id]]).record(.sent)) }
         var events = decoder.decode(update(steps: [0: user("m1", "Go")], status: "RUNNING")) + [sent("unread")]
         events += decoder.decode(update(status: "IDLE", ended: "USER_CANCELED")) + [sent("m3")]
         events += decoder.decode(update(steps: [1: user("unread", "unread", turn: "run-2"), 2: user("m3", "m3", turn: "run-2")], status: "RUNNING"))

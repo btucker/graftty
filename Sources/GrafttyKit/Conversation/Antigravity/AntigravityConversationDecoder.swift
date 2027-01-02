@@ -291,7 +291,7 @@ struct AntigravityConversationDecoder {
         let media = input["media"] as? [JSON] ?? []
         guard !text.isEmpty || !media.isEmpty else { return settled }
         let parts = text.isEmpty ? [] : [["type": "text", "text": text]]
-        var message = CodexConversationMessage(id: clientID.flatMap { isFirst ? $0 : nil } ?? id(index), input: parts)
+        var message = ConversationUserMessage(id: clientID.flatMap { isFirst ? $0 : nil } ?? id(index), input: parts)
         message.images = media.map { $0["uri"] as? String ?? "" }
         return settled + show(message.record(.seen, turnID: turn, at: Self.date(step)))
     }

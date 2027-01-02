@@ -33,21 +33,21 @@ public actor AntigravityConversationConnection: ConversationConnection {
     private let grace: Duration
     private var phase = Phase.connecting
     private var decoder: AntigravityConversationDecoder
-    private var held: CodexHeldMessages
+    private var held: ConversationHeldMessages
     private var events: AsyncStream<ConversationEvent>.Continuation?
     private var loaded: CheckedContinuation<Void, any Error>?
     private var reader: Task<Void, Never>?
     private var lastDelivery: Task<Void, Never>?
 
     /// Antigravity took them, and has not shown them yet.
-    private var given: [String: CodexConversationMessage] = [:]
+    private var given: [String: ConversationUserMessage] = [:]
     private var uncertain: Set<String> = []
     /// On their way from the queue of Antigravity to the disk, so they can be in both.
     private var holding: Set<String> = []
     /// The user pressed Stop before these came into the queue.
     private var toHold: Set<String> = []
     /// Antigravity did not say whether it removed these, so the next report of its queue has to.
-    private var unclearRemovals: [String: CodexConversationMessage] = [:]
+    private var unclearRemovals: [String: ConversationUserMessage] = [:]
     private var stopCount = 0
     private var lastDetail: (id: String, content: Data)?
 
@@ -56,7 +56,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         self.rpc = rpc
         self.grace = grace
         decoder = AntigravityConversationDecoder(readPlan: Self.readPlan)
-        held = try CodexHeldMessages(directory: directory)
+        held = try ConversationHeldMessages(directory: directory)
     }
 
     public static func connect(conversationID: String, port: Int, tokenPath: String, pid: Int32, processStart: Int64,
@@ -253,7 +253,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         return await deliver(message, afterThisTurn: afterThisTurn, stops: stops)
     }
 
-    private func deliver(_ message: CodexConversationMessage, afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
+    private func deliver(_ message: ConversationUserMessage, afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
         let id = message.id, wasHeld = held[id] != nil
         guard stops == stopCount else {
             do { try held.hold([message]) } catch { return .refused(Self.notSaved) }
@@ -291,7 +291,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         }
     }
 
-    private static func body(of message: CodexConversationMessage) -> JSON? {
+    private static func body(of message: ConversationUserMessage) -> JSON? {
         var media: [JSON] = []
         for path in message.images {
             guard let image = FileManager.default.contents(atPath: path) else { return nil }
@@ -303,7 +303,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
     }
 
     /// Devices ignore a report that a message waits when they show it as sent, so it has to come as a new one.
-    private func showHeld(_ message: CodexConversationMessage) {
+    private func showHeld(_ message: ConversationUserMessage) {
         decoder.forget(message.id)
         emit([.removed(id: message.id), .record(message.record(.held(blocked: nil)))])
     }

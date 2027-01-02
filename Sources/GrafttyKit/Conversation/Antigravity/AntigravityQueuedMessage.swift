@@ -11,7 +11,7 @@ struct AntigravityQueuedMessage: Equatable {
 
     /// What Antigravity deletes it by.
     let entryID: String
-    let message: CodexConversationMessage
+    let message: ConversationUserMessage
     let isForNextTurn: Bool
 
     var id: String { message.id }
@@ -24,7 +24,7 @@ struct AntigravityQueuedMessage: Equatable {
         self.entryID = entryID
         let text = words(input[Field.userResponse]?.first)
             ?? (input[Field.items] ?? []).compactMap { words(Self.fields($0)?[Field.itemText]?.first) }.joined(separator: "\n")
-        var message = CodexConversationMessage(id: words(input[Field.clientMessageID]?.first) ?? entryID, input: text.isEmpty ? [] : [["type": "text", "text": text]])
+        var message = ConversationUserMessage(id: words(input[Field.clientMessageID]?.first) ?? entryID, input: text.isEmpty ? [] : [["type": "text", "text": text]])
         message.images = (input[Field.media] ?? []).map { words(Self.fields($0)?[Field.mediaFile]?.first) ?? "" }
         self.message = message
         isForNextTurn = entry["deliveryStrategy"] as? String == "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"
