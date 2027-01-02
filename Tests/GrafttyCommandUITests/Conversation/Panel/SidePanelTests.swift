@@ -191,16 +191,18 @@ struct SidePanelTests {
         #expect(EnvironmentValues().conversationPanelMovement == .easeOut(duration: 0.2))
         let movement = HeldMovement.Hold()
         var end: CGFloat?
-        try await withChat(movement: movement) { chat in
-            #expect(chat.list.minX == 0)
-            await chat.open(.results)
-            #expect(await chat.wait { chat.closeButtonEdge != nil })
-            let start = try #require(chat.closeButtonEdge)
-            #expect(chat.list.minX == 0 && chat.list.width == 380)
-            movement.release()
-            #expect(await chat.wait { chat.closeButtonEdge.map { abs(start - $0 - 48) < 0.5 } == true }, "\(start) to \(chat.closeButtonEdge ?? 0)")
-            #expect(chat.list.minX == 0 && chat.list.width == 380)
-            end = chat.closeButtonEdge
+        try await withFullMotion {
+            try await withChat(movement: movement) { chat in
+                #expect(chat.list.minX == 0)
+                await chat.open(.results)
+                #expect(await chat.wait { chat.closeButtonEdge != nil })
+                let start = try #require(chat.closeButtonEdge)
+                #expect(chat.list.minX == 0 && chat.list.width == 380)
+                movement.release()
+                #expect(await chat.wait { chat.closeButtonEdge.map { abs(start - $0 - 48) < 0.5 } == true }, "\(start) to \(chat.closeButtonEdge ?? 0)")
+                #expect(chat.list.minX == 0 && chat.list.width == 380)
+                end = chat.closeButtonEdge
+            }
         }
         try await withChat(movement: .init(), reducesMotion: true) { chat in
             await chat.open(.results)
