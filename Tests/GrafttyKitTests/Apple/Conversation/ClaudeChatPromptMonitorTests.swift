@@ -137,6 +137,22 @@ struct ClaudeChatPromptMonitorTests {
         #expect(helper.opens == 2)
     }
 
+    @Test func aHelperWhoseRecordCannotBeReadStaysLive() async throws {
+        try register("s")
+        let helper = Helper(state("s", asks: [("a", .approval)]))
+        let (monitor, sweeps) = monitor { _ in helper.open() }
+        await monitor.poll()
+        let record = folder.appendingPathComponent("chat/s/helper.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: record)
+        await monitor.poll()
+        #expect(sweeps.live == ["s"])
+        #expect(helper.opens == 1 && helper.closes == 0)
+
+        try FileManager.default.removeItem(atPath: record)
+        await monitor.poll()
+        #expect(sweeps.live == [])
+    }
+
     @Test func aHelperThatCannotBeReachedStaysLive() async throws {
         try register("s")
         let (monitor, sweeps) = monitor { _ in throw POSIXError(.ECONNREFUSED) }
@@ -164,6 +180,48 @@ struct ClaudeChatPromptMonitorTests {
         #expect(slow.closes == 0)
         poll.cancel()
         await poll.value
+    }
+
+    @Test func aHelperThatIsSlowToOpenDoesNotDelayTheNextRead() async throws {
+        try register("slow")
+        try register("quick")
+        let (gate, opening) = AsyncStream<Void>.makeStream()
+        let slow = Helper(state("slow", asks: [("s", .approval)])), quick = Helper(state("quick", asks: [("a", .approval)]))
+        let (monitor, sweeps) = monitor(patience: .milliseconds(200)) { session in
+            guard session == "slow" else { return quick.open() }
+            for await _ in gate {}
+            return slow.open()
+        }
+        func waiting(_ session: String) -> [String]? {
+            sweeps.all.flatMap(\.panes).last { $0.sessionID == session }?.waiting.map(\.id)
+        }
+        let polls = Task {
+            while !Task.isCancelled {
+                await monitor.poll()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        defer {
+            opening.finish()
+            polls.cancel()
+        }
+        try await eventuallyOnMain { waiting("quick") == ["a"] }
+        quick.answer(state("quick"))
+        try await eventuallyOnMain { waiting("quick") == [] }
+        #expect(slow.opens == 0)
+        opening.finish()
+        try await eventuallyOnMain { waiting("slow") == ["s"] }
+    }
+
+    @Test func aRequestNamesItsSubagent() async throws {
+        try register("s")
+        let helper = Helper(HelperCoreState(
+            sessionID: "s", build: "1", claudeVersion: nil, isIdle: false, background: [],
+            openAsks: [.init(id: "a", actor: .subagent(id: "sub", name: "Helper"), body: .ask(ConversationAsk(kind: .approval)))],
+            placement: "chat"))
+        let (monitor, sweeps) = monitor { _ in helper.open() }
+        await monitor.poll()
+        #expect(sweeps.latest?.waiting == [.init(id: "a", reason: .permission, subagentID: "sub")])
     }
 
     private func eventuallyOnMain(_ condition: () -> Bool) async throws {

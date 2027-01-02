@@ -233,10 +233,14 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         !openPrompts(in: pane, ownedBy: sessionKey).isEmpty
     }
 
-    /// Includes dismissed prompts, which still own the pane's input.
     func openPrompts(in pane: PaneSlotID, ownedBy sessionKey: String) -> [Attention] {
+        openPrompts(in: pane) { $0 == sessionKey }
+    }
+
+    /// Includes dismissed prompts, which still own the pane's input.
+    func openPrompts(in pane: PaneSlotID, where isOwned: (_ owner: String) -> Bool) -> [Attention] {
         [paneAttention[pane], dismissedPrompts?[pane]].compactMap { $0 }.flatMap(\.openItems).filter {
-            $0.source == .agentStop && $0.providerSessionKey == sessionKey
+            $0.source == .agentStop && $0.providerSessionKey.map(isOwned) == true
         }
     }
 
@@ -273,11 +277,41 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         return true
     }
 
-    mutating func endChatRequests(where isOver: (_ owner: String, _ call: String) -> Bool) -> Bool {
+    /// Returns false when no hook raised the request.
+    mutating func nameHookPrompt(for request: ClaudeChatPrompts.Request, of sessionKey: String, in pane: PaneSlotID) -> Bool {
+        func named(_ attention: Attention?) -> Attention? {
+            attention?.naming(Attention.chatCall(request.id), reason: request.reason) { item in
+                guard let id = request.subagentID else { return item.providerSessionKey == sessionKey }
+                let prefix = AgentHookAttentionIdentity.subagentPrefix(parent: sessionKey, subagentID: id)
+                return item.providerSessionKey?.hasPrefix(prefix) == true
+            }
+        }
+        if let shown = named(paneAttention[pane]) {
+            paneAttention[pane] = shown
+        } else if let dismissed = named(dismissedPrompts?[pane]) {
+            dismissedPrompts?[pane] = dismissed
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// What a hook added to an answered request is either the same request or a new one, which the helper reports itself.
+    mutating func endAnsweredItemsInChat(ownedBy sessionKey: String, stillWaiting: Set<String>) -> Bool {
+        updateAttention {
+            $0.removing { item in
+                let calls = item.chatCalls
+                return !calls.isEmpty && stillWaiting.isDisjoint(with: calls)
+                    && item.providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: sessionKey) } == true
+            }
+        }
+    }
+
+    mutating func endChatRequests(where isOver: (_ sessionKey: String, _ call: String) -> Bool) -> Bool {
         updateAttention { attention in
             attention.openItems.reduce(Optional(attention)) { left, item in
                 guard let owner = item.providerSessionKey else { return left }
-                return item.chatCalls.filter { isOver(owner, $0) }.reduce(left) {
+                return item.chatCalls.filter { isOver(AgentHookAttentionIdentity.sessionKey(of: owner), $0) }.reduce(left) {
                     $0?.ending(.toolCall($1), of: { $0.providerSessionKey == owner }, at: .distantFuture)
                 }
             }

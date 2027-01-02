@@ -15,14 +15,16 @@ struct ChatHelperRecord: Codable, Equatable, Sendable {
         try? FileManager.default.removeItem(at: file(sessionID, in: stateDirectory))
     }
 
-    /// Helpers that run, by session. Nil when the folder can't be read.
-    static func running(in stateDirectory: URL) -> [String: ChatHelperRecord]? {
+    /// Helpers that run, by session. Nil when the folder can't be read. `known` stands in for a record that can't be read.
+    static func running(in stateDirectory: URL, known: [String: ChatHelperRecord] = [:]) -> [String: ChatHelperRecord]? {
         let folder = stateDirectory.appendingPathComponent("chat")
         guard FileManager.default.fileExists(atPath: folder.path) else { return [:] }
         guard let sessions = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
         return sessions.reduce(into: [:]) { running, session in
-            guard let data = try? PrivateFile.read(from: file(session, in: stateDirectory)),
-                  let record = try? JSONDecoder().decode(Self.self, from: data), record.process.isRunning else { return }
+            let file = file(session, in: stateDirectory)
+            let written = try? JSONDecoder().decode(Self.self, from: PrivateFile.read(from: file))
+            guard let record = written ?? (FileManager.default.fileExists(atPath: file.path) ? known[session] : nil),
+                  record.process.isRunning else { return }
             running[session] = record
         }
     }

@@ -12,7 +12,9 @@ public final class ClaudeChatPromptMonitor {
     private let stateDirectory: URL
     private let patience: Duration
     private let open: Open
+    private var helpers: [String: ChatHelperRecord] = [:]
     private var links: [String: HelperLink] = [:]
+    private var opening: Set<String> = []
 
     public convenience init(stateDirectory: URL = AppState.defaultDirectory) {
         self.init(stateDirectory: stateDirectory) { try await HelperLink.open(sessionID: $0, stateDirectory: stateDirectory) }
@@ -25,8 +27,9 @@ public final class ClaudeChatPromptMonitor {
     }
 
     public func poll() async {
-        let directory = stateDirectory
-        guard let helpers = await OffMainIO.run({ ChatHelperRecord.running(in: directory) }) else { return }
+        let (directory, known) = (stateDirectory, helpers)
+        guard let helpers = await OffMainIO.run({ ChatHelperRecord.running(in: directory, known: known) }) else { return }
+        self.helpers = helpers
         for session in links.keys where helpers[session] == nil { links.removeValue(forKey: session)?.close() }
         onSweep?(ClaudeChatPromptSweep(panes: [], liveSessions: Set(helpers.keys)))
         await withTaskGroup(of: Void.self) { group in
@@ -49,9 +52,21 @@ public final class ClaudeChatPromptMonitor {
 
     private func link(to session: String) async -> HelperLink? {
         if let link = links[session] { return link }
-        let link = try? await open(session)
-        links[session] = link
-        return link
+        guard opening.insert(session).inserted else { return nil }
+        // Opening can take 30 seconds, and the other helpers must not wait for that.
+        let (opened, done) = AsyncStream<Void>.makeStream()
+        Task {
+            links[session] = try? await open(session)
+            opening.remove(session)
+            done.finish()
+        }
+        let deadline = Task { [patience] in
+            try? await Task.sleep(for: patience, clock: .suspending)
+            done.finish()
+        }
+        defer { deadline.cancel() }
+        for await _ in opened {}
+        return links[session]
     }
 
     private nonisolated static func state(from link: HelperLink, patience: Duration) async -> HelperCoreState? {
@@ -78,7 +93,8 @@ private extension ClaudeChatPrompts.Request {
         case .plan: .planReview
         case .approval, .unknown: .permission
         }
-        self.init(id: record.id, reason: reason)
+        let subagentID: String? = if case .subagent(let id, _) = record.actor { id } else { nil }
+        self.init(id: record.id, reason: reason, subagentID: subagentID)
     }
 }
 #endif

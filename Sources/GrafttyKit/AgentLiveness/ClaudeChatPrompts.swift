@@ -5,6 +5,7 @@ public struct ClaudeChatPrompts: Equatable, Sendable {
     public struct Request: Equatable, Sendable {
         public let id: String
         public let reason: AgentHookAttentionReason
+        public var subagentID: String?
     }
 
     public let paneSessionName: String
@@ -39,29 +40,32 @@ extension AppState {
         guard let key = Self.chatKey(pane.sessionID) else { return [] }
         let before = persistenceRevision
         let waiting = Set(pane.waiting.map { Attention.chatCall($0.id) })
+        if pane.isInChat {
+            updateEveryWorktree { $0.endAnsweredItemsInChat(ownedBy: key, stillWaiting: waiting) }
+        }
         updateEveryWorktree { $0.endChatRequests { owner, call in owner == key && !waiting.contains(call) } }
         if pane.isInChat, waiting.isEmpty {
             updateEveryWorktree { $0.endHookPromptsInChat(ownedBy: key, readAt: pane.readAt) }
         }
         var notifications: [(AgentStopNotificationContent, String)] = []
-        if let path = OpenResourceRouting.worktree(path: "", paneSessionName: pane.paneSessionName, state: self)?.path {
-            notifications = pane.waiting.compactMap { request in
-                recordChatRequest(request, of: pane, key: key, path: path).map { ($0, path) }
+        if let worktree = OpenResourceRouting.worktree(path: "", paneSessionName: pane.paneSessionName, state: self),
+           let slot = worktree.paneSlot(forSessionName: pane.paneSessionName) {
+            let path = worktree.path, open = worktree.openPrompts(in: slot) { AgentHookAttentionIdentity.isOwned($0, bySession: key) }
+            let new = pane.waiting.filter { request in !open.contains { $0.waits(forCall: Attention.chatCall(request.id)) } }
+            // The newest hook belongs to the newest request.
+            let withoutHook = new.reversed().filter { request in
+                !updateWorktree(atPath: path) { $0.nameHookPrompt(for: request, of: key, in: slot) }
+            }
+            notifications = withoutHook.reversed().compactMap { request in
+                recordAgentAttention(
+                    callerPath: path, callerAgentID: nil, runtime: .claude, reason: request.reason, sessionID: pane.sessionID,
+                    paneSessionName: pane.paneSessionName, subagentID: request.subagentID,
+                    toolCall: Attention.chatCall(request.id), now: pane.readAt).map { ($0, path) }
             }
         }
         if persistenceRevision != before {
             observePromptWaiting(callerAgentID: nil, runtime: .claude, sessionID: pane.sessionID, paneSessionName: pane.paneSessionName)
         }
         return notifications
-    }
-
-    private mutating func recordChatRequest(_ request: ClaudeChatPrompts.Request, of pane: ClaudeChatPrompts, key: String,
-                                            path: String) -> AgentStopNotificationContent? {
-        let call = Attention.chatCall(request.id)
-        guard let worktree = worktree(forPath: path), let slot = worktree.paneSlot(forSessionName: pane.paneSessionName),
-              !worktree.openPrompts(in: slot, ownedBy: key).contains(where: { $0.waits(forCall: call) }) else { return nil }
-        return recordAgentAttention(
-            callerPath: path, callerAgentID: nil, runtime: .claude, reason: request.reason, sessionID: pane.sessionID,
-            paneSessionName: pane.paneSessionName, toolCall: call, now: pane.readAt)
     }
 }

@@ -32,10 +32,11 @@ struct ClaudeChatPromptRecordTests {
         ControlRequestCore.applyChatPrompts(.init(panes: [], liveSessions: live), platform: platform)
     }
 
-    private func hook(_ reason: AgentHookAttentionReason, call: String, at seconds: TimeInterval, on platform: Platform) {
+    private func hook(_ reason: AgentHookAttentionReason, call: String, subagent: String? = nil, action: String? = nil,
+                      at seconds: TimeInterval, on platform: Platform) {
         if let notification = platform.state.recordAgentAttention(
             callerPath: "/repo", callerAgentID: nil, runtime: .claude, reason: reason, sessionID: "main",
-            paneSessionName: platform.paneSession, toolCall: call, now: start + seconds) {
+            paneSessionName: platform.paneSession, subagentID: subagent, toolCall: call, action: action, now: start + seconds) {
             platform.notifications.append(notification)
         }
     }
@@ -109,6 +110,100 @@ struct ClaudeChatPromptRecordTests {
         #expect(try shown(platform)?.openItems.count == 1)
         read([], at: 10, on: platform)
         #expect(try !isWaiting(platform))
+    }
+
+    @Test(arguments: [true, false])
+    func aHookDoesNotDoubleTheRequestOfASubagent(hookIsFirst: Bool) throws {
+        let platform = try Platform()
+        let request = ClaudeChatPrompts.Request(id: "a-approval", reason: .permission, subagentID: "sub")
+        if hookIsFirst { hook(.permission, call: "Bash", subagent: "sub", at: 0, on: platform) }
+        read([request], at: 1, on: platform)
+        if !hookIsFirst { hook(.permission, call: "Bash", subagent: "sub", at: 2, on: platform) }
+        read([request], at: 3, on: platform)
+        #expect(platform.notifications.count == 1)
+        #expect(try shown(platform)?.openItems.count == 1)
+        read([], at: 4, on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    @Test func aSubagentAndItsParentWaitApart() throws {
+        let platform = try Platform()
+        let request = ClaudeChatPrompts.Request(id: "a-approval", reason: .permission, subagentID: "sub")
+        read([request, question], at: 0, on: platform)
+        #expect(platform.notifications.count == 2)
+        #expect(try shown(platform)?.openItems.count == 2)
+        read([request], at: 1, on: platform)
+        #expect(try shown(platform)?.openItems.map(\.isSubagentPrompt) == [true])
+        sweep(live: [], on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    @Test func aReportKeepsWhatTheHookSaid() throws {
+        let platform = try Platform()
+        hook(.permission, call: "first", action: "run make", at: 0, on: platform)
+        read([approval], at: 1, on: platform)
+        #expect(try shown(platform)?.text == "Claude wants to run make")
+
+        let second = ClaudeChatPrompts.Request(id: "b-approval", reason: .permission)
+        hook(.permission, call: "second", action: "run ls", at: 2, on: platform)
+        read([approval, second], at: 3, on: platform)
+        #expect(try shown(platform)?.text == "Claude wants to run ls")
+        read([approval], at: 4, on: platform)
+        #expect(try shown(platform)?.text == "Claude wants to run make")
+    }
+
+    @Test func twoHooksKeepTheirOwnRequests() throws {
+        let platform = try Platform()
+        let second = ClaudeChatPrompts.Request(id: "b-approval", reason: .permission)
+        hook(.permission, call: "first", action: "run make", at: 0, on: platform)
+        hook(.permission, call: "second", action: "run ls", at: 0.1, on: platform)
+        read([approval, second], at: 1, on: platform)
+        read([approval], at: 2, on: platform)
+        #expect(try shown(platform)?.text == "Claude wants to run make")
+    }
+
+    @Test func anAnswerEndsTheRequestThatAHookRaised() throws {
+        let platform = try Platform()
+        hook(.permission, call: "Bash", at: 0, on: platform)
+        read([approval], at: 1, on: platform)
+        read([], at: 2, on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    @Test(arguments: [true, false])
+    func aRequestAfterAnAnswerNotifies(isReportedAtOnce: Bool) throws {
+        let platform = try Platform()
+        hook(.permission, call: "first", at: 0, on: platform)
+        read([approval], at: 1, on: platform)
+        hook(.question, call: "AskUserQuestion", at: 1.5, on: platform)
+        if !isReportedAtOnce { read([], at: 2, on: platform) }
+        read([question], at: 3, on: platform)
+        #expect(platform.notifications.count == 2)
+        #expect(try shown(platform)?.openItems.count == 1)
+        #expect(try shown(platform)?.text == AgentStopNotification.attentionText(runtime: .claude, reason: .question, action: nil))
+    }
+
+    @Test func aRequestDismissedBeforeItsReportStaysDismissed() throws {
+        let platform = try Platform()
+        hook(.permission, call: "Bash", at: 0, on: platform)
+        let pane = try slot(platform)
+        _ = platform.state.repos[0].worktrees[0].dismissShownAttention(pane: pane)
+        read([approval], at: 1, on: platform)
+        #expect(try shown(platform) == nil)
+        #expect(platform.notifications.count == 1)
+        read([], at: 2, on: platform)
+        #expect(try !isWaiting(platform))
+    }
+
+    /// A tool can finish before the next read shows that its approval was answered.
+    @Test func progressInChatMakesThePaneBusy() async throws {
+        let platform = try Platform()
+        hook(.permission, call: "Bash", at: 0, on: platform)
+        read([approval], at: 1, on: platform)
+        _ = await ControlRequestCore.handleRequest(.teamHook(
+            callerWorktree: "/repo", callerAgentID: nil, runtime: .claude, event: .postToolUse, sessionID: "main",
+            paneSessionName: platform.paneSession, attentionReason: nil, stopHookActive: true, toolCall: "Bash"), platform: platform)
+        #expect(platform.liveness.map(\.0) == [.postToolUse])
     }
 
     /// Claude runs the hook before it asks the helper.

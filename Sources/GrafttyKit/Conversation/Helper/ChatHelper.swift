@@ -176,10 +176,7 @@ public actor ChatHelper {
         }
         // From here to the end nothing waits, so the app finds a helper that is complete.
         try listen()
-        if let pane = configuration.environment["ZMX_SESSION"], let process = ChatHelperClaude.Identity(pid: getpid()) {
-            try? ChatHelperRecord(paneSessionName: pane, process: process)
-                .write(to: configuration.stateDirectory, sessionID: configuration.sessionID)
-        }
+        if let pane = configuration.environment["ZMX_SESSION"] { register(inPane: pane) }
         catchUp()
         for event in log.endingOpenWork(.cutOff) { emit(event) }
         for message in queue.messages where message.state == .held || message.state == .uncertain { report(message) }
@@ -187,6 +184,19 @@ public actor ChatHelper {
         let promptID = Self.promptID(configuration.sessionID)
         if let prompt = configuration.prompt, !prompt.isEmpty, queue[promptID] == nil {
             send(promptID, prompt, by: configuration.promptIsFromUser ? .user : .graftty) { _ in }
+        }
+    }
+
+    private func register(inPane pane: String) {
+        guard !isShuttingDown, let process = ChatHelperClaude.Identity(pid: getpid()) else { return }
+        do {
+            try ChatHelperRecord(paneSessionName: pane, process: process)
+                .write(to: configuration.stateDirectory, sessionID: configuration.sessionID)
+        } catch {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                await self?.register(inPane: pane)
+            }
         }
     }
 
