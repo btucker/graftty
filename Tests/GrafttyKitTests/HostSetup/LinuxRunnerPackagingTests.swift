@@ -34,6 +34,11 @@ struct LinuxRunnerPackagingTests {
         try run("python3", "scripts/linux/runner/test-supervisor.py", "ClaudeUpdateTests")
     }
 
+    @Test("@spec DIST-4.28: When a contributor checks Linux development prerequisites, the preflight shall report missing build tools together without downloading dependencies or creating caches.")
+    func linuxDeveloperPreflight() throws {
+        try run("python3", "scripts/linux/test-preflight.py")
+    }
+
     private func run(_ executable: String, _ script: String, _ arguments: String...) throws {
         var repository = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { repository.deleteLastPathComponent() }
