@@ -34,9 +34,11 @@ struct RunnerDoctorTests {
         defer { socket.stop() }
         try admin.start()
         defer { admin.stop() }
+        let reply = try await HostAdministrationServer.requestWithPeer(.status, configuration: host)
+        #expect(reply.pid == getpid())
         let command = try Doctor.parse(["--state-directory", root.path, "--json"])
         let report = await command.inspect()
-        #expect(report.ready)
+        #expect(report.ready, "\(report.text)")
         #expect(report.environment == "service")
         #expect(report.checks.contains { $0.id == "agy" && $0.status == .ok })
         #expect(report.checks.contains { $0.id == "codex" && $0.status == .optional })
@@ -122,7 +124,7 @@ struct RunnerDoctorTests {
         let command = try Doctor.parse(["--state-directory", root.path])
         let report = await command.inspect()
         #expect(report.environment == "local")
-        #expect(report.checks.contains { $0.id == "service" && $0.message.contains("different runner") })
+        #expect(report.checks.contains { $0.id == "service" && $0.message.contains("different runner") }, "\(report.text)")
     }
 
     @Test("@spec REMOTE-22.76: If Git or all provider executables are missing, then doctor shall flag launch blockers and exclude agent wrappers.")

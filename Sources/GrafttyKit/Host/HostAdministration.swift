@@ -209,7 +209,9 @@ public final class HostAdministrationServer {
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
                     try Self.withConnection(path: path, timeout: timeout) { fd in
-                        (try Self.exchange(encoded: encoded, fd: fd), GrafttyPOSIX.peerProcessID(fd))
+                        // Darwin loses LOCAL_PEERPID when the server closes after its reply.
+                        let pid = GrafttyPOSIX.peerProcessID(fd)
+                        return (try Self.exchange(encoded: encoded, fd: fd), pid)
                     }
                 })
             }
