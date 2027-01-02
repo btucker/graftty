@@ -6632,6 +6632,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
 
+**CHAT-2.36** When Graftty connects to a Claude that runs in Chat, the application shall show what Claude saved before the helper's history once, and then the helper's history.
+
+**CHAT-2.37** When the connection to a Claude that runs in Chat breaks, the application shall connect again and show each later event once.
+
+**CHAT-2.38** If a helper refuses Graftty because Graftty was replaced while it ran, then the application shall keep the conversation readable and ask the user to reopen Graftty.
+
+**CHAT-2.39** While a Claude that runs in Chat waits for an answer, the application shall refuse text for its pane and give none of it to Claude.
+
+**CHAT-2.41** When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.
+
+**CHAT-2.42** When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.
+
+**CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.

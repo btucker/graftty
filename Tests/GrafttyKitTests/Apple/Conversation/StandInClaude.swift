@@ -18,6 +18,8 @@ struct StandInClaude {
     touch "heard.$n" "say.$n"
     echo $$ > "pid.new" && mv pid.new "pid.$n"
     if [ -e lingers ]; then trap '' TERM; fi
+    if [ -e exits ]; then exit "$(cat exits)"; fi
+    if [ -e leaves ]; then sleep 1000 & echo $! > child.new && mv child.new "child.$n"; exit 0; fi
     if [ -e fails ]; then echo "No such conversation" >&2; exit 1; fi
     tail -n +1 -f "say.$n" &
     echo $! > child.new && mv child.new "child.$n"
@@ -158,6 +160,16 @@ final class StandInApp: @unchecked Sendable {
         requests.finish()
         await serving.value
     }
+}
+
+/// What Claude saves about a command that it watches in the background, without its end.
+func watchedCommand(after parent: String) -> [[String: Any]] {
+    [["type": "assistant", "uuid": "row-w", "parentUuid": parent,
+      "message": ["id": "w", "role": "assistant", "content": [["type": "tool_use", "id": "c9", "name": "Monitor", "input": ["description": "Watch the log"]]]]],
+     ["type": "user", "uuid": "result-w", "parentUuid": "row-w",
+      "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "c9", "content": "Started"]]]],
+     ["type": "user", "uuid": "news-w", "parentUuid": "result-w", "origin": ["kind": "task-notification"],
+      "message": ["role": "user", "content": "<task-notification><task-id>log</task-id><tool-use-id>c9</tool-use-id><event>A line</event></task-notification>"]]]
 }
 
 struct NeverHappened: Error {}
