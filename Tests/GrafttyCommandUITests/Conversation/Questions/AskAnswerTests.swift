@@ -91,6 +91,36 @@ struct AskAnswerTests {
         #expect(answer.submission(Self.two) == .init(decision: .answers(["a": ["Red", "Blue"], "b": ["Sky"]]), note: "Soon"))
     }
 
+    @Test("""
+    @spec CHAT-6.35: While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it.
+    """)
+    func anOptionalQuestionCanStayEmpty() throws {
+        let content = Self.content(.init(kind: .question, questions: [
+            .init(id: "a", text: "Color?", options: [.init(label: "Red")], multiSelect: true, isOptional: true),
+            .init(id: "b", text: "Name?"), .init(id: "c", text: "Team?", isOptional: true)]))
+        #expect(content.questions.map(\.hint) == ["Optional. Pick any that apply", nil, "Optional"])
+        let answer = answer(content)
+        answer.texts["c"] = "Blue"
+        #expect(answer.submission(content) == nil)
+        answer.texts = ["b": "Sky", "c": " "]
+        #expect(answer.submission(content) == .init(decision: .answers(["b": ["Sky"]])))
+        try pick("Red", answer, content)
+        #expect(answer.submission(content) == .init(decision: .answers(["a": ["Red"], "b": ["Sky"]])))
+    }
+
+    /// An empty answer has no words that could follow a restart as a message.
+    @Test func anEmptyAnswerIsSentAgainWithoutARestart() async throws {
+        let agent = Agent(.refused("No"), .refused("No")), model = agent.model
+        let content = Self.content(.init(kind: .question, questions: [.init(id: "a", text: "Team?", isOptional: true)]))
+        let answer = answer(content), submission = try #require(answer.submission(content))
+        #expect(submission == .init(decision: .answers([:])))
+        await answer.send(submission, to: model)
+        await answer.send(submission, to: model)
+        #expect(!answer.offersRestart(content))
+        answer.texts["a"] = "Blue"
+        #expect(answer.offersRestart(content))
+    }
+
     @Test func aQuestionWithoutChoicesIsAnsweredWithText() {
         let content = Self.content(.init(kind: .question, questions: [.init(id: "name", text: "Name?")]))
         let answer = answer(content)

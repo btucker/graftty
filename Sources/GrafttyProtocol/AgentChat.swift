@@ -78,15 +78,19 @@ public struct AgentChatQuestion: Codable, Sendable, Equatable, Identifiable {
     public let options: [Option]
     public let multiSelect: Bool
     public let allowsText: Bool
+    /// Hosts before this value never send it, and their questions all need an answer.
+    private let optional: Bool?
+    public var isOptional: Bool { optional == true }
 
     public init(id: String, text: String, header: String? = nil, options: [Option] = [],
-                multiSelect: Bool = false, allowsText: Bool = true) {
+                multiSelect: Bool = false, allowsText: Bool = true, isOptional: Bool = false) {
         self.id = id
         self.text = text
         self.header = header
         self.options = options
         self.multiSelect = multiSelect
         self.allowsText = allowsText
+        optional = isOptional ? true : nil
     }
 
     private func accepts(_ values: [String]) -> Bool {
@@ -104,8 +108,8 @@ public struct AgentChatQuestion: Codable, Sendable, Equatable, Identifiable {
     }
 
     public static func accepts(_ answers: [String: [String]], for questions: [Self]) -> Bool {
-        !questions.isEmpty && answers.count == questions.count &&
-            questions.allSatisfy { $0.accepts(answers[$0.id] ?? []) }
+        !questions.isEmpty && Set(questions.map(\.id)).isSuperset(of: answers.keys) &&
+            questions.allSatisfy { question in answers[question.id].map(question.accepts) ?? question.isOptional }
     }
 }
 

@@ -109,9 +109,8 @@ public final class AskAnswer {
         guard content.answer == .choices else { return nil }
         if content.isPlan { return planSubmission(content) }
         let answers = answers(content)
-        if answers.isEmpty { return trimmedNote.map { .init(decision: .answers([:]), note: $0) } }
-        guard answers.count == content.questions.count else { return nil }
-        return .init(decision: .answers(answers), note: trimmedNote)
+        if content.questions.allSatisfy({ $0.isOptional || answers[$0.id] != nil }) { return .init(decision: .answers(answers), note: trimmedNote) }
+        return answers.isEmpty ? trimmedNote.map { .init(decision: .answers([:]), note: $0) } : nil
     }
 
     func submission(approving decision: AgentChatDecision) -> AskSubmission { .init(decision: decision, note: trimmedNote) }
@@ -161,7 +160,9 @@ public final class AskAnswer {
 
     /// A restart ends the question, so its answer can only follow as a message.
     /// An approval must never become plain text.
-    func offersRestart(_ content: AskContent) -> Bool { hasFailedTwice && content.answer == .choices && !content.isPlan }
+    func offersRestart(_ content: AskContent) -> Bool {
+        hasFailedTwice && content.answer == .choices && !content.isPlan && !message(content).isEmpty
+    }
 
     func offersTerminal(_ content: AskContent) -> Bool {
         content.answer == .terminal || hasFailedTwice && (content.answer == .buttons || content.isPlan)

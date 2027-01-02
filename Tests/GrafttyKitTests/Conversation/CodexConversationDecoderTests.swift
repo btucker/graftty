@@ -418,6 +418,27 @@ struct CodexConversationDecoderTests {
         #expect(ask.questions.map(\.text) == questions)
     }
 
+    @Test("@spec CHAT-5.46: When a tool of Codex asks with a form, the application shall mark each field that the tool does not need, and leave out of the answer each one that the user left empty.")
+    func fieldsThatTheToolDoesNotNeed() throws {
+        func request(required: String) throws -> CodexConversationAsk {
+            var run = started()
+            run.send(#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"main","turnId":"t1","serverName":"s","mode":"form","message":"Deploy?","requestedSchema":{"type":"object","properties":{"copies":{"type":"integer"},"size":{"type":"string","enum":["small","large"]}}\#(required)}}}"#)
+            let id = try #require(run.latest.last?.id)
+            return try #require(run.decoder.request(id))
+        }
+        let form = try request(required: #","required":["size"]"#), open = try request(required: "")
+        #expect(form.ask.questions.map(\.isOptional) == [true, false])
+        #expect(open.ask.questions.map(\.isOptional) == [true, true])
+        #expect(try form.answer(.answers(["size": ["large"]]), note: nil).result["content"] as? [String: String] == ["size": "large"])
+        #expect(try form.answer(.answers(["size": ["large"], "copies": ["2"]]), note: nil).result["content"].map { ($0 as? JSON)?["copies"] as? Int } == 2)
+        #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["copies": ["2"]]), note: nil) }
+        #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["size": ["large"], "other": ["2"]]), note: nil) }
+        let empty = try open.answer(.answers([:]), note: nil)
+        #expect(empty.result["action"] as? String == "accept")
+        #expect((empty.result["content"] as? JSON)?.isEmpty == true)
+        #expect(empty.summary == "Left empty")
+    }
+
     @Test func questionsGoBackWithTheirNote() throws {
         let run = try play("session", until: 7)
         let id = try #require(run.latest.last?.id), request = try #require(run.decoder.request(id))
