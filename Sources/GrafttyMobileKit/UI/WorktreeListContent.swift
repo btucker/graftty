@@ -475,6 +475,11 @@ public struct WorktreeListContent: View {
         // Each render replaces the last one's copies of the selection and actions.
         let _ = stepController?.source = stepSource
         presentedContent
+        .background {
+            if isSidebar {
+                SidebarOutsideTouch(isObserving: expandedPinnedPile != nil) { expandedPinnedPile = nil }
+            }
+        }
         .onChange(of: feed.state) { _, _ in rowsChanged() }
         .task(id: selectedMergedID) { syncNavigation() }
         .task(id: PendingWorktreeRouteKey(item: session.pendingRoute, loaded: isLoaded)) {
@@ -516,7 +521,8 @@ public struct WorktreeListContent: View {
         .onChange(of: navigation.selectedProjectID) { _, selected in
             closeReport()
             pendingDelete = nil
-            expandedPinnedPile = nil
+            // Opening a pile's host can select the pile's own project.
+            if expandedPinnedPile?.projectID != merged.selectedProjectID(for: selected) { expandedPinnedPile = nil }
             // Only the rail swaps one project's sections for another's.
             if showsProjectRail {
                 // A pushed project stays on screen whatever is selected.
@@ -777,6 +783,7 @@ public struct WorktreeListContent: View {
     private func rememberWorktree(_ worktree: WorktreePanes) {
         let id = merged.mergedID(forMember: SidebarProjection.projectID(worktree))
         navigation.rememberedWorktrees[id] = MergedWorktreeList.identity(worktree)
+        navigation.recordOpened(MergedWorktreeList.identity(worktree))
         // A selection can arrive after a newer key press has moved on to another project's row.
         if stepController?.highlightedID == nil { navigation.selectedProjectID = id }
     }
@@ -1426,7 +1433,7 @@ public struct WorktreeListContent: View {
                                         guard let repositoryID = parent.row.repositoryID else { return }
                                         var agent = WorktreeAgentConfiguration()
                                         agent.launchAgent = false
-                                        sendQueueRequest(.create(repositoryID: repositoryID, worktreeName: name,
+                                        sendRowRequest(.create(repositoryID: repositoryID, worktreeName: name,
                                                                  branchName: branch, existingSource: .local,
                                                                  launchDefaultAgent: false, agent: agent), for: parent.row)
                                     }
@@ -1718,6 +1725,10 @@ public struct WorktreeListContent: View {
         let expand = {
             if tileHasSettled {
                 stepController?.cancel()
+                let openRowID = pile.rows.first { self.isSelected($0.row) }?.id
+                if !opening, let row = pile.rowToOpen(openRowID: openRowID, recentRowIDs: navigation.recentlyOpenedRowIDs) {
+                    beginSelectingWorktree(row.row)
+                }
                 expandedPinnedPile = PinnedPileSelection(projectID: projectID, pileID: pile.id)
             }
         }
@@ -1772,6 +1783,7 @@ public struct WorktreeListContent: View {
                 }
                 MobileWorktreeRowMenu(context: context, onReport: { report.isPresented = true }, onDismiss: { dismissRequest(wt) },
                                       onSetPinned: pinHandler(for: row),
+                                      onSetAutoTrack: row.availability == .reachable ? { setAutoTrack($0, for: wt) } : nil,
                                       onRename: row.availability == .reachable ? { rename(wt) } : nil,
                                       moveTargets: moveTargets(for: wt, in: merged))
             }
@@ -1914,6 +1926,7 @@ public struct WorktreeListContent: View {
             onRemove: { requestDelete(wt, action: .delete, fromTile: false) },
             removeConfirmation: deleteConfirmation(wt, anchor: .removeButton),
             onSetPinned: pinHandler(for: row),
+            onSetAutoTrack: row.availability == .reachable ? { setAutoTrack($0, for: wt) } : nil,
             onRename: row.availability == .reachable ? { rename(wt) } : nil,
             onQueueChange: row.availability == .reachable ? { changeQueue($0, for: wt) } : nil,
             moveTargets: moveTargets(for: wt, in: merged),
@@ -2003,10 +2016,14 @@ public struct WorktreeListContent: View {
 
     private func changeQueue(_ action: WorktreeQueueAction, for worktree: WorktreePanes) {
         guard let repositoryID = worktree.repositoryID, let entryID = worktree.sidebar?.entryID else { return }
-        sendQueueRequest(.setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, entryID: entryID, action: action), for: worktree)
+        sendRowRequest(.setWorktreeQueue(repositoryID: repositoryID, worktreeID: worktree.path, entryID: entryID, action: action), for: worktree)
     }
 
-    private func sendQueueRequest(_ request: WorktreeManagementRequest, for worktree: WorktreePanes) {
+    private func setAutoTrack(_ isEnabled: Bool, for worktree: WorktreePanes) {
+        guard let repositoryID = worktree.repositoryID else { return }
+        sendRowRequest(.setWorktreeAutoTrack(repositoryID: repositoryID, worktreeID: worktree.path, isEnabled: isEnabled), for: worktree)
+    }
+    private func sendRowRequest(_ request: WorktreeManagementRequest, for worktree: WorktreePanes) {
         guard let route = route(for: worktree) else {
             showErrorToast("The owning host isn't connected.")
             return
@@ -2025,6 +2042,8 @@ public struct WorktreeListContent: View {
 
     private func beginSelectingWorktree(_ worktree: WorktreePanes) {
         stepController?.cancel()
+        // A pushed agent covers the list, so no touch beside it can close the pile.
+        if !isSidebar { expandedPinnedPile = nil }
         guard let route = route(for: worktree) else {
             showErrorToast("The host for this worktree isn't connected.")
             return

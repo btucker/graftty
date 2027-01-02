@@ -9,15 +9,18 @@ public struct ConversationRecord: Codable, Sendable, Equatable, Identifiable {
     public let causeID: String?
     public let actor: ConversationActor
     public let at: Date?
+    /// Why the turn that this ends failed or was cut off, when the agent reports it.
+    public var failureCause: ConversationFailureCause?
     public var body: ConversationBody
 
     public init(id: String, turnID: String? = nil, causeID: String? = nil, actor: ConversationActor,
-                at: Date? = nil, body: ConversationBody) {
+                at: Date? = nil, failureCause: ConversationFailureCause? = nil, body: ConversationBody) {
         self.id = id
         self.turnID = turnID
         self.causeID = causeID
         self.actor = actor
         self.at = at
+        self.failureCause = failureCause
         self.body = body
     }
 }
@@ -69,9 +72,12 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
     public var finalAnswer: Evidence?
     /// The names of its files and images, in order.
     public var attachments: [String]
+    /// When it goes out by itself. Only a message that is held has it.
+    public var waitsUntil: Date?
 
     public init(text: String, isComplete: Bool = true, submissionID: String? = nil, delivery: Delivery? = nil,
-                startsNextTurn: Bool = false, finalAnswer: Evidence? = nil, attachments: [String] = []) {
+                startsNextTurn: Bool = false, finalAnswer: Evidence? = nil, attachments: [String] = [],
+                waitsUntil: Date? = nil) {
         self.text = text
         self.isComplete = isComplete
         self.submissionID = submissionID
@@ -79,6 +85,7 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
         self.startsNextTurn = startsNextTurn
         self.finalAnswer = finalAnswer
         self.attachments = attachments
+        self.waitsUntil = waitsUntil
     }
 
     public init(from decoder: Decoder) throws {
@@ -89,7 +96,8 @@ public struct ConversationMessage: Codable, Sendable, Equatable {
                       startsNextTurn: fields.decode(Bool.self, forKey: .startsNextTurn),
                       finalAnswer: fields.decodeIfPresent(Evidence.self, forKey: .finalAnswer),
                       // Older hosts do not send it.
-                      attachments: fields.decodeIfPresent([String].self, forKey: .attachments) ?? [])
+                      attachments: fields.decodeIfPresent([String].self, forKey: .attachments) ?? [],
+                      waitsUntil: fields.decodeIfPresent(Date.self, forKey: .waitsUntil))
     }
 }
 
@@ -194,6 +202,13 @@ public enum ConversationTurn: Codable, Sendable, Equatable {
 
     case started
     case ended(Reason)
+}
+
+/// A cause that has a next step of its own.
+public enum ConversationFailureCause: Codable, Sendable, Equatable {
+    case usageLimit(resetsAt: Date?)
+    case signedOut, notResponding
+    case unknown(String)
 }
 
 public struct ConversationNotice: Codable, Sendable, Equatable {

@@ -32,7 +32,7 @@ extension SocketRequestRouter: ControlPlatform {
 
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 
-    func drainAttentionHandoff() async -> Bool { await drainPendingAttention() }
+    func drainAttentionHandoff() async -> Bool { await drainPendingAttention() == .saved }
 
     func refreshPrompts(paneSessionName: String) async -> Bool { await refreshCodexPrompts(paneSessionName) }
 

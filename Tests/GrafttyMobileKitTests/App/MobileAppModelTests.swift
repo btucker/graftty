@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Testing
 import Foundation
+import GrafttyCommandUI
 @testable import GrafttyProtocol
 @testable import GrafttyMobileKit
 
@@ -13,6 +14,23 @@ struct MobileAppModelTests {
         let suite = UserDefaults(suiteName: suiteName)!
         suite.removePersistentDomain(forName: suiteName)
         return suite
+    }
+
+    /// Paths repeat across hosts, and a notification or card opens an agent without its row being tapped.
+    @Test func selectingAnAgentAnyWayRecordsItAsOpened() {
+        let state = MobileAppModel(defaults: freshDefaults())
+        func row(_ host: String) -> WorktreePanes {
+            WorktreePanes(path: "/repo", displayName: "repo", repoDisplayName: "repo", displayBranch: "main", state: .running,
+                isMainCheckout: true, prBadge: nil, stats: nil, attentionText: nil, layout: nil,
+                origin: .init(deviceID: RemoteDeviceID(value: host), deviceLabel: host, relayDepth: 0),
+                sidebar: .init(id: host + ":main", projectID: host + ":repo"))
+        }
+        for host in ["studio", "mini"] {
+            state.latestWorktrees = [row(host)]
+            state.select(hostID: UUID(), worktreePath: "/repo", paneID: nil)
+        }
+        state.select(hostID: nil, worktreePath: nil, paneID: nil)
+        #expect(state.sidebarNavigation.recentlyOpenedRowIDs == [row("mini"), row("studio")].map(MergedWorktreeList.identity))
     }
 
     @Test("defaults: nil host, nil worktree, nil pane, 320 sidebar width, fallback theme")

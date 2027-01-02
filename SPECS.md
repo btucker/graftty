@@ -646,11 +646,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.377** When the user clears a worktree search on Mac, the application shall bring the selected worktree's row into view.
 
-**LAYOUT-2.378** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
+**LAYOUT-2.378** When the user opens a pinned pile, the application shall fan it out and also select its most recently opened reachable host that still has the worktree on disk, or its first such host if none was opened before, unless one of its hosts is already selected.
 
-**LAYOUT-2.379** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
+**LAYOUT-2.379** While a pinned pile is fanned out, when the user clicks, touches, or on Mac types outside the sidebar, the application shall collapse the pile; clicks and touches inside the sidebar and Command shortcuts shall leave it open.
 
 **LAYOUT-2.380** The application shall draw the terminal drawer's button as a bottom panel, filled while the drawer is open where the button shows that, so that it does not look like the terminal side of the Agent view switch.
+
+**LAYOUT-2.381** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
+
+**LAYOUT-2.382** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
 
 ### LAYOUT-3.x — Adding Repositories
 
@@ -1501,6 +1505,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **GIT-6.19** If an index lock prevents stash restoration from starting, then Auto-Track Remote shall report the stash as unapplied and include the lock diagnostic and the command to apply that commit.
 
 **GIT-6.20** If a linked worktree’s index is locked before an Auto-Track Default Branch merge, then the application shall wait briefly within the command deadline, report a persistent lock without removing it or starting a merge, skip the attempt if the branch changed during the wait, and defer merging while a merge, cherry-pick, or revert remains pending.
+
+**GIT-6.21** While a connected host reports that it can auto-track a worktree, the application shall offer that worktree's auto-tracking toggle in its menu on paired Macs and mobile devices, and shall change the setting on the owning host.
 
 ## ATTN — Attention Notification System
 
@@ -6708,6 +6714,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-3.28** While a message that failed can be sent again, the application shall show all the text that sending it again delivers.
 
+**CHAT-3.29** When a usage limit resets and the user planned to continue, the application shall send the agent one message to go on, and only once.
+
+**CHAT-3.30** If it is not known when a usage limit resets, then the application shall refuse to plan a continuation and shall not hold a message for it.
+
+**CHAT-3.31** While a usage limit with a known reset time lasts, the application shall hold what the user sends until the reset, and shall then send it once, in place of a planned continuation.
+
+**CHAT-3.32** When a turn fails or is cut off for a reason that the agent reports, the application shall give its request that reason as well as its state.
+
+**CHAT-3.33** When Claude reports that a usage limit or a missing sign-in ended a turn, the application shall take the reason and the reset time from that report, never from the words of an answer.
+
+**CHAT-3.34** If an agent cannot continue by itself or it is not known when its usage limit resets, then the application shall refuse to plan a continuation.
+
+**CHAT-3.35** When the user takes a message back and then sends it again, the application shall pass it to the agent again.
+
 ### CHAT-4.x
 
 **CHAT-4.1** While someone reads earlier text, the conversation shall not move when text arrives.
@@ -7044,6 +7064,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-3.65** When a provider asks permission for an action it names, the application shall show the provider and the requested command or action, on one line and shortened, as that pane's needs-input text in the sidebar, the banner, and the agent card on Mac and GrafttyMobile, and shall say only that the provider needs permission when no action is known.
 
+**AGENT-3.66** When a pane send targets a pane with a recorded open prompt, the application shall refuse it and type nothing.
+
+**AGENT-3.67** When a pane send on a headless host targets a pane with a recorded open prompt, the host shall refuse it and type nothing.
+
 **AGENT-3.68** While an agent's own prompt is open, the application shall keep the prompt in Needs Attention and treat its pane as waiting through progress from the agent's other tool calls, its subagents, and other agents, and shall end both when the prompted tool call finishes, the agent's batch of tool calls or turn ends, the agent starts a turn, or the pane's shell reports a finished command.
 
 **AGENT-3.69** When Claude reports that an agent's batch of tool calls is over, the application shall end that agent's own open prompts, including one the user declined, and keep its subagents' prompts and its stopped-turn card.
@@ -7069,6 +7093,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-3.79** When a pane's Codex app server is no longer running, the application shall end the prompts that the server reported.
 
 **AGENT-3.80** When text is about to be typed for the user into a pane with a running Codex app server, the application shall first read that server's prompts again, and shall not type while the reading is incomplete.
+
+**AGENT-3.81** If a waiting agent event file cannot be read when a pane send arrives, then the application shall type nothing and name the file to repair or remove, and shall send again once that file is readable or removed.
+
+**AGENT-3.82** If the application read and applied every waiting agent event but could not save its state, then it shall still check a pane send against the recorded prompts, and shall type the text when none is open.
+
+**AGENT-3.83** When a pane send targets a pane with a running Codex app server, the application shall first read that server's prompts, and shall type nothing while the reading is incomplete.
 
 ### AGENT-4.x
 

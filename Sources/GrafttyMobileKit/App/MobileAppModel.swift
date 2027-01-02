@@ -210,6 +210,9 @@ public final class MobileAppModel {
         selectedHostId = hostID
         selectedWorktreePath = worktreePath
         focusedPaneId = paneID
+        if let worktreePath, let row = latestWorktrees.first(where: { $0.path == worktreePath }) {
+            sidebarNavigation.recordOpened(MergedWorktreeList.identity(row))
+        }
         if requestsTerminalFocus { requestActiveTerminal() }
     }
 

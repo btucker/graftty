@@ -368,7 +368,7 @@ public actor ChatHelper {
             guard mode != ClaudeStream.forbiddenMode else { return reply(.refused("Graftty doesn't use this mode.")) }
             change("set_permission_mode", ["mode": mode], then: reply) { [self] in self.mode = mode }
         case .read, .runInChat: reply(.accepted)
-        case .openInTerminal, .unknown: reply(.refused("This version of Graftty can't do this yet."))
+        case .continueAfterLimit, .openInTerminal, .unknown: reply(.refused("This version of Graftty can't do this yet."))
         }
     }
 

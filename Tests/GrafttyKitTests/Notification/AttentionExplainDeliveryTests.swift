@@ -64,6 +64,26 @@ struct AttentionExplainDeliveryTests {
         #expect(platform.platformRequests.isEmpty)
     }
 
+    @Test func readsTheProviderAfterTheWaitingEvents() async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        let slot = try #require(platform.state.repos[0].worktrees[0].splitTree.allLeaves.first)
+        var asks = false
+        platform.onDrainAttentionHandoff = { asks = true }
+        platform.onRefreshPrompts = { _ in
+            if asks {
+                platform.state.repos[0].worktrees[0].paneAttention[slot] = Attention(
+                    text: "Codex needs your permission", timestamp: Date(), source: .agentStop)
+            }
+            return true
+        }
+
+        let response = await AttentionExplainDelivery.deliver(
+            worktreeID: "/repo", paneID: platform.paneSession, platform: platform)
+
+        guard case .error("agent-prompting", _, _, _) = response else { Issue.record("expected a refusal, got \(response)"); return }
+        #expect(platform.platformRequests.isEmpty)
+    }
+
     @Test("@spec AGENT-3.50: When a client answers a stopped agent's question, the host shall type the answer as one line without control characters into that agent's pane and submit it, and shall refuse when the question has changed or cleared, the answer is empty, the pane is gone or belongs to another agent or shell, or the pane is waiting at its harness's own prompt.")
     func typesTheAnswerIntoTheAskingPane() async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

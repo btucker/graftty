@@ -642,7 +642,7 @@ struct BreadcrumbBarTests {
         }, theme: theme, width: width, height: 200)
     }
 
-    @Test("@spec LAYOUT-2.378: While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.",
+    @Test("@spec LAYOUT-2.381: While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.",
           arguments: [480.0, 560, 700, 900, 1400], [false, true])
     func theWatermarkStaysClearOfTheSwitch(width: Double, preview: Bool) async throws {
         for column in [nil, 280] as [CGFloat?] {

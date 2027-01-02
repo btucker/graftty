@@ -15,6 +15,7 @@ extension WorktreeManagementRequest {
              .hostPresentation, .listRepositories, .create, .pullDefaultBranch, .open, .rename, .delete, .deletionPreview,
              .acknowledge, .acknowledgeOccurrence, .explainRequest, .answerRequest, .terminalText, .worktreeDetail,
              .moveProject, .moveWorktree, .setWorktreeOrder, .setPinnedRank, .setWorktreeQueue, .setWorktreePinned,
+             .setWorktreeAutoTrack,
              .setProjectRank, .projectIcon, .worktreeIcon:
             true
         case .compute, .hostFile, .agentSkills, .placement, .openResource, .watchAccess, .tailcatEndpoint, .wakeOnLAN,

@@ -14,7 +14,7 @@ struct WorkspaceLayoutTests {
         return (layout, first, second)
     }
 
-    @Test("@spec LAYOUT-2.379: When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.")
+    @Test("@spec LAYOUT-2.382: When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.")
     func savedChatChoicesAreDropped() throws {
         let (layout, _, _) = try twoPaneLayout()
         var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(layout)) as? [String: Any])

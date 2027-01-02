@@ -13,15 +13,18 @@ public enum ConversationRequestState: Codable, Sendable, Equatable {
 public struct ConversationRequest: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public var state: ConversationRequestState
+    /// Why it failed or stopped, when that is known.
+    public var failureCause: ConversationFailureCause?
     public var origin: ConversationActor
     /// The tasks it started that still run.
     public var tasks: [ConversationRecord]
     public var rows: [ConversationRow]
 
-    public init(id: String, state: ConversationRequestState, origin: ConversationActor, tasks: [ConversationRecord] = [],
-                rows: [ConversationRow]) {
+    public init(id: String, state: ConversationRequestState, failureCause: ConversationFailureCause? = nil, origin: ConversationActor,
+                tasks: [ConversationRecord] = [], rows: [ConversationRow]) {
         self.id = id
         self.state = state
+        self.failureCause = failureCause
         self.origin = origin
         self.tasks = tasks
         self.rows = rows

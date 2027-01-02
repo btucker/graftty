@@ -179,11 +179,13 @@ struct RemoteMacsModelTests {
         _ = await model.sendRelayedWorktreeManagement(.setPinnedRank(repositoryID: project.repositoryID, worktreeID: worktree.worktreeID, rank: "d"))
         _ = await model.sendRelayedWorktreeManagement(.setWorktreePinned(repositoryID: project.repositoryID, worktreeID: worktree.worktreeID, isPinned: true, rank: "e"))
         _ = await model.sendRelayedWorktreeManagement(.setWorktreePinned(repositoryID: project.repositoryID, worktreeID: worktree.worktreeID, isPinned: false, rank: nil))
+        _ = await model.sendRelayedWorktreeManagement(.setWorktreeAutoTrack(repositoryID: project.repositoryID, worktreeID: worktree.worktreeID, isEnabled: true))
         #expect(await recorder.requests() == [
             .setProjectRank(repositoryID: "/repo", rank: "c", changedAt: 9),
             .setPinnedRank(repositoryID: "/repo", worktreeID: "/repo/w", rank: "d"),
             .setWorktreePinned(repositoryID: "/repo", worktreeID: "/repo/w", isPinned: true, rank: "e"),
             .setWorktreePinned(repositoryID: "/repo", worktreeID: "/repo/w", isPinned: false, rank: nil),
+            .setWorktreeAutoTrack(repositoryID: "/repo", worktreeID: "/repo/w", isEnabled: true),
         ])
     }
 
