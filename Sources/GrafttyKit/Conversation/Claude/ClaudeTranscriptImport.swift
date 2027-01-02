@@ -46,7 +46,9 @@ enum ClaudeTranscriptImport {
     /// When the user goes back, Claude leaves the later rows in the file and goes on from an earlier one. So only
     /// the prompts on the way back from the last prompt count. Every other row belongs to the prompt that it follows.
     struct Prompts {
-        private var promptOfRow: [String: Int] = [:], promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
+        /// Nil for a row before the first prompt.
+        private var promptOfRow: [String: Int?] = [:]
+        private var promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
         private var current: Int?, last: Int?, count = 0
 
         mutating func skip() { count += 1 }
@@ -57,19 +59,26 @@ enum ClaudeTranscriptImport {
             let number = count
             count += 1
             guard let id = row["uuid"] as? String, row["isSidechain"] as? Bool != true else { return true }
-            var prompt = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
+            var prompt: Int? = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
             var goesOn = true
-            let blocks = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"] as? [ClaudeStreamDecoder.JSON] ?? []
-            if row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
+            if Self.isPrompt(row) {
                 goesOn = prompt == last
                 promptBefore[number] = prompt
                 prompt = number
                 last = number
             }
-            promptOfRow[id] = prompt
+            promptOfRow.updateValue(prompt, forKey: id)
             if let prompt { followers[prompt, default: []].insert(number) }
             current = prompt
             return goesOn
+        }
+
+        /// Claude also writes to itself, for example about each picture that it reads.
+        private static func isPrompt(_ row: ClaudeStreamDecoder.JSON) -> Bool {
+            let content = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"], blocks = content as? [ClaudeStreamDecoder.JSON] ?? []
+            guard row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) else { return false }
+            return row["isMeta"] as? Bool != true
+                || ClaudeStreamDecoder.bringsNews(ClaudeStreamDecoder.origin(of: content as? String ?? "", row["origin"]))
         }
 
         var rowsTakenBack: IndexSet {
@@ -87,6 +96,7 @@ enum ClaudeTranscriptImport {
         let id: String
         let name: String
         let input: ClaudeStreamDecoder.JSON
+        let rowID: String?
     }
 
     /// Takes the rows one by one, so it can also follow a transcript that grows.
@@ -192,7 +202,15 @@ enum ClaudeTranscriptImport {
             }
             feed(row)
             let ids = blocks.compactMap { $0["tool_use_id"] as? String }
+            let failed = blocks.filter { $0["is_error"] as? Bool == true }.compactMap { $0["tool_use_id"] as? String }
+            // Claude saves no news of a task that it stopped itself.
+            let stopped = openCalls.filter { $0.name == "TaskStop" && ids.contains($0.id) && !failed.contains($0.id) }
+                .compactMap { $0.input["task_id"] as? String }
             openCalls.removeAll { ids.contains($0.id) }
+            if !runningTasks.isDisjoint(with: stopped) {
+                runningTasks.subtract(stopped)
+                endBackgroundTasks()
+            }
             let result = row["toolUseResult"] as? JSON
             let task = result?["backgroundTaskId"] ?? (result?["isAsync"] as? Bool == true ? result?["agentId"] : nil)
             guard let task = task as? String, canRun(row) else { return }
@@ -246,9 +264,11 @@ enum ClaudeTranscriptImport {
             feed(row)
             let message = row["message"] as? JSON
             let blocks = message?["content"] as? [JSON] ?? [], last = blocks.last
+            let takenBack = row["supersedesUuids"] as? [String] ?? []
+            openCalls.removeAll { $0.rowID.map(takenBack.contains) ?? false }
             for block in blocks where block["type"] as? String == "tool_use" {
                 guard let id = block["id"] as? String else { continue }
-                openCalls.append(.init(id: id, name: block["name"] as? String ?? "tool", input: block["input"] as? JSON ?? [:]))
+                openCalls.append(.init(id: id, name: block["name"] as? String ?? "tool", input: block["input"] as? JSON ?? [:], rowID: row["uuid"] as? String))
             }
             if row["isApiErrorMessage"] as? Bool == true {
                 ending = ["terminal_reason": "api_error", "is_error": true]

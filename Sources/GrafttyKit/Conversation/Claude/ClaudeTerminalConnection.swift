@@ -7,10 +7,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     typealias JSON = ClaudeStreamDecoder.JSON
 
     private enum Phase {
-        case connecting
-        /// The rows so far.
-        case loading([JSON])
-        case live, stopped
+        case connecting, loading, live, stopped
     }
 
     /// A message on its way into the input box.
@@ -18,7 +15,9 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         var message: CodexConversationMessage
         /// Of this attempt. `ClaudeChatSession` takes each ID only once.
         let submissionID: String
-        var isQueued = false
+        /// Counts up, in the order in which messages began to wait. Nil when this one doesn't wait.
+        var place: Int?
+        var isQueued: Bool { place != nil }
     }
 
     private struct Ask {
@@ -58,6 +57,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private let details: ClaudeSavedDetails
 
     private var phase = Phase.connecting
+    private var history: [JSON] = []
     private var following: Task<Void, Never>?
     private var events: AsyncStream<ConversationEvent>.Continuation?
     private(set) var reported = 0
@@ -74,6 +74,8 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     private var messages: ClaudeTerminalMessages
     private var sending: [String: Sending] = [:]
+    private var lastPlace = 0
+    private var waiting: [Sending] { sending.values.filter(\.isQueued).sorted { ($0.place ?? 0) < ($1.place ?? 0) } }
     private var seen: Set<String> = []
     private var lastDelivery: Task<Void, Never>?
 
@@ -83,6 +85,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     /// The user's answer is on its way.
     private var answering: Set<String> = []
     private var answeredCalls: Set<String> = []
+    private var withdrawnCalls: Set<String> = []
     private var unexplainedLooks = 0
     private var terminalAsks = 0
 
@@ -119,13 +122,15 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         guard case .connecting = phase else { throw ClaudeChatError.notRunning }
         let (stream, continuation) = AsyncStream<ConversationEvent>.makeStream()
         events = continuation
-        phase = .loading([])
+        phase = .loading
         following = Task { for await sight in sights { await handle(sight) } }
         do { try await session.start() } catch {
             finish()
             sightings.finish()
             throw error
         }
+        // Commands are refused until the history is there.
+        await catchUp()
         return stream
     }
 
@@ -163,12 +168,21 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private func handle(_ sight: ClaudeChatSight) async {
         if case .reached(let then) = sight { return then() }
         switch phase {
-        case .connecting, .stopped: return
-        case .loading(let rows):
+        case .connecting: return
+        case .stopped:
+            // What is saved about a message has to be true when the conversation opens again.
             switch sight {
-            case .row(let line, _): if let row = ClaudeTranscriptImport.row(line) { phase = .loading(rows + [row]) }
-            case .startedOver: phase = .loading([])
-            case .looked(let status, _): load(rows, status)
+            case .queued(let submissionID): queued(submissionID)
+            case .delivered(let submissionID, let result): await delivered(submissionID, result)
+            case .row, .startedOver, .looked, .ended, .reached: break
+            }
+        case .loading:
+            switch sight {
+            case .row(let line, _): if let row = ClaudeTranscriptImport.row(line) { history.append(row) }
+            case .startedOver: history = []
+            case .looked(let status, _):
+                load(history, status)
+                history = []
             case .queued, .delivered, .ended, .reached: break
             }
         case .live:
@@ -197,7 +211,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private func ended(_ reason: String) {
         // The agent goes on in another conversation. Devices open that one.
         if reason != AgentChatBackendReason.conversationChanged {
-            for message in sending.values where message.isQueued { showHeld(message.message) }
+            for message in waiting { showHeld(message.message) }
             report(.ended(reason: reason))
         }
         finish()
@@ -278,6 +292,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
             lastTurnID = record.turnID
             suggestionLooks = 0
             answeredCalls = []
+            withdrawnCalls = []
         default: break
         }
         report(.record(record))
@@ -292,6 +307,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     private func look(_ status: ClaudeSessionStatus.Status, isTimed: Bool) async {
         self.status = status
+        if status != .waiting { unexplainedLooks = 0 }
         if status == .waiting || !asks.isEmpty { await updateAsks(isTimed: isTimed) }
         guard isLive, status == .idle else { return idleLooks = 0 }
         if reader.isInTurn {
@@ -336,7 +352,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private func stopTurn() async -> ConversationOutcome {
         guard status != .waiting else { return .refused("Claude waits for an answer. Answer it, or stop Claude in its terminal.") }
         // The user doesn't expect Claude to go on with these.
-        for (id, message) in sending where message.isQueued { await hold(id) }
+        for message in waiting { await hold(message.message.id) }
         return await session.interrupt() ? .accepted : .refused("Claude isn't working.")
     }
 
@@ -407,7 +423,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     private func given(_ id: String, _ message: CodexConversationMessage, isCertain: Bool) {
         // Its submission ID is still needed when Claude saves the message.
-        sending[id]?.isQueued = false
+        sending[id]?.place = nil
         messages.forget(id)
         if !seen.contains(id) { emit([.record(message.record(isCertain ? .sent : .uncertain))]) }
     }
@@ -416,7 +432,8 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     private func queued(_ submissionID: String) {
         guard let id = id(of: submissionID), let message = sending[id]?.message else { return }
-        sending[id]?.isQueued = true
+        lastPlace += 1
+        sending[id]?.place = lastPlace
         try? messages.hold(message)
         try? messages.wasNotTyped(id)
         emit([.record(message.record(.queued, startsNextTurn: true))])
@@ -474,13 +491,14 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private func updateAsks(isTimed: Bool) async {
         let pane = target.paneSessionName
         func isFromThisPane(_ request: ChatPermissionRequest) -> Bool { request.paneSessionName.map { $0 == pane } ?? true }
-        let pending = await registry.pending(sessionID: target.sessionID).filter(isFromThisPane)
+        // In this order, an answer that the user gives meanwhile can't leave its request in `pending`.
         let isAnswered = await registry.answered(sessionID: target.sessionID).contains(where: isFromThisPane)
+        let pending = await registry.pending(sessionID: target.sessionID).filter(isFromThisPane)
         guard isLive else { return }
-        var replaced: [(recordID: String, end: [ConversationEvent])] = []
+        var replaced: [(ask: Ask, end: [ConversationEvent])] = []
         for ask in asks where !answering.contains(ask.requestID) && !pending.contains(where: { $0.requestID == ask.requestID }) {
-            if !pending.isEmpty, !ask.isFromHook, ask.callID != nil {
-                replaced.append((ask.recordID, end(ask)))
+            if status == .waiting, !pending.isEmpty, !ask.isFromHook, ask.callID != nil {
+                replaced.append((ask, end(ask)))
                 continue
             }
             let isStillOpen = status == .waiting && pending.isEmpty && !isAnswered
@@ -490,7 +508,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         guard status == .waiting else { return }
         for request in pending where !asks.contains(where: { $0.requestID == request.requestID }) { show(request) }
         // A hook can ask after Claude's dialog was shown. Its request goes on under the same ID, which a withdrawn one can't.
-        for old in replaced where !asks.contains(where: { $0.recordID == old.recordID }) { emit(old.end) }
+        for old in replaced where !asks.contains(where: { $0.recordID == old.ask.recordID }) { showWithdrawn(old.ask, old.end) }
         guard asks.isEmpty, !isAnswered, answering.isEmpty else { return unexplainedLooks = 0 }
         if isTimed { unexplainedLooks += 1 }
         if unexplainedLooks >= Self.looksBeforeTerminalAsk { showTerminalAsk() }
@@ -500,12 +518,13 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         let whole = request.wholeInput.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? JSON }
         let taken = answeredCalls.union(asks.compactMap(\.callID))
         let calls = request.subagentID == nil ? reader.openCalls.filter { $0.name == request.toolName && !taken.contains($0.id) } : []
-        let same = calls.first { call in
-            if let whole { return NSDictionary(dictionary: call.input).isEqual(to: whole) }
-            return call.input.compactMapValues { $0 as? String } == request.toolInput
+        func isEqual(_ one: JSON, _ other: JSON) -> Bool { NSDictionary(dictionary: one).isEqual(to: other) }
+        // An older hook sends only a part of the input. Nobody can judge a request from that, and calls that differ can share it.
+        let matches = calls.filter { call in
+            whole.map { isEqual(call.input, $0) } ?? (call.input.compactMapValues { $0 as? String } == request.toolInput)
         }
+        let same = matches.first.flatMap { first in matches.allSatisfy { isEqual($0.input, first.input) } ? first : nil }
         let call = same ?? (calls.count == 1 ? calls[0] : nil)
-        // An older hook sends only a part of the input. Nobody can judge a request from that.
         ask(request.toolName, whole ?? same?.input ?? request.toolInput, requestID: request.requestID, callID: call?.id,
             subagentID: request.subagentID, questions: request.questions, isAnswerable: whole != nil || same != nil, isFromHook: true)
     }
@@ -530,7 +549,9 @@ public actor ClaudeTerminalConnection: ConversationConnection {
 
     private func ask(_ tool: String, _ input: JSON, requestID: String, callID: String?, subagentID: String? = nil,
                      questions: [AgentChatQuestion]? = nil, isAnswerable: Bool, isFromHook: Bool) {
-        var request: JSON = ["subtype": "can_use_tool", "tool_name": tool, "tool_use_id": callID ?? requestID, "input": input]
+        // Devices ignore a request that comes again under the ID of a withdrawn one.
+        let knownCallID = callID.flatMap { withdrawnCalls.contains($0) ? nil : $0 }
+        var request: JSON = ["subtype": "can_use_tool", "tool_name": tool, "tool_use_id": knownCallID ?? requestID, "input": input]
         request["agent_id"] = subagentID
         reader.feed(["type": "control_request", "request_id": requestID, "request": request])
         let new = reader.takeEvents()
@@ -547,14 +568,19 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         emit(records[ask.recordID] ?? [])
     }
 
-    private func withdraw(_ ask: Ask) { emit(end(ask)) }
+    private func withdraw(_ ask: Ask) { showWithdrawn(ask, end(ask)) }
+
+    private func showWithdrawn(_ ask: Ask, _ end: [ConversationEvent]) {
+        if let call = ask.callID, !end.isEmpty { withdrawnCalls.insert(call) }
+        emit(end)
+    }
 
     private func end(_ ask: Ask) -> [ConversationEvent] {
         asks.removeAll { $0.requestID == ask.requestID }
         records[ask.recordID] = nil
         if ask.recordID == ask.requestID, !ask.isFromHook { return [.record(terminalAsk(ask.recordID, .withdrawn))] }
-        // The result of a question or a plan tells how the user answered it.
-        guard ask.recordID.hasSuffix("-approval") else { return [] }
+        // The result of a question or a plan tells how the user answered it, if Claude's call is known.
+        guard ask.recordID.hasSuffix("-approval") || ask.callID == nil else { return [] }
         reader.feed(["type": "control_cancel_request", "request_id": ask.requestID])
         return reader.takeEvents()
     }

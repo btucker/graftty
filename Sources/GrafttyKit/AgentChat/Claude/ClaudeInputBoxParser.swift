@@ -34,7 +34,7 @@ enum ClaudeInputBoxParser {
     }
 
     /// What Claude shows in an empty box when it has nothing to suggest.
-    private static let hints = ["Try \"", "Press up to edit", "Message @"]
+    private static let hints = ["Try \"", "Press up to edit", "Message @", "Type /", "Taking your message back"]
 
     private static func read(_ screen: TerminalScreenRows) -> (box: ClaudeInputBox, faintText: String?) {
         let texts = screen.rows.indices.map(screen.text)

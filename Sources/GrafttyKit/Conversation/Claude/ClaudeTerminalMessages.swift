@@ -30,7 +30,11 @@ struct ClaudeTerminalMessages {
 
     mutating func willType(_ id: String) throws {
         guard !wasTyped(id) else { return }
-        try change { $0.typed = ($0.typed + [id]).suffix(Self.keptIDs) }
+        let before = saved
+        do { try change { $0.typed = ($0.typed + [id]).suffix(Self.keptIDs) } } catch {
+            saved = before
+            throw error
+        }
     }
 
     mutating func wasNotTyped(_ id: String) throws { try change { $0.typed.removeAll { $0 == id } } }

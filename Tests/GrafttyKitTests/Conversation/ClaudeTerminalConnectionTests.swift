@@ -20,6 +20,7 @@ final class TerminalClaude: @unchecked Sendable {
     private var status = ClaudeSessionStatus(pid: 501, sessionID: TerminalClaude.sessionID, status: .idle)
     private var isAlive = true
     private var onStatusRead: (@Sendable (TerminalClaude) -> Void)?
+    private var onReturn: (@Sendable () async -> Void)?
     /// What Claude does with a submitted message.
     private var onSubmit: @Sendable (TerminalClaude, String) -> Void = { claude, text in
         claude.set(.busy)
@@ -45,6 +46,20 @@ final class TerminalClaude: @unchecked Sendable {
 
     /// Runs once, just before Graftty's next look at the status.
     func beforeNextStatus(_ action: @escaping @Sendable (TerminalClaude) -> Void) { lock.withLock { onStatusRead = action } }
+
+    /// Runs once, when Graftty presses Return and before Claude gets it.
+    func beforeReturn(_ action: @escaping @Sendable () async -> Void) { lock.withLock { onReturn = action } }
+
+    private func type(byGraftty text: String) async {
+        if text == "\r" {
+            let action = lock.withLock {
+                defer { onReturn = nil }
+                return onReturn
+            }
+            await action?()
+        }
+        receive(text)
+    }
 
     private func readStatus() -> ClaudeSessionStatus {
         let action = lock.withLock {
@@ -118,7 +133,7 @@ final class TerminalClaude: @unchecked Sendable {
         try ClaudeTerminalConnection(
             binding: .init(agentID: "a", assignmentID: "b", conversationID: Self.sessionID),
             target: .init(sessionID: Self.sessionID, transcriptURL: transcript, sessionsDirectory: folder, paneSessionName: Self.paneSession, pid: 501),
-            pane: .init(readScreen: { self.screen }, send: { self.receive($0) }), registry: registry, stateDirectory: folder,
+            pane: .init(readScreen: { self.screen }, send: { await self.type(byGraftty: $0) }), registry: registry, stateDirectory: folder,
             runInChat: runInChat, tickInterval: nil, sleep: { _ in },
             readStatus: { self.readStatus() }, isAlive: { _ in self.lock.withLock { self.isAlive } })
     }
@@ -161,6 +176,12 @@ final class TerminalViewer: @unchecked Sendable {
     }
     func latest(_ id: String) -> ConversationBody? { records.last { $0.id == id }?.body }
     func ask(_ id: String) -> ConversationAsk? { if case .ask(let ask)? = latest(id) { ask } else { nil } }
+    /// What a device lets the user see and answer.
+    var openAsks: [ConversationAsk] {
+        view.requests.flatMap(\.rows).compactMap { row in
+            if case .ask(let record) = row.content, case .ask(let ask) = record.body, ask.state == .open { ask } else { nil }
+        }
+    }
     func deliveries(_ id: String) -> [ConversationMessage.Delivery?] {
         records.filter { $0.id == id }.map { if case .message(let message) = $0.body { message.delivery } else { nil } }
     }
@@ -260,6 +281,14 @@ struct ClaudeTerminalConnectionTests {
         #expect(await send(connection, a, "Hello") == .refused("Chat is no longer connected to this agent."))
     }
 
+    @Test func aMessageCanBeSentAsSoonAsTheConnectionStarted() async throws {
+        try claude.save((1...500).flatMap { [claude.asked("p\($0)", "Hello"), claude.wrote("m\($0)", "Hi.")] })
+        let connection = try claude.connect()
+        _ = try await connection.start()
+        #expect(await send(connection, a, "Hello") == .accepted)
+        await connection.stop()
+    }
+
     @Test func aTurnWithoutItsLastRowsEndsOnlyAtASecondLook() async throws {
         let connection = try claude.connect(), viewer = try await open(connection)
         try claude.save([claude.asked("p1", "Hello"), claude.uses("m1", "Bash", ["command": "ls"])])
@@ -322,6 +351,17 @@ struct ClaudeTerminalConnectionTests {
         claude.set(.busy)
         try claude.save([claude.asked("p2", "Go on")])
         try await look(connection, viewer)
+        #expect(viewer.settings?.suggestion == nil)
+        await connection.stop()
+    }
+
+    @Test(arguments: ["Press up to edit queued messages, Enter to send them now", "Message @reviewer…", "Taking your message back…",
+                      "Type /ship to have Claude push your change, review it and watch it",
+                      "Type /steward to have Claude watch your pull request and fix what comes up"])
+    func claudesHintsAreNotSuggestions(hint: String) async throws {
+        try claude.save([claude.asked("p1", "Hello"), claude.wrote("m1", "Hi.")])
+        claude.suggest(hint)
+        let connection = try claude.connect(), viewer = try await open(connection)
         #expect(viewer.settings?.suggestion == nil)
         await connection.stop()
     }
@@ -432,6 +472,72 @@ struct ClaudeTerminalConnectionTests {
         #expect(claude.typed.filter { $0.contains("Later") }.count == 1)
         try await look(connection, viewer)
         #expect(viewer.deliveries(a).last == .seen)
+        await connection.stop()
+    }
+
+    @Test(arguments: ["stop", "exit"])
+    func heldMessagesKeepTheirOrder(why: String) async throws {
+        claude.set(.busy)
+        try claude.save([claude.asked("p1", "Work")])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        let ids = (1...6).map { "\($0)0000000-0000-4000-8000-000000000000" }
+        for id in ids { #expect(await send(connection, id, "Later", afterThisTurn: true) == .accepted) }
+        if why == "stop" {
+            #expect(await connection.perform(.stop) == .accepted)
+            try await settle(connection, viewer)
+        } else {
+            claude.exit()
+            await connection.tick()
+            await expectDisconnected(connection, viewer)
+        }
+        let held = viewer.records.filter { if case .message(let message) = $0.body { message.delivery == .held(blocked: nil) } else { false } }
+        #expect(held.map(\.id) == ids)
+        await connection.stop()
+    }
+
+    @Test func aWaitingMessageOnItsWayWhenChatDisconnectsIsNotTypedAgain() async throws {
+        claude.set(.busy)
+        try claude.save([claude.asked("p1", "Work")])
+        let connection = try claude.connect()
+        _ = try await open(connection)
+        #expect(await send(connection, a, "Later", afterThisTurn: true) == .accepted)
+        claude.beforeReturn { await connection.stop() }
+        claude.set(.idle)
+        await connection.tick()
+        #expect(claude.typed.last == "\r")
+
+        let again = try claude.connect(), later = try await open(again)
+        #expect(later.deliveries(a).isEmpty)
+        #expect(await send(again, a, "Later") == .uncertain)
+        #expect(claude.typed.filter { $0.contains("Later") }.count == 1)
+        await again.stop()
+    }
+
+    @Test func theTurnOfAWaitingMessageGoesOnWhileClaudeWorks() async throws {
+        claude.set(.busy)
+        try claude.save([claude.asked("p1", "Work")])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        #expect(await send(connection, a, "Later", afterThisTurn: true) == .accepted)
+        claude.whenSubmitted { claude, text in
+            claude.set(.busy)
+            try? claude.save([claude.asked("p2", text), claude.wrote("m2", "Looking.")])
+        }
+        claude.set(.idle)
+        try await look(connection, viewer)
+        #expect(viewer.latest(a + "-started") == .turn(.started))
+        #expect(viewer.latest(a + "-ended") == nil)
+        await connection.stop()
+    }
+
+    @Test func aMessageThatCouldNotBeSavedCanBeSentAgain() async throws {
+        let connection = try claude.connect()
+        _ = try await open(connection)
+        let obstacle = claude.folder.appendingPathComponent("chat")
+        try Data().write(to: obstacle)
+        #expect(await send(connection, a, "Hello") == .refused("Graftty couldn't save this message."))
+        try FileManager.default.removeItem(at: obstacle)
+        #expect(await send(connection, a, "Hello") == .accepted)
+        #expect(claude.typed.filter { $0.contains("Hello") }.count == 1)
         await connection.stop()
     }
 
@@ -572,6 +678,84 @@ struct ClaudeTerminalConnectionTests {
         await connection.stop()
     }
 
+    @Test func eachRequestWaitsForItsOwnHook() async throws {
+        claude.set(.waiting)
+        try claude.save([claude.asked("p1", "Work"), claude.uses("m1", "Bash", ["command": "touch a"])])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        claude.set(.busy)
+        try claude.save([claude.returned("m1", ""), claude.uses("m2", "Bash", ["command": "touch b"])])
+        try await look(connection, viewer)
+        claude.set(.waiting)
+        try await look(connection, viewer)
+        #expect(viewer.openAsks.isEmpty)
+        try await look(connection, viewer)
+        #expect(viewer.openAsks.map(\.command) == ["touch b"])
+        await connection.stop()
+    }
+
+    @Test func aRequestAnsweredInTheTerminalIsWithdrawnAlsoWhenAHookComesThen() async throws {
+        claude.set(.waiting)
+        try claude.save([claude.asked("p1", "Work"), claude.uses("m1", "Bash", ["command": "touch a"])])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        try await look(connection, viewer)
+        #expect(viewer.ask("m1:0-approval")?.state == .open)
+        try await claude.hook("r1", "Bash", ["command": "touch a"])
+        claude.set(.busy)
+        try await look(connection, viewer)
+        #expect(viewer.ask("m1:0-approval")?.state == .withdrawn)
+        #expect(viewer.openAsks.isEmpty)
+        await connection.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func aWithdrawnRequestThatClaudeAsksAgainShowsAgain(isFromHook: Bool) async throws {
+        let (connection, viewer) = try await asking()
+        await claude.registry.withdraw(requestID: "r1", secret: "s")
+        claude.set(.busy)
+        try await look(connection, viewer)
+        #expect(viewer.openAsks.isEmpty)
+        claude.set(.waiting)
+        if isFromHook { try await claude.hook("r2", "Bash", ["command": "touch a"]) }
+        try await look(connection, viewer, times: 2)
+        #expect(viewer.openAsks.map(\.command) == ["touch a"])
+        #expect(viewer.openAsks.map(\.answerableInChat) == [isFromHook])
+        await connection.stop()
+    }
+
+    @Test func aQuestionThatClaudeHasNotSavedIsWithdrawn() async throws {
+        claude.set(.waiting)
+        try claude.save([claude.asked("p1", "Work")])
+        try await claude.hook("r1", "AskUserQuestion", ["questions": [
+            ["question": "Which one?", "header": "Pick", "options": [["label": "A", "description": ""], ["label": "B", "description": ""]]]]])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        #expect(viewer.openAsks.map(\.kind) == [.question])
+        await claude.registry.withdraw(requestID: "r1", secret: "s")
+        claude.set(.busy)
+        try await look(connection, viewer)
+        #expect(viewer.openAsks.isEmpty)
+        await connection.stop()
+    }
+
+    @Test func aRequestThatFitsTwoSavedCallsIsForTheTerminal() async throws {
+        claude.set(.waiting)
+        try claude.save([claude.asked("p1", "Work"), claude.uses("m1", "Bash", ["command": "touch a", "timeout": 5]),
+                         claude.uses("m2", "Bash", ["command": "touch a", "timeout": 9])])
+        try await claude.hook("r1", "Bash", ["command": "touch a", "timeout": 9], isOld: true)
+        let connection = try claude.connect(), viewer = try await open(connection)
+        #expect(viewer.openAsks.map(\.answerableInChat) == [false])
+        await connection.stop()
+    }
+
+    @Test func aCallThatClaudeTookBackIsNotWhatWaits() async throws {
+        claude.set(.waiting)
+        try claude.save([claude.asked("p1", "Work"), claude.uses("m1", "Bash", ["command": "touch a"]),
+                         claude.uses("m2", "Bash", ["command": "touch b"]).merging(["supersedesUuids": ["row-m1"]]) { $1 }])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        try await look(connection, viewer)
+        #expect(viewer.openAsks.map(\.command) == ["touch b"])
+        await connection.stop()
+    }
+
     // MARK: Background work
 
     @Test func aCommandInTheBackgroundRunsUntilClaudeHearsOfItsEnd() async throws {
@@ -593,6 +777,24 @@ struct ClaudeTerminalConnectionTests {
         try claude.save([news])
         try await look(again, later)
         #expect(later.latest("task-t1") == .task(.init(name: "Dev server", isRunning: false, canStop: false)))
+        await again.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func aTaskEndsWhenClaudeStopsIt(works: Bool) async throws {
+        try claude.save([claude.asked("p1", "Serve"), claude.uses("m1", "Bash", ["command": "serve", "description": "Dev server"]),
+                         claude.returned("m1", "Started", ["toolUseResult": ["backgroundTaskId": "t1"]])])
+        claude.set(.busy)
+        let connection = try claude.connect(), viewer = try await open(connection)
+        #expect(viewer.latest("task-t1") == .task(.init(name: "Dev server", isRunning: true, canStop: false)))
+        let result: [String: Any] = ["type": "tool_result", "tool_use_id": "call-m2", "content": "Done", "is_error": !works]
+        try claude.save([claude.uses("m2", "TaskStop", ["task_id": "t1"]),
+                         ["type": "user", "uuid": "result-m2", "message": ["role": "user", "content": [result]]]])
+        try await look(connection, viewer)
+        #expect(viewer.latest("task-t1") == .task(.init(name: "Dev server", isRunning: !works, canStop: false)))
+        await connection.stop()
+        let again = try claude.connect(), later = try await open(again)
+        #expect(later.latest("task-t1") == .task(.init(name: "Dev server", isRunning: !works, canStop: false)))
         await again.stop()
     }
 
@@ -634,6 +836,35 @@ struct ClaudeTerminalConnectionTests {
         let again = try claude.connect(), later = try await open(again)
         #expect(later.view.requests.map(\.id) == (isSameFile ? ["p1", "p3"] : ["p1"]))
         await again.stop()
+    }
+
+    @Test func goingBackToTheFirstMessageOpensAgain() async throws {
+        try claude.save([["type": "attachment", "uuid": "s0", "attachment": ["type": "hook_success"]],
+                         claude.asked("p1", "One", after: "s0"), claude.wrote("m1", "1")])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        try claude.save([claude.asked("p2", "Two", after: "s0")])
+        await connection.tick()
+        await expectDisconnected(connection, viewer)
+        let again = try claude.connect(), later = try await open(again)
+        #expect(later.view.requests.map(\.id) == ["p2"])
+        await again.stop()
+    }
+
+    /// Claude writes one about each picture that it reads, between the results of parallel calls.
+    @Test func aRowThatClaudeWritesToItselfIsNotTheUserGoingBack() async throws {
+        claude.set(.busy)
+        try claude.save([claude.asked("p1", "Look")])
+        let connection = try claude.connect(), viewer = try await open(connection)
+        func after(_ parent: String, _ row: [String: Any]) -> [String: Any] { row.merging(["parentUuid": parent]) { $1 } }
+        try claude.save([
+            after("p1", claude.uses("m1", "Read", ["file_path": "/a.png"])), after("row-m1", claude.uses("m2", "Read", ["file_path": "/b.png"])),
+            after("row-m1", claude.returned("m1", "")), claude.asked("n1", "[Image: 10x10]", after: "result-m1").merging(["isMeta": true]) { $1 },
+            after("row-m2", claude.returned("m2", "")), after("result-m2", claude.wrote("m3", "Two pictures.")), claude.asked("p2", "Go on", after: "row-m3"),
+        ])
+        try await look(connection, viewer)
+        #expect(await connection.isLive)
+        #expect(viewer.view.requests.map(\.id) == ["p1", "p2"])
+        await connection.stop()
     }
 
     @Test func aClaudeThatExitsEndsTheConversation() async throws {

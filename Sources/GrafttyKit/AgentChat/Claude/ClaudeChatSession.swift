@@ -73,6 +73,8 @@ actor ClaudeChatSession: AgentChatBackend {
     /// Prompts sent with Return that Claude has not recorded yet.
     private var awaitingEcho: [(id: String, text: String)] = []
     private var submittingID: String?
+    /// Whether Claude's input box can have text of the current submission.
+    private var hasTyped = false
     private var isInterrupting = false
     private var isSubmitting: Bool { submittingID != nil || isInterrupting }
     private var missedReads = 0
@@ -241,7 +243,8 @@ actor ClaudeChatSession: AgentChatBackend {
             return await stop(reason: AgentChatBackendReason.conversationChanged)
         }
         await apply(current)
-        await drainQueue()
+        // The message began a turn, so Claude isn't idle any more.
+        if await drainQueue() { latestStatus = currentStatus().flatMap { $0.sessionID == target.sessionID ? $0 : nil } }
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
@@ -278,7 +281,10 @@ actor ClaudeChatSession: AgentChatBackend {
         guard current == .idle || steering else { return .rejected(.busy) }
         let inputStatus: ClaudeSessionStatus.Status = steering ? .busy : .idle
         submittingID = submission.submissionID
-        defer { submittingID = nil }
+        defer {
+            submittingID = nil
+            hasTyped = false
+        }
         let draft = await readDraft()
         guard let latest = liveStatus() else { return .rejected(.busy) }
         guard let draft else {
@@ -347,10 +353,13 @@ actor ClaudeChatSession: AgentChatBackend {
         Task { [weak self] in await self?.drainQueue() }
     }
 
-    private func drainQueue() async {
+    /// Whether it tried to give Claude a message.
+    @discardableResult
+    private func drainQueue() async -> Bool {
         guard !isSubmitting, !feed.queuedMessages.isEmpty, status == .idle,
-              let message = feed.claimQueued() else { return }
+              let message = feed.claimQueued() else { return false }
         _ = await deliverQueued(message, steer: false)
+        return true
     }
 
     private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
@@ -399,7 +408,13 @@ actor ClaudeChatSession: AgentChatBackend {
         watchTask = nil
         watches.removeAll()
         #endif
-        if !feed.isEnded { sights?.yield(.ended(reason: reason)) }
+        if !feed.isEnded {
+            // Its own report would come too late.
+            if let submittingID, hasTyped, feed.queuedMessages.contains(where: { $0.id == submittingID }) {
+                sights?.yield(.delivered(submissionID: submittingID, .uncertain))
+            }
+            sights?.yield(.ended(reason: reason))
+        }
         sights?.finish()
         feed.finish(reason: reason)
     }
@@ -430,6 +445,7 @@ actor ClaudeChatSession: AgentChatBackend {
             guard cleared else { return .rejected(.unavailable) }
         }
 
+        hasTyped = true
         do {
             try await pane.send(ClaudePaste.framed(text))
         } catch {
