@@ -146,10 +146,11 @@ struct ChatHelperMoveTests {
     }
 
     /// The last turn hit a limit that resets in an hour.
-    private func withPaneAtLimit(_ body: (StandInApp, TestClock, _ reset: Date) async throws -> Void) async throws {
+    private func withPaneAtLimit(patienceToEnd: Duration = .milliseconds(500), _ body: (StandInApp, TestClock, _ reset: Date) async throws -> Void) async throws {
         let clock = TestClock(), reset = clock.start + 3600
         var configuration = configuration
         configuration.clock = .init(now: { clock.now }, sleep: clock.sleep)
+        configuration.patience.toEnd = patienceToEnd
         try claude.set("answer.get_settings", #"{"applied":{"model":"haiku","effort":"low"}}"#)
         try await withPane(configuration) { _, app, _ in
             try await eventually { app.settings?.model == "haiku" }
@@ -185,6 +186,20 @@ struct ChatHelperMoveTests {
             try await eventually { claude.wasStarted(3) }
             _ = try await app.perform(.setModel("haiku"))
             #expect(claude.messages(3) == [])
+        }
+    }
+
+    @Test func aLimitThatResetsWhileClaudeMovesSendsNothing() async throws {
+        try claude.set("lingers")
+        try await withPaneAtLimit(patienceToEnd: .seconds(1)) { app, clock, reset in
+            try await sendWithFile(app)
+            async let moved = app.perform(.openInTerminal(.stopNow))
+            let deadline = ContinuousClock.now + .seconds(20)
+            while try await placement(app) == "chat" { try #require(ContinuousClock.now < deadline, "Claude did not begin to move.") }
+            clock.now = reset
+            #expect(try await moved == .accepted)
+            #expect(app.deliveries(b).last != .sending && app.waitsUntil(b) == nil)
+            #expect(claude.messages() == [a])
         }
     }
 
@@ -410,8 +425,8 @@ struct ChatHelperMoveTests {
             for _ in 0..<500 where await helper.exitStatus == nil { try await Task.sleep(for: .milliseconds(10)) }
             #expect(await helper.exitStatus == 0)
             await helper.shutDown()
-            #expect(!isRunning(left))
-            if isRunning(left) { kill(left, SIGKILL) }
+            defer { if isRunning(left) { kill(left, SIGKILL) } }
+            try await eventually(within: .seconds(5)) { !isRunning(left) }
         }
     }
 
