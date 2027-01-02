@@ -21,7 +21,7 @@ import Testing
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil); window.close() }
-        let isDrawn = try await looksUntil {
+        let isDrawn = try await looksUntil(atMost: 100) {
             host.layoutSubtreeIfNeeded()
             return try draws(palette.link, in: host)
         }
@@ -61,13 +61,22 @@ import Testing
     private func draws(_ color: Color, in host: NSView) throws -> Bool {
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        let image = try #require(bitmap.cgImage), wanted = try components(color)
+        let image = try #require(bitmap.cgImage), wanted = try components(color), red = wanted[0], green = wanted[1], blue = wanted[2]
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = try #require(CGContext(data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.draw(image, in: .init(x: 0, y: 0, width: image.width, height: image.height))
-        return withExtendedLifetime(context) {
-            stride(from: 0, to: pixels.count, by: 4).contains { isNear([Int(pixels[$0]), Int(pixels[$0 + 1]), Int(pixels[$0 + 2])], wanted) }
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: .init(x: 0, y: 0, width: image.width, height: image.height))
+            return context != nil
+        }
+        try #require(isDrawn)
+        return pixels.withUnsafeBufferPointer { pixels in
+            var index = 0
+            while index < pixels.count {
+                if abs(Int(pixels[index]) - red) <= 3, abs(Int(pixels[index + 1]) - green) <= 3, abs(Int(pixels[index + 2]) - blue) <= 3 { return true }
+                index += 4
+            }
+            return false
         }
     }
 
