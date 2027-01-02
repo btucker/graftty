@@ -394,8 +394,8 @@ public actor DirectSSHHostConnection {
             return true
         case .openResource(_, let resource):
             switch resource {
-            case .list, .read: return true
-            case .port, .keepPort, .authenticate, .openOnHost: return false
+            case .list, .read, .checkPage, .closePage: return true
+            case .port, .keepPort, .authenticate, .openOnHost, .openPage: return false
             }
         default:
             return false
@@ -663,11 +663,48 @@ public actor DirectSSHHostConnection {
         let (parent, handler) = try connectedTransport()
         return SSHSocketTransport(parent: parent, handler: handler.handler) { [weak self] host, port in
             guard let self, let port = UInt16(exactly: port),
-                  let response = try? await self.sendWorktreeManagement(PageAccess.request(host: host, port: port)) else { return .unchanged }
-            return PageAccess(response)
+                  let response = try? await self.sendWorktreeManagement(PageAccess.request(host: host, port: port)) else { return false }
+            switch PageAccess(response) {
+            case .restored: return true
+            case .ended(let ended): throw ended
+            case .unchanged: return false
+            }
         }
     }
+
+    /// Connects one socket of a page to a port of its worktree. Throws `PageRefusal` if the host refuses.
+    public func openPageTunnel(_ socket: NWConnection, access: WorktreePageAccess, host: String, port: Int,
+                               handshakeReply: Data = BrowserProxy.socksSuccessReply) async throws {
+        let (parent, handler) = try connectedTransport()
+        let transport = SSHSocketTransport(parent: parent, handler: handler.handler) { [weak self] _, port in
+            guard let self, let port = UInt16(exactly: port),
+                  let response = try? await self.sendWorktreeManagement(.openResource(
+                      worktreeID: "", request: .checkPage(access: access.id, port: port, host: host))) else { return false }
+            if let refusal = PageRefusal(response) { throw refusal }
+            return response == .ok
+        }
+        _ = try await transport.bridge(socket, host: access.target(host: host), port: port, handshakeReply: handshakeReply)
+    }
     #endif
+
+    /// Asks for access to every port of the page's worktree. `nil` if the host can't give it, as an older host can't.
+    /// The page then needs its one port approved.
+    public func openPage(_ url: URL, in worktreeID: String, reusing access: WorktreePageAccess? = nil) async throws -> WorktreePageAccess? {
+        guard !worktreeID.hasPrefix("relay-worktree-"), let server = BrowserDestination(url: url), server.isLoopback else { return nil }
+        let response = try await sendWorktreeManagement(.openResource(worktreeID: worktreeID,
+            request: .openPage(server.port, host: server.canonicalHost, reusing: access?.id)))
+        if let refusal = PageRefusal(response) { throw refusal }
+        switch response {
+        case .openResource(.pageAccess(let access)): return access
+        case .error("malformed-request", _, _, _), .error("unsupported", _, _, _): return nil
+        case .error(_, let message, _, _): throw WorktreePortClient.Failure(message: message)
+        default: return nil
+        }
+    }
+
+    public func closePage(_ access: WorktreePageAccess) async {
+        _ = try? await sendWorktreeManagement(.openResource(worktreeID: "", request: .closePage(access: access.id)))
+    }
 
     public func close() async { setState(.closed); await disposeTransport() }
     private func transportClosed() async {

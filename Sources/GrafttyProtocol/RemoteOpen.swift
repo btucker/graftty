@@ -64,6 +64,12 @@ public enum RemoteOpenRequest: Codable, Sendable, Equatable {
     case keepPort(UInt16, host: String)
     /// The device couldn't open an offered link, so the host opens it itself.
     case openOnHost(id: UUID)
+    /// Asks for access to every port of the worktree. `reusing` names an access that the page already has,
+    /// and accepts the server that uses the port now. Older hosts answer `malformed-request`.
+    case openPage(UInt16, host: String, reusing: UUID?)
+    /// Asks why the host refused a connection, or confirms that it would accept one now.
+    case checkPage(access: UUID, port: UInt16, host: String)
+    case closePage(access: UUID)
 }
 
 public enum RemoteOpenResponse: Codable, Sendable, Equatable {
@@ -74,6 +80,7 @@ public enum RemoteOpenResponse: Codable, Sendable, Equatable {
     /// pinning a numeric listener for a Chrome launch.
     case agentPort(URL)
     case authentication(url: URL, callbackHost: String)
+    case pageAccess(WorktreePageAccess)
 }
 
 /// A collection remains selectable independently of its originating pane or recipient.

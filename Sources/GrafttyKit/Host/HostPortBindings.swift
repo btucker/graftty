@@ -120,3 +120,21 @@ extension HeadlessHostRuntime {
         return result
     }
 }
+
+extension HeadlessHostRuntime {
+    public nonisolated var worktreeListeners: WorktreeListeners {
+        WorktreeListeners(find: { [weak self] path in await self?.runningListeners(inWorktree: path) })
+    }
+
+    private func runningListeners(inWorktree path: String) async -> WorktreeListeners.Running? {
+        if registeredPortSessions != currentPortSessions() { await refreshPortBindings(waitForCurrent: true) }
+        guard let worktree = state.worktree(forPath: path), worktree.state == .running else { return nil }
+        let sessions = currentPortSessions()
+        let slots = worktree.splitTree.allLeaves.filter { sessions[$0] != nil && registeredPortSessions[$0] == sessions[$0] }
+        let bindings = await portScanner.freshBindings(for: slots)
+        let latest = currentPortSessions()
+        guard state.worktree(forPath: path)?.id == worktree.id,
+              slots.allSatisfy({ latest[$0] == sessions[$0] }) else { return nil }
+        return .init(worktreeID: worktree.id, bindings: bindings)
+    }
+}

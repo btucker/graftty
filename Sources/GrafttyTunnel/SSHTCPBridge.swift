@@ -15,6 +15,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     private let startsConnection: Bool
     private let capacityLease: TunnelCapacity.Lease?
     private let ready: EventLoopPromise<Void>?
+    private let admit: Admission?
     private var readyFinished = false
     private var pendingWrites = 0
     private var pendingBytes = 0
@@ -31,24 +32,29 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     private static let maximumPendingBytes = 2 * (1 << 24)
     private static let queue = DispatchQueue(label: "graftty.browser.tcp", attributes: .concurrent)
 
+    /// Runs when the destination accepted the connection and before any byte passes. A failure closes both sides.
+    public typealias Admission = @Sendable () -> EventLoopFuture<Void>
+
     public convenience init(connection: NWConnection, startsConnection: Bool, ready: EventLoopPromise<Void>? = nil) {
-        self.init(connection: connection, startsConnection: startsConnection, ready: ready, capacityLease: nil)
+        self.init(connection: connection, startsConnection: startsConnection, ready: ready, admit: nil, capacityLease: nil)
     }
 
     private init(connection: NWConnection, alternate: NWConnection? = nil, startsConnection: Bool,
-                 ready: EventLoopPromise<Void>?, capacityLease: TunnelCapacity.Lease?) {
+                 ready: EventLoopPromise<Void>?, admit: Admission?, capacityLease: TunnelCapacity.Lease?) {
         self.capacityLease = capacityLease
         self.connection = connection
         self.alternate = alternate
         self.startsConnection = startsConnection
         self.ready = ready
+        self.admit = admit
     }
 
-    public static func connect(host: String, port: Int, channel: Channel) -> EventLoopFuture<Void> {
-        connect(host: host, port: port, channel: channel, capacity: capacity)
+    public static func connect(host: String, port: Int, channel: Channel, admit: Admission? = nil) -> EventLoopFuture<Void> {
+        connect(host: host, port: port, channel: channel, admit: admit, capacity: capacity)
     }
 
-    static func connect(host: String, port: Int, channel: Channel, capacity: TunnelCapacity) -> EventLoopFuture<Void> {
+    static func connect(host: String, port: Int, channel: Channel, admit: Admission? = nil,
+                        capacity: TunnelCapacity) -> EventLoopFuture<Void> {
         guard let destination = BrowserDestination(host: host, port: port),
               let host = destination.numericHost, !destination.isBlocked,
               let port = NWEndpoint.Port(rawValue: destination.port) else {
@@ -66,7 +72,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
             ? NWConnection(host: "::1", port: port, using: NWParameters(tls: nil, tcp: tcp)) : nil
         let ready = channel.eventLoop.makePromise(of: Void.self)
         return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
-            channel.pipeline.addHandler(SSHTCPBridge(connection: connection, alternate: alternate, startsConnection: true, ready: ready, capacityLease: lease))
+            channel.pipeline.addHandler(SSHTCPBridge(connection: connection, alternate: alternate, startsConnection: true, ready: ready, admit: admit, capacityLease: lease))
         }.flatMapError { error in
             // No installed handler owns cancellation if initialization failed.
             connection.cancel()
@@ -101,8 +107,12 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
                 switch state {
                 case .ready:
                     self.alternate = nil
-                    self.finishReady(.success(()))
-                    if channel.isActive { self.activate() }
+                    (self.admit?() ?? channel.eventLoop.makeSucceededVoidFuture()).whenComplete { result in
+                        guard !self.closed else { return }
+                        self.finishReady(result)
+                        if case .failure = result { self.close() }
+                        else if channel.isActive { self.activate() }
+                    }
                 case .waiting, .failed:
                     if let alternate = self.alternate {
                         self.alternate = nil
@@ -225,8 +235,9 @@ import NIOPosix
 
 /// Linux TCP forwarding with reads paced by the destination's write completion.
 public enum SSHTCPBridge {
+    public typealias Admission = @Sendable () -> EventLoopFuture<Void>
     private static let capacity = TunnelCapacity()
-    public static func connect(host: String, port: Int, channel: Channel) -> EventLoopFuture<Void> {
+    public static func connect(host: String, port: Int, channel: Channel, admit: Admission? = nil) -> EventLoopFuture<Void> {
         guard let destination = BrowserDestination(host: host, port: port),
               let host = destination.numericHost, !destination.isBlocked,
               let address = try? SocketAddress(ipAddress: host, port: port), capacity.acquire() else {
@@ -237,6 +248,11 @@ public enum SSHTCPBridge {
             let primary = dial(address, from: channel)
             guard destination.usesLocalhostName, let alternate = try? SocketAddress(ipAddress: "::1", port: port) else { return primary }
             return primary.flatMapError { _ in dial(alternate, from: channel) }
+        }.flatMap { tcp in
+            (admit?() ?? channel.eventLoop.makeSucceededVoidFuture()).map { tcp }.flatMapError { error in
+                tcp.close(promise: nil)
+                return channel.eventLoop.makeFailedFuture(error)
+            }
         }.flatMap { tcp in
             let relay = SSHToTCPRelay(tcp: tcp)
             channel.closeFuture.whenComplete { _ in relay.inputClosed() }

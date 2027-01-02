@@ -55,7 +55,7 @@ With `localhost`, these worked on a second port: fetch, POST with preflight, red
 
 **What the host checks, in order, for each connection:** the pairing is current and port forwarding is not off; the access belongs to that device and key; the port isn't one of Graftty's own browser ports; a live pane of that worktree owns a listener on the port; that server is the one this access saw first on the port, or its restart (`ListeningServer.isSameProcess` and `isRestart`). It then dials the listener's numeric address, never a name, and before any byte passes it checks that the same process still listens there. Approvals from sign-in, `graftty open` or Settings don't count toward a page access.
 
-**Servers on all interfaces.** With "Ask through host", a Mac host asks once for each access, in Graftty. "Allow localhost" and runners connect to the loopback address without asking, as their pairing setting says.
+**Servers on all interfaces.** With "Ask through host", a Mac host asks once for each access, in Graftty. Only that Mac can answer. While the question is open, the page's window shows "Waiting for <Mac>. Choose Allow in Graftty there to open this page." with Cancel. It asks the host again every 2 seconds, and loads the page by itself after Allow. After Don't Allow it stops asking and shows "<Mac> didn’t allow this page." with Try Again, which asks the Mac once more. "Allow localhost" and runners connect to the loopback address without asking, as their pairing setting says.
 
 **When access ends.** The device closes it with the window. It also ends when the device is unpaired, its port permission changes, or the worktree is removed, and after 24 hours without use. When an access ends, the host also closes its open connections. An open connection counts as use, so a page with one long WebSocket stays open. A reconnect doesn't end an access.
 
@@ -107,7 +107,7 @@ case closePage(access: UUID)
 // RemoteOpenResponse
 case pageAccess(WorktreePageAccess)
 public enum PageRefusal: String, Error, Sendable {
-    case stopped, differentServer, outsideWorktree, needsHostApproval, disabled, ended
+    case stopped, differentServer, outsideWorktree, needsHostApproval, declined, disabled, ended
 }   // init?(_ response: WorktreeManagementResponse), response(port:)
 ```
 
@@ -145,7 +145,7 @@ public final class WorktreePageAccessStore: Sendable {   // a lock, so that unpa
 }
 ```
 `Connection` holds the numeric address to dial and the server to check again. `checkPage` uses `connect` and drops the result.
-No connection waits for a person. The host asks, refuses with `needsHostApproval`, and accepts the next try after Allow.
+No connection waits for a person. The host asks, refuses with `needsHostApproval` while the question is open, and accepts the next try after Allow. After Don't Allow it refuses with `declined`.
 
 - [ ] **Step 1: Write the failing tests**, with fake listeners and a fake `ListeningServerReader`:
 ```swift
@@ -156,7 +156,7 @@ func dialsWhatItFound() async        // host "localhost", server on ::1 only -> 
 @Test("@spec PORTS-5.126: If a different server of the worktree took over a port that the page used, then the host shall refuse the connection until the user opens it again.")
 func replacedServerNeedsTheUser() async   // .differentServer, then open(reusing:) -> success; isRestart -> success
 @Test("@spec PORTS-5.127: If a server also accepts connections from the network, then the host shall follow the device's port permission, and with Ask through host shall ask once for each page.")
-func networkServersFollowThePermission() async   // ask: 1 confirmation for 2 ports; allowedLoopback: 0; refusal -> .needsHostApproval
+func networkServersFollowThePermission() async   // ask: 1 confirmation for 2 ports; allowedLoopback: 0; refusal -> .declined
 @Test("@spec PORTS-5.128: When a page closes, its device is unpaired, its port permission changes, its worktree is removed or 24 hours pass without use, the host shall end the page's access and close its open connections.")
 func accessEnds() async              // each case -> .ended; at 23 h 59 min -> success; each case also closes an attached connection
 @Test("@spec PORTS-5.149: While a page has an open connection to its worktree's server, the host shall keep the page's access.")
@@ -281,6 +281,7 @@ public struct WorktreeBrowserProfiles { public func directory(for: WorktreeBrows
   - `@spec PORTS-5.139: If a page uses a port outside its worktree, then the application shall fail that call and name the port once.`
   - `@spec PORTS-5.150: The application shall describe a device's port permission by what happens when that device opens a page of a worktree.` The text in Settings → Devices for "Ask through host": "Pages on localhost open without asking, with every port of their worktree. Graftty asks here before a page can use a server that accepts connections from the network."
   - A relayed page shows the relay text from Global Constraints.
+  - `@spec PORTS-5.151: While a host asks about a page's server, the application shall show that it waits for the host, and shall load the page without another action when the host allows it.` Both windows, here and in Task 4.3. After Don't Allow: no further request until Try Again.
   - With an older host, the chip opens as today, and its menu says "Update Graftty on <host> to use its other ports."
 - [ ] **Step 2:** Run each suite. Expected: FAIL.
 - [ ] **Step 3:** Implement. One `RemoteWorktreePages` owns the access, the window and the messages. Chrome missing uses the existing `needsChrome` text and offers "Open in default browser".
