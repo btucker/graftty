@@ -36,6 +36,9 @@ public struct ListeningServer: Equatable, Sendable {
 struct ListeningServerReader: Sendable {
     var read: @Sendable (PortBinding) -> ListeningServer?
     var isListening: @Sendable (ListeningServer) async -> Bool
+    /// Every program of the computer that could answer instead of a server on every address. macOS lets another program
+    /// listen on exactly one address at the same port, and local connections then reach that program.
+    var everyListener: @Sendable () async -> [LsofOutputParser.Row] = { [] }
 
     static let live = Self(
         read: { binding in
@@ -52,6 +55,14 @@ struct ListeningServerReader: Sendable {
             // A server can start accepting network connections without a new process, and that needs the host's approval.
             return listeners.contains { $0.host == binding.host }
                 && (binding.scope == .lan || listeners.allSatisfy { $0.scope == .loopback })
+        },
+        everyListener: {
+            #if canImport(Darwin)
+            let everyProcess = Set(ProcessTreeWalker().children().values.joined())
+            return await PortScanner.platformSocketScanner().listeningSockets(pids: everyProcess) ?? []
+            #else
+            return []
+            #endif
         }
     )
 }

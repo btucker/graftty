@@ -1208,6 +1208,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.28** While a project has been used with a Dev Container, when the application checks a worktree for uncommitted work before deleting it, the application shall report each submodule that has uncommitted changes.
 
+**GIT-2.29** While a project has been used with a Dev Container, when the application contacts a remote, the application shall ignore the proxy, certificate check and trusted certificate authorities that the project's Git configuration sets, and shall use those from the user's own Git configuration.
+
+**GIT-2.30** While a project has been used with a Dev Container, when the application runs Git in it, the application shall ignore each of the project's settings in which Git LFS would find a further setting.
+
+**GIT-2.31** While a project has been used with a Dev Container, when the application contacts a remote, the application shall send no HTTP header other than Authorization that the project's Git configuration adds, and shall follow redirects only as the user's own Git configuration allows.
+
+**GIT-2.32** When the application creates a worktree in a project that has been used with a Dev Container, the application shall give the new worktree every setting that Git copies from the project's main worktree.
+
+**GIT-2.33** If a container puts a link where the application saves a new worktree's settings, then the application shall not write through that link.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -4922,6 +4932,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.34** If a paired device may not manage worktrees on the host, then the host shall ignore its declaration that it opens links, so that graftty open never stores an offer the device can't list.
 
+**REMOTE-9.35** When a direct Mac client disconnects from a headless host, the host shall keep one terminal running, replay intervening output to authorized direct clients and deliver each owner's input once while rejecting follower writes.
+
 ### REMOTE-10.x
 
 **REMOTE-10.1** When an engine's callback surface (`onPTYData`) is installed before `start()`, the application shall not yield PTY output chunks into `inboundBytes` — the unselected delivery surface must not retain bytes nobody will ever drain.
@@ -5159,6 +5171,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.102** When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.
 
 **REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
+
+**REMOTE-13.104** When a Mac loses its upstream host snapshot, the application shall remove the relay-only worktree and invalidate its pane and worktree aliases.
 
 ### REMOTE-14.x — Shared project navigation
 
@@ -5833,6 +5847,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-31.19** When a placement is admitted, the host shall return its preparing status without waiting for setup, continue independently of the request lifetime, and finish canceling owned jobs before shutdown returns.
 
 **REMOTE-31.20** When connecting through a registered compute provider, the application shall select the adapter by provider identifier, preserve the enrollment operation and pinned host identity, and recheck adapter authorization without requiring AWS-specific identifiers in shared connection code.
+
+**REMOTE-31.21** When Linux reports a zero file size for /proc/stat, the host shall read through EOF so CPU counters and boot time remain available across multiple pages.
 
 ### REMOTE-32.x — Windows WSLC runner updates
 
@@ -6674,6 +6690,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
+**CHAT-2.50** When a Claude in Chat waits for an answer to a question, a plan or an approval, the application shall show the request once in Needs Attention until the request is no longer open.
+
+**CHAT-2.51** When Graftty starts again while a Claude in Chat still waits for an answer, the application shall show the request and shall not notify the user of it a second time.
+
+**CHAT-2.52** When a hook and the helper report the same request of a Claude in Chat, the application shall show one item and notify the user once.
+
+**CHAT-2.53** When Claude moves to its terminal, the application shall remove the requests that Claude made in Chat and keep the ones that it makes in the terminal.
+
+**CHAT-2.54** When the helper of a Claude in Chat ends, the application shall remove the requests that the helper reported.
+
+**CHAT-2.55** While a helper runs, the application shall know the pane of its Claude and every request that Claude waits for, also while no Chat is open.
+
+**CHAT-2.56** If a helper runs but does not answer, then the application shall keep the requests that it reported.
+
 **CHAT-2.57** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
 
 **CHAT-2.58** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
@@ -6836,6 +6866,102 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
 
+**CHAT-4.49** While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
+
+### CHAT-5.x
+
+**CHAT-5.1** The application shall decide for each notification, request and item type of Codex 0.180.0 whether Chat shows it, hides it for a stated reason, or reports it as not supported.
+
+**CHAT-5.2** When Codex sends a message of a kind this version does not know, the application shall show it one time for each turn and continue.
+
+**CHAT-5.3** When Codex marks a message as its final answer, the application shall report it as the final answer, and no other message.
+
+**CHAT-5.4** When a stop hook makes Codex continue, the application shall keep the answer before the hook, show what the hook said, and show the answer after it.
+
+**CHAT-5.5** When a Codex conversation is opened again, the application shall give its records the same IDs as when they arrived live.
+
+**CHAT-5.6** When Codex starts a turn for a message, the application shall report the message before the turn and name it as the cause.
+
+**CHAT-5.7** When a Codex turn ends, the application shall report whether it completed, was stopped or failed, with the words of Codex.
+
+**CHAT-5.8** When a Codex turn stops at a usage limit, the application shall report the limit, and its reset time only when Codex reported a limit that is used up.
+
+**CHAT-5.9** When a Codex turn fails because nobody is signed in, the application shall report that, and report no cause that Codex did not name.
+
+**CHAT-5.10** When a command of Codex ends, the application shall report its exit status, its output and whether it failed or was refused.
+
+**CHAT-5.11** When Codex reports the changes of a turn, the application shall report one result for the turn with the changed files and serve its whole diff.
+
+**CHAT-5.12** When Codex updates its checklist, the application shall show the newest list one time for each turn.
+
+**CHAT-5.13** When a turn of Codex ends while one of its commands still runs, the application shall show that command as a running task that can be stopped, until it ends.
+
+**CHAT-5.14** When the own reviewer of Codex approves a step, the application shall name that reviewer on the step.
+
+**CHAT-5.15** When Codex asks to run a command, the application shall show the command, its folder and the reason, and offer to allow it for the session only when Codex offers that.
+
+**CHAT-5.16** When Codex asks to change files, the application shall show the whole change.
+
+**CHAT-5.17** When Codex asks for more permissions, the application shall name each one, and shall not offer an answer when it cannot name one.
+
+**CHAT-5.18** When a tool server of Codex asks for approval or for an answer, the application shall show the tool with its input, or the question with its choices.
+
+**CHAT-5.19** When one step of Codex leads to two requests, the application shall keep them apart by the ID of each request.
+
+**CHAT-5.20** When a request of Codex ends without an answer from Chat, the application shall report it as answered outside Chat when Codex continues, and as interrupted when its turn ends.
+
+**CHAT-5.21** When Codex proposes a plan, the application shall show it as a plan that can only be answered in the terminal, until the next turn starts.
+
+**CHAT-5.22** When an agent that Codex started asks for approval, the application shall show the request with that agent as its author.
+
+**CHAT-5.23** The application shall report the model, effort, permission mode and context use of Codex, offer no mode with full access, and state that settings also apply in the terminal.
+
+**CHAT-5.24** While Codex has no working suggestions, the application shall not report a suggestion.
+
+**CHAT-5.25** If the Codex of a conversation is older than 0.180.0, then the application shall keep the earlier Chat for it.
+
+**CHAT-5.26** When Chat opens a Codex conversation, the application shall join it with its history and never start another conversation.
+
+**CHAT-5.27** When Codex ends, the application shall report that the agent is gone; when only the connection closes, it shall let the devices open the conversation again.
+
+**CHAT-5.28** When the user sends a message with an ID that Codex already has, the application shall not give it to Codex again.
+
+**CHAT-5.29** While Codex works, the application shall give it a message at once, or after this turn when the user chose that.
+
+**CHAT-5.30** If Codex does not respond to a message, then the application shall report that it may have arrived and not send it again.
+
+**CHAT-5.31** When the user edits or takes back a message that waits in the queue of Codex, the application shall change it there.
+
+**CHAT-5.32** The application shall show each message that waits in the queue of Codex on each device, also when it came from the terminal or another device.
+
+**CHAT-5.33** When the user stops Codex in Chat, the application shall hold each message from Graftty that Codex did not read, and send none of them until the user does.
+
+**CHAT-5.34** When Graftty starts again after the user stopped Codex, the application shall show the held messages and send each one only when the user does.
+
+**CHAT-5.35** If Graftty ends after it saved a held message and before Codex removed it from its queue, then the application shall remove it when it starts again and send it one time at most.
+
+**CHAT-5.36** If Codex did not confirm that it removed a held message, then the application shall not send that message until Codex responds.
+
+**CHAT-5.37** When another device opens a Codex conversation that waits for an answer, the application shall show the same request there, and accept the answer after the first device left.
+
+**CHAT-5.38** When the user declines a request of Codex with a note, the application shall give Codex the note as a message.
+
+**CHAT-5.39** When the user changes the model, the effort or the permission mode in Chat, the application shall change it in Codex, and refuse a mode that Chat does not offer.
+
+**CHAT-5.40** When the user stops a command of Codex that runs in the background, the application shall stop only that command.
+
+**CHAT-5.41** When a device asks for the whole output of a step, the application shall read it from Codex from the requested byte.
+
+**CHAT-5.42** When an agent that Codex started is found, the application shall join its conversation so that its requests reach Chat.
+
+**CHAT-5.43** When the user picks a permission mode that needs approvals while Codex is set to never ask, the application shall also set Codex to ask, and otherwise leave unchanged when it asks.
+
+**CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
+
+**CHAT-5.45** When Codex asks for approval of something outside the local environment, the application shall name the environment.
+
+**CHAT-5.46** When a tool of Codex asks with a form, the application shall mark each field that the tool does not need, and leave out of the answer each one that the user left empty.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
@@ -6888,6 +7014,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
 
+**CHAT-6.35** While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
+
+**CHAT-6.36** While an optional question has no answer, the application shall not send the other answers on Return, but only with the button.
+
 ### CHAT-7.x
 
 **CHAT-7.1** While the agent works, the application shall show Stop in the message box whether or not it holds a draft, show Send beside it once there is something to send, and offer Force stop when nothing has stopped for 5 seconds.
@@ -6927,6 +7057,102 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
 
 **CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
+
+### CHAT-9.x
+
+**CHAT-9.1** When Antigravity sends a step of a kind this version does not know, the application shall show it as unknown and continue.
+
+**CHAT-9.2** When a turn of Antigravity ends, the application shall show its last message as the final answer, and while the turn runs it shall not.
+
+**CHAT-9.3** The application shall not show how Antigravity thinks.
+
+**CHAT-9.4** When Antigravity reports that a usage limit ended a turn, the application shall show the turn as failed because of the usage limit.
+
+**CHAT-9.5** If a step of Antigravity does not name its turn, then the application shall put it in the turn of the step before it, and a message of the user shall start a turn.
+
+**CHAT-9.6** While a message waits in the queue of Antigravity, the application shall show it as queued, also when Graftty did not send it.
+
+**CHAT-9.7** When Antigravity changes its checklist, the application shall show one checklist for the turn with what is done, in progress, failed and open.
+
+**CHAT-9.8** When the end of a background command makes Antigravity continue, the application shall show the new turn as caused by that command.
+
+**CHAT-9.9** When Antigravity asks before it runs a command, the application shall show the command and the exact rule that allowing it for this session adds.
+
+**CHAT-9.10** When Antigravity asks before it changes a file, the application shall show the change, and if it can not show the whole change, then the application shall offer the terminal.
+
+**CHAT-9.11** When the user answers or dismisses a question in the terminal of Antigravity while Graftty is not connected, the application shall not show it as open.
+
+**CHAT-9.12** When Antigravity ends its turn with a plan to review, the application shall ask the user about the plan, and the next message of the user shall close that question.
+
+**CHAT-9.13** While Chat is connected to Antigravity, the application shall show its model, its permission mode and how much of its context is used.
+
+**CHAT-9.14** When Chat opens a conversation of Antigravity, the application shall join it with its history and never start another conversation.
+
+**CHAT-9.15** When Antigravity ends, the application shall report that the agent is gone; when only the connection closes, or the user opens another conversation in the terminal, it shall let the devices open the conversation again.
+
+**CHAT-9.16** If Chat can not reach the Antigravity of a conversation, then the application shall say what the user can do and that the terminal still works.
+
+**CHAT-9.17** When the user sends a message with an ID that Antigravity already has, the application shall not give it to Antigravity again.
+
+**CHAT-9.18** While Antigravity works, the application shall give it a message at once, or after this turn when the user chose that.
+
+**CHAT-9.19** If Antigravity does not confirm a message, then the application shall show that it may have arrived, and never send it again; when Antigravity later shows the message, it shall show it as sent.
+
+**CHAT-9.20** When the user edits or takes back a message that waits in the queue of Antigravity, the application shall change it there, and if Antigravity already reads the message, then the application shall refuse in plain words.
+
+**CHAT-9.21** The application shall show each message that waits in the queue of Antigravity, also when it came from the terminal, and change only those that Graftty put there.
+
+**CHAT-9.22** When the user stops Antigravity in Chat, the application shall save each waiting message from Graftty, then take it out of the queue of Antigravity, then stop the turn, and send none of them until the user does.
+
+**CHAT-9.23** If Antigravity already read a message when the user presses Stop, then the application shall show the message as sent and not hold it.
+
+**CHAT-9.24** If Antigravity does not confirm that it removed a message from its queue, then the application shall show the message as waiting there and not hold it.
+
+**CHAT-9.25** When Graftty starts again after the user stopped Antigravity, the application shall show the held messages and send each one only when the user does.
+
+**CHAT-9.26** If a message is both saved by Graftty and in the queue of Antigravity when Graftty starts, then the application shall show it as waiting there and not send it.
+
+**CHAT-9.27** When Antigravity ends before it read a message from Graftty, the application shall keep the message and send it only when the user does.
+
+**CHAT-9.28** When the user answers a request of Antigravity, the application shall give Antigravity the answer with its note; if Antigravity no longer waits, then the application shall say so and not change the answer that counts.
+
+**CHAT-9.29** When the user approves a plan of Antigravity or says what should change, the application shall give Antigravity the decision, and if the user declines without words, then the application shall ask what should change.
+
+**CHAT-9.30** When the user stops a command of Antigravity that runs in the background, the application shall stop only that command.
+
+**CHAT-9.31** If the user changes the model or the permission mode of Antigravity in Chat, then the application shall refuse and name the terminal as the place to change it.
+
+**CHAT-9.32** When a device asks for the whole output or the whole change of a step, the application shall read it from Antigravity from the requested byte.
+
+**CHAT-9.33** When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.
+
+### CHAT-10.x
+
+**CHAT-10.1** When a device opens a Claude that the user started in a shell, the application shall show what Claude saved and follow what it does next, without a permission hook.
+
+**CHAT-10.2** When a device opens a Claude whose permission hook is from an older Graftty, the application shall let the user answer a request only if Claude's saved call proves its whole input.
+
+**CHAT-10.3** While Claude runs in its terminal, the application shall report only Stop and Run in Chat as its capabilities, and refuse every command that needs Claude to run in Chat.
+
+**CHAT-10.4** While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there, Claude's own example, or a suggestion that Claude cut to fit its box.
+
+**CHAT-10.5** When the user sends a message to an idle Claude in its terminal, the application shall type it into the empty input box and show it under its own ID once Claude has saved it, also after the conversation opens again.
+
+**CHAT-10.6** If Claude's input box has text that the user has not sent, then the application shall refuse a message from Chat and leave that text alone.
+
+**CHAT-10.7** While Claude works in its terminal, the application shall keep a message for after this turn on this Mac, let the user edit it or take it back, and type it when Claude is idle.
+
+**CHAT-10.8** If a message still waits for Claude in its terminal when Chat disconnects, the user stops Claude, or the input box has unsent text, then the application shall hold it until the user sends it again.
+
+**CHAT-10.9** When Claude's permission hook asks in the terminal, the application shall show the whole request and give the user's answer, with their note, to the hook.
+
+**CHAT-10.10** While Claude waits in its terminal for an answer that no hook asks for, the application shall show what it waits for and say that only the terminal can answer it.
+
+**CHAT-10.11** When the Claude in a terminal goes on in another conversation, the application shall disconnect Chat without reporting that the agent ended, so that devices open the new conversation, and shall never type a waiting message into it.
+
+**CHAT-10.12** When the user goes back to an earlier message in Claude's terminal, the application shall disconnect Chat, so that devices open the conversation without what was taken back.
+
+**CHAT-10.13** When the user sends a message, allows a command and answers a question in Chat, the application shall show equal requests at every step for a Claude that runs in Chat and for one that runs in its terminal.
 
 ## AGENT — AGENT
 
@@ -7170,17 +7396,17 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.9** When `graftty worktree add --agent` reports a ready worktree, the CLI shall identify the delegated worktree's stable message address and tell the parent to pause that scope until it confirms the child is reachable, then relinquish the scope and continue only separate work.
 
-**AGENT-5.10** When `graftty worktree add --remote <Mac>` is invoked, the CLI shall accept a connected Mac name or device ID and an optional destination project, alongside the existing branch and agent launch options.
+**AGENT-5.10** When `graftty worktree add --remote <host>` is invoked, the CLI shall accept a connected host name or device ID and an optional destination project, alongside the existing branch and agent launch options.
 
 **AGENT-5.11** When remote worktree creation omits a project, the application shall match the caller's Git origin on the destination regardless of project names or checkout paths, treating equivalent GitHub and GitLab SSH and HTTPS origins as the same repository; an explicit project shall match an exact destination name or absolute repository path, and unknown explicit projects or ambiguous matches shall fail before mutation.
 
 **AGENT-5.12** When a CLI requests a worktree on a connected Mac, the application shall route creation and status over either an outgoing or incoming authenticated connection, preserve the operation ID across retries, and return a device-qualified message address.
 
-**AGENT-5.13** If a remote worktree request has an unknown or ambiguous Mac target, then the application shall reject it; once dispatched, retries shall remain pinned to that device even if its label is reused.
+**AGENT-5.13** If a remote worktree request has an unknown or ambiguous host target, then the application shall reject it; once dispatched, retries shall remain pinned to that device even if its label is reused.
 
 **AGENT-5.14** When an authenticated peer creates or polls a worktree, the destination shall scope its operation ID to that peer, stage launch inputs through local creation, and return retained pending, ready, or failed results without repeating the mutation.
 
-**AGENT-5.15** If a remote worktree RPC exceeds its transport deadline, then the application shall tell the CLI to retry the same operation within its requested timeout rather than report a terminal creation failure.
+**AGENT-5.15** If a remote worktree creation RPC exceeds its transport deadline, then the application shall tell the CLI to retry the same operation within its requested timeout rather than report a terminal creation failure.
 
 **AGENT-5.16** When remote worktree creation is requested, the CLI shall verify local app support before sending the mutation and shall bound compatibility-probe retries separately from the worktree creation timeout.
 
@@ -7250,7 +7476,11 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-5.49** If the host has no default agent for the launch that set up its project, then the application shall repeat setup on the project's next launch, so that an agent named there is installed before it starts.
 
-**AGENT-5.50** If automatic configuration fails after checkout, then the Mac shall identify the failed step, explain how to retry safely and reuse the checkout on the next attempt without transferring history again.
+**AGENT-5.50** If the host does not acknowledge a launch after project setup, then the sender shall query the same operation on that host after reconnect without launching again.
+
+**AGENT-5.51** If a remote worktree status lookup is unconfirmed, then the CLI shall report unavailable in text and JSON with the operation ID and a safe status command, reserving pending for confirmed setup or creation.
+
+**AGENT-5.52** If automatic configuration fails after checkout, then the Mac shall identify the failed step, explain how to retry safely and reuse the checkout on the next attempt without transferring history again.
 
 ### AGENT-6.x
 
@@ -7696,7 +7926,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 
@@ -8706,6 +8936,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CONTEXT-133** When an agent terminal collapses an incoming agent message to a row that names its sender without the message's words, the application shall locate the message, and any other message delivered with it, at that row by its sender and its chronological place between the messages located by their text, and leave a message without a row when no collapsed row from its sender lies there or when the message went to another agent in the worktree.
 
+### CONTEXT-134.x
+
+**CONTEXT-134** If a matching snapshot exists but its host identity cannot be verified, then the application shall reject it and distinguish that failure from missing context.
+
 ## MEM — MEM
 
 ### MEM-1.x
@@ -9237,6 +9471,28 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.121** While a device uses a port that the user approved on the host for 15 minutes, the host shall end that access after 15 minutes even if the device keeps connecting.
 
 **PORTS-5.122** If a host ends access to the server of a page that is open on an iPhone or iPad, then the application shall close the page and show the host's reason.
+
+**PORTS-5.123** When a device opens a connection for a worktree page, the application shall name the page's access and the unchanged loopback address, in a form that an older host refuses.
+
+**PORTS-5.124** While a device has access to a worktree's page, the host shall connect it to any port that the worktree's own programs listen on, including a port that started later, and to no other port.
+
+**PORTS-5.125** When a page connects, the host shall check the worktree and its server again and dial the address it found, whatever the device asked for.
+
+**PORTS-5.126** If a different server of the worktree took over a port that the page used, then the host shall refuse the connection until the user opens it again.
+
+**PORTS-5.127** If a server also accepts connections from the network, then the host shall follow the device's port permission, and with Ask through host shall ask once for each page.
+
+**PORTS-5.128** When a page closes, its device is unpaired, its port permission changes, its worktree is removed or 24 hours pass without use, the host shall end the page's access and close its open connections.
+
+**PORTS-5.129** If a host doesn't support worktree pages, then the application shall open the page the way it did before.
+
+**PORTS-5.130** If graftty open would send another device a localhost link whose port no program in the agent's worktree listens on, then the host shall open nothing and the command shall fail and name the port.
+
+**PORTS-5.131** When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, or the Mac that controls it can't open offers, the command shall fail and say which.
+
+**PORTS-5.132** When a sign-in on a runner returns to localhost, the runner shall approve the return address only if a program in that worktree listens there.
+
+**PORTS-5.149** While a page has an open connection to its worktree's server, the host shall keep the page's access.
 
 ## PROJECT — PROJECT
 

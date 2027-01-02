@@ -612,6 +612,24 @@ struct AskViewTests {
         }
     }
 
+    @Test("@spec CHAT-6.36: While an optional question has no answer, the application shall not send the other answers on Return, but only with the button.", arguments: [wide, narrow])
+    func returnWaitsForTheOptionalQuestions(size: CGSize) async throws {
+        let content = ConversationAsk(kind: .question, questions: [
+            .init(id: "color", text: "Color?", options: [.init(label: "Red")], isOptional: true), .init(id: "team", text: "Team?")])
+        try await withChat(ask(content), size: size) { chat in
+            let field = try #require(chat.editor("Write your answer"))
+            chat.window.makeFirstResponder(field)
+            field.insertText("Blue", replacementRange: field.selectedRange())
+            await chat.settle()
+            try chat.pressReturn()
+            await chat.settle()
+            #expect(chat.commands.isEmpty)
+            await chat.press("send")
+            await chat.wait { !chat.answers.isEmpty }
+            #expect(chat.answers.map(\.decision) == [.answers(["team": ["Blue"]])])
+        }
+    }
+
     @Test func anAskForTheTerminalOnlyOffersIt() async throws {
         var opened = 0
         let host = AskHost(agentName: "Codex", openTerminal: { opened += 1 })

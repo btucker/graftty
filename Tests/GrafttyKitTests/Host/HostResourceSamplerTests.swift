@@ -4,6 +4,24 @@ import GrafttyProtocol
 @testable import GrafttyKit
 
 struct HostResourceSamplerTests {
+    #if os(Linux)
+    @Test("@spec REMOTE-31.21: When Linux reports a zero file size for /proc/stat, the host shall read through EOF so CPU counters and boot time remain available across multiple pages.")
+    func readsLinuxKernelStatThroughEOF() throws {
+        let live = try #require(LinuxProcStat.read())
+        #expect(live.hasPrefix("cpu "))
+        #expect(live.contains("\nbtime "))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(LinuxProcStat.read(path: file.path) == nil)
+        let stat = "cpu 1 2 3 4 5 6 7 8\ncpu0 1\nintr " + String(repeating: "0 ", count: 65536) + "\nbtime 123\n"
+        try Data(stat.utf8).write(to: file)
+        #expect(LinuxProcStat.read(path: file.path) == stat)
+        try Data([0xff]).write(to: file)
+        #expect(LinuxProcStat.read(path: file.path) == nil)
+    }
+    #endif
+
     @Test("@spec REMOTE-31.13: While a Linux host runs, the host shall periodically measure CPU utilization from successive kernel counters, available memory from MemAvailable, and unprivileged filesystem headroom, reporting unreadable or invalid measurements as unknown rather than zero.")
     func samplesLinuxCountersWithoutDoubleCountingGuestTime() throws {
         var sampler = LinuxHostResourceMeasurements()

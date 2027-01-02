@@ -24,6 +24,21 @@ enum ClaudeChatError: Error {
     case notRunning
 }
 
+/// What the session finds out, in order, for the new Chat.
+enum ClaudeChatSight: Sendable {
+    /// `submissionID` is set when Chat typed the message in this row.
+    case row(Data, submissionID: String?)
+    /// Claude replaced the transcript, and its rows come again from the first.
+    case startedOver
+    /// Every row that was there at this status came before it. About one a second is timed, whatever else happens.
+    case looked(ClaudeSessionStatus, isTimed: Bool)
+    case queued(submissionID: String)
+    case delivered(submissionID: String, AgentChatSubmissionResult)
+    case ended(reason: String)
+    /// Runs once everything before it was handled.
+    case reached(@Sendable () -> Void)
+}
+
 /// Chat attached to a live Claude Code TUI. The terminal stays in charge:
 /// Chat reads the transcript and the session file, answers permissions
 /// through the hook registry, and types into the pane's input box.
@@ -47,6 +62,10 @@ actor ClaudeChatSession: AgentChatBackend {
     private let readStatus: @Sendable () -> ClaudeSessionStatus?
     private let isAlive: @Sendable (Int32) -> Bool
 
+    private let sights: AsyncStream<ClaudeChatSight>.Continuation?
+    private var latestStatus: ClaudeSessionStatus?
+    private var recordedSubmissionID: String?
+
     private var feed: AgentChatBroadcaster
     private var decoder = ClaudeTranscriptDecoder()
     private let tail: ClaudeTranscriptTail
@@ -54,6 +73,8 @@ actor ClaudeChatSession: AgentChatBackend {
     /// Prompts sent with Return that Claude has not recorded yet.
     private var awaitingEcho: [(id: String, text: String)] = []
     private var submittingID: String?
+    /// Whether Claude's input box can have text of the current submission.
+    private var hasTyped = false
     private var isInterrupting = false
     private var isSubmitting: Bool { submittingID != nil || isInterrupting }
     private var missedReads = 0
@@ -70,7 +91,8 @@ actor ClaudeChatSession: AgentChatBackend {
 
     init(
         binding: AgentChatBinding, target: ClaudeChatTarget, pane: ClaudePaneIO,
-        registry: ClaudeChatPermissionRegistry, tickInterval: Duration? = ClaudeChatSession.recoveryInterval,
+        registry: ClaudeChatPermissionRegistry, sights: AsyncStream<ClaudeChatSight>.Continuation? = nil,
+        tickInterval: Duration? = ClaudeChatSession.recoveryInterval,
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         readStatus: (@Sendable () -> ClaudeSessionStatus?)? = nil,
         isAlive: @escaping @Sendable (Int32) -> Bool = { TeamPresenceMonitor.kernelIsAlive($0) }
@@ -78,6 +100,7 @@ actor ClaudeChatSession: AgentChatBackend {
         self.target = target
         self.pane = pane
         self.registry = registry
+        self.sights = sights
         self.tickInterval = tickInterval
         self.sleep = sleep
         self.readStatus = readStatus ?? { ClaudeSessionStatus.read(pid: target.pid, in: target.sessionsDirectory) }
@@ -104,6 +127,8 @@ actor ClaudeChatSession: AgentChatBackend {
         try readTranscript()
         await apply(current)
         guard !feed.isEnded else { throw ClaudeChatError.notRunning }
+        latestStatus = current
+        sights?.yield(.looked(current, isTimed: false))
         #if canImport(Darwin)
         if let events = pendingEvents {
             watchTask = Task { [weak self] in
@@ -167,6 +192,7 @@ actor ClaudeChatSession: AgentChatBackend {
     private var pendingRefresh: Refresh = []
 
     private func refreshViewerIfNeeded() async {
+        if sights != nil { return await refresh([.file, .viewer]) }
         if (feed.hasDraftSubscribers && status == .idle) || status == .waiting {
             await refresh(.viewer)
         }
@@ -190,16 +216,20 @@ actor ClaudeChatSession: AgentChatBackend {
                 #endif
                 try? readTranscript()
                 await refreshStatus(countMissing: work.contains(.recovery))
+                // Claude writes the last rows of a turn before it says that it is idle.
+                if sights != nil, !feed.isEnded { try? readTranscript() }
             } else if status == .waiting {
                 // The permission hook can register after Claude writes its waiting status.
                 await apply(ClaudeSessionStatus(pid: target.pid, sessionID: target.sessionID, status: .waiting))
             }
             if work.contains(.viewer) { await mirror() }
+            if let latestStatus, !feed.isEnded { sights?.yield(.looked(latestStatus, isTimed: work.contains(.viewer))) }
         }
     }
 
     private func refreshStatus(countMissing: Bool) async {
-        guard let current = currentStatus() else {
+        latestStatus = currentStatus()
+        guard let current = latestStatus else {
             // Claude rewrites its session file in place, so one read can fail.
             status = .unknown
             if countMissing { missedReads += 1 }
@@ -213,7 +243,8 @@ actor ClaudeChatSession: AgentChatBackend {
             return await stop(reason: AgentChatBackendReason.conversationChanged)
         }
         await apply(current)
-        await drainQueue()
+        // The message began a turn, so Claude isn't idle any more.
+        if await drainQueue() { latestStatus = currentStatus().flatMap { $0.sessionID == target.sessionID ? $0 : nil } }
     }
 
     func submit(_ submission: AgentChatSubmission, features: AgentChatFeatures) async -> AgentChatSubmissionResult {
@@ -237,6 +268,7 @@ actor ClaudeChatSession: AgentChatBackend {
     private func enqueue(_ submission: AgentChatSubmission) -> AgentChatSubmissionResult {
         guard !feed.isEnded else { return .rejected(.ended) }
         feed.enqueue(submissionID: submission.submissionID, text: submission.text)
+        sights?.yield(.queued(submissionID: submission.submissionID))
         return .accepted
     }
 
@@ -249,7 +281,10 @@ actor ClaudeChatSession: AgentChatBackend {
         guard current == .idle || steering else { return .rejected(.busy) }
         let inputStatus: ClaudeSessionStatus.Status = steering ? .busy : .idle
         submittingID = submission.submissionID
-        defer { submittingID = nil }
+        defer {
+            submittingID = nil
+            hasTyped = false
+        }
         let draft = await readDraft()
         guard let latest = liveStatus() else { return .rejected(.busy) }
         guard let draft else {
@@ -318,10 +353,13 @@ actor ClaudeChatSession: AgentChatBackend {
         Task { [weak self] in await self?.drainQueue() }
     }
 
-    private func drainQueue() async {
+    /// Whether it tried to give Claude a message.
+    @discardableResult
+    private func drainQueue() async -> Bool {
         guard !isSubmitting, !feed.queuedMessages.isEmpty, status == .idle,
-              let message = feed.claimQueued() else { return }
+              let message = feed.claimQueued() else { return false }
         _ = await deliverQueued(message, steer: false)
+        return true
     }
 
     private func deliverQueued(_ message: AgentChatQueuedMessage, steer: Bool) async -> AgentChatSubmissionResult {
@@ -331,11 +369,12 @@ actor ClaudeChatSession: AgentChatBackend {
         )
         let result = await send(submission, from: liveStatus(), fromQueue: true)
         feed.releaseQueued(message.id, result: result)
+        sights?.yield(.delivered(submissionID: message.id, result))
         if result == .accepted || result == .uncertain || steer { scheduleDrain() }
         return result
     }
 
-    private static func acceptsPrompt(_ text: String) -> Bool {
+    static func acceptsPrompt(_ text: String) -> Bool {
         let leading = pasteable(text).drop(while: \.isWhitespace)
         return !leading.isEmpty && !leading.hasPrefix("/") && !leading.hasPrefix("!")
     }
@@ -369,6 +408,14 @@ actor ClaudeChatSession: AgentChatBackend {
         watchTask = nil
         watches.removeAll()
         #endif
+        if !feed.isEnded {
+            // Its own report would come too late.
+            if let submittingID, hasTyped, feed.queuedMessages.contains(where: { $0.id == submittingID }) {
+                sights?.yield(.delivered(submissionID: submittingID, .uncertain))
+            }
+            sights?.yield(.ended(reason: reason))
+        }
+        sights?.finish()
         feed.finish(reason: reason)
     }
 
@@ -398,6 +445,7 @@ actor ClaudeChatSession: AgentChatBackend {
             guard cleared else { return .rejected(.unavailable) }
         }
 
+        hasTyped = true
         do {
             try await pane.send(ClaudePaste.framed(text))
         } catch {
@@ -458,7 +506,7 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     /// `text` without whitespace, or the invisible characters that Claude drops from a prompt.
-    private static func comparable(_ text: String) -> String {
+    static func comparable(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.filter {
             !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
         }))
@@ -494,8 +542,12 @@ actor ClaudeChatSession: AgentChatBackend {
     }
 
     private func readTranscript() throws {
-        for line in try tail.readAvailable() {
+        let lines = try tail.readAvailable()
+        if tail.hasStartedOver { sights?.yield(.startedOver) }
+        for line in lines {
+            recordedSubmissionID = nil
             for event in decoder.decode(line: line) { emit(event) }
+            sights?.yield(.row(line, submissionID: recordedSubmissionID))
         }
     }
 
@@ -504,6 +556,7 @@ actor ClaudeChatSession: AgentChatBackend {
            let index = awaitingEcho.firstIndex(where: { $0.text == Self.comparable(item.text) }),
            !feed.snapshot.items.contains(where: { $0.id == item.id }) {
             let submissionID = awaitingEcho.remove(at: index).id
+            recordedSubmissionID = submissionID
             // Return submitted the box with the paste, so it is empty now.
             if feed.snapshot.terminalDraft != "" { feed.emit(.terminalDraft("")) }
             feed.emit(.item(AgentChatItem(

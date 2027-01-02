@@ -33,8 +33,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
     /// Claude can have a message under another ID.
     private var names: [String: String] = [:]
     private var commands: [UUID: CheckedContinuation<ConversationOutcome, Never>] = [:]
-    /// A long detail is asked for in parts.
-    private var lastDetail: (id: String, content: Data)?
+    private let details: ClaudeSavedDetails
 
     public init(sessionID: String, stateDirectory: URL = AppState.defaultDirectory, transcript: @escaping @Sendable () -> URL?) {
         self.init(open: { try await HelperLink.open(sessionID: sessionID, stateDirectory: stateDirectory) }, transcript: transcript)
@@ -44,6 +43,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
         self.patience = patience
         self.open = open
         self.transcript = transcript
+        details = ClaudeSavedDetails(transcript: transcript)
     }
 
     public func start() async throws -> AsyncStream<ConversationEvent> {
@@ -201,12 +201,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
     // MARK: Details
 
     public func detail(_ recordID: String, offset: Int) async -> Data? {
-        if offset > 0, let lastDetail, lastDetail.id == recordID { return Data(lastDetail.content.dropFirst(offset)) }
-        let transcript = transcript
-        let text = await Task.detached { transcript().flatMap { try? ClaudeTranscriptImport.detail(of: recordID, at: $0) } }.value
-        guard let content = text.map({ Data($0.utf8) }) else { return nil }
-        lastDetail = (recordID, content)
-        return Data(content.dropFirst(offset))
+        await details.detail(recordID, offset: offset)
     }
 }
 

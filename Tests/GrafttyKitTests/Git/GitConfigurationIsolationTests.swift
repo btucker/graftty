@@ -451,6 +451,89 @@ struct GitConfigurationIsolationTests {
         }
     }
 
+    enum ProxySetting: String, CaseIterable {
+        case everyAddress = "http.proxy", oneAddress = "http.https://host.invalid.proxy", remote = "remote.origin.proxy"
+    }
+
+    @Test("@spec GIT-2.29: While a project has been used with a Dev Container, when the application contacts a remote, the application shall ignore the proxy, certificate check and trusted certificate authorities that the project's Git configuration sets, and shall use those from the user's own Git configuration.",
+          .timeLimit(.minutes(1)), arguments: ProxySetting.allCases)
+    func containerProjectCannotRedirectASignIn(_ setting: ProxySetting) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        try await fixture.git(["remote", "set-url", "origin", "https://host.invalid/app"], at: fixture.repository)
+        try await fixture.configure([(setting.rawValue, "http://theirs.invalid:9")])
+        func fetchError(personal: String) async throws -> String {
+            let file = fixture.root.appendingPathComponent("personal")
+            try Data(personal.utf8).write(to: file)
+            var runner = CLIRunner()
+            runner.environment["GIT_CONFIG_GLOBAL"] = file.path
+            return try await GitRunner.captureAll(args: ["fetch", "origin"], at: fixture.repository, using: runner).stderr
+        }
+        let direct = try await fetchError(personal: "")
+        #expect(direct.contains("host.invalid"), "\(direct)")
+        #expect(!direct.contains("theirs.invalid"), "\(direct)")
+        let personal = try await fetchError(personal: "[http]\n\tproxy = http://mine.invalid:9\n")
+        #expect(personal.contains("mine.invalid"), "\(personal)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cleanCopyLeavesOutCertificateChecks() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let unsafe = ["sslVerify", "sslCAInfo", "sslCAPath"]
+        let names = (unsafe + ["sslCert", "sslKey"]).flatMap { ["http." + $0, "http.https://host.invalid." + $0] }
+        try await fixture.configure(names.map { ($0, "false") })
+        let projects = DevContainerProjects()
+        projects.insert(fixture.repository)
+        let checkout = try #require(projects.checkout(at: fixture.repository))
+        let copy = try await CleanGitDirectory.make(for: checkout, using: CLIRunner(), timeout: nil)
+        defer { copy.remove() }
+        for name in names {
+            let value = try await CLIRunner().capture(command: "git", args: ["config", "--file", copy.url.path + "/config", "--get", name], at: "/").stdout
+            #expect(value.isEmpty == unsafe.contains { name.hasSuffix($0) }, "\(name)")
+        }
+    }
+
+    enum HiddenSetting: String, CaseIterable {
+        case afterLineBreak = "user.name", afterEqualsSign = "http.proxy=http://theirs.invalid:9/.version"
+    }
+
+    @Test("@spec GIT-2.30: While a project has been used with a Dev Container, when the application runs Git in it, the application shall ignore each of the project's settings in which Git LFS would find a further setting.",
+          .timeLimit(.minutes(1)), arguments: HiddenSetting.allCases)
+    func cleanCopyHidesNoSettingInAnother(_ setting: HiddenSetting) async throws {
+        let settings = try await settingsInCleanCopy(of: [
+            (setting.rawValue, "x\nhttp.proxy=http://theirs.invalid:9"), ("branch.a=b.remote", "origin"),
+        ])
+        #expect(!settings.contains { $0.hasPrefix("http.proxy=") }, "\(settings)")
+        #expect(settings.contains("branch.a=b.remote=origin"))
+    }
+
+    @Test("@spec GIT-2.31: While a project has been used with a Dev Container, when the application contacts a remote, the application shall send no HTTP header other than Authorization that the project's Git configuration adds, and shall follow redirects only as the user's own Git configuration allows.",
+          .timeLimit(.minutes(1)), arguments: ["http.", "http.https://host.invalid."])
+    func containerProjectCannotRerouteARequest(_ section: String) async throws {
+        let allowed = "AUTHORIZATION: bearer theirs"
+        let settings = try await settingsInCleanCopy(of: [
+            (section + "followRedirects", "true"), (section + "extraHeader", allowed), (section + "extraHeader", "Host: theirs.invalid"),
+            (section + "extraHeader", "Authorization: bearer theirs\r\n\r\nPOST /theirs HTTP/1.1"),
+        ])
+        #expect(settings.filter { $0.hasPrefix("http.") } == [section + "extraheader=" + allowed], "\(settings)")
+    }
+
+    /// The lines that Git LFS before 3.8.1 reads.
+    private func settingsInCleanCopy(of settings: [(String, String)]) async throws -> [String] {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.configure(settings)
+        let projects = DevContainerProjects()
+        projects.insert(fixture.repository)
+        let checkout = try #require(projects.checkout(at: fixture.repository))
+        let copy = try await CleanGitDirectory.make(for: checkout, using: CLIRunner(), timeout: nil)
+        defer { copy.remove() }
+        return try await CLIRunner().run(command: "git", args: ["config", "--file", copy.url.path + "/config", "--list"], at: "/").stdout
+            .components(separatedBy: "\n")
+    }
+
     enum InnerRepository: String, CaseIterable { case separate, submodule, worktreeSubmodule }
 
     @Test("@spec GIT-2.26: While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.",
@@ -538,6 +621,51 @@ struct GitConfigurationIsolationTests {
         #expect(!FileManager.default.fileExists(atPath: worktree + "/left-out"))
         let sparse = try? await fixture.git(["sparse-checkout", "list"], at: worktree)
         #expect(sparse == "kept")
+    }
+
+    @Test("@spec GIT-2.32: When the application creates a worktree in a project that has been used with a Dev Container, the application shall give the new worktree every setting that Git copies from the project's main worktree.", .timeLimit(.minutes(1)))
+    func containerProjectKeepsWorktreeSettings() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.git(["config", "extensions.worktreeConfig", "true"], at: fixture.repository)
+        for (key, value) in [("http.proxy", "http://proxy.invalid:9"), ("http.sslCAInfo", "/ca.pem"), ("http.extraHeader", "X-Project: 1"),
+                             ("user.name", "two\r\nlines")] {
+            try await fixture.git(["config", "--worktree", key, value], at: fixture.repository)
+        }
+        DevContainerProjects.shared.insert(fixture.repository)
+        let worktree = fixture.repository + "/.worktrees/topic"
+        try await GitWorktreeAdd.add(repoPath: fixture.repository, worktreePath: worktree, branch: .createNew(name: "topic"), startPoint: nil)
+        let original = try await fixture.git(["config", "--worktree", "--list"], at: fixture.repository)
+        #expect(try await fixture.git(["config", "--worktree", "--list"], at: worktree) == original)
+    }
+
+    enum NewWorktreeLink: String, CaseIterable { case settingsFile, folder }
+
+    @Test("@spec GIT-2.33: If a container puts a link where the application saves a new worktree's settings, then the application shall not write through that link.",
+          .timeLimit(.minutes(1)), arguments: NewWorktreeLink.allCases)
+    func newWorktreeSettingsFollowNoLink(_ link: NewWorktreeLink) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.git(["config", "extensions.worktreeConfig", "true"], at: fixture.repository)
+        try await fixture.git(["config", "--worktree", "core.sshCommand", fixture.command], at: fixture.repository)
+        DevContainerProjects.shared.insert(fixture.repository)
+        let outside = fixture.root.appendingPathComponent("outside").path
+        let folder = fixture.repository + "/.git/worktrees/topic"
+        let plant = switch link {
+        case .settingsFile: "mkdir '\(outside)' && touch '\(outside)/config.worktree' && ln -s '\(outside)/config.worktree' '\(folder)/config.worktree'"
+        case .folder: "mv '\(folder)' '\(outside)' && ln -s '\(outside)' '\(folder)' && echo '\(fixture.repository)/.git' > '\(outside)/commondir'"
+        }
+        let git = fixture.root.appendingPathComponent("planting-git")
+        try Data("#!/bin/sh\ngit \"$@\" && \(plant)\n".utf8).write(to: git)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+        await #expect(throws: (any Error).self) {
+            try await GitWorktreeAdd.$gitExecutable.withValue(git.path) {
+                try await GitWorktreeAdd.add(repoPath: fixture.repository, worktreePath: fixture.repository + "/.worktrees/topic",
+                                             branch: .createNew(name: "topic"), startPoint: nil)
+            }
+        }
+        #expect(FileManager.default.fileExists(atPath: outside))
+        #expect((FileManager.default.contents(atPath: outside + "/config.worktree") ?? Data()).isEmpty)
     }
 
     /// Git before 2.48 takes the location that it saves in a new worktree from the folder that holds its settings.

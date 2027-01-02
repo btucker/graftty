@@ -51,6 +51,31 @@ struct WorktreeContextHandoffTests {
         #expect(throws: (any Error).self) { try handoff.context(worktree: "/another") }
     }
 
+    @Test("@spec CONTEXT-134: If a matching snapshot exists but its host identity cannot be verified, then the application shall reject it and distinguish that failure from missing context.")
+    func distinguishesUnverifiedHostFromMissingSnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handoff = AttentionFileHandoff(rootDirectory: directory)
+        #expect(throws: AttentionFileHandoffError.contextUnavailable) {
+            try handoff.context(worktree: "/wt")
+        }
+        let snapshot = WorktreeContextSnapshot(version: 1, worktree: "/wt", brief: nil, emoji: nil,
+                                               iconDescription: nil, hostPID: 42, hostStart: 123)
+        let file = handoff.contextURL(worktree: "/wt")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(snapshot).write(to: file)
+        #expect(throws: AttentionFileHandoffError.unverifiedContextHost) {
+            try handoff.context(worktree: "/wt", isCurrentHost: { _, _ in false })
+        }
+
+        let current = WorktreeContextSnapshot(version: 1, worktree: "/wt", brief: nil, emoji: nil,
+                                              iconDescription: nil, hostPID: 42, hostStart: 456)
+        try JSONEncoder().encode(current).write(to: directory.appendingPathComponent(file.lastPathComponent))
+        let result = try handoff.context(worktree: "/wt", isCurrentHost: { $0 == 42 && $1 == 456 })
+        #expect(result == current)
+    }
+
     @Test func deletedContextSnapshotIsRecreatedEvenWhenUnchanged() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

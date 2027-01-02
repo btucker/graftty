@@ -21,7 +21,7 @@ public struct Attention: Codable, Sendable, Equatable {
     var waitForBatch: Bool?
 
     struct PromptCall: Codable, Sendable, Equatable {
-        let toolCall: String?
+        var toolCall: String?
         var promptID: UUID?
         var reason: AgentHookAttentionReason?
         var text: String
@@ -32,6 +32,15 @@ public struct Attention: Codable, Sendable, Equatable {
     private var promptCalls: [PromptCall]?
     /// Stands for the calls that Codex's app server reports without naming them.
     static let codexServerCall = "codex-app-server"
+
+    private static let chatCallPrefix = "chat:"
+    /// Stands for a request that a Claude in Chat made to its helper.
+    static func chatCall(_ requestID: String) -> String { chatCallPrefix + requestID }
+
+    static func isChatCall(_ toolCall: String?) -> Bool { toolCall?.hasPrefix(chatCallPrefix) == true }
+
+    var chatCalls: [String] { openCalls.compactMap(\.toolCall).filter(Self.isChatCall) }
+    var waitsOutsideChat: Bool { openCalls.contains { !Self.isChatCall($0.toolCall) } }
 
     func waits(forCall toolCall: String) -> Bool { openCalls.contains { $0.toolCall == toolCall } }
 
@@ -88,7 +97,8 @@ public struct Attention: Codable, Sendable, Equatable {
             let remaining = calls.filter { call in
                 guard call.askedAt <= date else { return true }
                 switch end {
-                case .all: return false
+                case .processEnded: return false
+                case .all: return Self.isChatCall(call.toolCall)
                 case .toolCall(let toolCall): return call.toolCall != toolCall || call.waitForBatch == true
                 }
             }
@@ -99,6 +109,20 @@ public struct Attention: Codable, Sendable, Equatable {
             kept.text = latest.text
             return kept
         }
+    }
+
+    /// Puts the helper's name for a request in place of the hook's. Nil when no hook raised it.
+    func naming(_ chatCall: String, reason: AgentHookAttentionReason, where isOwned: (Attention) -> Bool) -> Attention? {
+        var items = openItems
+        for index in items.indices where items[index].source == .agentStop && isOwned(items[index]) {
+            var calls = items[index].openCalls
+            guard let call = calls.lastIndex(where: { !Self.isChatCall($0.toolCall) && ($0.reason ?? reason) == reason }) else { continue }
+            calls[call].toolCall = chatCall
+            calls[call].waitForBatch = nil
+            items[index].promptCalls = calls
+            return Self.showing(items)
+        }
+        return nil
     }
 
     private func updatingItems(_ update: (Attention) -> Attention?) -> Attention? {
@@ -136,7 +160,9 @@ public struct Attention: Codable, Sendable, Equatable {
     private mutating func addCalls(of request: Attention) {
         var calls = openCalls
         for asked in request.openCalls {
-            if let index = calls.firstIndex(where: { $0.toolCall == asked.toolCall }) {
+            if let index = calls.firstIndex(where: {
+                $0.toolCall == asked.toolCall || (asked.promptID != nil && $0.promptID == asked.promptID)
+            }) {
                 if Self.repeats(asked, calls[index]) { calls[index].waitForBatch = true }
                 if asked.askedAt >= calls[index].askedAt {
                     calls[index].text = asked.text

@@ -29,7 +29,7 @@ struct StandInClaude {
             id=${line#*'"request_id":"'}; id=${id%%'"'*}
             kind=${line#*'"subtype":"'}; kind=${kind%%'"'*}
             answer='{}'; [ -e "answer.$kind" ] && answer=$(cat "answer.$kind")
-            [ -e mute ] || printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$answer";;
+            [ -e mute ] || [ -e "mute.$n" ] || printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$answer";;
         esac
     done
     kill $!

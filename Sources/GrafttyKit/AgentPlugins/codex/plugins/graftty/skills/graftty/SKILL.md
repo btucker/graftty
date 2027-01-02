@@ -12,10 +12,11 @@ Send only what changed.
 Read `graftty context show --json` at session start or after losing context.
 The private file snapshot also verifies that the owning host supports updates.
 Run it from your worktree, and combine it with your other startup reads.
-If it says the host has not published support, continue your task and try once
-more at the end of the turn. Do not submit the new shape, explore `--help`,
-or switch to the legacy `graftty attention report --stdin`, which is only for
-old integrations.
+If the snapshot is missing, unreadable, or unverifiable, or an older CLI says
+the host has not published support, continue your task and retry the read
+once at the end of the turn. Until the read succeeds, do not submit updates,
+explore `--help`, or switch to the legacy `graftty attention report --stdin`,
+which is only for old integrations.
 
 Publish the first context as soon as you understand the task and why it
 matters, before starting long work. Include `purpose` and `now` on first use:

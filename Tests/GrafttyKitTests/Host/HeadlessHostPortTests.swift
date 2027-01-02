@@ -4,17 +4,22 @@ import Testing
 import GrafttyProtocol
 
 @MainActor
-private final class PortHostTerminalFake: HostTerminalDriver {
+final class PortHostTerminalFake: HostTerminalDriver {
     var live: Set<String> = []
     var inventory: ZmxLauncher.SessionInventory?
     var sessionsCallCount = 0
     var inventoryCallCount = 0
+    var duringInventory: (() async throws -> Void)?
     func sessions() async throws -> Set<String> {
         sessionsCallCount += 1
         return live
     }
     func sessionInventory() async throws -> ZmxLauncher.SessionInventory? {
         inventoryCallCount += 1
+        if let action = duringInventory {
+            duringInventory = nil
+            try await action()
+        }
         return inventory
     }
     func start(_ configuration: ZmxSpawnConfiguration) async throws { live.insert(configuration.sessionName) }
@@ -104,6 +109,50 @@ struct HeadlessHostPortTests {
         #expect(terminals.inventoryCallCount == 2)
         #expect(terminals.sessionsCallCount == 0)
         #expect(runtime.snapshot().first?.portBindings?[session]?.isEmpty != false)
+    }
+
+    @Test func pageFindsTheServerOfAPaneThatOpenedDuringARefresh() async throws {
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("ports-page-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let second = root.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        let config = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let state = AppState(repos: [RepoEntry(path: root.path, displayName: "project", worktrees: [
+            WorktreeEntry(path: root.path, branch: "main"), WorktreeEntry(path: second.path, branch: "second"),
+        ])])
+        let scanner = PortScanner(runner: StubLsofRunner(output: "node 456 user 3u IPv4 0x0 0t0 TCP 127.0.0.1:4000 (LISTEN)"), walker: StubProcessTreeWalker(result: []))
+        let terminals = PortHostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state, portScanner: scanner)
+        let first = try await runtime.openWorktree(root.path)
+        terminals.inventory = ZmxLauncher.SessionInventory(sessions: [first], pids: [first: 123])
+        terminals.duringInventory = {
+            let session = try await runtime.openWorktree(second.path)
+            terminals.inventory = ZmxLauncher.SessionInventory(sessions: [first, session], pids: [first: 123, session: 456])
+        }
+        await runtime.refreshPortBindings()
+
+        #expect(await runtime.worktreeListeners.find(second.path)?.bindings.map(\.port) == [4000])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func pageFindsAPaneWhoseShellStartedAfterTheRunningRefresh() async throws {
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent("ports-late-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let config = HostConfiguration(stateDirectory: root, runtimeDirectory: root.appendingPathComponent("run"), zmxExecutable: URL(fileURLWithPath: "/bin/true"))
+        let state = AppState(repos: [RepoEntry(path: root.path, displayName: "project", worktrees: [WorktreeEntry(path: root.path, branch: "main")])])
+        let scanner = PortScanner(runner: StubLsofRunner(output: "node 456 user 3u IPv4 0x0 0t0 TCP 127.0.0.1:4000 (LISTEN)"), walker: StubProcessTreeWalker(result: []))
+        let terminals = PortHostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: config, terminals: terminals, initialState: state, portScanner: scanner)
+        let session = try await runtime.openWorktree(root.path)
+        terminals.inventory = ZmxLauncher.SessionInventory(sessions: [session], pids: [:])
+        var lookup: Task<[UInt16]?, Never>?
+        terminals.duringInventory = {
+            lookup = Task { await runtime.worktreeListeners.find(root.path)?.bindings.map(\.port) }
+            while runtime.portScanWaiters.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+            terminals.duringInventory = { terminals.inventory = ZmxLauncher.SessionInventory(sessions: [session], pids: [session: 456]) }
+        }
+        await runtime.refreshPortBindings()
+        #expect(await lookup?.value == [4000])
     }
 
     @Test func logPIDCacheHandlesPartialLineWritesAndRemovals() throws {

@@ -192,7 +192,7 @@ struct ContextShow: ParsableCommand {
 
     static func read(worktree: String, handoff: AttentionFileHandoff) throws -> WorktreeContextSnapshot {
         do { return try handoff.context(worktree: worktree) } catch {
-            throw ValidationError("the owning host has not published context-update support; relaunch the updated Graftty app and start a turn, then retry")
+            throw ValidationError(AttentionFileHandoff.contextReadMessage(for: error))
         }
     }
 }

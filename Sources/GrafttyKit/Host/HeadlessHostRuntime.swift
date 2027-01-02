@@ -575,6 +575,7 @@ public final class HeadlessHostRuntime {
         displayOwnershipStore?.removeWorktree(atPath: path)
         previewReload.stop(worktreePath: path)
         await previewStore.worktreeRemoved(path)
+        WorktreePageAccessStore.shared.removeWorktree(path)
         if let repo = state.repo(forWorktreePath: repo.path) {
             TeamMembershipEvents.fireLeft(repo: repo, leaverBranch: worktree.branch, leaverPath: path,
                 reason: .removed, dispatcher: controlPlatform.teamEventDispatcher)

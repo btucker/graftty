@@ -34,6 +34,8 @@ struct SSHHostSessionConfiguration: Sendable {
     var agentChatOpener: AgentChatChannelHandler.Opener? = nil
     var agentLinkRows: AgentLinkRows? = nil
     var agentLinkRelay: AgentLinkRelay? = nil
+    var worktreeListeners: WorktreeListeners? = nil
+    var pageAccesses = WorktreePageAccessStore.shared
     var inviteEnrollment: InviteEnrollment? = nil
     let ownershipStore: SessionDisplayOwnershipStore
     let ownershipBroadcaster: DisplayOwnershipBroadcaster
@@ -83,6 +85,13 @@ struct SSHHostSessionConfiguration: Sendable {
             enroll: scope == nil ? inviteEnrollment : nil,
             onEnrollmentPending: onEnrollmentPending,
             inboundChildChannelInitializer: { child, type in
+                if case .directTCPIP(let destination) = type,
+                   let page = WorktreePageAccess.parse(target: destination.targetHost) {
+                    guard scope == nil, managementAllowed() else {
+                        return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
+                    }
+                    return connectPage(page.access, host: page.host, port: destination.targetPort, child: child, currentPeer: currentPeer)
+                }
                 if case .directTCPIP(let destination) = type {
                     guard let peer = peerBox.peer,
                           peerBox.browserTunnelAllowed(host: destination.targetHost, port: destination.targetPort),
@@ -100,7 +109,8 @@ struct SSHHostSessionConfiguration: Sendable {
                               SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
                             throw SSHHostSessionError.unsupportedChannelType
                         }
-                    }.flatMap { SSHTCPBridge.connect(host: host, port: port, channel: child) }
+                        return BrowserTunnelApprovalStore.shared.listeningHost(deviceID: peer.id, host: host, port: port) ?? host
+                    }.flatMap { SSHTCPBridge.connect(host: $0, port: port, channel: child) }
                 }
                 guard case .session = type, let peer = peerBox.peer,
                       SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore, allowReplicationOnly: gitControl != nil) else {
@@ -149,6 +159,10 @@ struct SSHHostSessionConfiguration: Sendable {
                                 default:
                                     return .error(code: "forbidden", message: "Worktree management requires current permission.", forceAllowed: false, shortStatus: nil)
                                 }
+                            }
+                            if case .openResource(let worktree, let action) = request,
+                               let response = await answerPage(action, worktree: worktree, peer: peer, isCurrent: { currentPeer() == peer }) {
+                                return response
                             }
                             switch request {
                             case .connectRemoteMac, .renameRemoteMac:
@@ -387,6 +401,56 @@ struct SSHHostSessionConfiguration: Sendable {
         try pipeline.addHandler(SSHChannelDataCodec())
         try pipeline.addHandler(handler)
         try pipeline.addHandler(DirectSSHErrorHandler())
+    }
+}
+
+extension SSHHostSessionConfiguration {
+    /// `nil` if the request isn't about a page, or if this host can't find its worktrees' servers.
+    func answerPage(_ request: RemoteOpenRequest, worktree: String, peer: TrustedPeer,
+                    isCurrent: @Sendable () -> Bool) async -> WorktreeManagementResponse? {
+        guard let worktreeListeners else { return nil }
+        switch request {
+        case .openPage(let port, let host, let reusing):
+            switch await pageAccesses.open(worktree: worktree, port: port, host: host, reusing: reusing, by: peer, listeners: worktreeListeners) {
+            case .success(let access) where isCurrent(): return .openResource(.pageAccess(access))
+            case .success(let access):
+                pageAccesses.close(access.id, by: peer.id)
+                return PageRefusal.disabled.response(port: port)
+            case .failure(let refusal): return refusal.response(port: port)
+            }
+        case .checkPage(let access, let port, let host):
+            switch await pageAccesses.connect(access: access, port: port, host: host, by: peer, listeners: worktreeListeners) {
+            case .success: return isCurrent() ? .ok : PageRefusal.disabled.response(port: port)
+            case .failure(let refusal): return refusal.response(port: port)
+            }
+        case .closePage(let access):
+            pageAccesses.close(access, by: peer.id)
+            return .ok
+        case .list, .read, .port, .authenticate, .keepPort, .openOnHost:
+            return nil
+        }
+    }
+
+    func connectPage(_ access: UUID, host: String, port: Int, child: Channel,
+                     currentPeer: @escaping @Sendable () -> TrustedPeer?) -> EventLoopFuture<Void> {
+        child.eventLoop.makeFutureWithTask {
+            guard let worktreeListeners, let port = UInt16(exactly: port), let peer = currentPeer() else {
+                throw SSHHostSessionError.unsupportedChannelType
+            }
+            let connection = try await pageAccesses.connect(access: access, port: port, host: host, by: peer,
+                                                            listeners: worktreeListeners).get()
+            guard currentPeer() == peer else { throw PageRefusal.disabled }
+            return connection
+        }.flatMap { connection in
+            SSHTCPBridge.connect(host: connection.destination.host, port: port, channel: child) { end in
+                child.eventLoop.makeFutureWithTask {
+                    guard let id = await pageAccesses.attach(connection, close: end) else {
+                        throw PageRefusal.outsideWorktree
+                    }
+                    child.closeFuture.whenComplete { _ in pageAccesses.detach(id, from: connection) }
+                }
+            }
+        }
     }
 }
 

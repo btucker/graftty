@@ -55,6 +55,33 @@ struct PortScannerTests {
         #expect(await scanner.refreshedBindings(for: [id]).isEmpty)
     }
 
+    @Test func freshBindingsNeverAnswerFromAnEarlierScan() async {
+        actor Runner: LsofRunner {
+            private(set) var scans = 0
+            private var held: CheckedContinuation<Void, Never>?
+            var isHolding: Bool { held != nil }
+            func run(pids: String) async -> String? {
+                scans += 1
+                let port = scans == 1 ? 3000 : 4000
+                if scans == 1 { await withCheckedContinuation { held = $0 } }
+                return "node 1234 alice 23u IPv4 0x1 0t0 TCP 127.0.0.1:\(port) (LISTEN)"
+            }
+            func release() { held?.resume(); held = nil }
+        }
+        let runner = Runner()
+        let scanner = PortScanner(runner: runner, walker: StubProcessTreeWalker(result: []))
+        let id = PaneSlotID()
+        await scanner.registerPane(id, shellPID: 1234)
+        let earlier = Task { await scanner.tick() }
+        while !(await runner.isHolding) { await Task.yield() }
+        let waiting = (0..<40).map { _ in Task { await scanner.freshBindings(for: [id]).map(\.port) } }
+        for _ in 0..<100 { await Task.yield() }
+        await runner.release()
+        for call in waiting { #expect(await call.value == [4000]) }
+        await earlier.value
+        #expect(await runner.scans <= 3)
+    }
+
     @Test("@spec PORTS-4.6: If a pane is unregistered or its shell is replaced during a port scan, then the application shall discard that scan's obsolete bindings and shall not restore the removed registration.")
     func unregistrationDuringScanDoesNotRestorePorts() async {
         actor SuspendedRunner: LsofRunner {

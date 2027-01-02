@@ -64,6 +64,7 @@ final class AppServices {
     let prStatusStore: PRStatusStore
     let claudeSessionRegistry: ClaudeSessionRegistry
     let codexPrompts: CodexPromptMonitor
+    let claudeChatPrompts = ClaudeChatPromptMonitor()
     /// TERM-11.5: per-zmx-session remote client attach counts. Fed by the
     /// web (/ws) and SSH-over-WebRTC attach paths; consulted by Mac pane
     /// backends to scope the IOS-12.1 silent gate to multi-device sessions.
@@ -112,6 +113,7 @@ final class AppServices {
     /// the ticker outlives `startup()`. TEAM-PRESENCE-1.4.
     var presenceCleanupTicker: PollingTicker?
     var openPromptTicker: PollingTicker?
+    var claudeChatPromptTicker: PollingTicker?
     /// Sweeps worktrees that have remained stale for the full one-hour
     /// grace period. Retained here so the timer survives `startup()`.
     var staleWorktreeAutoDismissTicker: PollingTicker?

@@ -28,8 +28,9 @@ enum ClaudeTranscriptImport {
 
     private static func read(_ url: URL, _ empty: Reader) throws -> Reader {
         let lines = try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n"))
-        let takenBack = linesTakenBack(lines)
-        var reader = empty
+        var prompts = Prompts(), reader = empty
+        for line in lines { if let row = row(line) { prompts.add(row) } else { prompts.skip() } }
+        let takenBack = prompts.rowsTakenBack
         for (number, line) in lines.enumerated() where !takenBack.contains(number) {
             if let row = row(line) { reader.read(row) }
         }
@@ -38,42 +39,78 @@ enum ClaudeTranscriptImport {
         return reader
     }
 
-    private static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
+    static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
         (try? JSONSerialization.jsonObject(with: Data(line))) as? ClaudeStreamDecoder.JSON
     }
 
     /// When the user goes back, Claude leaves the later rows in the file and goes on from an earlier one. So only
     /// the prompts on the way back from the last prompt count. Every other row belongs to the prompt that it follows.
-    private static func linesTakenBack(_ lines: [Data]) -> IndexSet {
-        var promptOfRow: [String: Int] = [:], promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
-        var current: Int?, last: Int?
-        for (number, line) in lines.enumerated() {
-            guard let row = row(line), let id = row["uuid"] as? String, row["isSidechain"] as? Bool != true else { continue }
-            var prompt = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
-            let blocks = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"] as? [ClaudeStreamDecoder.JSON] ?? []
-            if row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
+    struct Prompts {
+        /// Nil for a row before the first prompt.
+        private var promptOfRow: [String: Int?] = [:]
+        private var promptBefore: [Int: Int] = [:], followers: [Int: IndexSet] = [:]
+        private var current: Int?, last: Int?, count = 0
+
+        mutating func skip() { count += 1 }
+
+        /// False when the user went back before they sent this row.
+        @discardableResult
+        mutating func add(_ row: ClaudeStreamDecoder.JSON) -> Bool {
+            let number = count
+            count += 1
+            guard let id = row["uuid"] as? String, row["isSidechain"] as? Bool != true else { return true }
+            var prompt: Int? = (row["parentUuid"] as? String).flatMap { promptOfRow[$0] } ?? current
+            var goesOn = true
+            if Self.isPrompt(row) {
+                goesOn = prompt == last
                 promptBefore[number] = prompt
                 prompt = number
                 last = number
             }
-            promptOfRow[id] = prompt
+            promptOfRow.updateValue(prompt, forKey: id)
             if let prompt { followers[prompt, default: []].insert(number) }
             current = prompt
+            return goesOn
         }
-        while let prompt = last {
-            followers[prompt] = nil
-            last = promptBefore[prompt]
+
+        /// Claude also writes to itself, for example about each picture that it reads.
+        private static func isPrompt(_ row: ClaudeStreamDecoder.JSON) -> Bool {
+            let content = (row["message"] as? ClaudeStreamDecoder.JSON)?["content"], blocks = content as? [ClaudeStreamDecoder.JSON] ?? []
+            guard row["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) else { return false }
+            return row["isMeta"] as? Bool != true
+                || ClaudeStreamDecoder.bringsNews(ClaudeStreamDecoder.origin(of: content as? String ?? "", row["origin"]))
         }
-        return followers.values.reduce(into: []) { $0.formUnion($1) }
+
+        var rowsTakenBack: IndexSet {
+            var gone = followers, prompt = last
+            while let kept = prompt {
+                gone[kept] = nil
+                prompt = promptBefore[kept]
+            }
+            return gone.values.reduce(into: []) { $0.formUnion($1) }
+        }
     }
 
-    private struct Reader {
+    /// A tool call without a result yet.
+    struct OpenCall {
+        let id: String
+        let name: String
+        let input: ClaudeStreamDecoder.JSON
+        let rowID: String?
+    }
+
+    /// Takes the rows one by one, so it can also follow a transcript that grows.
+    struct Reader {
         typealias JSON = ClaudeStreamDecoder.JSON
 
         private(set) var events: [ConversationEvent] = []
         private(set) var modes: [String] = []
+        private(set) var openCalls: [OpenCall] = []
+        var names: [String: String]
+        /// Since when a background task can still run. Nil when nothing tells.
+        var tasksCanRunSince: Date?
+        private var runningTasks: Set<String> = []
         private let isSubagent: Bool
-        private let names: [String: String]
         private var decoder = ClaudeStreamDecoder()
         private var ending: JSON = ["terminal_reason": cutOff]
         private var folder: String?
@@ -86,6 +123,17 @@ enum ClaudeTranscriptImport {
         }
 
         var detail: String? { decoder.detail }
+        var isInTurn: Bool { decoder.isInTurn }
+
+        /// The ID that Claude gives the message in this row.
+        static func messageID(of row: JSON) -> String? {
+            ((row["attachment"] as? JSON)?["source_uuid"] ?? row["uuid"]) as? String
+        }
+
+        mutating func takeEvents() -> [ConversationEvent] {
+            defer { events = [] }
+            return events
+        }
 
         mutating func read(_ row: JSON) {
             let isForClaudeOnly = ["isCompactSummary", "isVisibleInTranscriptOnly"].contains { row[$0] as? Bool == true }
@@ -108,6 +156,7 @@ enum ClaudeTranscriptImport {
         }
 
         mutating func endTurn() {
+            openCalls = []
             var result = ending
             result["type"] = "result"
             result["timestamp"] = lastTimestamp
@@ -117,11 +166,19 @@ enum ClaudeTranscriptImport {
         }
 
         /// Claude doesn't save that it left a task behind.
-        mutating func endBackgroundTasks() { feed(["type": "system", "subtype": "background_tasks_changed", "tasks": [JSON]()]) }
+        mutating func endBackgroundTasks() {
+            feed(["type": "system", "subtype": "background_tasks_changed", "tasks": runningTasks.map { ["task_id": $0] }])
+        }
 
-        private var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
+        private func canRun(_ row: JSON) -> Bool {
+            guard let tasksCanRunSince else { return false }
+            return ClaudeStreamDecoder.date(row["timestamp"]).map { $0 >= tasksCanRunSince } ?? true
+        }
 
-        private mutating func feed(_ message: JSON) { events += decoder.decode(message) }
+        /// Whether the last row can be the end of a turn.
+        var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
+
+        mutating func feed(_ message: JSON) { events += decoder.decode(message) }
 
         private mutating func user(_ row: JSON) {
             let content = (row["message"] as? JSON)?["content"], blocks = content as? [JSON] ?? []
@@ -144,6 +201,21 @@ enum ClaudeTranscriptImport {
                 row["message"] = ["content": blocks.map { $0.merging(["wasDenied": true]) { $1 } }]
             }
             feed(row)
+            let ids = blocks.compactMap { $0["tool_use_id"] as? String }
+            let failed = blocks.filter { $0["is_error"] as? Bool == true }.compactMap { $0["tool_use_id"] as? String }
+            // Claude saves no news of a task that it stopped itself.
+            let stopped = openCalls.filter { $0.name == "TaskStop" && ids.contains($0.id) && !failed.contains($0.id) }
+                .compactMap { $0.input["task_id"] as? String }
+            openCalls.removeAll { ids.contains($0.id) }
+            if !runningTasks.isDisjoint(with: stopped) {
+                runningTasks.subtract(stopped)
+                endBackgroundTasks()
+            }
+            let result = row["toolUseResult"] as? JSON
+            let task = result?["backgroundTaskId"] ?? (result?["isAsync"] as? Bool == true ? result?["agentId"] : nil)
+            guard let task = task as? String, canRun(row) else { return }
+            runningTasks.insert(task)
+            feed(["type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": ids.first as Any, "is_backgrounded": true])
         }
 
         /// A message that Claude took during a turn.
@@ -156,7 +228,7 @@ enum ClaudeTranscriptImport {
             let origin = isTask ? (attachment["origin"] as? JSON ?? [:]).merging(["kind": "task-notification"]) { $1 } : ClaudeStreamDecoder.origin(of: text, attachment["origin"])
             let isMeta = [row, attachment].contains { $0["isMeta"] as? Bool == true }
             guard !isMeta || ClaudeStreamDecoder.bringsNews(origin) else { return }
-            take(row, id: attachment["source_uuid"] ?? row["uuid"], text, content: prompt, origin: origin)
+            take(row, id: Self.messageID(of: row), text, content: prompt, origin: origin)
         }
 
         private mutating func take(_ row: JSON, id: Any?, _ text: String, content: Any?, origin: JSON?) {
@@ -179,6 +251,10 @@ enum ClaudeTranscriptImport {
             message["tool_use_id"] = value("tool-use-id")
             message["status"] = value("status")
             message["timestamp"] = row["timestamp"]
+            if let task = message["task_id"] as? String {
+                let goesOn = message["status"] == nil && canRun(row)
+                if goesOn { runningTasks.insert(task) } else { runningTasks.remove(task) }
+            }
             feed(message)
         }
 
@@ -187,7 +263,13 @@ enum ClaudeTranscriptImport {
             row["supersedes"] = row["supersedesUuids"]
             feed(row)
             let message = row["message"] as? JSON
-            let last = (message?["content"] as? [JSON])?.last
+            let blocks = message?["content"] as? [JSON] ?? [], last = blocks.last
+            let takenBack = row["supersedesUuids"] as? [String] ?? []
+            openCalls.removeAll { $0.rowID.map(takenBack.contains) ?? false }
+            for block in blocks where block["type"] as? String == "tool_use" {
+                guard let id = block["id"] as? String else { continue }
+                openCalls.append(.init(id: id, name: block["name"] as? String ?? "tool", input: block["input"] as? JSON ?? [:], rowID: row["uuid"] as? String))
+            }
             if row["isApiErrorMessage"] as? Bool == true {
                 ending = ["terminal_reason": "api_error", "is_error": true]
                 ending["result"] = last?["text"]

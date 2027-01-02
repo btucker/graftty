@@ -171,7 +171,10 @@ enum ConversationTerminalText {
             case 0 ..< 16: return .palette(numbers[1])
             case 16 ..< 232:
                 let value = numbers[1] - 16
-                let parts = [value / 36, value / 6 % 6, value % 6].map { UInt8($0 == 0 ? 0 : 55 + $0 * 40) }
+                let levels = [value / 36, (value / 6) % 6, value % 6]
+                let parts = levels.map { level -> UInt8 in
+                    level == 0 ? 0 : UInt8(55 + level * 40)
+                }
                 return .rgb(parts[0], parts[1], parts[2])
             case 232 ..< 256:
                 let gray = UInt8(8 + (numbers[1] - 232) * 10)

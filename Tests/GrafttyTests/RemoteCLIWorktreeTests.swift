@@ -213,7 +213,7 @@ struct RemoteCLIWorktreeTests {
         guard case .error = response else { Issue.record("Missing project succeeded"); return }
     }
 
-    @Test("@spec AGENT-5.15: If a remote worktree RPC exceeds its transport deadline, then the application shall tell the CLI to retry the same operation within its requested timeout rather than report a terminal creation failure.")
+    @Test("@spec AGENT-5.15: If a remote worktree creation RPC exceeds its transport deadline, then the application shall tell the CLI to retry the same operation within its requested timeout rather than report a terminal creation failure.")
     func transportTimeoutIsRetryable() async throws {
         let router = RemoteTeamRouter()
         router.register(deviceID: .init(value: "remote"), connectionID: UUID(), label: "Remote") { _ in
@@ -225,6 +225,20 @@ struct RemoteCLIWorktreeTests {
             #"{"type":"worktree_create_retry","operation_id":"op-1"}"#.utf8))
         #expect(response == expected)
         #expect(try JSONDecoder().decode(ResponseMessage.self, from: JSONEncoder().encode(response)) == response)
+    }
+
+    @Test("A timed-out status RPC cannot confirm pending work")
+    func statusTimeoutIsUnavailable() async throws {
+        let router = RemoteTeamRouter()
+        router.register(deviceID: .init(value: "runner"), connectionID: UUID(), label: "Runner") { _ in
+            throw TeamRPCSession.SessionError.timedOut
+        }
+        let response = await router.worktree(target: "Runner", request: .status(operationID: "op-1"), repos: [])
+        guard case .worktreeStatusUnavailable("op-1", let message) = response else {
+            Issue.record("Expected unavailable status"); return
+        }
+        #expect(message.contains("graftty worktree status 'op-1' --remote 'runner'"))
+        #expect(message.contains("Do not launch again"))
     }
 
     @Test("Source origin lookup can reconnect without dispatching to the stale connection")
@@ -253,7 +267,7 @@ struct RemoteCLIWorktreeTests {
         #expect(status.state == .ready)
     }
 
-    @Test("@spec AGENT-5.13: If a remote worktree request has an unknown or ambiguous Mac target, then the application shall reject it; once dispatched, retries shall remain pinned to that device even if its label is reused.")
+    @Test("@spec AGENT-5.13: If a remote worktree request has an unknown or ambiguous host target, then the application shall reject it; once dispatched, retries shall remain pinned to that device even if its label is reused.")
     func targetSelectionAndRetryPinning() async throws {
         let router = RemoteTeamRouter()
         let request = RemoteWorktreeRequest.create(creation(project: "app"))

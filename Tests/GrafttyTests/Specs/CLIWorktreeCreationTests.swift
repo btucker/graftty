@@ -192,7 +192,7 @@ struct CLIWorktreeCreationTests {
         store.discardBaseCapture(operationID: "create")
     }
 
-    @Test("@spec AGENT-5.10: When `graftty worktree add --remote <Mac>` is invoked, the CLI shall accept a connected Mac name or device ID and an optional destination project, alongside the existing branch and agent launch options.")
+    @Test("@spec AGENT-5.10: When `graftty worktree add --remote <host>` is invoked, the CLI shall accept a connected host name or device ID and an optional destination project, alongside the existing branch and agent launch options.")
     func remoteCreationOptions() throws {
         _ = try WorktreeAdd.parse(["fix", "--remote", "Studio", "--agent", "codex"])
         _ = try WorktreeAdd.parse(["fix", "--remote", "Laptop", "--project", "/src/other", "--base", "main"])
@@ -278,6 +278,72 @@ struct CLIWorktreeCreationTests {
         #expect(throws: (any Error).self) { _ = try WorktreeAdd.parse(["fix", "--project", " "]) }
     }
 
+    @Test("@spec AGENT-5.51: If a remote worktree status lookup is unconfirmed, then the CLI shall report unavailable in text and JSON with the operation ID and a safe status command, reserving pending for confirmed setup or creation.")
+    func remoteStatusOutput() throws {
+        let id = "op-1"
+        func output(_ response: ResponseMessage, json: Bool) throws -> String {
+            let command = try WorktreeStatus.parse([id, "--remote", "Runner's host"] + (json ? ["--json"] : []))
+            var lines: [String] = []
+            try command.run(send: { request in
+                #expect(request == .remoteWorktree(target: "Runner's host", request: .status(operationID: id)))
+                return response
+            }, writeLine: { lines.append($0) })
+            return try #require(lines.first)
+        }
+        func fields(_ response: ResponseMessage) throws -> [String: String] {
+            try JSONDecoder().decode([String: String].self, from: Data(output(response, json: true).utf8))
+        }
+
+        let legacy = ResponseMessage.worktreeCreateRetry(operationID: id)
+        let text = try output(legacy, json: false)
+        #expect(text.contains("unavailable"))
+        #expect(text.contains(#"graftty worktree status 'op-1' --remote 'Runner'\''s host'"#))
+        let result = try fields(legacy)
+        #expect(result["state"] == "unavailable")
+        #expect(result["operation_id"] == id)
+        #expect(result["message"]?.contains("graftty worktree status") == true)
+
+        let unavailable = ResponseMessage.worktreeStatusUnavailable(operationID: id, message: "Check op-1 on the host")
+        #expect(try fields(unavailable) == ["state": "unavailable", "operation_id": id, "message": "Check op-1 on the host"])
+        #expect(try output(unavailable, json: false) == "unavailable  Check op-1 on the host")
+        let setup = ResponseMessage.worktreeSetupPending(operationID: id)
+        #expect(try fields(setup) == ["state": "pending", "operation_id": id])
+        #expect(try output(setup, json: false).hasPrefix("pending  "))
+
+        let pending = WorktreeCreateStatus(operationID: id, state: .pending, worktreePath: "/repo/fix", messageAddress: "/repo/fix")
+        #expect(try fields(.worktreeCreate(pending))["state"] == "pending")
+        #expect(try output(.worktreeCreate(pending), json: false) == "pending  worktree=/repo/fix")
+    }
+
+    @Test("A lost control socket response leaves remote status unconfirmed")
+    func remoteStatusSocketTimeout() throws {
+        let command = try WorktreeStatus.parse(["op-1", "--remote", "Runner", "--json"])
+        var lines: [String] = []
+        #expect(throws: ExitCode(1)) {
+            try command.run(send: { _ in throw CLIError.socketTimeout }, writeLine: { lines.append($0) })
+        }
+        let result = try JSONDecoder().decode([String: String].self, from: Data(lines.joined().utf8))
+        #expect(result["state"] == "unavailable")
+        #expect(result["operation_id"] == "op-1")
+        #expect(result["message"]?.contains("graftty worktree status 'op-1' --remote 'Runner'") == true)
+    }
+
+    @Test("Remote --wait retries only status while the host is unavailable")
+    func remoteWaitRetriesLookup() throws {
+        let request = NotificationMessage.remoteWorktree(target: "Runner", request: .status(operationID: "op-1"))
+        let ready = ResponseMessage.worktreeCreate(.init(operationID: "op-1", state: .ready,
+            worktreePath: "/repo/fix", messageAddress: "/repo/fix"))
+        var attempts = 0
+        let result = try WorktreeAdd.sendRequestRetryingTimeout(request, operationID: "op-1",
+            deadline: .distantFuture, send: { message in
+                #expect(message == request)
+                attempts += 1
+                return attempts == 1 ? .worktreeStatusUnavailable(operationID: "op-1", message: "Timeout") : ready
+            }, sleep: { _ in })
+        #expect(result == ready)
+        #expect(attempts == 2)
+    }
+
     @Test("Remote transport retries retain the exact request and obey the CLI deadline")
     func remoteTransportRetryDeadline() throws {
         let retry = try JSONDecoder().decode(ResponseMessage.self, from: Data(
@@ -302,6 +368,25 @@ struct CLIWorktreeCreationTests {
                 deadline: .distantPast, send: { _ in retry }, sleep: { _ in }, writeError: { errors.append($0) })
         }
         #expect(errors.first?.contains("may still finish") == true)
+        #expect(errors.first?.contains("graftty worktree status 'op-123' --remote 'Studio'") == true)
+    }
+
+    @Test("A lost launch reply followed by a stopped app retains the lookup command")
+    func stoppedAppAfterLostReply() throws {
+        let command = try WorktreeAdd.parse(["fix", "--remote", "Runner"])
+        let request = command.creationRequest(callerWorktree: "/repo", names: ("fix", "fix"),
+            agentRuntime: nil, resolvedPrompt: nil, operationID: "op-1")
+        var errors: [String] = []
+        var attempts = 0
+        #expect(throws: ExitCode(1)) {
+            _ = try WorktreeAdd.sendRequestRetryingTimeout(request, operationID: "op-1", deadline: .distantFuture,
+                send: { _ in
+                    attempts += 1
+                    if attempts == 1 { throw CLIError.socketClosedWithoutResponse }
+                    throw CLIError.appNotRunning
+                }, sleep: { _ in }, writeError: { errors.append($0) })
+        }
+        #expect(errors.last?.contains("graftty worktree status 'op-1' --remote 'Runner'") == true)
     }
 
     @Test("@spec AGENT-5.16: When remote worktree creation is requested, the CLI shall verify local app support before sending the mutation and shall bound compatibility-probe retries separately from the worktree creation timeout.")

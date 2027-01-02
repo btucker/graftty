@@ -36,6 +36,7 @@ final class SocketRequestRouter {
     /// Where `graftty open` stores what another device opens, and how it opens the rest. Tests replace both.
     var openStore = RemoteOpenStore.shared
     var resourceOpener = LocalResourceOpener.live
+    lazy var worktreeListeners = WorktreeListeners.mac(appState: appState, scanner: terminalManager.portScanner)
 
     init(
         appState: Binding<AppState>,
@@ -603,6 +604,7 @@ final class SocketRequestRouter {
             remoteMacsModel: remoteMacsModel,
             remoteTeamRouter: remoteTeamRouter,
             openStore: openStore,
+            worktreeListeners: worktreeListeners,
             resourceOpener: resourceOpener,
             expectedSendTarget: targetBinding
         )
@@ -665,6 +667,7 @@ extension SocketRequestRouter {
         remoteMacsModel: RemoteMacsModel,
         remoteTeamRouter: RemoteTeamRouter,
         openStore: RemoteOpenStore,
+        worktreeListeners: WorktreeListeners,
         resourceOpener: LocalResourceOpener,
         expectedSendTarget: PaneBinding? = nil
     ) async -> ResponseMessage? {
@@ -732,21 +735,20 @@ extension SocketRequestRouter {
             }
             do {
                 let resource = try await OffMainIO.run { try OpenResourceTarget.prepare(target) }
-                let destination: OpenResourceRouting.Destination
-                if let ownershipStore = terminalManager.displayOwnershipStore {
-                    destination = OpenResourceRouting.destination(
-                        paneSessionName: paneSessionName,
-                        belongsToWorktree: paneSessionName.flatMap { worktree.paneSlot(forSessionName: $0) } != nil,
-                        ownershipStore: ownershipStore
-                    )
-                } else {
-                    destination = .host
+                let belongsToWorktree = paneSessionName.flatMap { worktree.paneSlot(forSessionName: $0) } != nil
+                let currentDestination = { @Sendable [ownershipStore = terminalManager.displayOwnershipStore] in
+                    ownershipStore.map {
+                        OpenResourceRouting.destination(paneSessionName: paneSessionName, belongsToWorktree: belongsToWorktree,
+                                                        ownershipStore: $0)
+                    } ?? .host
                 }
+                let destination = currentDestination()
                 switch destination {
                 case let .device(client, fileRecipient, controlEpoch):
                     try await openStore.offer(
                         resource, to: client, fileRecipient: fileRecipient,
-                        worktree: worktree.path, paneSessionName: paneSessionName, controlEpoch: controlEpoch
+                        worktree: worktree.path, paneSessionName: paneSessionName, controlEpoch: controlEpoch,
+                        listeners: worktreeListeners, stillControls: { currentDestination() == destination }
                     )
                 case .host:
                     try await resourceOpener.open(resource)

@@ -416,6 +416,24 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func aMessageSentAtOnceGoesOutOnceWhenTheLimitComesBack() async throws {
+        try await withLimit { app, clock in
+            let c = UUID().uuidString.lowercased(), later = clock.start + 7200
+            _ = try await app.send("Go on", id: b)
+            _ = try await app.send("And this", id: c)
+            _ = try await app.send("Go on", id: b)
+            try await eventually { claude.messages() == [a, b] }
+            try claude.take(b, "Go on")
+            try claude.reachLimit(resetsAt: later)
+            try await eventually { app.latest(b + "-ended") != nil }
+            #expect(try await settledMessages(app) == [a, b])
+            #expect(app.waitsUntil(b) == nil && app.waitsUntil(c) == later)
+            clock.now = later
+            try await eventually { claude.messages().contains(c) }
+            #expect(claude.messages() == [a, b, c])
+        }
+    }
+
     @Test func aContinuationThatCannotBeSavedIsReported() async throws {
         try await withLimit { app, clock in
             _ = try await app.perform(.continueAfterLimit(true))
@@ -660,6 +678,31 @@ struct ChatHelperTests {
         }
     }
 
+    @Test func aClaudeThatEndsSoonWaitsForTheUser() async throws {
+        var configuration = configuration
+        configuration.patience.forResuming = .seconds(600)
+        try await withHelper(configuration) { _, app in
+            try await startTurn(app)
+            _ = try await app.send("Later", id: b, afterThisTurn: true)
+            kill(try await claude.processes().claude, SIGKILL)
+            try await eventually { app.deliveries(b).last == .held(blocked: nil) }
+            #expect(!claude.wasStarted(2))
+            _ = try await app.send("Later", id: b)
+            try await eventually { claude.messages(2) == [b] }
+        }
+    }
+
+    @Test func aClaudeThatAnswersAfterSleepIsLeftAlone() async throws {
+        var configuration = configuration
+        configuration.patience.forAnswer = .seconds(10)
+        try await withHelper(configuration) { helper, app in
+            try await startTurn(app)
+            await helper.machineWoke()
+            try await Task.sleep(for: .milliseconds(10_500))
+            #expect(app.latest(a + "-ended") == nil && !claude.wasStarted(2))
+        }
+    }
+
     @Test(arguments: [true, false])
     func aTurnIsCutOffWhenClaudeStaysSilentAfterSleep(answersRequests: Bool) async throws {
         var configuration = configuration
@@ -732,7 +775,8 @@ struct ChatHelperTests {
             try Data("{}".utf8).write(to: transcript)
             let old = try await claude.processes()
             #expect(try await app.perform(.forceStop) == .accepted)
-            #expect(!isRunning(old.claude) && !isRunning(old.child))
+            #expect(!isRunning(old.claude))
+            try await eventually(within: .seconds(5)) { !isRunning(old.child) }
             #expect(app.latest(a + "-ended") == .turn(.ended(.stopped)))
             try await eventually { claude.wasStarted(2) }
             #expect(claude.arguments(2).contains("--resume"))
@@ -773,7 +817,8 @@ struct ChatHelperTests {
         var processes: (claude: pid_t, child: pid_t)?
         try await withHelper { _, _ in processes = try await claude.processes() }
         let ended = try #require(processes)
-        #expect(!isRunning(ended.claude) && !isRunning(ended.child))
+        #expect(!isRunning(ended.claude))
+        try await eventually(within: .seconds(5)) { !isRunning(ended.child) }
     }
 
     @Test("@spec CHAT-2.30: When the helper starts and a Claude of its session still runs, the helper shall end that Claude first, and leave any other process with the same number alone.")
@@ -791,11 +836,24 @@ struct ChatHelperTests {
         defer { for process in claudes where process.isRunning { process.terminate() } }
         let real = try #require(ChatHelperClaude.Identity(pid: claudes[0].processIdentifier))
         try JSONEncoder().encode(real).write(to: record)
-        try await withHelper { _, _ in #expect(!claudes[0].isRunning) }
+        try await withHelper { _, _ in #expect(!isRunning(claudes[0].processIdentifier)) }
 
         let other = ChatHelperClaude.Identity(pid: claudes[1].processIdentifier, start: 12345)
         try JSONEncoder().encode(other).write(to: record)
-        try await withHelper { _, _ in #expect(claudes[1].isRunning) }
+        try await withHelper { _, _ in #expect(isRunning(claudes[1].processIdentifier)) }
+    }
+
+    @Test func theAppFindsAHelperWhoseRecordCouldNotBeWrittenAtFirst() async throws {
+        var configuration = configuration
+        configuration.environment["ZMX_SESSION"] = "graftty-pane"
+        let blocked = files.appendingPathComponent("helper.json")
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        try await withHelper(configuration) { _, _ in
+            #expect(ChatHelperRecord.running(in: folder) == [:])
+            try FileManager.default.removeItem(at: blocked)
+            try await eventually { ChatHelperRecord.running(in: folder)?[configuration.sessionID]?.paneSessionName == "graftty-pane" }
+        }
+        #expect(ChatHelperRecord.running(in: folder) == [:])
     }
 
     @Test func onlyOneHelperRunsForASession() async throws {
@@ -853,11 +911,10 @@ struct ChatHelperTests {
     }
 
     @Test func stoppingAClaudeThatDoesNotAnswerYetIsNoFailure() async throws {
-        try claude.set("mute")
+        try claude.set("mute.1")
         try await withHelper { _, app in
             try await eventually { claude.wasStarted(1) }
             _ = try await app.send("Hello", id: a)
-            try claude.unset("mute")
             #expect(try await app.perform(.forceStop) == .accepted)
             try await eventually { claude.messages(2) == [a] }
             #expect(!app.records.contains { if case .notice = $0.body { true } else { false } })

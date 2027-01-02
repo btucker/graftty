@@ -184,7 +184,7 @@ struct WorktreeAdd: ParsableCommand {
         With --project, Git revisions such as --base HEAD resolve in the
         destination project's main checkout.
 
-        --remote works in either direction over an existing Mac connection.
+        --remote uses a connected Mac or Linux host.
         The default matches the caller's Git origin; --project overrides it with
         a destination name or absolute path. Equivalent GitHub/GitLab SSH and
         HTTPS origins match even when project names differ. Missing origins or multiple
@@ -200,7 +200,7 @@ struct WorktreeAdd: ParsableCommand {
         main checkout. Setup does not copy remote-tracking branches, so on a first
         launch name a local branch, such as --base main, not origin/main. Later launches transfer no local commits, and
         uncommitted edits are never transferred.
-        Both Macs need a Graftty version supporting remote worktree creation.
+        Graftty must support remote worktree creation here and on the host.
 
         By default, the command returns once the app accepts creation and
         prints the pending operation ID and stable message address. The app
@@ -219,7 +219,7 @@ struct WorktreeAdd: ParsableCommand {
     @Argument(help: "Worktree directory name under <repo>/.worktrees")
     var name: String
 
-    @Option(name: .long, help: "Connected Mac name or device ID on which to create the worktree")
+    @Option(name: .long, help: "Connected host name or device ID on which to create the worktree")
     var remote: String?
 
     @Option(name: .long, help: "Tracked destination project name or path (absolute path for --remote)")
@@ -363,8 +363,7 @@ struct WorktreeAdd: ParsableCommand {
                     let path = WorktreeAgentLaunchCommand.shellLiteral(operation.worktreePath)
                     let address = WorktreeAgentLaunchCommand.shellLiteral(operation.messageAddress)
                     writeLine("pending operation=\(operation.operationID)  worktree=\(path)  address=\(address)")
-                    let remoteOption = remote.map { " --remote " + WorktreeAgentLaunchCommand.shellLiteral($0) } ?? ""
-                    writeLine("inspect=graftty worktree status \(WorktreeAgentLaunchCommand.shellLiteral(operation.operationID))\(remoteOption)")
+                    writeLine("inspect=" + RemoteWorktreeRequest.statusCommand(operationID: operation.operationID, target: remote))
                     if let agent {
                         writeLine("agent=\(agent)  launch=after-worktree-ready  message-with=graftty team send --stdin \(address)")
                         writeLine("handoff=pending  parent-action=pause delegated scope and confirm child reachability with graftty team list --json")
@@ -372,9 +371,8 @@ struct WorktreeAdd: ParsableCommand {
                     return
                 }
                 guard Date() < deadline else {
-                    CLIEnv.printError(
-                        "timed out waiting for worktree creation; operation \(operation.operationID) may still finish"
-                    )
+                    let hint = remote.map { ". " + RemoteWorktreeRequest.recoveryAdvice(operationID: operation.operationID, target: $0) } ?? ""
+                    CLIEnv.printError("timed out waiting for worktree creation; operation \(operation.operationID) may still finish\(hint)")
                     throw ExitCode(1)
                 }
                 sleep(0.1)
@@ -519,10 +517,19 @@ struct WorktreeAdd: ParsableCommand {
         default: activity = "worktree creation"
         }
         let retryHint: String
-        if case .agent(let request) = message, request.worktree != nil {
+        if case .remoteWorktree(let target, _) = message {
+            retryHint = ". " + RemoteWorktreeRequest.recoveryAdvice(operationID: operationID, target: target)
+        } else if case .agent(let request) = message, request.worktree != nil {
             retryHint = ". Rerun the same command with --operation-id \(operationID)"
         } else {
             retryHint = ""
+        }
+        func reportUnconfirmedLaunch() {
+            switch message {
+            case .agent, .remoteWorktree:
+                writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
+            default: break
+            }
         }
         var operationMayExist: Bool
         switch message {
@@ -534,9 +541,12 @@ struct WorktreeAdd: ParsableCommand {
         while true {
             do {
                 let response = try send(message)
-                if case .remoteWorktree = message,
-                   response == .worktreeCreateRetry(operationID: operationID) {
+                switch (message, response) {
+                case (.remoteWorktree, .worktreeCreateRetry(operationID)),
+                     (.remoteWorktree(_, .status), .worktreeSetupPending(operationID)),
+                     (.remoteWorktree(_, .status), .worktreeStatusUnavailable(operationID, _)):
                     throw CLIError.socketTimeout
+                default: break
                 }
                 return response
             } catch let error as CLIError {
@@ -580,16 +590,12 @@ struct WorktreeAdd: ParsableCommand {
                      .socketPathTooLong, .responseTooLarge:
                     writeError(error.description)
                     if case .responseTooLarge = error { operationMayExist = true }
-                    if case .agent = message, operationMayExist {
-                        writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
-                    }
+                    if operationMayExist { reportUnconfirmedLaunch() }
                     throw ExitCode(1)
                 }
             } catch {
                 writeError("Decode error: \(error)")
-                if case .agent = message {
-                    writeError("\(activity) operation \(operationID) may still finish\(retryHint)")
-                }
+                reportUnconfirmedLaunch()
                 throw ExitCode(1)
             }
         }
@@ -604,37 +610,70 @@ struct WorktreeStatus: ParsableCommand {
     @Argument(help: "Operation ID printed by worktree add")
     var operationID: String
 
-    @Option(name: .long, help: "Mac that owns this creation")
+    @Option(name: .long, help: "Host that owns this creation")
     var remote: String?
 
     @Flag(name: .long, help: "Print the status as JSON")
     var json = false
 
     func run() throws {
+        try run(send: { try SocketClient.sendExpectingResponse($0) }, writeLine: { print($0) })
+    }
+
+    func run(send: (NotificationMessage) throws -> ResponseMessage, writeLine: (String) -> Void) throws {
         let request: NotificationMessage = remote.map {
             .remoteWorktree(target: $0, request: .status(operationID: operationID))
         } ?? .worktreeCreateStatus(operationID: operationID)
-        let response = try CLIEnv.sendRequest(request)
-        if case .worktreeCreateRetry(let id) = response {
-            print(json ? "{\n  \"operation_id\" : \"\(id)\",\n  \"state\" : \"pending\"\n}"
-                : "pending  The host may still be setting up the project. Check again shortly.")
-            return
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        func writeStatus(_ state: String, message: String? = nil) throws {
+            if json {
+                var fields = ["operation_id": operationID, "state": state]
+                fields["message"] = message
+                writeLine(String(decoding: try encoder.encode(fields), as: UTF8.self))
+            } else {
+                writeLine("\(state)  " + (message ?? "Setting up the project. Check again shortly."))
+            }
+        }
+        let response: ResponseMessage
+        do {
+            response = try send(request)
+        } catch let error as CLIError {
+            guard let remote else { throw CLIEnv.fail(error.description) }
+            switch error {
+            case .socketTimeout, .socketClosedWithoutResponse, .socketBusy, .socketError:
+                let advice = RemoteWorktreeRequest.recoveryAdvice(operationID: operationID, target: remote)
+                try writeStatus("unavailable", message: error.description + " " + advice)
+                throw ExitCode(1)
+            default: throw CLIEnv.fail(error.description)
+            }
+        } catch {
+            throw CLIEnv.fail("Decode error: \(error)")
+        }
+        if let remote {
+            switch response {
+            case .worktreeSetupPending(operationID):
+                return try writeStatus("pending")
+            case .worktreeStatusUnavailable(operationID, let message):
+                return try writeStatus("unavailable", message: message)
+            case .worktreeCreateRetry(operationID):
+                return try writeStatus("unavailable", message: RemoteWorktreeRequest.recoveryAdvice(operationID: operationID, target: remote))
+            default: break
+            }
         }
         let status = try CLIEnv.expect(response, for: "worktree status") {
             if case .worktreeCreate(let status) = $0 { status } else { nil }
         }
         if json {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            print(String(decoding: try encoder.encode(status), as: UTF8.self))
+            writeLine(String(decoding: try encoder.encode(status), as: UTF8.self))
         } else {
-            print("\(status.progress?.label ?? status.state.rawValue)  worktree=\(status.worktreePath)")
+            writeLine("\(status.progress?.label ?? status.state.rawValue)  worktree=\(status.worktreePath)")
             if let progress = status.progress {
-                print("Elapsed: \(Int(progress.elapsed()))s")
-                if progress.outputTruncated { print("[Earlier output omitted; showing recent output]") }
-                if !progress.output.isEmpty { print(progress.output) }
+                writeLine("Elapsed: \(Int(progress.elapsed()))s")
+                if progress.outputTruncated { writeLine("[Earlier output omitted; showing recent output]") }
+                if !progress.output.isEmpty { writeLine(progress.output) }
             }
-            if let error = status.error ?? status.progress?.error { print(WorktreeCreationProgress.plainText(error)) }
+            if let error = status.error ?? status.progress?.error { writeLine(WorktreeCreationProgress.plainText(error)) }
         }
     }
 }

@@ -1042,7 +1042,7 @@ struct SocketRouterCharacterizationTests {
         #expect(await router.paneDispatch(.reconnectRemoteClient(target: "mac"), box)
             == .error("Unknown or disconnected viewing Mac 'mac'. Connected clients: none"))
         #expect(await router.paneDispatch(Self.remoteWorktreeStatus, box)
-            == .error("Unknown or disconnected Mac 'mac'. Connected Macs: none"))
+            == .error("Unknown or disconnected host 'mac'. Connected hosts: none"))
         #expect(await router.paneDispatch(
             .teamReply(callerWorktree: Self.worktreePath, messageID: "m", text: "t", priority: .normal), box
         ) == .error("This request is not handled by the Mac app"))
@@ -1055,7 +1055,7 @@ struct SocketRouterCharacterizationTests {
         #expect(await router.route(.reconnectRemoteClient(target: "mac"), box)
             == .error("Unknown or disconnected viewing Mac 'mac'. Connected clients: none"))
         #expect(await router.route(Self.remoteWorktreeStatus, box)
-            == .error("Unknown or disconnected Mac 'mac'. Connected Macs: none"))
+            == .error("Unknown or disconnected host 'mac'. Connected hosts: none"))
         // The shared core's reply handler rejects an unknown message.
         guard case .error(let replyError)? = await router.route(
             .teamReply(callerWorktree: Self.worktreePath, messageID: "m", text: "t", priority: .normal), box
@@ -1218,6 +1218,55 @@ struct SocketRouterCharacterizationTests {
         let stored = await offers.list(worktree: Self.worktreePath, deviceID: laptop)
         #expect(stored.map(\.url) == [url, nil])
         #expect(stored.allSatisfy { $0.browserOwnerDeviceID == laptop && $0.controlEpoch == epoch && $0.paneSessionName == sessions[0] })
+    }
+
+    @Test func openSendsOnlyTheWorktreesOwnPortsToAnotherDevice() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore(), recorder = OpenRecorder()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        router.resourceOpener = recorder.opener
+        let binding = PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        router.worktreeListeners = WorktreeListeners(find: { path in
+            path == Self.worktreePath ? .init(worktreeID: UUID(), bindings: [binding]) : nil
+        })
+        func open(_ port: Int) async -> ResponseMessage? {
+            await router.handlePaneRequest(.offerResource(path: "", target: "http://localhost:\(port)/", paneSessionName: sessions[0]))
+        }
+        let laptop = RemoteDeviceID(value: "laptop-\(UUID().uuidString)")
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: laptop) }
+        _ = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await open(5432) == .error("Port 5432 isn’t part of this worktree. Start the server in this worktree, then try again."))
+        #expect(await open(3000) == .ok)
+        #expect(await offers.list(worktree: Self.worktreePath, deviceID: laptop).map(\.url?.port) == [3000])
+        #expect(recorder.urls.isEmpty)
+
+        _ = try Self.lead(sessions[0], in: ownership, as: nil)
+        #expect(await open(5432) == .ok, "this host can open any link of its own")
+        #expect(recorder.urls.map(\.port) == [5432])
+    }
+
+    @Test func openSendsNothingIfAnotherDeviceTakesThePaneMeanwhile() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        let laptop = RemoteDeviceID(value: "laptop-\(UUID().uuidString)"), desktop = RemoteDeviceID(value: "desktop-\(UUID().uuidString)")
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: laptop) }
+        let binding = PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        router.worktreeListeners = WorktreeListeners(find: { _ in
+            await MainActor.run { _ = try? Self.lead(sessions[0], in: ownership, as: desktop) }
+            return .init(worktreeID: UUID(), bindings: [binding])
+        })
+        _ = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await router.handlePaneRequest(.offerResource(path: "", target: "http://localhost:3000/", paneSessionName: sessions[0]))
+            == .error("Another device took control of this pane. Try again."))
+        #expect(await offers.list(worktree: Self.worktreePath).isEmpty)
+        #expect(!BrowserTunnelApprovalStore.shared.isApproved(deviceID: laptop, host: "localhost", port: 3000))
     }
 
     @Test("@spec PORTS-5.75: If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].", arguments: [

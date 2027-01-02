@@ -45,7 +45,8 @@ public final class LocalPortForward: Sendable {
 struct SSHSocketTransport: @unchecked Sendable {
     let parent: Channel
     let handler: NIOSSHHandler
-    let askAgain: @Sendable (String, Int) async -> PageAccess
+    /// Whether to try a refused connection again. Throws if the page must be opened again.
+    let askAgain: @Sendable (_ host: String, _ port: Int) async throws -> Bool
 
     /// A page can stay open longer than the host allows connections without hearing from it.
     func openPageChannel(host: String, port: Int,
@@ -55,11 +56,8 @@ struct SSHSocketTransport: @unchecked Sendable {
         catch let error where !(error is SSHChildChannelOpenError) {
             try Task.checkCancellation()
             guard parent.isActive else { throw error }
-            switch await askAgain(host, port) {
-            case .restored: return try await openChannel(host: host, port: port, initializer: initializer)
-            case .ended(let ended): throw ended
-            case .unchanged: throw error
-            }
+            guard try await askAgain(host, port) else { throw error }
+            return try await openChannel(host: host, port: port, initializer: initializer)
         }
     }
 

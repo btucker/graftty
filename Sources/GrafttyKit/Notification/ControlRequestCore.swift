@@ -293,9 +293,19 @@ public enum ControlRequestCore {
 
     /// Applies what Codex app servers report about their prompts.
     public static func applyCodexPrompts(_ sweep: CodexPromptSweep, platform: any ControlPlatform) {
+        applyPrompts(platform: platform) { $0.applyCodexPrompts(sweep) }
+    }
+
+    /// Applies what every Claude in Chat waits for.
+    public static func applyChatPrompts(_ sweep: ClaudeChatPromptSweep, platform: any ControlPlatform) {
+        applyPrompts(platform: platform) { $0.applyChatPrompts(sweep) }
+    }
+
+    private static func applyPrompts(platform: any ControlPlatform,
+                                     _ apply: (inout AppState) -> [(AgentStopNotificationContent, String)]) {
         var state = platform.state
         let before = state.persistenceRevision
-        let notifications = state.applyCodexPrompts(sweep)
+        let notifications = apply(&state)
         // Assigning unchanged state would republish every pane.
         guard state.persistenceRevision != before else { return }
         platform.state = state
