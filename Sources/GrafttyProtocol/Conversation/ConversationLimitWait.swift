@@ -33,6 +33,11 @@ public struct ConversationLimitWait: Sendable {
         if case .paused(let pause) = phase, pause.isContinuing, pause.messages.isEmpty { pause.resetsAt } else { nil }
     }
 
+    /// Nil for a message that doesn't wait.
+    public func waitsUntil(_ id: String) -> Date? {
+        if case .paused(let pause) = phase, pause.messages.contains(id) { pause.resetsAt } else { nil }
+    }
+
     /// When to call `release`. Nil while nothing waits.
     public var wakesAt: Date? {
         if case .paused(let pause) = phase, pause.isContinuing || !pause.messages.isEmpty { pause.resetsAt } else { nil }

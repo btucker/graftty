@@ -23,14 +23,22 @@ struct ChatHelperQueue {
         var startsNextTurn = false
         var author = Author.user
         var state = State.waiting
+        /// Claude ignores an ID that it had before, even of a message that it dropped. So a message that it gets again has a new one.
+        var claudeID: String?
 
-        /// Why the user can't send it once it is held.
-        var blocked: String? {
+        /// Why the user can't send it once it is held and its files are gone.
+        var blocked: String? { othersWords ?? lostFiles }
+
+        /// Why the user can't send it even with its files.
+        var othersWords: String? {
             switch author {
             case .agent: return "This came from another agent, so it can't be sent as yours."
             case .graftty: return "Graftty wrote this, so it can't be sent as yours."
-            case .user: break
+            case .user: return nil
             }
+        }
+
+        private var lostFiles: String? {
             switch attachments {
             case []: return nil
             case ["Image"]: return "It had a screenshot that Graftty no longer has. Send it again with the screenshot."
@@ -63,7 +71,11 @@ struct ChatHelperQueue {
 
     subscript(id: String) -> Message? { messages.first { $0.id == id } }
 
-    mutating func add(_ message: Message) throws { try save(messages + [message]) }
+    /// The IDs of its messages, by the ones that Claude has.
+    var names: [String: String] { messages.reduce(into: [:]) { if let claudeID = $1.claudeID { $0[claudeID] = $1.id } } }
+
+    /// Takes the place of a message with its ID.
+    mutating func add(_ message: Message) throws { try save(messages.filter { $0.id != message.id } + [message]) }
 
     mutating func change(_ id: String, _ edit: (inout Message) -> Void) throws {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
