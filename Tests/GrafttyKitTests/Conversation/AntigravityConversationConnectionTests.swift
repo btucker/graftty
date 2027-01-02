@@ -19,6 +19,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     private var steps: [JSON] = []
     private var pending: [JSON] = []
     private var status = "IDLE"
+    private var isFullyIdle = false
     private var turn = 0
     private var entries = 0
     private var trajectory: String
@@ -70,6 +71,14 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
         lock.withLock {
             streams.forEach { $0.finish() }
             streams = []
+        }
+    }
+
+    /// Nothing runs any more, in the background either.
+    func becomeIdle() {
+        lock.withLock {
+            (status, isFullyIdle) = ("IDLE", true)
+            push(steps: [])
         }
     }
 
@@ -236,6 +245,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     }
 
     private func append(_ type: String, _ fields: JSON, status: String = "DONE") {
+        isFullyIdle = false
         let step: JSON = ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_" + status, "metadata": ["executionId": "run-\(turn)"]]
         steps.append(step.merging(fields) { $1 })
         push(steps: [steps.count - 1])
@@ -248,9 +258,10 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     }
 
     private func stepsUpdate(_ indices: [Int]) -> JSON {
-        ["trajectoryId": trajectory, "status": "CASCADE_RUN_STATUS_" + status, "mainTrajectoryUpdate": [
+        let update: JSON = ["trajectoryId": trajectory, "status": "CASCADE_RUN_STATUS_" + status, "mainTrajectoryUpdate": [
             "stepsUpdate": ["indices": indices, "steps": indices.map { steps[$0] }, "totalLength": steps.count] as JSON,
         ]]
+        return isFullyIdle ? update.merging(["fullyIdle": true]) { $1 } : update
     }
 
     private func queueUpdate() -> JSON {
@@ -1074,6 +1085,70 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
+    private static let waitingBuild: [String: Any] = ["runCommand": ["commandLine": "make"], "requestedInteraction": [
+        "permission": ["resource": ["action": "command", "target": "make"], "actionDescription": "Build"] as [String: Any],
+    ]]
+
+    @Test func theChecklistOfASubagentCanBeRead() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("GENERIC", ["metadata": ["executionId": "runner-run", "toolCall": ["name": "update_steps"]] as [String: Any],
+                                   "generic": ["result": ["stepRenderInfo": ["markdown": "- [x] build\n- [ ] test"]]]])
+            #expect(await eventually { chat.record("runner-run-checklist") != nil })
+            #expect(await chat.connection.detail("runner-run-checklist", offset: 0) == Data("✓ build\n· test".utf8))
+        }
+    }
+
+    @Test func aLostSubagentNoLongerAsks() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            runner.quit()
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .interrupted })
+            #expect(chat.record("s:0-ask")?.actor == .subagent(id: "runner", name: "Runner"))
+            #expect(await chat.answer("s:0-ask", .accept) == .refused("Antigravity no longer waits for this."))
+            agy.becomeIdle()
+            #expect(await eventually { chat.record("s:0")?.body == .step(.init(tool: "Command", command: "make", state: .stopped)) })
+            #expect(!chat.streamIsOver)
+        }
+    }
+
+    @Test func aSubagentIsFollowedAgainAfterItsStreamCloses() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            runner.disconnect()
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:1-ask")?.state == .open && chat.ask("s:0-ask")?.state == .open })
+            #expect(chat.record("s:0")?.body == .step(.init(tool: "Command", command: "make", state: .running)))
+            #expect(await chat.answer("s:1-ask", .accept) == .accepted)
+            #expect(!chat.streamIsOver)
+        }
+    }
+
+    @Test func aSubagentThatStartsOverIsStillFollowed() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            runner.openAnotherConversation()
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .interrupted && chat.ask("other:1-ask")?.state == .open })
+            #expect(await chat.answer("other:1-ask", .accept) == .accepted)
+            #expect(!chat.streamIsOver)
+        }
+    }
+
     @Test func aRecordedSubagentAsks() async throws {
         try await withFolder {
             let agy = ScriptedAntigravity(), runner = try RecordedAntigravity("subagent"), chat = try await join(agy)
@@ -1088,17 +1163,69 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
-    /// Opening its conversation again would only show what is over.
-    @Test func aFinishedSubagentIsNotFollowed() async throws {
+    private static let report: [String: Any] = ["systemMessage": ["eventType": "agent_message", "message": "[Message] sender=runner content=Starting"]]
+
+    @Test func aSubagentThatReportedCanStillAsk() async throws {
         try await withFolder {
             let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s")
             agy.begin("m1")
             agy.startSubagent("runner", "Runner", runner)
-            agy.add("SYSTEM_MESSAGE", ["systemMessage": ["eventType": "agent_message", "message": "[Message] sender=runner content=Done"]])
+            agy.add("SYSTEM_MESSAGE", Self.report)
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
             let chat = try await join(agy)
-            agy.says("Done.")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            #expect(chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: true)))
+        }
+    }
+
+    @Test func aSubagentRunsUntilItIsIdle() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.says("Working.")
+            agy.add("SYSTEM_MESSAGE", Self.report)
+            agy.says("It started.")
+            #expect(await eventually { chat.record("t:3") != nil })
+            #expect(chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: true)))
+            runner.becomeIdle()
+            #expect(await eventually { chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: false)) })
+            runner.says("More work.")
+            #expect(await eventually { chat.record("t:1-agent-0-2")?.body == .task(.init(name: "Runner", isRunning: true)) })
+        }
+    }
+
+    /// Opening its conversation would only show what is over.
+    @Test func aFinishedSubagentIsFollowedWhenItGetsMoreWork() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s")
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            agy.becomeIdle()
+            let chat = try await join(agy)
+            agy.begin("m2")
+            agy.says("I will ask it.")
             #expect(await eventually { chat.record("t:3") != nil })
             #expect(runner.sent("StreamAgentStateUpdates").isEmpty)
+            agy.add("GENERIC", ["metadata": ["executionId": "run-2", "toolCall": ["name": "send_message"]] as [String: Any],
+                                "generic": ["result": ["payload": ["recipient": "runner", "message": "Build again"]]]])
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+        }
+    }
+
+    @Test func aBackgroundCommandOfASubagentCanBeStopped() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", ["runCommand": ["commandLine": "npm run dev"],
+                                       "taskDetails": ["id": "1", "title": "Server", "movedToBackgroundAt": "2027-01-01T09:00:00Z"]], status: "RUNNING")
+            #expect(await eventually { chat.record("s:0-task")?.body == .task(.init(name: "Server", isRunning: true, canStop: true)) })
+            #expect(chat.record("s:0-task")?.actor == .subagent(id: "runner", name: "Runner"))
+            #expect(await chat.connection.perform(.stopTask(id: "s:0-task")) == .accepted)
+            #expect(runner.sent("CancelCascadeSteps").first?["stepIndices"] as? [Int] == [0])
+            #expect(agy.sent("CancelCascadeSteps").isEmpty)
         }
     }
 
