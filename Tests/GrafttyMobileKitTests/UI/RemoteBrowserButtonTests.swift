@@ -1333,10 +1333,11 @@ struct RemoteBrowserButtonTests {
         }
 
         /// `reportsControl` lets the host say which device controls the pane.
-        func startClient(_ session: String, reportsControl: Bool = false) -> SessionClient {
+        func startClient(_ session: String, reportsControl: Bool = false,
+                         clock: any GrafttyMobileKit.Clock = SessionClient.productionClock()) -> SessionClient {
             let socket = PreviewLifecycleSocket(supportsWebControlTextFrames: reportsControl)
             sockets.append(socket)
-            let client = SessionClient(sessionName: session, webSocketFactory: { socket })
+            let client = SessionClient(sessionName: session, webSocketFactory: { socket }, clock: clock)
             client.start()
             clients.append(client)
             _ = pool.acquire(.init(hostID: host.id, sessionName: session)) { RetainedMobilePane(client: client) }
@@ -1593,6 +1594,18 @@ struct RemoteBrowserButtonTests {
         }
     }
 
+    /// Keeps a resize waiting until the test lets it go, however slowly the layout moves.
+    @MainActor
+    private final class ResizeClock: GrafttyMobileKit.Clock {
+        var holdsResizes = false
+        nonisolated var now: Date { Date() }
+        func sleep(for duration: TimeInterval) async throws {
+            try await Task.sleep(for: .seconds(duration))
+            guard [SessionClient.ownerResizeQuietWindow, SessionClient.ownerResizeQuietWindowAfterShowing].contains(duration) else { return }
+            while holdsResizes { try await Task.sleep(for: .milliseconds(10)) }
+        }
+    }
+
     /// The iPad's detail column over a live agent and shell, with Chat supplied.
     @MainActor
     private final class AgentPage: AgentTerminalPage {
@@ -1610,7 +1623,8 @@ struct RemoteBrowserButtonTests {
         private let emoji: String?
 
         init(mode: AgentViewMode, chatAvailable: Bool = true, connects: Bool = true, reportsControl: Bool = false,
-             items: [AgentChatItem] = [], clock: VisitClock? = nil, emoji: String? = nil) throws {
+             items: [AgentChatItem] = [], clock: VisitClock? = nil,
+             resizeClock: any GrafttyMobileKit.Clock = SessionClient.productionClock(), emoji: String? = nil) throws {
             self.connects = connects
             self.emoji = emoji
             self.items = items
@@ -1619,7 +1633,7 @@ struct RemoteBrowserButtonTests {
             let views = clock.map { AgentViewStore(defaults: panes.defaults, sleep: $0.sleep) } ?? AgentViewStore(defaults: panes.defaults)
             state = MobileAppModel(defaults: panes.defaults, agentViews: views)
             state.agentViews.setMode(mode, focusedAgentHasChat: true)
-            agentClient = panes.startClient("agent", reportsControl: reportsControl)
+            agentClient = panes.startClient("agent", reportsControl: reportsControl, clock: resizeClock)
             _ = panes.startClient("shell")
             show(chatAvailable: chatAvailable)
             state.select(hostID: panes.host.id, worktreePath: "/agents", paneID: "agent")
@@ -1829,7 +1843,8 @@ struct RemoteBrowserButtonTests {
 
     @Test("@spec AGENT-6.512: When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it, and send the terminal no input, no resize and no request for control, only whether it is visible.", .timeLimit(.minutes(1)), arguments: [true, false])
     func aChangeOfModeKeepsTerminalControl(isOwner: Bool) async throws {
-        let page = try AgentPage(mode: .terminal, reportsControl: true)
+        let clock = ResizeClock()
+        let page = try AgentPage(mode: .terminal, reportsControl: true, resizeClock: clock)
         defer { page.panes.close() }
         let client = page.agentClient, socket = page.agentSocket
         try await reportOwner(isOwner ? .thisDevice : .anotherDevice, in: page)
@@ -1841,7 +1856,10 @@ struct RemoteBrowserButtonTests {
             let open = page.terminalSize
             try #require(page.terminals.first?.terminalView.becomeFirstResponder() == true)
             try await waitUntil("the keyboard's resize") { page.terminalSize != open && page.hostHasTerminalSize }
+            try await Task.sleep(for: .milliseconds(400))
+            try await waitUntil("the last of its resizes") { page.hostHasTerminalSize }
         }
+        clock.holdsResizes = true
         for mode in [AgentViewMode.chat, .terminal, .chat, .terminal] {
             let sent = try await sentDuring(socket) {
                 page.state.flipAgentView()
@@ -1849,6 +1867,13 @@ struct RemoteBrowserButtonTests {
             }
             #expect(sent == [.visibility(mode == .chat ? .hidden : .visible)], "to \(mode)")
         }
+        if isOwner {
+            try await waitUntil("the keyboard at the terminal") { page.focusedTerminal != nil }
+            try await Task.sleep(for: .milliseconds(400))
+            try await waitUntil("the size from before") { page.hostHasTerminalSize }
+        }
+        let sent = try await sentDuring(socket) { clock.holdsResizes = false }
+        #expect(sent.isEmpty)
         #expect(client.isOwner == isOwner)
     }
 
