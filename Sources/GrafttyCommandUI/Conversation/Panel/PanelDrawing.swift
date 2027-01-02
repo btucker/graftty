@@ -8,9 +8,17 @@ struct PanelSVG: Equatable, Sendable {
     let size: CGSize
 
     private static let namespace = "http://www.w3.org/2000/svg"
-    private static let mostBytes = 256 * 1024
+    private static let linkNamespace = "http://www.w3.org/1999/xlink"
+    /// A document type without rules of its own. Many programs write one, and nothing here needs it.
+    private static let plainDocumentType = #"<!DOCTYPE[^\[<>]*>"#
+    /// Takes each part whole, because a long file must not be read again and again.
+    private static let rootStart = #"^\x{FEFF}?(?>\s+|(?s:<\?.*?\?>)|(?s:<!--.*?-->)|"# + plainDocumentType + #")*+<(?:[\w.-]+:)?svg(?=[\s/>])"#
+    static let mostBytes = 256 * 1024
+
+    static func isDrawing(_ text: String) -> Bool { text.range(of: rootStart, options: [.regularExpression, .caseInsensitive]) != nil }
 
     init?(_ source: String) {
+        let source = source.replacingOccurrences(of: Self.plainDocumentType, with: "", options: [.regularExpression, .caseInsensitive])
         guard source.utf8.count <= Self.mostBytes, source.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil,
               source.range(of: "<!ENTITY", options: .caseInsensitive) == nil, source.range(of: "<?xml-stylesheet", options: .caseInsensitive) == nil else { return nil }
         let reader = Reader(), parser = XMLParser(data: Data(source.utf8))
@@ -18,17 +26,18 @@ struct PanelSVG: Equatable, Sendable {
         parser.delegate = reader
         guard parser.parse(), reader.isSafe, let size = reader.size else { return nil }
         self.size = size
-        guard !reader.hasNamespace, let root = source.range(of: "<svg") else {
-            self.source = source
-            return
-        }
-        self.source = source.replacingCharacters(in: root, with: "<svg xmlns=\"\(Self.namespace)\"")
+        // WebKit draws nothing at all when a namespace is missing.
+        let missing = (reader.hasNamespace ? "" : " xmlns=\"\(Self.namespace)\"") + (reader.lacksLinkNamespace ? " xmlns:xlink=\"\(Self.linkNamespace)\"" : "")
+        guard let root = source.range(of: Self.rootStart, options: .regularExpression) else { return nil }
+        self.source = source.replacingCharacters(in: root.upperBound ..< root.upperBound, with: missing)
     }
 
     private final class Reader: NSObject, XMLParserDelegate {
         private(set) var isSafe = true
         private(set) var size: CGSize?
         private(set) var hasNamespace = false
+        private(set) var lacksLinkNamespace = false
+        private var prefixes: Set<String> = ["xml", "xmlns"]
         private var style: String?
 
         private static let refused: Set<String> = ["script", "foreignobject", "iframe", "object", "embed", "audio", "video", "handler", "listener"]
@@ -39,7 +48,13 @@ struct PanelSVG: Equatable, Sendable {
             if size == nil {
                 guard name == "svg" else { return refuse(parser) }
                 hasNamespace = attributes["xmlns"] != nil || element.contains(":")
+                guard attributes["xmlns"] ?? PanelSVG.namespace == PanelSVG.namespace else { return refuse(parser) }
                 size = Self.size(attributes)
+            }
+            prefixes.formUnion(attributes.keys.filter { $0.hasPrefix("xmlns:") }.map(Self.local))
+            for prefix in ([element] + attributes.keys).compactMap(Self.prefix) where !prefixes.contains(prefix) {
+                guard prefix == "xlink" else { return refuse(parser) }
+                lacksLinkNamespace = true
             }
             guard !Self.refused.contains(name) else { return refuse(parser) }
             if name == "style" { style = "" }
@@ -66,6 +81,8 @@ struct PanelSVG: Equatable, Sendable {
         }
 
         private static func local(_ name: String) -> String { String(name[(name.lastIndex(of: ":").map(name.index(after:)) ?? name.startIndex)...]).lowercased() }
+
+        private static func prefix(_ name: String) -> String? { name.firstIndex(of: ":").map { name[..<$0].lowercased() } }
 
         private static func isOwn(_ address: String) -> Bool {
             let address = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

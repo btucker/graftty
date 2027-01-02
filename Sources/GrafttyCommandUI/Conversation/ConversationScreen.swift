@@ -53,7 +53,7 @@ public struct ConversationScreen: View {
                 }
                 .animation(movement, value: model.panel != nil)
             }
-            .clipped()
+            .clipShape(ScreenArea(safeBottom: geometry.safeAreaInsets.bottom))
             .environment(\.conversationArrangement, arrangement)
         }
         .background(theme.background)
@@ -84,6 +84,15 @@ public struct ConversationScreen: View {
             if model.openAsk == nil || askHost.folds(model) { slots.box(model) }
         }
         .environment(readBack)
+    }
+}
+
+/// The sheets color the safe area below the screen too.
+private struct ScreenArea: Shape {
+    let safeBottom: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + safeBottom))
     }
 }
 

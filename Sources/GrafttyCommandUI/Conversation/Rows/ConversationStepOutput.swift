@@ -160,7 +160,7 @@ enum ConversationStepPiece: Equatable {
         return pieces
     }
 
-    private static func groups<Line>(_ lines: [Line], size: (Line) -> Int) -> [[Line]] {
+    static func groups<Line>(_ lines: [Line], size: (Line) -> Int) -> [[Line]] {
         var groups: [[Line]] = [], current: [Line] = [], characters = 0
         for line in lines {
             let count = size(line)

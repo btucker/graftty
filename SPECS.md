@@ -6954,6 +6954,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-8.12** When the user opens something in the side panel, the application shall move the keyboard there, and Escape shall close the panel.
 
+**CHAT-8.13** While there is no room for the side panel, the application shall show a question's picture above its choices when the user raises the question's sheet.
+
+**CHAT-8.14** When the user opens a link in a Markdown file that the side panel shows, the application shall look for the linked file from that file's folder.
+
+**CHAT-8.15** When the user opens what the side panel already shows, the application shall load it again.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

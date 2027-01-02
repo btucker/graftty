@@ -30,19 +30,25 @@ struct PanelDiff: Equatable, Sendable {
     private(set) var files: [File] = []
 
     init(_ diff: String) {
-        var number: Int?
+        var number: Int?, current = 0
         func add(_ kind: Kind, _ text: String) {
             if files.isEmpty { files.append(.init(name: "")) }
-            files[files.count - 1].lines.append(.init(kind: kind, number: kind == .removed || kind == .gap ? nil : number, text: text))
+            files[current].lines.append(.init(kind: kind, number: kind == .removed || kind == .gap ? nil : number, text: text))
             if kind == .added || kind == .same { number? += 1 }
+        }
+        func addGap() {
+            guard files.indices.contains(current), let last = files[current].lines.last, last.kind != .gap else { return }
+            add(.gap, "")
         }
         for line in ConversationDiffLine.lines(diff) {
             switch line.kind {
             case .heading where line.text.hasPrefix("@@"):
-                if files.last?.lines.isEmpty == false { add(.gap, "") }
+                addGap()
                 number = Self.firstLine(ofChange: line.text)
             case .heading:
-                files.append(.init(name: line.text))
+                current = files.firstIndex { $0.name == line.text } ?? files.endIndex
+                if current == files.endIndex { files.append(.init(name: line.text)) }
+                addGap()
                 number = nil
             case .added: add(.added, line.text)
             case .removed: add(.removed, line.text)
@@ -89,7 +95,7 @@ struct PanelDiffView: View {
 
     private func heading(_ file: PanelDiff.File) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: ConversationMetrics.linkSpacing) {
-            Text(verbatim: file.name.isEmpty ? "Change" : file.name).fontWeight(ConversationMetrics.strong).foregroundStyle(style.palette.text)
+            Text(verbatim: file.name.isEmpty ? "Change" : AskDetail.visible(file.name)).fontWeight(ConversationMetrics.strong).foregroundStyle(style.palette.text)
                 .textSelection(.enabled)
             Text(PanelDiff.counts(file.added, file.removed)).foregroundStyle(style.palette.quiet).fixedSize()
         }
@@ -116,11 +122,12 @@ private struct PanelDiffLine: View {
     }
 
     private var words: String {
-        guard line.text.utf16.count > ConversationMetrics.longestLine else { return line.text }
-        return line.text.prefix(ConversationMetrics.shownOfLongLine) + "…"
+        let isLong = line.text.utf16.count > ConversationMetrics.longestLine
+        return AskDetail.visible(isLong ? line.text.prefix(ConversationMetrics.shownOfLongLine) + "…" : line.text)
     }
 
     var body: some View {
+        let words = words
         if line.kind == .gap {
             style.palette.hairline.frame(height: ConversationMetrics.hairline).padding(.vertical, ConversationMetrics.blockSpacing)
         } else {
@@ -135,7 +142,7 @@ private struct PanelDiffLine: View {
             .padding(.vertical, PanelMetrics.linePadding)
             .background(look.band)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(look.spoken + line.text)
+            .accessibilityLabel(look.spoken + words)
         }
     }
 }

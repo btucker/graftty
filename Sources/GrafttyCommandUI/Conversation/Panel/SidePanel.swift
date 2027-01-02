@@ -27,6 +27,7 @@ public struct SidePanel: View {
     private struct Load: Equatable {
         let item: ConversationPanelItem?
         let attempts: Int
+        let openings: Int
         let results: [ConversationResult]?
     }
 
@@ -59,7 +60,7 @@ public struct SidePanel: View {
                 .animation(.easeOut(duration: ConversationMotion.fadeIn), value: item)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(page.title)
-                .task(id: Load(item: item, attempts: attempts, results: diffResults(item))) { await load(item) }
+                .task(id: Load(item: item, attempts: attempts, openings: model.panelOpenings, results: diffResults(item))) { await load(item) }
             }
             if !isSheet {
                 PanelCloseButton(style: style, action: close).padding(PanelMetrics.closeInsets)
@@ -72,6 +73,12 @@ public struct SidePanel: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
+        #if os(iOS)
+        .onKeyPress(.escape) {
+            close()
+            return .handled
+        }
+        #endif
         .onChange(of: model.panel, initial: true) { old, new in
             guard let new else { return }
             last = new
@@ -94,6 +101,7 @@ public struct SidePanel: View {
 
     private func load(_ item: ConversationPanelItem) async {
         guard let content = await PanelLoader(model: model, host: host).content(of: item), !Task.isCancelled else { return }
+        if case .markdown(let document, _) = content { open.hold(document) }
         loaded = .init(item: item, content: content)
     }
 
@@ -174,8 +182,8 @@ public struct SidePanel: View {
     @ViewBuilder private func inside(_ item: ConversationPanelItem, _ metrics: PanelMetrics, _ style: PanelStyle) -> some View {
         switch item {
         case .ask(let id):
-            if let ask = model.ask(id), let state = model.pictureState(of: id) {
-                PanelPicture(state: state, limits: model.picked(in: id, of: ask).flatMap { ask.effects[$0]?.limits } ?? [], agentName: agentName, metrics: metrics, style: style)
+            if let state = model.pictureState(of: id) {
+                PanelPicture(state: state, limits: model.pictureLimits(of: id), agentName: agentName, metrics: metrics, style: style)
             }
         case .plan(let id): markdown(PanelPlan(model.ask(id)?.plan ?? "").text, item, style)
         case .results: PanelResults(context: context(style))
@@ -196,10 +204,11 @@ public struct SidePanel: View {
                 .accessibilityIdentifier("conversation.panel.image")
         case .drawing(let svg): PanelDrawingView(svg: svg)
         case .unsafeDrawing: note(PanelPicture.unsafe, metrics, style)
-        case .markdown(let text): markdown(text, item, style)
-        case .code(let pieces, let language): PanelCode(pieces: pieces, language: language, metrics: metrics, style: style)
+        case .markdown(_, let parts): PanelDocument(parts: parts, context: context(style, of: item))
+        case .code(let pieces, let language): PanelCode(id: "panel-\(item)", pieces: pieces, language: language, metrics: metrics, context: context(style))
         case .page: EmptyView()
         case .unknown: note("Chat can’t show this kind of \(Self.name(of: item)).", metrics, style)
+        case .tooLarge: note("This \(Self.name(of: item)) is too large to show here.", metrics, style)
         case .unavailable: note("This \(Self.name(of: item)) can’t be shown here.", metrics, style)
         case .failed:
             VStack(alignment: .leading, spacing: ConversationMetrics.blockSpacing) {
@@ -218,8 +227,13 @@ public struct SidePanel: View {
         Text(words).conversationText(metrics.shared.body).foregroundStyle(style.palette.quiet)
     }
 
-    private func context(_ style: PanelStyle) -> ConversationRowContext {
-        .init(model: model, open: open, agentName: agentName, theme: theme, palette: style.palette, openTerminal: openTerminal)
+    private func context(_ style: PanelStyle, of item: ConversationPanelItem? = nil) -> ConversationRowContext {
+        var context = ConversationRowContext(model: model, open: open, agentName: agentName, theme: theme, palette: style.palette, openTerminal: openTerminal)
+        switch item {
+        case .file(let path), .preview(let path): context.folder = (path as NSString).deletingLastPathComponent
+        default: break
+        }
+        return context
     }
 
     @ViewBuilder private func markdown(_ text: String, _ item: ConversationPanelItem, _ style: PanelStyle) -> some View {
@@ -231,15 +245,30 @@ public struct SidePanel: View {
 }
 
 extension ConversationModel {
-    /// The first picked label that a picture or an effect can be about.
-    func picked(in askID: String, of ask: ConversationAsk) -> String? {
-        guard let choice, choice.askID == askID else { return nil }
-        return ask.questions.lazy.flatMap { choice.answers[$0.id] ?? [] }.first
+    /// Any device can have answered, and then only the summary says what was picked.
+    private func picks(in askID: String, of ask: ConversationAsk) -> [String] {
+        if case .answered(let summary) = ask.state {
+            let labels = ask.questions.flatMap(\.options).map(\.label)
+            return labels.contains(summary) ? [summary] : labels.filter { ", \(summary), ".contains(", \($0), ") }
+        }
+        guard let choice, choice.askID == askID else { return [] }
+        return ask.questions.flatMap { choice.answers[$0.id] ?? [] }
+    }
+
+    /// The first picked label that has a picture, or else the first.
+    private func pictured(in askID: String, of ask: ConversationAsk) -> String? {
+        let picks = picks(in: askID, of: ask)
+        return picks.first { ask.picture?.states[$0] != nil } ?? picks.first
     }
 
     func pictureState(of askID: String) -> ConversationPicture.State? {
         guard let ask = ask(askID), let picture = ask.picture else { return nil }
-        return picked(in: askID, of: ask).flatMap { picture.states[$0] } ?? picture.start
+        return pictured(in: askID, of: ask).flatMap { picture.states[$0] } ?? picture.start
+    }
+
+    func pictureLimits(of askID: String) -> [String] {
+        guard let ask = ask(askID) else { return [] }
+        return pictured(in: askID, of: ask).flatMap { ask.effects[$0]?.limits } ?? []
     }
 }
 
@@ -368,21 +397,45 @@ private struct PanelCloseButton: View {
     }
 }
 
+private struct PanelDocument: View {
+    let parts: [ConversationPart]
+    let context: ConversationRowContext
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(parts) { part in
+                if case .message(let record) = part.row.content, case .message(let message) = record.body {
+                    ConversationMarkdownView(text: message.text, part: part, context: context).padding(.bottom, space(after: part))
+                }
+            }
+        }
+        .frame(maxWidth: PanelMetrics.textWidth, alignment: .leading)
+    }
+
+    private func space(after part: ConversationPart) -> CGFloat {
+        switch part.place.join {
+        case .code(_, below: true), .table(_, _, below: true): 0
+        default: part.place.isLast ? 0 : ConversationMetrics.blockSpacing
+        }
+    }
+}
+
 private struct PanelCode: View {
+    let id: String
     let pieces: [String]
     let language: String?
     let metrics: PanelMetrics
-    let style: PanelStyle
+    let context: ConversationRowContext
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(pieces.indices, id: \.self) { index in
-                let piece = pieces[index]
+                let piece = pieces[index], pieceID = "\(id)-\(index)"
                 let isLong = piece.utf16.count > ConversationMetrics.longestLine
-                Text(isLong ? AttributedString(piece) : AgentChatSyntaxHighlighter.cachedHighlight(piece, language: language, theme: style.theme))
+                let text = isLong ? AttributedString(piece) : AgentChatSyntaxHighlighter.cachedHighlight(piece, language: language, theme: context.theme)
+                ConversationLongText(text, id: pieceID, partID: pieceID, context: context)
                     .conversationText(metrics.shared.stepCode, design: .monospaced)
-                    .foregroundStyle(style.palette.text)
-                    .textSelection(.enabled)
+                    .foregroundStyle(context.palette.text)
                     .leading()
             }
         }

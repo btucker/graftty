@@ -53,11 +53,12 @@ enum PanelContent: Sendable {
     case picture(CGImage)
     case drawing(PanelSVG)
     case unsafeDrawing
-    case markdown(String)
+    case markdown(ConversationRow, [ConversationPart])
     case code([String], language: String?)
     case page(URL)
     /// It is here, and Chat has no view for it.
     case unknown
+    case tooLarge
     case failed
     /// This device has no way to get it.
     case unavailable
@@ -70,7 +71,6 @@ enum PanelContent: Sendable {
     nonisolated static let mostImageBytes = 20_000_000
     private nonisolated static let mostTextBytes = 4_000_000
     private nonisolated static let mostPixels = 4096
-    private nonisolated static let linesPerPiece = 60
 
     /// Nil for what the conversation already holds.
     func content(of item: ConversationPanelItem) async -> PanelContent? {
@@ -102,8 +102,10 @@ enum PanelContent: Sendable {
     /// The conversation's own host sends the pictures among the results.
     private func picture(_ target: String, _ item: ConversationPanelItem) async -> PanelContent {
         let isPicture = UTType(filenameExtension: (target as NSString).pathExtension)?.conforms(to: .image) == true
-        if isPicture, let (data, isCut) = await detail(target, most: Self.mostImageBytes), !isCut,
-           let picture = await Task.detached(operation: { Self.picture(data) }).value { return picture }
+        if isPicture, let (data, isCut) = await detail(target, most: Self.mostImageBytes) {
+            guard !isCut else { return .tooLarge }
+            if let picture = await Task.detached(operation: { Self.picture(data) }).value { return picture }
+        }
         let content = await file(item)
         if case .unavailable = content, isPicture { return .failed }
         return content
@@ -128,28 +130,36 @@ enum PanelContent: Sendable {
 
     nonisolated static func content(ofFile url: URL) -> PanelContent {
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .html) == true { return .page(url) }
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, let data = size > mostImageBytes ? nil : try? Data(contentsOf: url) else {
-            return .failed
-        }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return .failed }
+        guard size <= mostImageBytes else { return .tooLarge }
+        guard let data = try? Data(contentsOf: url) else { return .failed }
         if let picture = picture(data) { return picture }
-        guard data.count <= mostTextBytes, !data.contains(0), let text = String(data: data, encoding: .utf8) else { return .unknown }
+        guard !data.contains(0), let text = String(data: data, encoding: .utf8) else { return .unknown }
+        guard data.count <= mostTextBytes else { return .tooLarge }
         let ending = url.pathExtension.lowercased()
-        if ["md", "markdown", "mdown", "mkd", "mkdn"].contains(ending) { return .markdown(text) }
+        if ["md", "markdown", "mdown", "mkd", "mkdn"].contains(ending) { return document(text, id: url.path) }
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        return .code(stride(from: 0, to: lines.count, by: linesPerPiece).map { lines[$0 ..< min($0 + linesPerPiece, lines.count)].joined(separator: "\n") },
-                     language: ending.isEmpty ? nil : ending)
+        return .code(ConversationStepPiece.groups(lines, size: \.utf8.count).map { $0.joined(separator: "\n") }, language: ending.isEmpty ? nil : ending)
+    }
+
+    /// In the pieces of a long message, because a whole document takes too long to draw at once.
+    private nonisolated static func document(_ text: String, id: String) -> PanelContent {
+        let row = ConversationRow(id: "panel-\(id)", content: .message(.init(id: id, actor: .agent, body: .message(.init(text: text)))))
+        return .markdown(row, ConversationPart.parts(of: row, isOpen: false))
     }
 
     /// Nil for data that is no picture.
     private nonisolated static func picture(_ data: Data) -> PanelContent? {
         if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 {
+            // ImageIO gives the first page of a PDF as a picture, and says nothing of the others.
+            guard let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true else { return nil }
             return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: mostPixels,
             ] as CFDictionary).map { .picture($0) }
         }
-        guard data.count <= mostTextBytes, let text = String(data: data, encoding: .utf8),
-              text.prefix(1000).range(of: #"^\s*(<\?xml[^>]*>\s*)?(<!--.*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        guard data.count <= mostTextBytes, let text = String(data: data, encoding: .utf8), PanelSVG.isDrawing(text) else { return nil }
+        guard data.count <= PanelSVG.mostBytes else { return .tooLarge }
         return PanelSVG(text).map { .drawing($0) } ?? .unsafeDrawing
     }
 }

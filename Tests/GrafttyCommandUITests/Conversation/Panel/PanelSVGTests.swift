@@ -13,6 +13,7 @@ import Testing
         svg("<image href='https://example.com/a.png'/>"), svg("<image href='data:image/svg+xml,x'/>"),
         svg("<use xlink:href='other.svg#a'/>"), svg("<rect fill='url(https://example.com/a)'/>"),
         svg("<style>@import 'https://example.com/a.css';</style>"), svg("<style>rect{fill:u\\72l(https://example.com)}</style>"),
+        svg("<g inkscape:label='a'/>"), "<svg xmlns='http://www.w3.org/2000/svg/'/>",
         svg("<rect"), "", "<p/>", "<!DOCTYPE svg [<!ENTITY a 'b'>]>" + svg("&a;"), svg(String(repeating: "<g/>", count: 100_000)),
     ])
     func unsafeDrawingsAreRefused(source: String) {
@@ -25,6 +26,13 @@ import Testing
         #expect(plain.source.contains("xmlns=\"http://www.w3.org/2000/svg\""), "WebKit draws no image without it")
         #expect(try #require(PanelSVG(Self.svg("", "width='20px' height='10'"))).size == CGSize(width: 20, height: 10))
         #expect(PanelSVG(Self.svg("<image href='data:image/png;base64,AAAA'/>")) != nil)
+    }
+
+    @Test func aDrawingGetsTheNamespacesThatItLeavesOut() throws {
+        let linked = try #require(PanelSVG("<!-- <svg> -->\n" + Self.svg("<path id='a' d='M0 0h9'/><use xlink:href='#a'/>")))
+        #expect(linked.source.hasPrefix("<!-- <svg> -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox"))
+        let whole = Self.svg("<use xlink:href='#a'/>", "xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'")
+        #expect(try #require(PanelSVG(whole)).source == whole)
     }
 
     @Test func thePageOfADrawingAllowsNothingElse() throws {

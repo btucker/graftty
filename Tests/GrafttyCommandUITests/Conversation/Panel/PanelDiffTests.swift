@@ -37,6 +37,15 @@ struct PanelDiffTests {
         #expect(diff.files[0].added == 2 && diff.files[0].removed == 1)
     }
 
+    @Test func aFileThatChangedTwiceIsOneFile() {
+        let diff = PanelDiff("--- a/A.swift\n+++ b/A.swift\n@@ -1 +1 @@\n-one\n+two\n--- a/B.swift\n+++ b/B.swift\n@@ -0,0 +1 @@\n+new\n"
+            + "--- a/A.swift\n+++ b/A.swift\n@@ -9 +9 @@\n-three\n+four")
+        #expect(diff.files.map(\.name) == ["A.swift", "B.swift"])
+        #expect(diff.title == "2 files changed" && diff.counts == "+3 −2")
+        #expect(diff.files[0].lines.map(\.kind) == [.removed, .added, .gap, .removed, .added])
+        #expect(diff.files[0].lines.map(\.number) == [nil, 1, nil, nil, 9])
+    }
+
     @Test func aDiffWithoutPositionsHasNoNumbers() {
         let edit = PanelDiff("--- a/w/a.txt\n+++ b/w/a.txt\n@@\n-one\n+two\n@@\n+three")
         #expect(edit.title == "1 file changed")

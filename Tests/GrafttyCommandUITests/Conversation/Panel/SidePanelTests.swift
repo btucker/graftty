@@ -22,7 +22,7 @@ struct SidePanelTests {
         private(set) var list = CGRect.zero
         private(set) var panel = CGRect.zero
 
-        init(_ client: ConversationClient, size: CGSize, windowWidth: CGFloat? = nil, loader: ConversationPanelHost, moves: Bool = false) async {
+        init(_ client: ConversationClient, size: CGSize, windowWidth: CGFloat? = nil, safeBottom: CGFloat = 0, loader: ConversationPanelHost, moves: Bool = false) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
             model = ConversationModel(client: client)
@@ -43,6 +43,7 @@ struct SidePanelTests {
                 .environment(\.conversationPanelHost, loader)
                 .environment(\.accessibilityEnabled, true)
                 .environment(\._accessibilityReduceMotion, !moves)
+                .safeAreaPadding(.bottom, safeBottom)
                 .frame(width: size.width, height: size.height))
             host.sizingOptions = []
             window.contentView = host
@@ -114,7 +115,16 @@ struct SidePanelTests {
             await settle()
         }
 
+        /// Counts from the top left corner.
+        func color(x: CGFloat, y: CGFloat) throws -> NSColor {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            return try #require(bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+        }
+
         func says(_ text: String) -> Bool { accessibilityContainsText(text, in: host) }
+        func explains(_ text: String) -> Bool { accessibilityContainsHelp(text, in: host) }
         func shows(_ id: String) -> Bool { accessibilityFrame(id, in: host) != nil }
         func press(_ id: String) async {
             #expect(accessibilityPress(id, in: host), "No \(id)")
@@ -125,11 +135,19 @@ struct SidePanelTests {
     private nonisolated static let wide = CGSize(width: 1208, height: 800), narrow = CGSize(width: 393, height: 800)
 
     private func withChat(_ sample: SampleConversation = .ordinary, client: ConversationClient? = nil, size: CGSize = wide, windowWidth: CGFloat? = nil,
-                          loader: ConversationPanelHost = .init(), moves: Bool = false, _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(client ?? sample.client(), size: size, windowWidth: windowWidth, loader: loader, moves: moves)
+                          safeBottom: CGFloat = 0, loader: ConversationPanelHost = .init(), moves: Bool = false, _ body: (Chat) async throws -> Void) async throws {
+        let chat = await Chat(client ?? sample.client(), size: size, windowWidth: windowWidth, safeBottom: safeBottom, loader: loader, moves: moves)
         defer { chat.close() }
         try await body(chat)
     }
+
+    private static let svg = "<svg viewBox='0 0 80 45'><rect width='9' height='9'/></svg>"
+    private static let illustrated = ConversationAsk(
+        kind: .question, questions: [.init(id: "q", text: "Move the index?", options: [.init(label: "Move"), .init(label: "Keep")])],
+        effects: ["Move": .init(limits: ["Results can be 30 seconds old"])],
+        picture: .init(start: .init(title: "The site asks the database", status: "Works today", svg: svg),
+                       states: ["Move": .init(title: "The site asks an index", status: "Proposed, not built", isPlanned: true, svg: svg, about: "Two boxes"),
+                                "Keep": .init(title: "Nothing changes", svg: "<svg><script/></svg>", about: "One box")]))
 
     private func client(_ ask: ConversationAsk) -> ConversationClient {
         var deriver = ConversationDeriver()
@@ -180,14 +198,7 @@ struct SidePanelTests {
     limits in words beneath, and the picture of today while nothing is picked.
     """)
     func thePickedChoiceShowsItsPicture() async throws {
-        let svg = "<svg viewBox='0 0 80 45'><rect width='9' height='9'/></svg>"
-        let ask = ConversationAsk(
-            kind: .question, questions: [.init(id: "q", text: "Move the index?", options: [.init(label: "Move"), .init(label: "Keep")])],
-            effects: ["Move": .init(limits: ["Results can be 30 seconds old"])],
-            picture: .init(start: .init(title: "The site asks the database", status: "Works today", svg: svg),
-                           states: ["Move": .init(title: "The site asks an index", status: "Proposed, not built", isPlanned: true, svg: svg, about: "Two boxes"),
-                                    "Keep": .init(title: "Nothing changes", svg: "<svg><script/></svg>", about: "One box")]))
-        try await withChat(client: client(ask)) { chat in
+        try await withChat(client: client(Self.illustrated)) { chat in
             #expect(chat.model.panel == .ask("ask"))
             #expect(chat.says("The site asks the database") && chat.says("Works today"))
             let isDrawn = try await chat.drawsInk()
@@ -201,6 +212,128 @@ struct SidePanelTests {
             #expect(chat.model.panel == nil)
             await chat.press("conversation.ask.panel")
             #expect(chat.model.panel == .ask("ask"))
+        }
+    }
+
+    @Test("""
+    @spec CHAT-8.13: While there is no room for the side panel, the application shall show a question's picture above its choices when the \
+    user raises the question's sheet.
+    """)
+    func withoutRoomTheQuestionsSheetHoldsItsPicture() async throws {
+        try await withChat(client: client(Self.illustrated), size: Self.narrow) { chat in
+            #expect(chat.model.panel == nil && !chat.says("The site asks the database"))
+            await chat.press("conversation.ask.lift")
+            #expect(chat.says("The site asks the database") && chat.says("Works today"))
+            let isDrawn = try await chat.drawsInk()
+            #expect(isDrawn)
+            await chat.press("conversation.ask.choice.0.0")
+            #expect(chat.says("The site asks an index") && chat.says("Proposed, not built") && chat.shows("conversation.panel.limits"))
+        }
+    }
+
+    @Test func anAnsweredQuestionShowsThePictureOfItsAnswer() async throws {
+        var ask = Self.illustrated
+        ask.state = .answered(summary: "Move")
+        try await withChat(client: client(ask)) { chat in
+            await chat.open(.ask("ask"))
+            #expect(chat.says("From an earlier question") && chat.says("The site asks an index"))
+            chat.model.choice = .init(askID: "ask", answers: ["q": ["Keep"]])
+            await chat.settle()
+            #expect(chat.says("The site asks an index"), "Another device answered")
+        }
+    }
+
+    @Test(arguments: [nil, .results] as [ConversationPanelItem?])
+    func aSheetReachesTheBottomOfTheScreen(panel: ConversationPanelItem?) async throws {
+        try await withChat(panel == nil ? .question : .ordinary, size: Self.narrow, safeBottom: 34) { chat in
+            await chat.open(panel)
+            let conversation = try chat.color(x: 4, y: 4), sheet = try chat.color(x: 4, y: Self.narrow.height - 40)
+            #expect(sheet != conversation)
+            #expect(try chat.color(x: 4, y: Self.narrow.height - 4) == sheet)
+        }
+    }
+
+    @Test func aProposedChangeSpellsOutCharactersThatHide() async throws {
+        let lines = (0..<60).map { "+line \($0)" } + ["+let isAdmin = \u{202E}false"]
+        let change = ConversationAsk(kind: .approval, diff: "--- a/B.swift\n+++ b/B.swift\n@@\n" + lines.joined(separator: "\n"))
+        try await withChat(client: client(change), size: .init(width: 1208, height: 2400)) { chat in
+            #expect(!chat.says("isAdmin"), "The card shows only the beginning")
+            await chat.open(.diff("ask"))
+            #expect(await chat.wait { chat.says("isAdmin") })
+            #expect(chat.says("let isAdmin = <U+202E>false"))
+        }
+    }
+
+    @Test func thePictureIsOfThePickedChoiceThatHasOne() async throws {
+        var ask = Self.illustrated
+        ask.questions.insert(.init(id: "when", text: "When?", options: [.init(label: "Today"), .init(label: "Later")]), at: 0)
+        try await withChat(client: client(ask)) { chat in
+            chat.model.choice = .init(askID: "ask", answers: ["when": ["Today"], "q": ["Move"]])
+            await chat.open(.ask("ask"))
+            #expect(chat.says("The site asks an index") && chat.shows("conversation.panel.limits"))
+        }
+        ask.state = .answered(summary: "Today, Move")
+        try await withChat(client: client(ask)) { chat in
+            await chat.open(.ask("ask"))
+            #expect(chat.says("The site asks an index"))
+        }
+    }
+
+    private func withFile(_ name: String, _ text: String, _ body: (URL) async throws -> Void) async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + name)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(text.utf8).write(to: file)
+        try await body(file)
+    }
+
+    @Test("@spec CHAT-8.14: When the user opens a link in a Markdown file that the side panel shows, the application shall look for the linked file from that file's folder.")
+    func aLinkInAFileLeadsFromItsFolder() async throws {
+        try await withFile(".md", "[Setup](../setup.md)") { file in
+            try await withChat(loader: .init(load: { _ in file })) { chat in
+                for item in [ConversationPanelItem.file("docs/guide/README.md"), .preview("docs/guide/README.md")] {
+                    await chat.open(item)
+                    #expect(await chat.wait { chat.explains("“Setup” leads to docs/setup.md") })
+                }
+            }
+        }
+    }
+
+    @Test("@spec CHAT-8.15: When the user opens what the side panel already shows, the application shall load it again.")
+    func openingAFileAgainShowsWhatIsInItNow() async throws {
+        try await withFile(".txt", "First draft") { file in
+            try await withChat(loader: .init(load: { _ in file })) { chat in
+                await chat.open(.file("notes.txt"))
+                #expect(await chat.wait { chat.says("First draft") })
+                try Data("Second draft".utf8).write(to: file)
+                await chat.open(.file("notes.txt"))
+                #expect(await chat.wait { chat.says("Second draft") })
+            }
+        }
+    }
+
+    @Test func aPictureFromTheHostThatIsTooLargeIsNotAFailedLoad() async throws {
+        let sample = SampleConversation.ordinary.client()
+        let client = ConversationClient(open: sample.open, perform: sample.perform, detail: { _, _ in Data(count: 5_000_000) })
+        try await withChat(client: client) { chat in
+            await chat.open(.image("screenshots/wall.png"))
+            #expect(await chat.wait { chat.says("too large to show here") })
+            #expect(!chat.shows("conversation.panel.retry"))
+        }
+    }
+
+    @Test func aLongFileDrawsOnlyWhatIsNear() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let guide = folder.appending(path: "guide.md"), bundle = folder.appending(path: "app.js")
+        try Data((0..<2000).map { "Paragraph \($0) of the guide." }.joined(separator: "\n\n").utf8).write(to: guide)
+        try Data(String(repeating: "x", count: 300_000).utf8).write(to: bundle)
+        try await withChat(loader: .init(load: { $0 == .file("guide.md") ? guide : bundle })) { chat in
+            await chat.open(.file("guide.md"))
+            #expect(await chat.wait { chat.says("Paragraph 0 of") })
+            #expect(!chat.says("Paragraph 1999 of"))
+            await chat.open(.file("app.js"))
+            #expect(await chat.wait { chat.says("Show all \(300_000.formatted()) characters") })
         }
     }
 

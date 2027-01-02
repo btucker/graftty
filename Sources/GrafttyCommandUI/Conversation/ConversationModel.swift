@@ -57,7 +57,14 @@ public final class ConversationModel {
     /// Loads the requests before the first one. Nil at the start of the conversation.
     public private(set) var earlier: String?
     public var draft = ConversationDraft()
-    public var panel: ConversationPanelItem? { didSet { offeredPanel = nil } }
+    public var panel: ConversationPanelItem? {
+        didSet {
+            offeredPanel = nil
+            if panel != nil { panelOpenings += 1 }
+        }
+    }
+    /// Also counts when what already shows is opened again.
+    public private(set) var panelOpenings = 0
     /// What shows because the agent offered it, and not because the user opened it.
     public private(set) var offeredPanel: ConversationPanelItem?
     public var choice: ConversationPick?

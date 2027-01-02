@@ -8,8 +8,12 @@ import Testing
 
 /// SwiftUI gives the controls in a scroll view no accessibility elements until an assistive app says it is there.
 @MainActor func announceAssistiveApp(_ isThere: Bool) {
-    NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: isThere, with: "AXEnhancedUserInterface")
+    assistiveApps += isThere ? 1 : -1
+    NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: assistiveApps > 0, with: "AXEnhancedUserInterface")
 }
+
+/// The setting belongs to the process, and suites run side by side.
+@MainActor private var assistiveApps = 0
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(2)))
 struct AskViewTests {
@@ -392,6 +396,17 @@ struct AskViewTests {
                 await chat.arrives(question(.open))
             }
             #expect(chat.says("Send “Yes”"))
+        }
+    }
+
+    @Test func aChatThatClosesLeavesTheControlsOfAnother() async throws {
+        let question = ask(.init(kind: .question, questions: [.init(id: "q", text: "Now?", options: [.init(label: "Yes"), .init(label: "No")])]))
+        try await withChat(question) { chat in
+            let other = await Chat(question, size: Self.wide, host: .init(agentName: "Claude"))
+            await chat.leaveAndReturn(size: Self.wide) { other.close() }
+            await chat.press("choice.0.1")
+            await chat.press("send")
+            #expect(chat.answers.count == 1)
         }
     }
 

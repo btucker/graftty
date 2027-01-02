@@ -21,8 +21,8 @@ struct PanelSheet<Content: View>: View {
         ZStack(alignment: .bottom) {
             Color.clear.contentShape(Rectangle()).onTapGesture(perform: close).accessibilityHidden(true)
             AskFit(limit: limit) { content }
-                .background(palette.raised, in: shape)
                 .clipShape(shape)
+                .background { shape.fill(palette.raised).ignoresSafeArea(edges: .bottom) }
                 .overlay(alignment: .top) {
                     Capsule().fill(palette.dim).frame(width: AskMetrics.grip.width, height: AskMetrics.grip.height).padding(.top, AskMetrics.gripTop)
                         .allowsHitTesting(false).accessibilityHidden(true)
