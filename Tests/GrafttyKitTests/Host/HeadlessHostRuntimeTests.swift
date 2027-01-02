@@ -918,7 +918,7 @@ struct HeadlessHostRuntimeTests {
 
         try registerServer(pane: session)
         #expect(await send()
-            == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
+            == .error("Codex did not respond, so Graftty could not check whether it is waiting for an answer. Nothing was typed. Try again."))
         #expect(terminals.sent.count == 1)
 
         // A caller that already read the prompts must not wait for another reading.

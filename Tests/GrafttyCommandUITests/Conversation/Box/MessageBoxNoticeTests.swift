@@ -52,9 +52,9 @@ struct MessageBoxNoticeTests {
     @Test func aResetOnAnotherDayNamesTheDay() {
         let today = Date(), later = today.addingTimeInterval(4 * 86_400)
         let time = today.formatted(date: .omitted, time: .shortened)
-        #expect(MessageBoxNotice.moment(today) == "at \(time)")
-        #expect(notice(.failed(""), .usageLimit(resetsAt: later))?.text == "It resets \(MessageBoxNotice.moment(later)). Nothing is lost.")
-        #expect(MessageBoxNotice.moment(later).hasPrefix("on \(later.formatted(.dateTime.month().day())) at "))
+        #expect(ConversationTime.phrase(today) == "at \(time)")
+        #expect(notice(.failed(""), .usageLimit(resetsAt: later))?.text == "It resets \(ConversationTime.phrase(later)). Nothing is lost.")
+        #expect(ConversationTime.phrase(later).hasPrefix("on \(later.formatted(.dateTime.month().day())) at "))
     }
 
     @Test func aStoppedRequestSaysHowToGoOnAndOthersSayNothing() {

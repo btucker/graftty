@@ -243,6 +243,45 @@ struct ProjectSetupTransferTests {
     }
 
     @Test
+    func movingBranchRunsNoSubmoduleFilterInContainerProject() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        let destination = root.appendingPathComponent("destination")
+        let library = root.appendingPathComponent("library")
+        for folder in [source, library] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        @discardableResult func git(_ args: [String], at path: URL) async throws -> String {
+            try await CLIRunner().run(command: "git", args: ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"] + args, at: path.path).stdout
+        }
+        try await git(["init", "-b", "main"], at: library)
+        try Data("library".utf8).write(to: library.appendingPathComponent("file"))
+        try await git(["add", "file"], at: library)
+        try await git(["commit", "-m", "library"], at: library)
+        try await git(["init", "-b", "main"], at: source)
+        try await git(["submodule", "add", library.path, "library"], at: source)
+        try await git(["commit", "-m", "initial"], at: source)
+        try await git(["clone", "--recurse-submodules", source.path, destination.path], at: root)
+        try await git(["commit", "--allow-empty", "-m", "next"], at: source)
+
+        let marker = root.appendingPathComponent("ran")
+        let submodule = destination.appendingPathComponent("library")
+        try await git(["config", "filter.theirs.clean", "touch '\(marker.path)'; cat"], at: submodule)
+        let information = destination.appendingPathComponent(".git/modules/library/info")
+        try fm.createDirectory(at: information, withIntermediateDirectories: true)
+        try Data("* filter=theirs\n".utf8).write(to: information.appendingPathComponent("attributes"))
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: submodule.appendingPathComponent("file").path)
+        DevContainerProjects.shared.insert(destination.path)
+        func entry(_ url: URL) -> RepoEntry {
+            RepoEntry(path: url.path, displayName: "Fixture", worktrees: [WorktreeEntry(path: url.path, branch: "main", state: .running)])
+        }
+        try await moveBranch(at: source.path, from: entry(source), to: entry(destination))
+        #expect(try await git(["rev-parse", "HEAD"], at: destination) == git(["rev-parse", "HEAD"], at: source))
+        #expect(!fm.fileExists(atPath: marker.path))
+    }
+
+    @Test
     func partialCloneWithMissingObjectsStaysOffline() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let upstream = root.appendingPathComponent("upstream")

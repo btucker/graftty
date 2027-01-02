@@ -634,7 +634,8 @@ extension ProjectSetupSessions {
             @discardableResult func git(_ args: [String], at path: String) async throws -> String {
                 try await GitRunner.isolatedRunner(runner, for: args, at: path).run(command: "/usr/bin/env", args: ["GIT_ALLOW_PROTOCOL=file", "GIT_NO_LAZY_FETCH=1",
                     "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "git"]
-                    + GitRunner.arguments(["-c", "submodule.recurse=false"] + args), at: path, timeout: .seconds(600)).stdout
+                    + GitRunner.arguments(["-c", "submodule.recurse=false"] + GitIsolation.ignoringSubmoduleFiles(args, at: path)),
+                    at: path, timeout: .seconds(600)).stdout
             }
             func fetchFromBundle(refspec: String) async throws {
                 let fetch = ["fetch", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", stage.bundle.path, refspec]
