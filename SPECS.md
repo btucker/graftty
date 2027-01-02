@@ -6926,6 +6926,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
 
+**CHAT-5.45** When Codex asks for approval of something outside the local environment, the application shall name the environment.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
