@@ -50,7 +50,7 @@ public actor HostResourceSampler {
         let operatingSystem = "linux"
         let cgroup = LinuxCgroupV2Readings.readCurrent()
         let measurements = linux.sample(
-            stat: try? String(contentsOfFile: "/proc/stat", encoding: .utf8),
+            stat: LinuxProcStat.read(),
             meminfo: try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8),
             cgroup: cgroup,
             elapsedSeconds: elapsedSeconds
