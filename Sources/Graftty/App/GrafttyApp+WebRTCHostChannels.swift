@@ -911,8 +911,7 @@ extension GrafttyApp {
                 }
             }
             if destination.isLoopback, let peer = try? trustedPeerStore.get(id: deviceID) {
-                return await BrowserTunnelApprovalStore.shared.access(
-                    .init(deviceID: deviceID, capability: peer.capabilities.portTunnel), host: destination.host,
+                return await BrowserTunnelApprovalStore.shared.access(by: peer, host: destination.host,
                     port: Int(destination.port), pageIsOpen: true, resolve: worktreeManagementMutator) == .ok
             }
             return BrowserTunnelApprovalStore.shared.isApproved(deviceID: deviceID, host: destination.host,

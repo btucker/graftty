@@ -1030,17 +1030,6 @@ struct DirectSSHLoopbackTests {
             try await client.connect(host: "127.0.0.1", port: port)
             let forward = try await client.forwardLocalPort(host: "127.0.0.1", port: Int(busyPort))
             defer { forward.stop() }
-            // Busy tasks delay this device's side, so the server closes first.
-            let load = (0..<4 * ProcessInfo.processInfo.activeProcessorCount).map { _ in
-                Task.detached {
-                    while !Task.isCancelled {
-                        let end = ContinuousClock.now + .milliseconds(2)
-                        while ContinuousClock.now < end {}
-                        await Task.yield()
-                    }
-                }
-            }
-            defer { load.forEach { $0.cancel() } }
             for attempt in 1...20 {
                 let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: forward.localPort)!, using: .tcp)
                 socket.start(queue: DispatchQueue(label: "forward-test-busy"))

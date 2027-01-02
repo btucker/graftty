@@ -41,7 +41,7 @@ struct PageAccessTests {
         }
 
         func connects(after seconds: TimeInterval) async -> Bool {
-            await approvals.access(.init(deviceID: device, capability: .askEachTime), host: "127.0.0.1", port: Int(Self.port),
+            await approvals.access(by: box.peer!, host: "127.0.0.1", port: Int(Self.port),
                                    pageIsOpen: false, now: start.addingTimeInterval(seconds), resolve: answer) == .ok
         }
 
@@ -151,8 +151,8 @@ struct PageAccessTests {
         let worktree = try Worktree()
         _ = await worktree.send(.port(Worktree.port))
         worktree.server.withLockedValue { $0 = Worktree.server(pid: 11, arguments: ["node", "other.js"]) }
-        let answer = await worktree.approvals.access(
-            .init(deviceID: worktree.device, capability: .askEachTime), host: "127.0.0.1", port: Int(Worktree.port),
+        let answer = try await worktree.approvals.access(
+            by: #require(worktree.box.peer), host: "127.0.0.1", port: Int(Worktree.port),
             pageIsOpen: true, now: worktree.start.addingTimeInterval(60),
             resolve: { _ in await worktree.send(.port(Worktree.port), after: 60) })
         #expect(answer == .ok)
@@ -212,6 +212,25 @@ struct PageAccessTests {
         #expect(try reason(String(repeating: "x", count: 5000)).count == 200)
         guard case .error(_, let longest, _, _) = PageAccess.needsHostApproval(65535, hostHasSettings: true) else { return }
         #expect(longest.count <= 200)
+    }
+
+    @Test func everyCheckKnowsTheDeviceAndItsPermission() async throws {
+        let worktree = try Worktree()
+        _ = await worktree.send(.port(Worktree.port))
+        worktree.server.withLockedValue { $0 = nil }
+        var peer = try #require(worktree.box.peer)
+        let asking = NIOLockedValueBox<[RemoteMacConnectionSummary.ID?]>([])
+        func check() async -> WorktreeManagementResponse {
+            await worktree.approvals.access(by: peer, host: "127.0.0.1", port: Int(Worktree.port), pageIsOpen: true, now: worktree.start) { _ in
+                asking.withLockedValue { $0.append(PairedHostRequest.identity) }
+                return PageAccess.serverStopped(Worktree.port)
+            }
+        }
+        #expect(await check() == PageAccess.serverStopped(Worktree.port))
+        #expect(asking.withLockedValue { $0 } == [.init(deviceID: peer.id, fingerprint: peer.fingerprint)])
+        peer.capabilities.portTunnel = .disabled
+        #expect(await check() == PageAccess.disabled)
+        #expect(asking.withLockedValue { $0.count } == 1)
     }
 
     @Test func disabledForwardingEndsOpenPages() async throws {

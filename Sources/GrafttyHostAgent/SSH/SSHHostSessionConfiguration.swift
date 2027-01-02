@@ -480,8 +480,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
         if case .keepPort(let port, let host) = resource {
             guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else { return PageAccess.disabled }
             guard !ChromeDebugPortRegistry.shared.contains(port: Int(port)) else { return PageAccess.accessEnded(port) }
-            let response = await approvals.access(.init(deviceID: peer.id, capability: peer.capabilities.portTunnel),
-                                                  host: host, port: Int(port), pageIsOpen: true, now: now, resolve: mutator)
+            let response = await approvals.access(by: peer, host: host, port: Int(port), pageIsOpen: true, now: now, resolve: mutator)
             guard self.peer?.id == peer.id, self.peer?.capabilities == peer.capabilities, isCurrent(peer) else { return PageAccess.disabled }
             return response
         }
@@ -520,10 +519,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
     func admitsConnection(host: String, port: Int, using mutator: @escaping WorktreeManagementChannelHandler.Mutator,
                           approvals: BrowserTunnelApprovalStore = .shared) async -> Bool {
         guard let peer else { return false }
-        let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
-        let answer = await approvals.access(context, host: host, port: port, pageIsOpen: false) { request in
-            await PairedHostRequest.$identity.withValue(.init(deviceID: peer.id, fingerprint: peer.fingerprint)) { await mutator(request) }
-        }
+        let answer = await approvals.access(by: peer, host: host, port: port, pageIsOpen: false, resolve: mutator)
         return answer == .ok && browserTunnelAllowed(host: host, port: port, approvals: approvals)
     }
 

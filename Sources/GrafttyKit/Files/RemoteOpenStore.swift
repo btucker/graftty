@@ -430,8 +430,10 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
 
     /// Answers `.ok` if the device may connect now, and renews access to a server that it opened.
     /// An open page can also restore access that ran out while it made no connections.
-    public func access(_ context: PortRequestContext, host: String, port: Int, pageIsOpen: Bool, now: Date = Date(),
+    public func access(by peer: TrustedPeer, host: String, port: Int, pageIsOpen: Bool, now: Date = Date(),
                        resolve: @Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse) async -> WorktreeManagementResponse {
+        guard peer.capabilities.portTunnel != .disabled else { return PageAccess.disabled }
+        let context = PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
         let ended = PageAccess.accessEnded(UInt16(clamping: port))
         guard let destination = BrowserDestination(host: host, port: port).map(Self.shared) else { return ended }
         let (approval, revision) = lock.withLock {
@@ -442,9 +444,11 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         if let opened = approval.opened {
             if opened.wasReplaced { answer = PageAccess.serverChanged(destination.port) }
             else if pageIsOpen || opened.expires > now {
-                guard let checked = await check(opened.known, at: destination, context: context, revision: revision, now: now, resolve: resolve) else {
-                    return await access(.init(deviceID: context.deviceID, capability: context.capability), host: host, port: port,
-                                        pageIsOpen: pageIsOpen, now: now, resolve: resolve)
+                let identity = RemoteMacConnectionSummary.ID(deviceID: peer.id, fingerprint: peer.fingerprint)
+                guard let checked = await PairedHostRequest.$identity.withValue(identity, operation: {
+                    await check(opened.known, at: destination, context: context, revision: revision, now: now, resolve: resolve)
+                }) else {
+                    return await access(by: peer, host: host, port: port, pageIsOpen: pageIsOpen, now: now, resolve: resolve)
                 }
                 answer = checked
             }
