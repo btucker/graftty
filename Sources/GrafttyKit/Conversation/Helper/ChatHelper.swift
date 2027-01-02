@@ -14,6 +14,11 @@ public struct ChatHelperConfiguration: Sendable {
         var forResuming = Duration.seconds(10)
     }
 
+    struct Clock: Sendable {
+        var now: @Sendable () -> Date = { Date() }
+        var sleep: @Sendable (Date) async -> Void = { try? await Task.sleep(for: .seconds($0.timeIntervalSinceNow), clock: .continuous) }
+    }
+
     public var sessionID: String
     public var claude: URL
     public var directory: String
@@ -28,6 +33,7 @@ public struct ChatHelperConfiguration: Sendable {
     public var prompt: String?
     public var promptIsFromUser = true
     var patience = Patience()
+    var clock = Clock()
 
     public init(sessionID: String, claude: URL, directory: String, environment: [String: String], helperBundle: URL, build: String,
                 stateDirectory: URL = AppState.defaultDirectory) {
@@ -49,12 +55,19 @@ public actor ChatHelper {
     /// Nothing was started, so Claude can still open in its terminal.
     public static let cannotRun: Int32 = 69
 
+    private enum Ending {
+        case byUser, silent
+
+        var reason: ConversationTurn.Reason { self == .byUser ? .stopped : .cutOff }
+        var cause: ConversationFailureCause? { self == .silent ? .notResponding : nil }
+    }
+
     private struct Running {
         let claude: ChatHelperClaude
         let since = SuspendingClock.now
         var isReady = false
         /// Set when the helper ends it.
-        var ending: ConversationTurn.Reason?
+        var ending: Ending?
         /// Why it won't begin.
         var refusal: String?
         var lastAnswer = SuspendingClock.now
@@ -108,6 +121,9 @@ public actor ChatHelper {
     private var taskIDs: Set<String> = []
     private var stopped: CheckedContinuation<Int32, Never>?
     private(set) var exitStatus: Int32?
+    /// The queue's file says only that these messages are held. A helper that starts again sends nothing by itself.
+    private var limit: ConversationLimitWait
+    private var limitWatch: Task<Void, Never>?
 
     public init(configuration: ChatHelperConfiguration) {
         self.configuration = configuration
@@ -115,6 +131,7 @@ public actor ChatHelper {
         model = configuration.model
         effort = configuration.effort
         mode = configuration.mode
+        limit = ConversationLimitWait(now: configuration.clock.now)
     }
 
     // MARK: Running
@@ -179,6 +196,11 @@ public actor ChatHelper {
         catchUp()
         for event in log.endingOpenWork(.cutOff) { emit(event) }
         for message in queue.messages where message.state == .held || message.state == .uncertain { report(message) }
+        if var settings = log.settings, settings.continuesAt != nil {
+            settings.continuesAt = nil
+            emit(.settings(settings))
+        }
+        if case .usageLimit(let resetsAt)? = log.lastEndedTurn?.failureCause { limit.limitReached(resetsAt: resetsAt) }
         startClaude()
         let promptID = Self.promptID(configuration.sessionID)
         if let prompt = configuration.prompt, !prompt.isEmpty, queue[promptID] == nil {
@@ -188,6 +210,8 @@ public actor ChatHelper {
 
     func shutDown() async {
         isShuttingDown = true
+        limitWatch?.cancel()
+        limit.end()
         if case .moving(let move) = placement { await move.value }
         if case .terminal(let terminal, _) = placement {
             let isRunning = terminal.identity.isRunning
@@ -264,7 +288,7 @@ public actor ChatHelper {
         guard let ended = running else { return }
         running = nil
         try? FileManager.default.removeItem(at: claudeRecord)
-        for event in log.endingOpenWork(ended.ending ?? .cutOff) { emit(event) }
+        for event in log.endingOpenWork(ended.ending?.reason ?? .cutOff, cause: ended.ending?.cause) { emit(event) }
         decoder = ClaudeStreamDecoder()
         sessionState = nil
         asks = [:]
@@ -313,9 +337,9 @@ public actor ChatHelper {
 
     private func openTerminal() async -> ConversationOutcome {
         for message in queue.messages where message.state == .waiting { move(message.id, to: .held) }
-        await endClaude(as: .stopped)
-        let before = await Task.detached { [transcript] in
-            let saved = transcript.flatMap { try? ClaudeTranscriptImport.session(at: $0) }
+        await endClaude(.byUser)
+        let before = await Task.detached { [transcript, names = queue.names] in
+            let saved = transcript.flatMap { try? ClaudeTranscriptImport.session(at: $0, names: names) }
             return Saved(recordIDs: Set(saved?.events.compactMap(\.recordID) ?? []), modes: saved?.modes.count ?? 0)
         }.value
         guard !isShuttingDown, let page else { return Self.isClosing }
@@ -330,6 +354,7 @@ public actor ChatHelper {
                 environment: environment, directory: configuration.directory, pane: page)
             try? PrivateFile.write(JSONEncoder().encode(terminal.identity), to: claudeRecord)
             placement = .terminal(terminal, before: before)
+            forgetLimit()
             Task {
                 let status = await terminal.exit.value
                 if case .terminal(let current, _) = placement, current === terminal, !isShuttingDown { stop(with: status) }
@@ -338,6 +363,7 @@ public actor ChatHelper {
         } catch {
             page.open()
             placement = .chat
+            limitChanged()
             startClaude()
             return .refused("Claude's terminal couldn't open: \(error.localizedDescription)")
         }
@@ -368,7 +394,7 @@ public actor ChatHelper {
 
     /// Reports what Claude did while nobody followed it.
     private func catchUp(since before: Saved? = nil) {
-        guard let session = transcript.flatMap({ try? ClaudeTranscriptImport.session(at: $0) }) else { return }
+        guard let session = transcript.flatMap({ try? ClaudeTranscriptImport.session(at: $0, names: queue.names) }) else { return }
         let saved = session.events
         let uncertain = Set(queue.messages.filter { $0.state == .uncertain }.map(\.id)), unfinished = Set(log.open.map(\.id))
         let known = (before?.recordIDs ?? []).union(log.history().compactMap(\.event.recordID))
@@ -394,9 +420,9 @@ public actor ChatHelper {
         if let before, session.modes.count > before.modes { mode = session.modes.last }
     }
 
-    private func endClaude(as reason: ConversationTurn.Reason) async {
+    private func endClaude(_ ending: Ending) async {
         guard let claude = running?.claude else { return }
-        running?.ending = reason
+        running?.ending = ending
         await claude.end(patience: configuration.patience.toEnd)
         while running?.claude === claude { try? await Task.sleep(for: .milliseconds(10)) }
     }
@@ -419,7 +445,7 @@ public actor ChatHelper {
         let woke = SuspendingClock.now
         ask("get_settings") { _ in }
         after(configuration.patience.forAnswer, while: claude) { [self] in
-            if let running, running.lastAnswer < woke { await endClaude(as: .cutOff) }
+            if let running, running.lastAnswer < woke { await endClaude(.silent) }
         }
         after(configuration.patience.forWork, while: claude) { [self] in
             let isBusy = log.open.contains { record in
@@ -428,7 +454,7 @@ public actor ChatHelper {
                 case .message, .result, .turn, .notice, .unknown: false
                 }
             }
-            if let running, running.lastWork < woke, isWorking, !isBusy { await endClaude(as: .cutOff) }
+            if let running, running.lastWork < woke, isWorking, !isBusy { await endClaude(.silent) }
         }
     }
 
@@ -455,7 +481,7 @@ public actor ChatHelper {
         let request = try? JSONDecoder().decode(ChatHelperRequest.self, from: line)
         if let follow = request?.follow {
             let missed = follow.log == log.id ? follow.after.flatMap(log.entries(after:)) : nil
-            reply(ChatHelperReply(following: .init(log: log.id, isResumed: missed != nil)))
+            reply(ChatHelperReply(following: .init(log: log.id, isResumed: missed != nil, names: queue.names)))
             for entry in missed ?? log.history() { reply(ChatHelperReply(event: entry)) }
             reply(ChatHelperReply(isCaughtUp: true))
             followers[follower] = send
@@ -480,7 +506,7 @@ public actor ChatHelper {
     private var state: HelperCoreState {
         let openAsks = log.open.filter { if case .ask = $0.body { true } else { false } }
         let background = log.open.compactMap { if case .task(let task) = $0.body { task.name } else { nil } }
-        return .init(sessionID: configuration.sessionID, build: configuration.build, claudeVersion: claudeVersion, isIdle: isInChat && isIdle,
+        return .init(sessionID: configuration.sessionID, build: configuration.build, claudeVersion: claudeVersion, isIdle: isInChat && isIdle && limit.wakesAt == nil,
                      background: background, openAsks: openAsks, placement: isInChat ? "chat" : "terminal")
     }
 
@@ -512,6 +538,8 @@ public actor ChatHelper {
                 try queue.change(id) { $0.state = .takenBack }
                 attachments[id] = nil
                 emit(.removed(id: id))
+                limit.takeBack(id)
+                limitChanged()
             }
         case .answer(let askID, let answerID, let decision, let mode, let note):
             reply(answer(askID, answerID, decision, mode: mode, note: note))
@@ -520,7 +548,7 @@ public actor ChatHelper {
             ask("interrupt") { reply(Self.outcome($0)) }
         case .forceStop:
             Task {
-                await endClaude(as: .stopped)
+                await endClaude(.byUser)
                 reply(.accepted)
             }
         case .stopTask(let id): stopTask(id, then: reply)
@@ -531,10 +559,14 @@ public actor ChatHelper {
         case .setMode(let mode):
             guard mode != ClaudeStream.forbiddenMode else { return reply(.refused("Graftty doesn't use this mode.")) }
             change("set_permission_mode", ["mode": mode], then: reply) { [self] in self.mode = mode }
+        case .continueAfterLimit(let isPlanned):
+            let outcome = limit.plan(isPlanned)
+            limitChanged()
+            reply(outcome)
         case .read: reply(.accepted)
         case .runInChat: moveToChat(then: reply)
         case .openInTerminal(let move): self.move(move, then: reply)
-        case .continueAfterLimit, .unknown: reply(.refused("This version of Graftty can't do this yet."))
+        case .unknown: reply(.refused("This version of Graftty can't do this yet."))
         }
     }
 
@@ -549,33 +581,34 @@ public actor ChatHelper {
 
     private func send(_ id: String, _ text: String, files: [AgentChatDocument] = [], images: [Data] = [], afterThisTurn: Bool = false,
                       by author: ChatHelperQueue.Author, then reply: Reply) {
-        let isEmpty = Self.isBlank(text)
+        let isEmpty = Self.isBlank(text), isWaitingForLimit = limit.waitsUntil(id) != nil
         do {
-            if let known = queue[id] {
+            if let known = queue[id], known.state != .takenBack || author != .user {
                 switch known.state {
+                case .held where isWaitingForLimit && author != .user: return reply(.accepted)
                 case .held: break
                 case .uncertain: return reply(.uncertain)
                 case .waiting, .given, .seen, .takenBack: return reply(.accepted)
                 }
-                if let blocked = known.blocked { return reply(.refused(blocked)) }
-                guard !isEmpty, files.isEmpty, images.isEmpty, author == .user else { return reply(.refused("Send this as a new message.")) }
-                try queue.change(id) {
-                    $0.text = text
-                    $0.startsNextTurn = afterThisTurn
-                    $0.state = .waiting
-                }
+                if let blocked = blocked(known) { return reply(.refused(blocked)) }
+                guard !isEmpty || attachments[id]?.isEmpty == false, files.isEmpty, images.isEmpty, author == .user else { return reply(.refused("Send this as a new message.")) }
+                var message = known
+                (message.text, message.startsNextTurn, message.state) = (text, afterThisTurn, .waiting)
+                try queue.add(message)
+                if isWaitingForLimit { limit.sendNow(id) }
             } else {
                 if let problem = AgentChatDocument.validationError(files, images: images) { return reply(.refused(problem)) }
                 guard !isEmpty || !files.isEmpty || !images.isEmpty else { return reply(.refused("There is nothing to send.")) }
-                attachments[id] = try images.map(Self.block) + files.map(block)
+                let blocks = try images.map(Self.block) + files.map(block)
                 try queue.add(.init(id: id, text: text, attachments: images.map { _ in "Image" } + files.map(\.name),
-                                    startsNextTurn: afterThisTurn, author: author))
+                                    startsNextTurn: afterThisTurn, author: author, claudeID: queue[id]?.claudeID))
+                attachments[id] = blocks
             }
         } catch {
-            attachments[id] = nil
             return reply(Self.notSaved)
         }
-        if let message = queue[id] { report(message) }
+        if !isWaitingForLimit, limit.hold(id) != nil { move(id, to: .held) } else if let message = queue[id] { report(message) }
+        limitChanged()
         startClaude()
         deliver()
         reply(.accepted)
@@ -586,7 +619,7 @@ public actor ChatHelper {
     private static func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func edit(_ id: String, _ text: String, then reply: @escaping Reply) {
-        if let blocked = queue[id]?.state == .held ? queue[id]?.blocked : nil { return reply(.refused(blocked)) }
+        if let message = queue[id], message.state == .held, let blocked = blocked(message) { return reply(.refused(blocked)) }
         guard !Self.isBlank(text) || queue[id]?.attachments.isEmpty == false else { return reply(.refused("There is nothing to send.")) }
         withdraw(id, then: reply) { [self] in
             try queue.change(id) {
@@ -608,7 +641,7 @@ public actor ChatHelper {
         switch queue[id]?.state {
         case .waiting, .held: finish()
         case .given:
-            ask("cancel_async_message", ["message_uuid": id]) { [self] answer in
+            ask("cancel_async_message", ["message_uuid": queue[id]?.claudeID ?? id]) { [self] answer in
                 guard queue[id]?.state != .uncertain else { return reply(.uncertain) }
                 guard case .success(let answer) = answer, answer["cancelled"] as? Bool == true, queue[id]?.state == .given else {
                     return reply(.refused("Claude is already reading this message."))
@@ -628,16 +661,18 @@ public actor ChatHelper {
             let isFree = !isWorking && !queue.messages.contains { $0.state == .given }
             guard !message.startsNextTurn || isFree else { continue }
             // Once Claude can have it, the file must not say that it still waits.
-            guard (try? queue.change(message.id) { $0.state = .given }) != nil else { continue }
+            let claudeID = message.claudeID == nil ? message.id : UUID().uuidString.lowercased()
+            guard (try? queue.change(message.id) { ($0.state, $0.claudeID) = (.given, claudeID) }) != nil else { continue }
             let text: [JSON] = message.text.isEmpty ? [] : [["type": "text", "text": message.text]]
-            tell(["type": "user", "uuid": message.id, "parent_tool_use_id": NSNull(),
+            tell(["type": "user", "uuid": claudeID, "parent_tool_use_id": NSNull(),
                   "message": ["role": "user", "content": text + attachments[message.id, default: []]] as JSON])
         }
     }
 
     private func move(_ id: String, to state: ChatHelperQueue.State) {
         try? queue.change(id) { $0.state = state }
-        if state != .waiting, state != .given { attachments[id] = nil }
+        let isWaiting = state == .waiting || state == .given || limit.waitsUntil(id) != nil
+        if !isWaiting { attachments[id] = nil }
         if let message = queue[id] { report(message) }
     }
 
@@ -645,12 +680,78 @@ public actor ChatHelper {
         let delivery: ConversationMessage.Delivery
         switch message.state {
         case .waiting, .given: delivery = isWorking || message.startsNextTurn ? .queued : .sending
-        case .held: delivery = .held(blocked: message.blocked)
+        case .held: delivery = .held(blocked: blocked(message))
         case .uncertain: delivery = .uncertain
         case .seen, .takenBack: return
         }
         emit(.record(.init(id: message.id, actor: Self.actor(message.author), at: Date(), body: .message(.init(
-            text: message.text, submissionID: message.id, delivery: delivery, startsNextTurn: message.startsNextTurn, attachments: message.attachments)))))
+            text: message.text, submissionID: message.id, delivery: delivery, startsNextTurn: message.startsNextTurn, attachments: message.attachments,
+            waitsUntil: message.state == .held ? limit.waitsUntil(message.id) : nil)))))
+    }
+
+    private func blocked(_ message: ChatHelperQueue.Message) -> String? {
+        attachments[message.id] == nil ? message.blocked : message.othersWords
+    }
+
+    // MARK: A usage limit
+
+    private func follow(_ record: ConversationRecord) {
+        guard case .turn(.ended(let reason)) = record.body else { return }
+        if case .usageLimit(let resetsAt)? = record.failureCause {
+            limit.limitReached(resetsAt: resetsAt)
+            for message in queue.messages {
+                let isWaiting = message.state == .waiting && limit.hold(message.id) != nil
+                if isWaiting || limit.waitsUntil(message.id) != nil { move(message.id, to: .held) }
+            }
+            limitChanged()
+        } else if reason == .completed {
+            goOn { $0.limitEnded() }
+        }
+    }
+
+    /// Sends what waited, unless Claude is on its way to its terminal.
+    private func goOn(after endWait: (inout ConversationLimitWait) -> ConversationLimitWait.Release?) {
+        guard isInChat else { return }
+        let release = endWait(&limit)
+        switch release {
+        case .messages(let ids): for id in ids where queue[id]?.state == .held { move(id, to: .waiting) }
+        case .continuation:
+            send(UUID().uuidString.lowercased(), ConversationLimitWait.continuation, by: .graftty) { outcome in
+                guard case .refused(let reason) = outcome else { return }
+                emit(.record(.init(id: UUID().uuidString, actor: .graftty, at: Date(), body: .notice(.init(text: "Claude didn't continue. \(reason)")))))
+            }
+        case nil: break
+        }
+        limitChanged()
+        guard release != nil else { return }
+        startClaude()
+        deliver()
+    }
+
+    /// The user goes on in the terminal, so nothing goes out at the reset.
+    private func forgetLimit() {
+        let waiting = queue.messages.filter { limit.waitsUntil($0.id) != nil }
+        limit = ConversationLimitWait(now: configuration.clock.now)
+        for message in waiting { move(message.id, to: .held) }
+        limitChanged()
+    }
+
+    /// Shows a changed plan, and wakes when the wait ends.
+    private func limitChanged() {
+        if let settings = log.settings, settings.continuesAt != limit.continuesAt { emit(.settings(withLimit(settings))) }
+        limitWatch?.cancel()
+        guard let date = limit.wakesAt else { return }
+        limitWatch = Task {
+            await configuration.clock.sleep(date)
+            if !Task.isCancelled { goOn { $0.release() } }
+        }
+    }
+
+    private func withLimit(_ settings: ConversationSettings) -> ConversationSettings {
+        var settings = settings
+        settings.capabilities.insert(ConversationSettings.continueAfterLimit)
+        settings.continuesAt = limit.continuesAt
+        return settings
     }
 
     private static func actor(_ author: ChatHelperQueue.Author) -> ConversationActor {
@@ -796,8 +897,9 @@ public actor ChatHelper {
     }
 
     private func hear(_ line: Data) {
-        let message = (try? JSONSerialization.jsonObject(with: line)) as? JSON
+        var message = (try? JSONSerialization.jsonObject(with: line)) as? JSON
         let type = message?["type"] as? String
+        if type == "user", let id = message?["uuid"] as? String, let name = queue.names[id] { message?["uuid"] = name }
         running?.lastAnswer = .now
         if !["control_response", "keep_alive"].contains(type) { running?.lastWork = .now }
         if let task = message?["task_id"] as? String { taskIDs.insert(task) }
@@ -805,18 +907,23 @@ public actor ChatHelper {
         // Approving a plan changes it too.
         if type == "system" { mode = message?["permissionMode"] as? String ?? mode }
         if message?["subtype"] as? String == "session_state_changed" { sessionState = message?["state"] as? String }
-        for var event in decoder.decode(line) {
+        for var event in message.map({ decoder.decode($0) }) ?? decoder.decode(line) {
             if case .record(let record) = event {
                 event = .record(settle(record))
                 if type == "control_request", case .ask = record.body, let id = message?["request_id"] as? String {
                     asks[record.id] = .init(requestID: id, request: message?["request"] as? JSON ?? [:])
                 }
             }
+            if case .settings(let settings) = event { event = .settings(withLimit(settings)) }
             emit(event)
+            if case .record(let record) = event { follow(record) }
         }
         switch type {
         case "control_request": refuseIfUnknown(message ?? [:])
         case "control_response": settle(message?["response"] as? JSON ?? [:])
+        case "rate_limit_event":
+            let status = (message?["rate_limit_info"] as? JSON)?["status"] as? String
+            if ["allowed", "allowed_warning"].contains(status) { goOn { $0.limitEnded() } }
         case "result":
             ask("get_context_usage", ["detail": "summary"])
             deliver()

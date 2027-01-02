@@ -101,6 +101,15 @@ struct StandInClaude {
         try say(["type": "control_request", "request_id": request, "request": content.merging(more) { $1 }], start: start)
     }
 
+    /// Ends the turn at a usage limit.
+    func reachLimit(resetsAt date: Date, start: Int = 1) throws {
+        try say(["type": "rate_limit_event", "uuid": "l", "rate_limit_info": ["status": "rejected", "resetsAt": Int(date.timeIntervalSince1970)]],
+                ["type": "assistant", "uuid": "u-limit", "error": "rate_limit",
+                 "message": ["id": "limit", "model": "<synthetic>", "content": [["type": "text", "text": "No more for now."]]]],
+                ["type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "result": "No more for now.", "uuid": "r-limit"],
+                start: start)
+    }
+
     func finish(start: Int = 1) throws { try say(["type": "result", "subtype": "success", "terminal_reason": "completed"], start: start) }
 }
 
@@ -133,6 +142,8 @@ final class StandInApp: @unchecked Sendable {
     var records: [ConversationRecord] { events.compactMap { if case .record(let record) = $0 { record } else { nil } } }
 
     func latest(_ id: String) -> ConversationBody? { records.last { $0.id == id }?.body }
+    func waitsUntil(_ id: String) -> Date? { if case .message(let message) = latest(id) { message.waitsUntil } else { nil } }
+    var settings: ConversationSettings? { events.reversed().lazy.compactMap { if case .settings(let settings) = $0 { settings } else { nil } }.first }
     func deliveries(_ id: String) -> [ConversationMessage.Delivery?] {
         records.filter { $0.id == id }.map { if case .message(let message) = $0.body { message.delivery } else { nil } }
     }

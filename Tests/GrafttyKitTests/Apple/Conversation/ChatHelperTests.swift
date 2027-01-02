@@ -198,10 +198,12 @@ struct ChatHelperTests {
             #expect(!app.events.contains(.removed(id: b)))
             try claude.set("answer.cancel_async_message", #"{"cancelled":true}"#)
             #expect(try await app.perform(.edit(id: b, text: "Also that")) == .accepted)
-            try await eventually { claude.messages() == [a, b, b] }
+            try await eventually { claude.messages().count == 3 }
+            let changed = try #require(claude.messages().last)
+            #expect(Set(claude.messages()).count == 3)
             #expect(try await app.perform(.takeBack(id: b)) == .accepted)
             #expect(app.events.last == .removed(id: b))
-            #expect(claude.requests("cancel_async_message").compactMap { $0["message_uuid"] as? String } == [b, b, b])
+            #expect(claude.requests("cancel_async_message").compactMap { $0["message_uuid"] as? String } == [b, b, changed])
             #expect(try await app.perform(.takeBack(id: a)) == .refused("Claude is already reading this message."))
         }
     }
@@ -274,16 +276,305 @@ struct ChatHelperTests {
         }
     }
 
+    @Test("@spec CHAT-2.52: When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.", arguments: [true, false])
+    func aMessageTakenBackCanBeSentAgain(claudeHadIt: Bool) async throws {
+        try claude.set("answer.cancel_async_message", #"{"cancelled":true}"#)
+        try await withHelper { _, app in
+            try await startTurn(app)
+            #expect(try await app.send("Also this", id: b, afterThisTurn: !claudeHadIt) == .accepted)
+            try await eventually { claude.messages() == (claudeHadIt ? [a, b] : [a]) }
+            #expect(try await app.perform(.takeBack(id: b)) == .accepted)
+            let again = ConversationCommand.send(id: b, text: "Also that", files: [.init(name: "notes.txt", data: Data("Some notes".utf8))], images: [], afterThisTurn: false)
+            for _ in 1...2 { #expect(try await app.perform(again) == .accepted) }
+            _ = try await app.perform(.setModel("haiku"))
+            let given = claude.messages(), last = try #require(given.last)
+            #expect(given.count == (claudeHadIt ? 3 : 2) && Set(given).count == given.count)
+            #expect(sentContent(last).compactMap { $0["type"] as? String } == ["text", "document"])
+            #expect(sentContent(last).first?["text"] as? String == "Also that")
+            guard case .message(let message) = app.latest(b) else { Issue.record("The message is gone."); return }
+            #expect(message.text == "Also that" && message.attachments == ["notes.txt"] && !message.startsNextTurn)
+            try claude.finish()
+            try claude.take(last, "Also that")
+            try await eventually { app.latest(b + "-started") == .turn(.started) }
+            #expect(app.deliveries(b).last == .seen)
+            #expect(last == b || !app.records.contains { $0.id == last })
+        }
+    }
+
+    @Test func whatAnotherAgentSendsAgainStaysTakenBack() async throws {
+        try await withHelper { _, app in
+            try await startTurn(app)
+            _ = try await app.send("From main", id: b, afterThisTurn: true, by: .agent("main"))
+            #expect(try await app.perform(.takeBack(id: b)) == .accepted)
+            #expect(try await app.send("From main", id: b, by: .agent("main")) == .accepted)
+            _ = try await app.perform(.setModel("haiku"))
+            #expect(claude.messages() == [a])
+            #expect(app.records.last { $0.id == b }.map(\.actor) == .peer(name: "main") && app.deliveries(b) == [.queued])
+        }
+    }
+
+    // MARK: A usage limit
+
+    private func sentContent(_ id: String) -> [[String: Any]] {
+        let message = claude.heard().last { $0["uuid"] as? String == id && $0["type"] as? String == "user" }?["message"] as? [String: Any]
+        return message?["content"] as? [[String: Any]] ?? []
+    }
+
+    private func configuration(with clock: TestClock) -> ChatHelperConfiguration {
+        var configuration = configuration
+        configuration.clock = .init(now: { clock.now }, sleep: clock.sleep)
+        return configuration
+    }
+
+    /// The last turn hit a limit that resets in an hour.
+    private func withLimit(
+        start: Int = 1, before: (StandInApp) async throws -> Void = { _ in }, _ body: (StandInApp, TestClock) async throws -> Void
+    ) async throws {
+        let clock = TestClock()
+        try claude.set("answer.get_settings", #"{"applied":{"model":"haiku","effort":"low"}}"#)
+        try await withHelper(configuration(with: clock)) { _, app in
+            try await eventually { app.settings?.model == "haiku" }
+            try await startTurn(app, start: start)
+            try await before(app)
+            try claude.reachLimit(resetsAt: clock.start + 3600, start: start)
+            try await eventually { app.latest(a + "-ended") == .turn(.ended(.failed("No more for now."))) }
+            try await body(app, clock)
+        }
+    }
+
+    /// Proves that Claude gets nothing more, because it answers in order.
+    private func settledMessages(_ app: StandInApp) async throws -> [String] {
+        _ = try await app.perform(.setModel("haiku"))
+        return claude.messages()
+    }
+
+    @Test("@spec CHAT-2.50: While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.")
+    func aMessageWaitsForTheReset() async throws {
+        try await withLimit { app, clock in
+            let reset = clock.start + 3600
+            let files = [AgentChatDocument(name: "notes.txt", data: Data("Some notes".utf8))]
+            #expect(try await app.perform(.send(id: b, text: "Go on", files: files, images: [], afterThisTurn: false)) == .accepted)
+            #expect(app.deliveries(b) == [.held(blocked: nil)])
+            #expect(app.waitsUntil(b) == reset)
+            app.send(HelperCoreRequest.state)
+            try await eventually { app.states.last?.isIdle == false }
+            clock.now = reset - 1
+            #expect(try await settledMessages(app) == [a])
+            clock.now = reset
+            try await eventually { claude.messages() == [a, b] }
+            #expect(sentContent(b).compactMap { $0["type"] as? String } == ["text", "document"])
+            #expect(app.deliveries(b).last == .sending)
+            #expect(app.waitsUntil(b) == nil)
+            #expect(try await settledMessages(app) == [a, b])
+        }
+    }
+
+    @Test func aMessageForLaterWaitsForTheResetToo() async throws {
+        try await withLimit(before: { app in _ = try await app.send("Later", id: b, afterThisTurn: true) }) { app, clock in
+            try await eventually { app.deliveries(b).last == .held(blocked: nil) }
+            #expect(app.waitsUntil(b) == clock.start + 3600)
+            #expect(try await settledMessages(app) == [a])
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages() == [a, b] }
+        }
+    }
+
+    @Test func aWaitingMessageCanBeChangedTakenBackOrSentAtOnce() async throws {
+        try await withLimit { app, clock in
+            let image = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), c = UUID().uuidString.lowercased()
+            _ = try await app.perform(.send(id: b, text: "", files: [], images: [image], afterThisTurn: false))
+            _ = try await app.send("Another", id: c)
+            #expect(try await app.perform(.edit(id: c, text: "Another one")) == .accepted)
+            #expect(app.waitsUntil(c) == clock.start + 3600)
+            #expect(try await app.perform(.takeBack(id: c)) == .accepted)
+            #expect(try await app.send("", id: b) == .accepted)
+            try await eventually { claude.messages() == [a, b] }
+            #expect(sentContent(b).compactMap { $0["type"] as? String } == ["image"])
+            clock.now = clock.start + 3600
+            #expect(try await settledMessages(app) == [a, b])
+        }
+    }
+
+    /// Until `body` ends, nothing can be saved.
+    private func withoutSaving(_ body: () async throws -> Void) async throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path) }
+        try await body()
+    }
+
+    @Test func aWaitingMessageKeepsItsFilesWhenSendingItAtOnceFails() async throws {
+        try await withLimit { app, clock in
+            let files = [AgentChatDocument(name: "notes.txt", data: Data("Some notes".utf8))]
+            _ = try await app.perform(.send(id: b, text: "Go on", files: files, images: [], afterThisTurn: false))
+            try await withoutSaving {
+                let outcome = try await app.send("Go on", id: b)
+                #expect(outcome == .refused("Graftty couldn't save this message."))
+            }
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages() == [a, b] }
+            #expect(sentContent(b).compactMap { $0["type"] as? String } == ["text", "document"])
+        }
+    }
+
+    @Test func aContinuationThatCannotBeSavedIsReported() async throws {
+        try await withLimit { app, clock in
+            _ = try await app.perform(.continueAfterLimit(true))
+            try await withoutSaving {
+                clock.now = clock.start + 3600
+                try await eventually { app.records.last?.body == .notice(.init(text: "Claude didn't continue. Graftty couldn't save this message.")) }
+            }
+            #expect(claude.messages() == [a])
+        }
+    }
+
+    @Test func whatAnotherAgentSentWaitsAndIsNeverTheUsers() async throws {
+        try await withLimit { app, clock in
+            _ = try await app.send("From main", id: b, by: .agent("main"))
+            let reason = "This came from another agent, so it can't be sent as yours."
+            #expect(app.deliveries(b) == [.held(blocked: reason)])
+            #expect(app.waitsUntil(b) == clock.start + 3600)
+            #expect(try await app.send("From main", id: b) == .refused(reason))
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages() == [a, b] }
+        }
+    }
+
+    @Test func whatAnotherAgentSendsTwiceWaitsOnce() async throws {
+        try await withLimit { app, clock in
+            for _ in 1...2 { #expect(try await app.send("From main", id: b, by: .agent("main")) == .accepted) }
+            #expect(app.waitsUntil(b) == clock.start + 3600)
+            #expect(try await settledMessages(app) == [a])
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages() == [a, b] }
+        }
+    }
+
+    @Test func messagesThatWaitGoOutInTheOrderTheUserSentThem() async throws {
+        try claude.set("mute")
+        try await withHelper { _, app in
+            _ = try await app.send("Written first", id: b)
+            _ = try await claude.processes()
+        }
+        try claude.unset("mute")
+        try await withLimit(start: 2) { app, clock in
+            #expect(app.deliveries(b).last == .held(blocked: nil))
+            let c = UUID().uuidString.lowercased()
+            _ = try await app.send("Sent first", id: c)
+            _ = try await app.send("Written first", id: b)
+            #expect(app.waitsUntil(b) == clock.start + 3600)
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages(2).count == 3 }
+            #expect(claude.messages(2) == [a, c, b])
+        }
+    }
+
+    @Test("@spec CHAT-2.51: When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.")
+    func theHelperContinuesAtTheReset() async throws {
+        try await withLimit { app, clock in
+            let reset = clock.start + 3600
+            #expect(app.settings?.capabilities.contains(ConversationSettings.continueAfterLimit) == true)
+            #expect(try await app.perform(.continueAfterLimit(true)) == .accepted)
+            #expect(app.settings?.continuesAt == reset)
+            #expect(app.settings?.modes.isEmpty == false)
+            #expect(try await app.perform(.continueAfterLimit(false)) == .accepted)
+            #expect(app.settings?.continuesAt == nil)
+            #expect(try await app.perform(.continueAfterLimit(true)) == .accepted)
+            // A message that is taken back keeps the plan.
+            _ = try await app.send("Go on", id: b)
+            #expect(app.settings?.continuesAt == nil)
+            _ = try await app.perform(.takeBack(id: b))
+            #expect(app.settings?.continuesAt == reset)
+            await app.disconnect()
+            clock.now = reset
+            try await eventually { claude.messages().count == 2 }
+            let id = try #require(claude.messages().last)
+            #expect(sentContent(id).first?["text"] as? String == ConversationLimitWait.continuation)
+        }
+    }
+
+    @Test func aContinuationShowsAsGrafttys() async throws {
+        try await withLimit { app, clock in
+            _ = try await app.perform(.continueAfterLimit(true))
+            clock.now = clock.start + 3600
+            try await eventually { claude.messages().count == 2 }
+            try await eventually { app.settings?.continuesAt == nil }
+            let id = try #require(claude.messages().last)
+            #expect(app.records.last { $0.id == id }?.actor == .graftty)
+            #expect(try await app.perform(.continueAfterLimit(true)) != .accepted)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func theWaitEndsWhenClaudeCanWorkAgain(isReported: Bool) async throws {
+        try await withLimit { app, _ in
+            let c = UUID().uuidString.lowercased()
+            _ = try await app.send("Go on", id: b)
+            #expect(try await settledMessages(app) == [a])
+            if isReported {
+                try claude.say(["type": "rate_limit_event", "uuid": "l2", "rate_limit_info": ["status": "allowed"]])
+                try await eventually { claude.messages() == [a, b] }
+            } else {
+                _ = try await app.send("And this", id: c)
+                _ = try await app.send("Go on", id: b)
+                try await eventually { claude.messages() == [a, b] }
+                try claude.take(b, "Go on")
+                try claude.finish()
+                try await eventually { claude.messages() == [a, b, c] }
+            }
+        }
+    }
+
+    @Test func aHelperThatStartsAgainSendsNothingByItself() async throws {
+        try await withLimit { app, _ in
+            _ = try await app.perform(.continueAfterLimit(true))
+            _ = try await app.send("Go on", id: b)
+            _ = try await app.perform(.takeBack(id: b))
+            #expect(app.settings?.continuesAt != nil)
+            _ = try await app.send("Go on", id: UUID().uuidString.lowercased())
+            _ = try await app.send("Go on", id: b)
+        }
+        try await withHelper { _, app in
+            #expect(app.deliveries(b) == [.held(blocked: nil)])
+            #expect(app.waitsUntil(b) == nil)
+            try await eventually { claude.wasStarted(2) }
+            _ = try await app.perform(.setModel("haiku"))
+            #expect(claude.messages(2) == [])
+            #expect(try await app.send("Go on", id: b) == .accepted)
+            try await eventually { claude.messages(2) == [b] }
+        }
+    }
+
+    @Test func aHelperThatStartsAgainKnowsWhenTheLimitResets() async throws {
+        try await withLimit { _, _ in }
+        let clock = TestClock(), reset = clock.start + 3600
+        try await withHelper(configuration(with: clock)) { _, app in
+            #expect(try await app.perform(.continueAfterLimit(true)) == .accepted)
+            #expect(try await app.send("Go on", id: b) == .accepted)
+            #expect(app.waitsUntil(b) == reset)
+            clock.now = reset
+            try await eventually { claude.messages(2) == [b] }
+        }
+    }
+
+    @Test func aPlannedContinuationEndsWithTheHelper() async throws {
+        try await withLimit { app, _ in
+            _ = try await app.perform(.continueAfterLimit(true))
+            #expect(app.settings?.continuesAt != nil)
+        }
+        try claude.set("fails")
+        try await withHelper { _, app in #expect(app.settings?.continuesAt == nil) }
+    }
+
     @Test func aChangeThatCannotBeSavedIsRefused() async throws {
         try await withHelper { _, app in
             try await startTurn(app)
             _ = try await app.send("Later", id: b, afterThisTurn: true)
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.path)
-            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path) }
-            let refusal = ConversationOutcome.refused("Graftty couldn't save this message.")
-            #expect(try await app.perform(.takeBack(id: b)) == refusal)
-            #expect(!app.events.contains(.removed(id: b)))
-            #expect(try await app.perform(.edit(id: b, text: "Later, changed")) == refusal)
+            try await withoutSaving {
+                let refusal = ConversationOutcome.refused("Graftty couldn't save this message.")
+                let takenBack = try await app.perform(.takeBack(id: b)), edited = try await app.perform(.edit(id: b, text: "Later, changed"))
+                #expect(takenBack == refusal && edited == refusal)
+                #expect(!app.events.contains(.removed(id: b)))
+            }
         }
     }
 
@@ -371,6 +662,18 @@ struct ChatHelperTests {
             await helper.machineWoke()
             try await eventually { app.latest(a + "-ended") == .turn(.ended(.cutOff)) }
             try await eventually { claude.wasStarted(2) }
+        }
+    }
+
+    @Test("@spec CHAT-2.53: If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.", arguments: [true, false])
+    func onlySilenceIsReportedAsNotResponding(isSilent: Bool) async throws {
+        var configuration = configuration
+        configuration.patience.forWork = .milliseconds(300)
+        try await withHelper(configuration) { helper, app in
+            try await startTurn(app)
+            if isSilent { await helper.machineWoke() } else { kill(try await claude.processes().claude, SIGKILL) }
+            try await eventually { app.latest(a + "-ended") == .turn(.ended(.cutOff)) }
+            #expect(app.records.last { $0.id == a + "-ended" }?.failureCause == (isSilent ? .notResponding : nil))
         }
     }
 

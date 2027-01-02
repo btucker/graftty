@@ -403,8 +403,8 @@ struct ConversationSessionTests {
         #expect(await connection.performed.count == 2)
     }
 
-    private func message(_ delivery: ConversationMessage.Delivery) -> ConversationEvent {
-        Sample.record("m1", .message(.init(text: "Hi", submissionID: "m1", delivery: delivery, startsNextTurn: true)), actor: .user)
+    private func message(_ delivery: ConversationMessage.Delivery, waitsUntil: Date? = nil) -> ConversationEvent {
+        Sample.record("m1", .message(.init(text: "Hi", submissionID: "m1", delivery: delivery, startsNextTurn: true, waitsUntil: waitsUntil)), actor: .user)
     }
 
     private static let release = ConversationCommand.send(id: "m1", text: "Hi", files: [], images: [], afterThisTurn: false)
@@ -436,6 +436,19 @@ struct ConversationSessionTests {
             #expect(await connection.performed.count == round + 1)
             connection.emit(message(.queued))
             await session.waitForDelivery(.queued, of: "m1")
+        }
+    }
+
+    @Test func aHeldMessageThatThenWaitsForALimitCanBeSentAtOnce() async throws {
+        let connection = ScriptedConnection(history: [message(.held(blocked: nil))])
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        #expect(await session.perform(Self.release) == .accepted)
+        for round in 1...2 {
+            connection.emit(message(.held(blocked: nil), waitsUntil: Date(timeIntervalSinceReferenceDate: 820_000_000)), Sample.you("after\(round)"))
+            await session.waitForRow("after\(round)")
+            #expect(await session.perform(Self.release) == .accepted)
+            #expect(await connection.performed.count == 2)
         }
     }
 
@@ -557,6 +570,22 @@ struct ConversationSessionTests {
             #expect(await session.perform(command) == .accepted)
         }
         #expect(await connection.performed == [Self.release, Self.withdrawal, Self.release])
+    }
+
+    @Test func aMessageSentAgainDoesNotNameTheFilesItHadBefore() async throws {
+        let connection = ScriptedConnection()
+        let session = try await session(connection)
+        time.skip(ConversationSession.gathering)
+        let files = [AgentChatDocument(name: "plan.md", data: Data())]
+        #expect(await session.perform(.send(id: "m1", text: "Hi", files: files, images: [], afterThisTurn: false)) == .accepted)
+        connection.emit(message(.queued))
+        await session.waitForDelivery(.queued, of: "m1")
+        #expect(await session.perform(Self.withdrawal) == .accepted)
+        #expect(await session.perform(Self.release) == .accepted)
+        connection.emit(.removed(id: "m1"), message(.sent))
+        await session.waitForDelivery(.sent, of: "m1")
+        guard case .message(let shown)? = await session.view.record("m1")?.body else { Issue.record("The message is gone"); return }
+        #expect(shown.attachments.isEmpty)
     }
 
     @Test(arguments: [ConversationOutcome.refused("It was read."), .uncertain])
