@@ -50,6 +50,14 @@ final class AgentLinkScope: Sendable {
                 store: TrustedPeerStore, mutator: @escaping WorktreeManagementChannelHandler.Mutator) async -> WorktreeManagementResponse {
         let denied = WorktreeManagementResponse.error(code: "agent-link-unavailable", message: AgentLink.Failure.unavailable.message,
                                                      forceAllowed: false, shortStatus: nil)
+        if case .openResource(_, .keepPort(let port, let host)) = request {
+            guard await permits(host: host, port: Int(port), peer: peer, mutator: mutator) else { return denied }
+            return await PairedHostRequest.$identity.withValue(.init(deviceID: peer.id, fingerprint: peer.fingerprint)) {
+                await box.manage(request, using: mutator, isCurrent: { [self] in
+                    current() && SSHUserAuthDelegate.hasCurrentAuthorization($0, in: store)
+                })
+            }
+        }
         guard case .openResource(let encoded, .port(let port, let host?, let pane?)) = request,
               WorktreeAuthenticationURL.isLoopbackHost(host), port > 0,
               AgentLinkRoute.decode(AgentLinkRoute.Target.self, from: encoded) == origin.target,

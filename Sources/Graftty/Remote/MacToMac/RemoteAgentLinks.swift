@@ -43,7 +43,7 @@ extension RemoteMacsModel {
                     do {
                         try await connection.openBrowserTunnel(socket, host: link.listener.host, port: Int(link.listener.port))
                     } catch {
-                        await alert.tunnelFailed(relayed: link.isRelayed)
+                        await alert.tunnelFailed(error, relayed: link.isRelayed)
                         throw error
                     }
                 }
@@ -55,9 +55,10 @@ extension RemoteMacsModel {
 @MainActor
 final class AgentLinkAlert {
     private var reported = false
-    func tunnelFailed(relayed: Bool) {
+    func tunnelFailed(_ error: any Error, relayed: Bool) {
         guard !reported else { return }
         reported = true
+        if let ended = error as? PageAccess.Ended { return Self.show(AgentLink.Failure(ended.message)) }
         Self.show(relayed ? AgentLink.Failure.unavailable : AgentLink.Failure("Check the server and port permission on the agent’s host, then reopen the link."))
     }
 

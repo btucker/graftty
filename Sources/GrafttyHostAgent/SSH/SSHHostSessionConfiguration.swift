@@ -89,18 +89,18 @@ struct SSHHostSessionConfiguration: Sendable {
                           SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
                         return child.eventLoop.makeFailedFuture(SSHHostSessionError.unsupportedChannelType)
                     }
-                    if let scope {
-                        let host = destination.targetHost
-                        let port = destination.targetPort
-                        return child.eventLoop.makeFutureWithTask {
+                    let host = destination.targetHost
+                    let port = destination.targetPort
+                    return child.eventLoop.makeFutureWithTask {
+                        if let scope {
                             guard await scope.permits(host: host, port: port, peer: peer, mutator: worktreeManagementMutator),
-                                  managementAllowed(),
-                                  peerBox.browserTunnelAllowed(host: host, port: port) else {
-                                throw SSHHostSessionError.unsupportedChannelType
-                            }
-                        }.flatMap { SSHTCPBridge.connect(host: host, port: port, channel: child) }
-                    }
-                    return SSHTCPBridge.connect(host: destination.targetHost, port: destination.targetPort, channel: child)
+                                  managementAllowed() else { throw SSHHostSessionError.unsupportedChannelType }
+                        }
+                        guard await peerBox.admitsConnection(host: host, port: port, using: worktreeManagementMutator),
+                              SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
+                            throw SSHHostSessionError.unsupportedChannelType
+                        }
+                    }.flatMap { SSHTCPBridge.connect(host: host, port: port, channel: child) }
                 }
                 guard case .session = type, let peer = peerBox.peer,
                       SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore, allowReplicationOnly: gitControl != nil) else {
@@ -440,6 +440,7 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
                 using mutator: WorktreeManagementChannelHandler.Mutator,
                 placement: AuthenticatedPlacementMutator? = nil,
                 approvals: BrowserTunnelApprovalStore = .shared,
+                now: Date = Date(),
                 isCurrent: @Sendable (TrustedPeer) -> Bool = { _ in true }) async -> WorktreeManagementResponse {
         if case .placement(let placementRequest) = request {
             guard let peer, peer.capabilities.worktreeManagement == .allowed else {
@@ -476,10 +477,15 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             }
             return response
         }
-        guard case .port(let port, let requestedHost, _) = resource else { return await mutator(request) }
-        guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else {
-            return .error(code: "port-tunnel-disabled", message: "Port tunnels are disabled for this paired device.", forceAllowed: false, shortStatus: nil)
+        if case .keepPort(let port, let host) = resource {
+            guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else { return PageAccess.disabled }
+            guard !ChromeDebugPortRegistry.shared.contains(port: Int(port)) else { return PageAccess.accessEnded(port) }
+            let response = await approvals.access(by: peer, host: host, port: Int(port), pageIsOpen: true, now: now, resolve: mutator)
+            guard self.peer?.id == peer.id, self.peer?.capabilities == peer.capabilities, isCurrent(peer) else { return PageAccess.disabled }
+            return response
         }
+        guard case .port(let port, let requestedHost, _) = resource else { return await mutator(request) }
+        guard let peer, peer.capabilities.portTunnel != .disabled, isCurrent(peer) else { return PageAccess.disabled }
         let revision = approvals.revision(for: peer.id)
         let context = BrowserTunnelApprovalStore.PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
         let response = await BrowserTunnelApprovalStore.$portRequest.withValue(context) { await mutator(request) }
@@ -496,16 +502,25 @@ final class AuthenticatedPeerBox: @unchecked Sendable {
             let confirmed = approvals.isApproved(deviceID: peer.id, host: destination.host, port: Int(port),
                                                    requiresHostConfirmation: true)
             if destination.isLoopback {
-                guard confirmed || approvals.approve(deviceID: peer.id, host: destination.host, port: port,
-                    until: Date().addingTimeInterval(900), requiredRevision: revision) else {
+                let server = approvals.serverFound(by: context, for: request)
+                guard confirmed && server == nil || approvals.approve(deviceID: peer.id, host: destination.host, port: port,
+                    until: now.addingTimeInterval(BrowserTunnelApprovalStore.accessDuration), requiredRevision: revision, server: server) else {
                     return .error(code: "port-tunnel-disabled", message: "Browser tunnel permission changed while resolving this port.", forceAllowed: false, shortStatus: nil)
                 }
                 if requestedHost != nil { return .openResource(.agentPort(url)) }
             } else if peer.capabilities.portTunnel != .askEachTime || !confirmed {
-                return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
+                return PageAccess.needsHostApproval(port, hostHasSettings: false)
             }
         }
         return response
+    }
+
+    /// Checks that the page's server is still the one that this device opened.
+    func admitsConnection(host: String, port: Int, using mutator: @escaping WorktreeManagementChannelHandler.Mutator,
+                          approvals: BrowserTunnelApprovalStore = .shared) async -> Bool {
+        guard let peer else { return false }
+        let answer = await approvals.access(by: peer, host: host, port: port, pageIsOpen: false, resolve: mutator)
+        return answer == .ok && browserTunnelAllowed(host: host, port: port, approvals: approvals)
     }
 
     func browserTunnelAllowed(host: String, port: Int, protectedChromePorts: ChromeDebugPortRegistry = .shared,
