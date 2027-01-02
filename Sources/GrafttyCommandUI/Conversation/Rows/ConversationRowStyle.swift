@@ -8,7 +8,6 @@ import SwiftUI
     let agentName: String
     let theme: GhosttyThemeColors
     let palette: ConversationPalette
-    let detail: ConversationOpenRows.Detail
     let openTerminal: @MainActor () -> Void
     var place: ConversationPlace?
     #if os(macOS)

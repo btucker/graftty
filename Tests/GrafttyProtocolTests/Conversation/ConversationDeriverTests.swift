@@ -446,6 +446,27 @@ struct ConversationDeriverTests {
         #expect(!Self.groups(view.requests.first).flatMap(\.steps).contains { $0.id == "d" })
     }
 
+    private static let reportTool = "mcp__plugin_graftty_graftty__context_update"
+
+    private static func moments(afterTool tool: String, summary: String?, state: ConversationStep.State = .finished) -> [ConversationMoment] {
+        view([you("m"), start("t", cause: "m"), says("a", "I keep the cache.", turn: "t"),
+              record("d", .step(.init(tool: tool, summary: summary, state: state)), turn: "t"), step("s", turn: "t"), end("t")]).moments
+    }
+
+    @Test func aDecisionReportedWithTheToolIsAMoment() {
+        let moments = Self.moments(afterTool: Self.reportTool, summary: " Keep the cache\n")
+        #expect(moments.map(\.title) == ["You asked", "Keep the cache"])
+        #expect(moments.last?.rowID == "a")
+    }
+
+    @Test(arguments: [(reportTool, nil, .finished), (reportTool, "", .finished), (reportTool, " \n", .finished),
+                      (reportTool, "Keep the cache", .running), (reportTool, "Keep the cache", .failed), (reportTool, "Keep the cache", .stopped),
+                      ("mcp__plugin_graftty_graftty__team_send", "Keep the cache", .finished), ("mcp__other__context_update", "Keep the cache", .finished)]
+                     as [(String, String?, ConversationStep.State)])
+    func otherToolsAndUnfinishedReportsAreNoMoments(tool: String, summary: String?, state: ConversationStep.State) {
+        #expect(Self.moments(afterTool: tool, summary: summary, state: state).map(\.title) == ["You asked"])
+    }
+
     @Test func aDecisionAmongStepsLeadsToTheirRow() {
         let view = Self.view([Self.you("m"), Self.start("t", cause: "m"), Self.step("s1", turn: "t"), Self.step("d", Self.decides, turn: "t"), Self.step("s2", turn: "t")])
         let steps = view.requests[0].rows.first { if case .steps = $0.content { true } else { false } }

@@ -147,7 +147,7 @@ struct ConversationRequestEndTests {
     """)
     func stopsATask() async throws {
         let sent = Host(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
-        let context = ConversationRowContext(model: model, open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), detail: { _, _ in nil }, openTerminal: {})
+        let context = ConversationRowContext(model: model, open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), openTerminal: {})
         let end = try #require(ConversationRequestEnd(of: request(.replied(running: ["dev server"]), tasks: [task("dev server")])))
         let (window, host) = window(ConversationRowView(part: .end(end, of: "q"), context: context))
         defer { window.orderOut(nil); window.close() }
@@ -160,7 +160,7 @@ struct ConversationRequestEndTests {
 
     private func context(perform: @escaping @Sendable (ConversationCommand) async -> ConversationOutcome) -> ConversationRowContext {
         .init(model: .init(client: .init(open: { _ in .olderHost }, perform: perform)), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback),
-              detail: { _, _ in nil }, openTerminal: {})
+              openTerminal: {})
     }
 
     @Test func severalTasksHaveRoomOnIPhone() throws {
@@ -213,7 +213,7 @@ struct ConversationRequestEndTests {
         let page = ConversationPage(view: .init(requests: requests), cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 1, token: "t"))
         let model = ConversationModel(client: .init(open: { _ in .attached(page, AsyncStream { _ in }) }, perform: { await sent.take($0) }))
         await model.open()
-        let (window, host) = window(ConversationList(model: model, isRead: { _ in false }, isUsed: { _ in true }) { part, _ in
+        let (window, host) = window(ConversationList(model: model, isUsed: { _ in true }) { part, _ in
             AnyView(Text(part.id).frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading))
         })
         defer { window.orderOut(nil); window.close() }
@@ -252,7 +252,7 @@ struct ConversationRequestEndTests {
     """)
     func thePhoneShowsWhatTheAgentDoes() async throws {
         let step = ConversationRecord(id: "s", actor: .agent, body: .step(.init(tool: "Bash", summary: "Build the app", state: .running)))
-        let context = ConversationRowContext(model: .init(client: SampleConversation.ordinary.client()), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), detail: { _, _ in nil }, openTerminal: {})
+        let context = ConversationRowContext(model: .init(client: SampleConversation.ordinary.client()), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), openTerminal: {})
         let (window, host) = window(PhoneActivityLine(group: .init(steps: [step], isCurrent: true), since: .now, context: context))
         defer { window.orderOut(nil); window.close() }
         try await wait(host) { accessibilityContainsText("Build the app", in: host) }
@@ -261,7 +261,7 @@ struct ConversationRequestEndTests {
     }
 
     @Test(arguments: [true, false]) func theDotsStandStillWithReduceMotion(reduceMotion: Bool) async throws {
-        let context = ConversationRowContext(model: .init(client: SampleConversation.ordinary.client()), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), detail: { _, _ in nil }, openTerminal: {})
+        let context = ConversationRowContext(model: .init(client: SampleConversation.ordinary.client()), open: .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback), openTerminal: {})
         let (window, host) = window(WorkingDots(context: context, reduceMotion: reduceMotion))
         defer { window.orderOut(nil); window.close() }
         func picture() throws -> Data? {

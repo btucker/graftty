@@ -41,8 +41,10 @@ struct ConversationListMotion {
     var spokenText: (ConversationPart) -> String = { _ in "" }
     /// Called after the reader, and not arriving text, moved the page.
     var placeChanged: () -> Void = {}
-    /// Called when the reader stops a jump before it arrives.
+    /// Called when a jump ends before it arrives.
     var jumpStopped: () -> Void = {}
+    /// Called after new text moved the page that follows it.
+    var followedText: () -> Void = {}
     /// Called once the page is where `restore` wanted it.
     var restored: () -> Void = {}
     /// Called when other rows can be on screen, and the page is where it should be.
@@ -67,6 +69,9 @@ struct ConversationListMotion {
     private var wanted: (rowID: String, offset: CGFloat, animated: Bool)?
     private var isMoving = false
     private var bottomInset: CGFloat = 0
+    /// The covered height when the reader was last at the end.
+    private var insetAtEnd: CGFloat = 0
+    var readBack: ConversationReadBack?
     /// Room that a smaller inset gave up, kept while the page needs it to stay where it is.
     private var slack: CGFloat = 0
     /// The first row when earlier rows were last asked for.
@@ -90,6 +95,7 @@ struct ConversationListMotion {
         let new = given.filter { ids.insert($0.id).inserted }
         defer { restoreWhenPossible() }
         let held = rowID.flatMap(anchor(on:)) ?? anchor(among: ids)
+        let followed = isFollowing && glide == nil && rowID == nil ? anchor(evenWhenFollowing: true, among: ids) : nil
         for (old, part) in zip(parts, new) where old.id == part.id && old != part { measured.remove(part.id) }
         if parts.count != new.count || zip(parts, new).contains(where: { $0.id != $1.id }) {
             let known = Dictionary(parts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -100,6 +106,7 @@ struct ConversationListMotion {
         parts = new
         if let rowID { isFollowing = false; touchedID = rowID }
         settle(keeping: held)
+        if let followed, let top = distanceFromTop(of: followed.id), abs(top - followed.top) > 0.5 { followedText() }
         if rowID != nil { noteWhetherAtEnd() }
     }
 
@@ -150,7 +157,7 @@ struct ConversationListMotion {
     /// A finger on the page stops it, before it has moved.
     func readerTouched() {
         if !parts.isEmpty {
-            if glide != nil || wanted != nil { jumpStopped() }
+            if isJumping { jumpStopped() }
             wanted = nil
         }
         touchedID = nil
@@ -198,6 +205,8 @@ struct ConversationListMotion {
     private var isPlaced: Bool { placement.count == parts.count }
 
     var isGliding: Bool { glide != nil }
+    /// Also while the row to go to is not loaded.
+    var isJumping: Bool { glide != nil || wanted != nil }
 
     func scroll(to rowID: String, animated: Bool) { scroll(to: rowID, offset: 0, animated: animated) }
     func scroll(to rowID: String, offset: CGFloat, animated: Bool) { scroll(to: rowID, offset: offset, animated: animated, now: CACurrentMediaTime()) }
@@ -213,6 +222,8 @@ struct ConversationListMotion {
     func scroll(to rowID: String, offset: CGFloat = 0, animated: Bool, now: Double = CACurrentMediaTime(), isToEnd: Bool = false) {
         guard isPlaced, let (id, offset) = find(rowID, offset: offset), let row = index[id] else {
             wanted = (rowID, offset, animated)
+            // The last time may have failed.
+            askedAbove = nil
             return askForEarlierRows()
         }
         wanted = nil
@@ -228,7 +239,15 @@ struct ConversationListMotion {
     /// Where the top edge ends up. The ends of the page can keep the row from getting there.
     private func goal(_ row: Int, _ offset: CGFloat) -> CGFloat { min(max(0, placement.tops[row] + offset), endOffset) }
 
-    func scrollToStart() { if let first = parts.first { scroll(to: first.id, animated: true) } }
+    func scrollToStart() {
+        readerTouched()
+        if let first = parts.first { scroll(to: first.id, animated: true) }
+    }
+
+    func voiceOverReached(_ id: String) {
+        readerTouched()
+        scroll(to: id, animated: false)
+    }
 
     func glide(now: Double) {
         guard let glide else { return surface.stopGliding() }
@@ -320,8 +339,15 @@ struct ConversationListMotion {
         }
         if slack > 0 { trimSlack(); setContentSize() }
         tile()
+        noteReadBack()
         if wanted == nil, glide == nil { rowsShown() }
         askForEarlierRows()
+    }
+
+    private func noteReadBack() {
+        if isFollowing { insetAtEnd = bottomInset }
+        let distance = isFollowing ? 0 : max(0, placement.height + insetAtEnd - surface.viewport.maxY)
+        if let readBack, readBack.distance != distance { readBack.distance = distance }
     }
 
     private func askForEarlierRows() {
@@ -329,12 +355,20 @@ struct ConversationListMotion {
         let isMissingRow = wanted.map { find($0.rowID, offset: 0) == nil } ?? false
         guard surface.viewport.minY < surface.viewport.height || isMissingRow else { return askedAbove = nil }
         guard let loadEarlier else {
-            if isMissingRow { wanted = nil }
+            if isMissingRow { wanted = nil; jumpStopped() }
             return
         }
         guard let first = parts.first?.id, first != askedAbove else { return }
         askedAbove = first
         loadEarlier()
+    }
+
+    /// A jump to a row that did not come has ended. Another one may ask again.
+    func earlierRowsFailed() {
+        guard let place = wanted, find(place.rowID, offset: 0) == nil else { return }
+        wanted = nil
+        askedAbove = nil
+        jumpStopped()
     }
 
     private func setContentSize() {
