@@ -39,6 +39,24 @@ struct MobileAttentionPaneTests {
         #expect(menu(pinned: false, repositoryID: nil).actions == [.showReport])
     }
 
+    @Test func autoTrackMenuFollowsTheHost() {
+        func menu(isAutoTracked: Bool?, onSet: @escaping (Bool) -> Void = { _ in }) -> MobileWorktreeRowMenu {
+            var sidebar = SidebarWorktreeMetadata(id: "task", projectID: "project", isPinned: true)
+            sidebar.isAutoTracked = isAutoTracked
+            let row = WorktreePanes(path: "/repo/task", displayName: "task", repoDisplayName: "repo",
+                repositoryID: "/repo", displayBranch: "task", state: .running, isMainCheckout: false,
+                prBadge: nil, stats: nil, attentionText: nil, layout: nil, sidebar: sidebar)
+            return MobileWorktreeRowMenu(context: SidebarWorktreeContext(worktree: row),
+                onReport: {}, onDismiss: {}, onSetAutoTrack: onSet)
+        }
+        #expect(menu(isAutoTracked: nil).actions == [.showReport])
+        #expect(menu(isAutoTracked: false).actions == [.showReport, .autoTrack])
+        var requests: [Bool] = []
+        menu(isAutoTracked: false) { requests.append($0) }.perform(.autoTrack)
+        menu(isAutoTracked: true) { requests.append($0) }.perform(.autoTrack)
+        #expect(requests == [true, false])
+    }
+
     private func waitingRow(failed: Bool, merged: Bool = false) -> WorktreePanes {
         var watch = WorktreeBlocker(reason: "Waiting for the Linux matrix", interval: 300, now: .now)
         watch.lastChecked = Date().addingTimeInterval(-180)

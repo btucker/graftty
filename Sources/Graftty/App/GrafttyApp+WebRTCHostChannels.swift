@@ -29,7 +29,8 @@ import GrafttyRemoteClient
              .pullDefaultBranch(let repositoryID), .projectIcon(let repositoryID, _),
              .moveWorktree(let repositoryID, _, _, _), .setWorktreeOrder(let repositoryID, _),
              .setWorktreeQueue(let repositoryID, _, _, _),
-             .setPinnedRank(let repositoryID, _, _), .setWorktreePinned(let repositoryID, _, _, _), .setProjectRank(let repositoryID, _, _):
+             .setPinnedRank(let repositoryID, _, _), .setWorktreePinned(let repositoryID, _, _, _),
+             .setWorktreeAutoTrack(let repositoryID, _, _), .setProjectRank(let repositoryID, _, _):
             return repositoryID.hasPrefix("relay-repository-")
         case .agentModels(_, let target):
             return target?.hasPrefix("relay-repository-") == true || target?.hasPrefix("relay-worktree-") == true
@@ -427,6 +428,14 @@ extension GrafttyApp {
                     GrafttyApp.persistingChanges(to: appStateBinding) {
                         SidebarHostNavigation.setWorktreePinned(isPinned, repositoryID: repositoryID, worktreeID: worktreeID, rank: rank, in: &appStateBinding.wrappedValue)
                             ? .ok : .error(code: "invalid-pin", message: "This worktree's pin state could not be changed.", forceAllowed: false, shortStatus: nil)
+                    }
+                }
+            case let .setWorktreeAutoTrack(repositoryID, worktreeID, isEnabled):
+                return await MainActor.run {
+                    GrafttyApp.persistingChanges(to: appStateBinding) {
+                        GrafttyApp.setAutoTracking(isEnabled, repositoryID: repositoryID, worktreeID: worktreeID,
+                                                   appState: appStateBinding, statsStore: services.statsStore)
+                            ? .ok : .error(code: "invalid-auto-track", message: "This worktree can't be auto-tracked.", forceAllowed: false, shortStatus: nil)
                     }
                 }
             case let .setProjectRank(repositoryID, rank, changedAt):

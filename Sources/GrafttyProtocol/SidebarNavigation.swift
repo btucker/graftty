@@ -421,6 +421,9 @@ public struct SidebarWorktreeMetadata: Codable, Sendable, Hashable {
     public var deletedWorktrees: [DeletedWorktree]?
     /// Nil for hosts that predate the temporary / pinned distinction.
     public var isPinned: Bool?
+    /// Nil when this worktree can't be auto-tracked, and on hosts that don't
+    /// accept `setWorktreeAutoTrack`.
+    public var isAutoTracked: Bool?
     /// Latest activity, seconds since the reference date, so clients can merge
     /// recency across hosts. Nil when idle since creation or on older hosts.
     public var activityTime: Double?

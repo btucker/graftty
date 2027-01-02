@@ -697,12 +697,13 @@ struct WorktreeListContentTests {
     }
 
     private func hostProjects(_ feed: MultiHostFeed, project: SidebarProject? = nil, width: Double = 400,
+                              navigation: SidebarNavigationState? = nil,
                               onSelect: @escaping (Host, WorktreePanes) -> Void = { _, _ in },
                               onSelectPane: @escaping (Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void = { _, _, _ in }) throws -> UIWindow {
         let defaults = try #require(UserDefaults(suiteName: "worktree-projects-\(UUID())"))
         defaults.set(true, forKey: SidebarLayoutPolicy.projectRailSettingKey)
         let list = WorktreeListContent(feed: feed, onSelect: onSelect, onSelectPane: onSelectPane,
-            navigation: SidebarNavigationState(prefix: "test", defaults: defaults), project: project)
+            navigation: navigation ?? SidebarNavigationState(prefix: "test", defaults: defaults), project: project)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 700))
         window.rootViewController = UIHostingController(rootView: rendered(list, defaults: defaults))
         window.makeKeyAndVisible()
@@ -771,7 +772,9 @@ struct WorktreeListContentTests {
         feed.receive(.frame(.snapshot([miniMain], sidebar: SidebarSnapshot(projects: [miniProject]))), from: miniHost)
 
         var selection: (Host, WorktreePanes)?
-        let window = try hostProjects(feed, project: studioProject, onSelect: { selection = ($0, $1) })
+        let navigation = SidebarNavigationState(prefix: "test", defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        navigation.recordOpened(MergedWorktreeList.identity(miniMain))
+        let window = try hostProjects(feed, project: studioProject, navigation: navigation, onSelect: { selection = ($0, $1) })
         defer { window.isHidden = true }
 
         // Collapsed pile shows as one tile summarizing both hosts.
@@ -784,6 +787,15 @@ struct WorktreeListContentTests {
         let studioLabel = PinnedTile.accessibilityLabel(name: "repo", host: "Studio", state: .idle)
         let miniLabel = PinnedTile.accessibilityLabel(name: "repo", host: "Mini", state: .idle)
         try await waitUntilRendered(window, [collapseLabel, studioLabel, miniLabel])
+
+        // The same tap opens the host opened last and leaves the other one within reach.
+        for _ in 0..<100 where selection == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(selection?.0.id == miniHost.id)
+        // The pushed terminal selects its own host's project rather than the one the hosts share.
+        navigation.selectedProjectID = miniProject.id
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(renderedObjects(in: window)[collapseLabel] != nil)
+        selection = nil
 
         // Tapping a fanned host tile selects that host and collapses the pile.
         try #require(renderedObjects(in: window)[studioLabel]?.accessibilityActivate() == true)
