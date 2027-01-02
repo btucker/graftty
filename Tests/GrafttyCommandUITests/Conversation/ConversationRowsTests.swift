@@ -295,6 +295,53 @@ struct ConversationRowsTests {
         }
     }
 
+    @Test("""
+    @spec CHAT-4.49: While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it. Once that time has passed, it shall say that the message is not sent yet.
+    """)
+    func saysUntilWhenAMessageWaits() {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600), soon = now.addingTimeInterval(3_600), later = now.addingTimeInterval(3 * 86_400)
+        func words(_ until: Date, own: Bool = true, blocked: String? = nil, at now: Date) -> (text: String, actions: [ConversationDeliveryText.Action])? {
+            ConversationDeliveryText.words(.init(text: "Hi", delivery: .held(blocked: blocked), waitsUntil: until), isOwn: own, isWorking: false, now: now)
+        }
+        let time = soon.formatted(date: .omitted, time: .shortened)
+        #expect(words(soon, at: now)?.text == "Waits until \(time)")
+        #expect(words(soon, at: now)?.actions == [.send, .takeBack])
+        #expect(words(soon, own: false, at: now)?.text == "Waits until \(time)")
+        #expect(words(soon, own: false, at: now)?.actions == [.takeBack])
+        #expect(words(later, at: now)?.text == "Waits until \(later.formatted(.dateTime.month().day())) at \(later.formatted(date: .omitted, time: .shortened))")
+        #expect(words(soon, at: soon)?.text == "Not sent yet")
+        #expect(words(soon, at: later)?.text == "Not sent yet")
+        #expect(words(soon, blocked: "It had a screenshot.", at: now)?.text == "Not sent. It had a screenshot.")
+    }
+
+    private func waiting(until date: Date) -> ConversationPart {
+        part(.message(.init(id: "r", actor: .user, body: .message(.init(text: "Then update the docs", delivery: .held(blocked: nil), waitsUntil: date)))))
+    }
+
+    @Test func aWaitingMessageCanBeSentNowOrTakenBack() async throws {
+        let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) })), row = waiting(until: .distantFuture)
+        #expect(ConversationSpokenText.text(row, agentName: "Claude").contains("Waits until"))
+        try await whenItSays("Waits until", ConversationRowView(part: row, context: context(model))) { host in
+            #expect(accessibilityPress(label: "Send", in: host))
+            #expect(await looksUntil { await sent.commands.count == 1 })
+            #expect(accessibilityPress(label: "Take back", in: host))
+            #expect(await looksUntil { await sent.commands.count == 2 })
+            #expect(await sent.commands == [.send(id: "r", text: "Then update the docs", files: [], images: [], afterThisTurn: false), .takeBack(id: "r")])
+        }
+    }
+
+    @Test func aWaitingMessageChangesItsWordsWhenTheTimeHasPassed() async throws {
+        let model = ConversationModel(client: SampleConversation.ordinary.client()), until = Date().addingTimeInterval(2)
+        try await whenItSays("Then update the docs", ConversationRowView(part: waiting(until: until), context: context(model))) { host in
+            #expect(await looksUntil {
+                host.layoutSubtreeIfNeeded()
+                return accessibilityContainsText("Not sent yet", in: host)
+            })
+            #expect(Date() >= until)
+            #expect(!accessibilityContainsText("Waits until", in: host))
+        }
+    }
+
     private actor Sent {
         private(set) var commands: [ConversationCommand] = []
         func take(_ command: ConversationCommand) -> ConversationOutcome { commands.append(command); return .accepted }

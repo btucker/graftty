@@ -152,10 +152,12 @@ enum ConversationDeliveryText {
     enum Action: Equatable { case edit, editCopy, takeBack, send, sendAgain, sendAsNew }
 
     /// Nil when there is nothing to say any more.
-    static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool) -> (text: String, actions: [Action])? {
+    static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool, now: Date = Date()) -> (text: String, actions: [Action])? {
         guard let delivery = message.delivery else { return nil }
         switch delivery {
-        case .held(nil): return ("Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
+        case .held(nil):
+            let wait = message.waitsUntil.flatMap { $0 > now ? "Waits until \(ConversationTime.name($0, now: now))" : nil }
+            return (wait ?? "Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
         case .held(let reason?): return ("Not sent. \(reason)", [.takeBack])
         case .uncertain where !isOwn: return ("It’s not known whether this message arrived.", [])
         case .failed where !isOwn: return ("Not sent.", [])
@@ -188,9 +190,10 @@ private struct DeliveryLine: View {
     @State private var commands = ConversationRowCommands()
     @State private var warnsOfFiles = false
     @State private var wasSentAsNew = false
+    @State private var clock = Date.distantPast
 
     var body: some View {
-        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking) {
+        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking, now: max(clock, Date())) {
             HStack(spacing: ConversationMetrics.linkSpacing) {
                 Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
                     .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
@@ -203,6 +206,11 @@ private struct DeliveryLine: View {
             }
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
+            .task(id: message.waitsUntil) {
+                guard let until = message.waitsUntil else { return }
+                await ConversationTime.wait(until: until)
+                clock = Date()
+            }
             .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false; wasSentAsNew = false }
         }
     }
