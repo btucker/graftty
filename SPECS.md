@@ -7124,6 +7124,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-9.33** When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.
 
+**CHAT-9.34** If the rule that Antigravity names is not the whole command, then the application shall show the command that runs and the rule apart, and if it can not tell what runs, then the application shall offer the terminal.
+
+**CHAT-9.35** When a conversation of Antigravity goes back to an earlier step, the application shall use an answer only for the request that it was given for, also in the conversation of a subagent and after Graftty connects again.
+
 ### CHAT-10.x
 
 **CHAT-10.1** When a device opens a Claude that the user started in a shell, the application shall show what Claude saved and follow what it does next, without a permission hook.
@@ -8267,6 +8271,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
 **AGENT-6.465** The installed Graftty team skill shall tell agents to act on a teammate message that concerns their current task, and never to treat one as the user's approval, as permission for a denied action, or as a reason to start unrelated work.
+
+**AGENT-6.549** When Graftty launches an Antigravity agent, if the installed agy can run without its shared server, then the application shall start it without that server, and otherwise start it as before. While the shared server may run, a resumed conversation starts as before.
 
 ## CLI — CLI
 

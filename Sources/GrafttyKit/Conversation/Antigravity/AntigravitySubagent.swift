@@ -17,15 +17,15 @@ struct AntigravitySubagent {
         self.turnID = turnID
     }
 
-    var startedOver: Self { .init(conversationID: conversationID, name: name, causeID: causeID, turnID: turnID) }
-
     mutating func decode(_ data: Data, history: [[String: Any]]) -> [ConversationEvent] { attributed(decoder.decode(data, history: history)) }
+    mutating func startOver() -> [ConversationEvent] { attributed(decoder.startOver()) }
     mutating func interruptRequests() -> [ConversationEvent] { attributed(decoder.interruptRequests()) }
     mutating func setSubagent(_ id: String, isRunning: Bool) -> [ConversationEvent] { attributed(decoder.setSubagent(id, isRunning: isRunning)) }
     mutating func stopWork() -> [ConversationEvent] { attributed(decoder.stopWork()) }
 
     private func attributed(_ events: [ConversationEvent]) -> [ConversationEvent] {
         events.compactMap { event in
+            if case .removed = event { return event }
             guard case .record(let record) = event, isShown(record.body) else { return nil }
             return .record(.init(id: record.id, turnID: turnID, causeID: causeID, actor: .subagent(id: conversationID, name: name), at: record.at, body: record.body))
         }

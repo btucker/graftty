@@ -72,6 +72,70 @@ struct AgentLaunchObserverTests {
         }
     }
 
+    @Test("@spec AGENT-6.549: When Graftty launches an Antigravity agent, if the installed agy can run without its shared server, then the application shall start it without that server, and otherwise start it as before. While the shared server may run, a resumed conversation starts as before.",
+          arguments: [(true, false, "inactive"), (true, true, "inactive"), (false, false, ""), (false, true, ""), (true, false, "active"), (true, true, "active"), (true, true, "")])
+    func antigravityKeepsItsSessionToItself(hasFlag: Bool, resuming: Bool, server: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-agy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("agy")
+        // Like agy, it prints its usage as an error, and refuses a flag that it does not know.
+        try """
+        #!/bin/sh
+        case " $* " in
+          *" --help "*) echo 'Usage of agy:\(hasFlag ? "\n  --no-server   Run with an embedded language server" : "")' >&2; exit 0 ;;
+          *" server status "*) echo 'Status: \(server)'; exit 0 ;;
+          *" --no-server "*) \(hasFlag ? ":" : "echo 'flags provided but not defined: -no-server' >&2; exit 2") ;;
+        esac
+        printf '%s\\0' "$@"
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        var agent = ManagedAgent(name: "Antigravity", provider: .antigravity, parent: nil, status: resuming ? .closed : .starting)
+        agent.paneSessionID = PaneSessionID()
+        if resuming {
+            agent.providerSessionID = "conversation"
+            try agent.restartConversation()
+        }
+        let launch = try WorktreeAgentLaunchCommand.prepare(agent: .antigravity, prompt: "Go", exactCommand: nil, managedAgent: resuming ? agent : nil,
+                                                            newWorktreePath: resuming ? nil : root.path, promptDirectory: root.appendingPathComponent("prompts"))
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", try #require(launch.command)]
+        process.environment = ["PATH": root.path]
+        process.standardOutput = output
+        try process.run()
+        let arguments = output.fileHandleForReading.readDataToEndOfFile().split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(arguments.contains("--no-server") == (hasFlag && (!resuming || server == "inactive")))
+        #expect(arguments.last == (resuming ? "--conversation=conversation" : "--prompt-interactive=Go"))
+        #expect(arguments.contains { $0.hasPrefix("--settings=") } == !resuming)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("prompts").path).filter { $0.hasSuffix(".agy") }.isEmpty)
+    }
+
+    @Test(arguments: [("exec /bin/sleep 20", false), ("/bin/sleep 20", false), ("echo ' --no-server'; exit 1", false), ("echo ' --no-server'; /bin/sleep 20 & exit 0", true)])
+    func antigravityStartsSoonWhateverItsHelpDoes(help: String, hasFlag: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-agy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("agy")
+        try "#!/bin/sh\n[ \"$1\" != --help ] || { \(help); }\nprintf '%s\\0' \"$@\"\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let launch = try WorktreeAgentLaunchCommand.prepare(agent: .antigravity, prompt: "Go", exactCommand: nil, promptDirectory: root.appendingPathComponent("prompts"))
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", try #require(launch.command)]
+        process.environment = ["PATH": root.path]
+        process.standardOutput = output
+        let start = ContinuousClock.now
+        try process.run()
+        let arguments = output.fileHandleForReading.readDataToEndOfFile().split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        process.waitUntilExit()
+        #expect(arguments == (hasFlag ? ["--no-server"] : []) + ["--prompt-interactive=Go"])
+        #expect(ContinuousClock.now - start < .seconds(15))
+    }
+
     @Test("@spec AGENT-6.136: When a saved Claude or Codex conversation restarts, the launcher shall pass its exact conversation ID as one argument, publish the new assignment environment, omit synthetic user prompts and bounded finish instructions, and report exits for that new launch.", arguments: [TeamHookRuntime.claude, .codex])
     func resumedProviderReceivesExactConversation(provider: TeamHookRuntime) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-resume-\(UUID().uuidString)")

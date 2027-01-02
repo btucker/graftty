@@ -336,6 +336,52 @@ struct AntigravityConversationDecoderTests {
         #expect(records(events).compactMap { if case .step(let step) = $0.body { step.folder } else { nil } } == ["/other"])
     }
 
+    @Test("@spec CHAT-9.34: If the rule that Antigravity names is not the whole command, then the application shall show the command that runs and the rule apart, and if it can not tell what runs, then the application shall offer the terminal.")
+    func aCommandIsShownWhole() {
+        func ask(_ args: JSON, _ fields: JSON = [:]) -> ConversationAsk? {
+            var decoder = AntigravityConversationDecoder()
+            let step = waiting("command", "git status", args: args).merging(fields) { $1 }
+            return asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: step], status: "RUNNING"))).first
+        }
+        let whole = "git status && rm -rf build"
+        #expect(ask(["CommandLine": whole]) == .init(kind: .approval, why: "Do it", command: whole, sessionRule: "git status"))
+        #expect(ask([:], ["runCommand": ["commandLine": whole]])?.command == whole)
+        #expect(ask(["CommandLine": "make", "Env": "CC=other", "WaitMsBeforeAsync": "500"])?.why == "Do it\nEnv: CC=other")
+        for unclear in [ask([:]), ask(["CommandLine": " "]), ask(["CommandLine": 7]), ask(["CommandLine": "ls"], ["runCommand": ["commandLine": whole]])] {
+            #expect(unclear?.answerableInChat == false)
+            #expect(unclear?.command == nil)
+            #expect(unclear?.why == "Do it\ncommand: git status")
+        }
+    }
+
+    @Test func aCommandSaysWhatElseMatters() {
+        func ask(_ args: JSON, action: String = "command", _ fields: JSON = [:]) -> ConversationAsk? {
+            var decoder = AntigravityConversationDecoder()
+            return asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: waiting(action, "ls", args: args).merging(fields) { $1 }], status: "RUNNING"))).first
+        }
+        #expect(ask(["CommandLine": "ls", "BypassSandbox": "True"])?.why == "Do it\nThis runs outside the sandbox.")
+        #expect(ask(["CommandLine": "ls", "BypassSandbox": "maybe", "Cwd": 7])?.why == "Do it\nBypassSandbox: maybe\nCwd: 7")
+        #expect(ask(["CommandLine": "ls", "IsDaemon": true, "BypassSandbox": false])?.why == "Do it\nThis keeps running in the background.")
+        let other = ask([:], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
+        #expect(other?.command == "ls && make")
+        #expect(other?.sessionRule == "unsandboxed: ls")
+        #expect(other?.why == "Do it\nunsandboxed: ls")
+        let unclear = ask(["CommandLine": "ls"], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
+        #expect(unclear?.answerableInChat == false)
+        #expect(unclear?.why == "Do it\nunsandboxed: ls")
+    }
+
+    @Test func aRequestWithoutATimeIsForTheTerminal() {
+        var decoder = AntigravityConversationDecoder()
+        let step = waiting("command", "ls", args: ["CommandLine": "ls"]).merging(["metadata": ["executionId": "run-1"]]) { $1 }
+        #expect(asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: step], status: "RUNNING"))).map(\.answerableInChat) == [false])
+        guard case .step(_, let ask)? = decoder.request("t:1-ask") else {
+            Issue.record("no request")
+            return
+        }
+        #expect(throws: AntigravityConversationAsk.Refusal.self) { try ask.answer(.accept, note: nil) }
+    }
+
     @Test("@spec CHAT-9.10: When Antigravity asks before it changes a file, the application shall show the change, and if it can not show the whole change, then the application shall offer the terminal.")
     func aFileChangeShowsItsDiff() throws {
         let ask = try #require(asks("approval").first { $0.diff != nil })
@@ -484,13 +530,13 @@ struct AntigravityConversationDecoderTests {
         var decoder = AntigravityConversationDecoder { _ in "# Plan" }
         var events = decoder.decode(update(steps: [0: user("m1", "Go"), 1: plan()], status: "IDLE"))
         var later = plan(), start = step("SYSTEM_MESSAGE", turn: "run-2")
-        later["metadata"] = ["executionId": "run-2"]
+        later["metadata"] = ["executionId": "run-2", "createdAt": "2027-01-01T09:00:00Z"]
         start["systemMessage"] = ["message": "A command ended"]
         events += decoder.decode(update(steps: [2: start, 3: later], status: "RUNNING")) + decoder.decode(update(status: "IDLE"))
         let plans = latest(events).compactMap { if case .ask(let ask) = $0.body { ask.state } else { nil } }
         #expect(plans == [.withdrawn, .open])
-        #expect(decoder.request("t:1-plan") == nil)
-        #expect(decoder.request("t:3-plan") != nil)
+        #expect(decoder.request("t:1-plan@2027-01-01T09:00:00Z") == nil)
+        #expect(decoder.request("t:3-plan@2027-01-01T09:00:00Z") != nil)
     }
 
     @Test func aPlanThatCanNotBeReadIsForTheTerminal() {
@@ -607,7 +653,7 @@ struct AntigravityConversationDecoderTests {
     }
 
     private func step(_ type: String, _ status: String = "DONE", turn: String = "run-1") -> JSON {
-        ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_" + status, "metadata": ["executionId": turn]]
+        ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_" + status, "metadata": ["executionId": turn, "createdAt": "2027-01-01T09:00:00Z"]]
     }
 
     private func user(_ id: String, _ text: String, turn: String = "run-1") -> JSON {

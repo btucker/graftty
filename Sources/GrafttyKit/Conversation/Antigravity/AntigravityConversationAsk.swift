@@ -16,17 +16,21 @@ struct AntigravityConversationAsk {
     let ask: ConversationAsk
     private let content: Content
 
-    /// `arguments` are those of the tool that asks.
-    init(_ interaction: JSON, arguments: JSON, folder: String?) {
+    /// `arguments` are those of the tool that asks. `command` is what the step says that it runs.
+    init(_ interaction: JSON, arguments: JSON, command: String?, folder: String?) {
         if let permission = interaction["permission"] as? JSON {
             let resource = permission["resource"] as? JSON ?? [:], action = resource["action"] as? String ?? ""
             let target = resource["target"] as? String ?? "", about = permission["actionDescription"] as? String
             content = .permission
             switch action {
-            case "command":
-                let isUnprotected = Self.isTrue(arguments["BypassSandbox"])
-                ask = .init(kind: .approval, why: Self.joined([about, isUnprotected ? "This runs outside the sandbox." : nil]), command: target,
-                            folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : target, answerableInChat: !target.isEmpty)
+            case _ where action == "command" || arguments["CommandLine"] != nil || command != nil:
+                let runs = Self.command(arguments["CommandLine"], command), rule = action == "command" ? target : "\(action): \(target)"
+                let facts = [about, Self.isTrue(arguments["BypassSandbox"]) ? "This runs outside the sandbox." : nil,
+                             Self.isTrue(arguments["IsDaemon"]) ? "This keeps running in the background." : nil,
+                             runs == nil || action != "command" ? "\(action): \(target)" : nil]
+                ask = .init(kind: .approval, why: Self.joined(facts + Self.described(arguments.filter { !Self.isUnderstood($0.key, $0.value) })),
+                            command: runs, folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : rule,
+                            answerableInChat: runs != nil && !target.isEmpty && !action.isEmpty)
             case "write_file":
                 let diff = Self.diff(arguments, target: target, folder: folder)
                 let replaces = arguments["Content"] != nil && Self.isTrue(arguments["Overwrite"])
@@ -44,6 +48,14 @@ struct AntigravityConversationAsk {
             content = .terminalOnly
             ask = .init(kind: interaction["askQuestion"] == nil ? .approval : .question, answerableInChat: false)
         }
+    }
+
+    private init(ask: ConversationAsk, content: Content) { (self.ask, self.content) = (ask, content) }
+
+    var onlyInTerminal: Self {
+        var ask = ask
+        ask.answerableInChat = false
+        return .init(ask: ask, content: .terminalOnly)
     }
 
     // MARK: Answers
@@ -123,6 +135,24 @@ struct AntigravityConversationAsk {
         return questions.isEmpty ? nil : (questions, optionIDs)
     }
 
+    /// The request shows these in words, or they make no difference to the user.
+    private static func isUnderstood(_ name: String, _ value: Any) -> Bool {
+        switch name {
+        case "CommandLine", "WaitMsBeforeAsync", "NotificationTimeoutSeconds": true
+        case "Cwd": value is String
+        case "BypassSandbox", "IsDaemon": isTrue(value) || value as? Bool == false || (value as? String)?.lowercased() == "false"
+        default: false
+        }
+    }
+
+    /// Nil when it is not certain what runs.
+    private static func command(_ argument: Any?, _ ofStep: String?) -> String? {
+        guard argument == nil || argument is String else { return nil }
+        let lines = Set([argument as? String, ofStep].compactMap { $0 })
+        guard lines.count == 1, let line = lines.first, line.contains(where: { !$0.isWhitespace }) else { return nil }
+        return line
+    }
+
     /// What the agent says about its own call.
     private static let descriptions: Set<String> = ["toolSummary", "toolAction"]
     private static let understoodArguments = descriptions.union(["Path", "Target", "Replacement", "Content", "Overwrite"])
@@ -143,7 +173,7 @@ struct AntigravityConversationAsk {
         return AgentChatDiff.synthesize(old: old, new: new, limit: .max).map { "--- \(isNew ? "/dev/null" : "a" + path)\n+++ b\(path)\n\($0)" }
     }
 
-    private static func isTrue(_ value: Any?) -> Bool { value as? Bool == true || value as? String == "true" }
+    private static func isTrue(_ value: Any?) -> Bool { value as? Bool == true || (value as? String)?.lowercased() == "true" }
 
     private static func joined(_ lines: [String?]) -> String? {
         let lines = lines.compactMap { $0 }.filter { !$0.isEmpty }

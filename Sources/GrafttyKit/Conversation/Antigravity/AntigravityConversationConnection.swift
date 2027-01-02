@@ -39,6 +39,8 @@ public actor AntigravityConversationConnection: ConversationConnection {
     private var reader: Task<Void, Never>?
     private var subagents: [String: AntigravitySubagent] = [:]
     private var subagentsBeingRead: Set<String> = []
+    /// What waits in these conversations is not known until Graftty reads them again.
+    private(set) var conversationsOutOfSight: Set<String> = []
     private var subagentReaders: [Task<Void, Never>] = []
     private var lastDelivery: Task<Void, Never>?
 
@@ -149,6 +151,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         guard id != conversationID, subagentsBeingRead.insert(id).inserted else { return }
         subagents[id] = subagents[id] ?? subagent
         subagentReaders.append(Task { [weak self] in
+            var emptyReads = 0, refusals = 0
             repeat {
                 guard let messages = try? await self?.updates(of: id) else { return }
                 var isFirst = true
@@ -156,18 +159,20 @@ public actor AntigravityConversationConnection: ConversationConnection {
                     for try await message in messages {
                         guard await self?.receive(message, isFirst: isFirst, from: id) == true else { break }
                         isFirst = false
+                        (emptyReads, refusals) = (0, 0)
                     }
-                } catch {}
-            } while await self?.hasMoreToRead(of: id) == true
+                } catch AntigravityRPCError.streamEnded(let words) where words.hasPrefix("not_found") { refusals += 1 } catch {}
+                if isFirst { emptyReads += 1 }
+            } while await self?.hasMoreToRead(of: id, emptyReads: emptyReads, isGone: refusals == 3) == true
         })
     }
 
     /// False when what Chat shows of the subagent is no longer true.
-    private func receive(_ message: Data, isFirst: Bool, from id: String) async -> Bool {
-        let history = isFirst ? await history(before: message, of: id) ?? [] : []
-        guard case .live = phase, var subagent = subagents[id] else { return false }
+    func receive(_ message: Data, isFirst: Bool, from id: String) async -> Bool {
+        guard let history = isFirst ? await history(before: message, of: id) : [], case .live = phase, var subagent = subagents[id] else { return false }
         let events = subagent.decode(message, history: history), started = subagent.takeSubagentsToFollow()
         subagents[id] = subagent
+        if subagent.decoder.hasMoved { conversationsOutOfSight.insert(id) } else { conversationsOutOfSight.remove(id) }
         emit(events)
         emit(setSubagent(id, isRunning: !subagent.decoder.isFullyIdle))
         started.forEach(follow)
@@ -181,18 +186,17 @@ public actor AntigravityConversationConnection: ConversationConnection {
         return subagents[parent]?.setSubagent(id, isRunning: isRunning) ?? []
     }
 
-    private func hasMoreToRead(of id: String) async -> Bool {
+    private func hasMoreToRead(of id: String, emptyReads: Int, isGone: Bool) async -> Bool {
         guard case .live = phase, let subagent = subagents[id] else { return false }
-        emit(subagents[id]?.interruptRequests() ?? [])
+        conversationsOutOfSight.insert(id)
         if subagent.decoder.hasMoved {
-            emit(subagents[id]?.stopWork() ?? [])
-            subagents[id] = subagent.startedOver
+            emit(subagents[id]?.startOver() ?? [])
             return true
         }
-        try? await Task.sleep(for: grace)
+        if isGone { emit(setSubagent(id, isRunning: false)) } else { try? await Task.sleep(for: emptyReads > 1 ? grace * 2 : grace) }
         guard case .live = phase else { return false }
         if decoder.runsSubagent(id) || subagents.values.contains(where: { $0.decoder.runsSubagent(id) }) { return true }
-        emit(subagents[id]?.stopWork() ?? [])
+        emit((subagents[id]?.interruptRequests() ?? []) + (subagents[id]?.stopWork() ?? []))
         subagentsBeingRead.remove(id)
         return false
     }
@@ -202,12 +206,25 @@ public actor AntigravityConversationConnection: ConversationConnection {
         subagents.values.first { isIn($0.decoder) }.map { ($0.decoder, $0.conversationID) } ?? (decoder, conversationID)
     }
 
+    /// Waits while Graftty connects again, because something else can have taken the place of what the user saw.
+    private func currentSource(orSay gone: String, where isIn: (AntigravityConversationDecoder) -> Bool) async throws
+        -> (decoder: AntigravityConversationDecoder, id: String) {
+        let id = source(where: isIn).id
+        for _ in 0..<30 where phase == .live && conversationsOutOfSight.contains(id) { try? await Task.sleep(for: grace / 10) }
+        guard case .live = phase else { throw AntigravityConversationAsk.Refusal(reason: Self.notConnected) }
+        guard !conversationsOutOfSight.contains(id) else { throw AntigravityConversationAsk.Refusal(reason: Self.notResponding) }
+        let found = source(where: isIn)
+        guard isIn(found.decoder) else { throw AntigravityConversationAsk.Refusal(reason: gone) }
+        return found
+    }
+
     private func loadModels() async {
         guard let list = try? await rpc.call("GetCascadeModelConfigData", [:])["clientModelConfigs"] as? [JSON] else { return }
         emit(decoder.learn(models: list))
     }
 
     private func streamEnded() async {
+        conversationsOutOfSight.insert(conversationID)
         // When Antigravity ends, it closes its streams first and answers for a moment longer.
         let limit = ContinuousClock.now + .seconds(1)
         while phase != .stopped, ContinuousClock.now < limit {
@@ -548,20 +565,21 @@ public actor AntigravityConversationConnection: ConversationConnection {
     }
 
     private func stopTask(_ id: String) async -> ConversationOutcome {
-        let worker = source { $0.work(id) != nil }
-        guard let index = worker.decoder.work(id) else { return .refused("This no longer runs.") }
-        do { try await call("CancelCascadeSteps", ["cascadeId": worker.id, "stepIndices": [index]]) } catch { return Self.outcome(of: error) }
+        do {
+            let worker = try await currentSource(orSay: "This no longer runs.") { $0.work(id) != nil }
+            try await call("CancelCascadeSteps", ["cascadeId": worker.id, "stepIndices": [worker.decoder.work(id)].compactMap { $0 }])
+        } catch { return Self.outcome(of: error) }
         return .accepted
     }
 
     // MARK: Answers
 
     private func answer(_ askID: String, _ answerID: String, _ decision: AgentChatDecision, note: String?) async -> ConversationOutcome {
-        let asker = source { $0.request(askID) != nil }
-        guard let request = asker.decoder.request(askID) else { return .refused(Self.noLongerWaits) }
         let note = note.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         do {
-            switch request {
+            let asker = try await currentSource(orSay: Self.noLongerWaits) { $0.request(askID) != nil }
+            switch asker.decoder.request(askID) {
+            case nil: return .refused(Self.noLongerWaits)
             case .step(let index, let ask):
                 let interaction: JSON = ["trajectoryId": asker.decoder.trajectoryID ?? "", "stepIndex": index]
                 try await call("HandleCascadeUserInteraction", [

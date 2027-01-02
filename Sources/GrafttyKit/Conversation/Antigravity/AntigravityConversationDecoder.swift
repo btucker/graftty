@@ -15,6 +15,8 @@ struct AntigravityConversationDecoder {
         let id: String
         let turnID: String
         let at: Date?
+        /// Another step can take the place of this one. What the user decides about this one must not reach it.
+        let version: String
 
         func record(_ body: ConversationBody, suffix: String = "", actor: ConversationActor = .agent) -> ConversationRecord {
             .init(id: id + suffix, turnID: turnID, actor: actor, at: at, body: body)
@@ -25,14 +27,16 @@ struct AntigravityConversationDecoder {
         let index: Int
         let uri: String
         var record: ConversationRecord
+        let canBeAnswered: Bool
         var isOpen = false
     }
 
     private struct Subagent {
-        let firstTaskID: String
+        let taskName: String
+        let version: String
         let follower: AntigravitySubagent
         var runs = 1
-        var taskID: String { runs == 1 ? firstTaskID : "\(firstTaskID)-\(runs)" }
+        var taskID: String { taskName + (runs == 1 ? "" : "-\(runs)") + version }
     }
 
     private(set) var trajectoryID: String?
@@ -62,6 +66,8 @@ struct AntigravityConversationDecoder {
     private var taskOfCommand: [String: String] = [:]
     private var subagents: [String: Subagent] = [:]
     private var subagentsToFollow: [AntigravitySubagent] = []
+    private var messagesToSubagents: Set<Int> = []
+    private var versions: [Int: String] = [:]
     private var waiting: [Int: AntigravityQueuedMessage] = [:]
     /// Graftty deleted these, and a report from before that can come later.
     private var deleted: Set<String> = []
@@ -247,6 +253,8 @@ struct AntigravityConversationDecoder {
     }
 
     private mutating func apply(_ step: JSON, at index: Int) -> [ConversationEvent] {
+        let version = ((step["metadata"] as? JSON)?["createdAt"] as? String).map { "@" + $0 } ?? ""
+        if !version.isEmpty, versions.updateValue(version, forKey: index) ?? version != version { return moved() }
         let type = Self.name(step["type"] as? String ?? "UNSPECIFIED", without: AntigravityConversationProtocol.stepPrefix)
         let stepStatus = Self.name(step["status"] as? String ?? "", without: "CORTEX_STEP_STATUS_")
         let isNew = turnOfStep[index] == nil, turn = turnOfStep[index] ?? turn(of: step, at: index, isMessage: type == "USER_INPUT")
@@ -254,7 +262,7 @@ struct AntigravityConversationDecoder {
         if stepStatus == "CANCELED" { stoppedTurns.insert(turn) }
         var events = type == "USER_INPUT" ? message(step, at: index, turn: turn) : []
         if isNew { events = begin(turn, with: step, type: type, after: events) }
-        let place = Place(id: id(index), turnID: turn, at: Self.date(step))
+        let place = Place(id: id(index), turnID: turn, at: Self.date(step), version: version)
         switch type {
         case "USER_INPUT": return events
         case "PLANNER_RESPONSE": return events + response(step, status: stepStatus, at: index, place: place)
@@ -432,21 +440,22 @@ struct AntigravityConversationDecoder {
         if let details = step["taskDetails"] as? JSON, details["movedToBackgroundAt"] != nil {
             let isRunning = !Self.isOver(status), name = (details["title"] ?? details["description"]) as? String ?? "Command"
             let task = place.record(.task(.init(name: name, isRunning: isRunning, exitStatus: (step["runCommand"] as? JSON)?["exitCode"] as? Int,
-                                                canStop: isRunning)), suffix: "-task")
+                                                canStop: isRunning)), suffix: "-task" + place.version)
             commands[task.id] = isRunning ? self.step(of: task.id) : nil
             if let id = details["id"] as? String { taskOfCommand[id] = task.id }
             return show(task)
         }
         if let id = Self.recipient(step), let subagent = subagents[id] {
+            guard messagesToSubagents.insert(self.step(of: place.id) ?? -1).inserted else { return [] }
             subagentsToFollow.append(subagent.follower)
             return setSubagent(id, isRunning: true)
         }
         let started = step["invokeSubagent"] as? JSON ?? [:]
         return zip(started["subagents"] as? [JSON] ?? [], started["results"] as? [JSON] ?? []).enumerated().flatMap { position, pair -> [ConversationEvent] in
             guard let id = pair.1["conversationId"] as? String, subagents[id] == nil else { return [] }
-            let name = (pair.0["role"] ?? pair.0["typeName"]) as? String ?? "Agent", task = place.record(.task(.init(name: name, isRunning: true)), suffix: "-agent-\(position)")
+            let name = (pair.0["role"] ?? pair.0["typeName"]) as? String ?? "Agent", task = place.record(.task(.init(name: name, isRunning: true)), suffix: "-agent-\(position)" + place.version)
             let follower = AntigravitySubagent(conversationID: id, name: name, causeID: place.id, turnID: place.turnID)
-            subagents[id] = .init(firstTaskID: task.id, follower: follower)
+            subagents[id] = .init(taskName: place.id + "-agent-\(position)", version: place.version, follower: follower)
             subagentsToFollow.append(follower)
             return show(task)
         }
@@ -455,7 +464,7 @@ struct AntigravityConversationDecoder {
     /// The one that a finished message went to.
     private static func recipient(_ step: JSON) -> String? {
         guard toolName(step) == "send_message" else { return nil }
-        return (((step["generic"] as? JSON)?["result"] as? JSON)?["payload"] as? JSON)?["recipient"] as? String
+        return (((step["generic"] as? JSON)?["result"] as? JSON)?["metadata"] as? JSON)?["recipient"] as? String
     }
 
     func started(_ conversationID: String) -> Bool { subagents[conversationID] != nil }
@@ -486,13 +495,14 @@ struct AntigravityConversationDecoder {
     // MARK: Requests
 
     private mutating func asks(_ step: JSON, status: String, at index: Int, place: Place) -> [ConversationEvent] {
-        func suffix(_ position: Int) -> String { position == 0 ? "-ask" : "-ask-\(position + 1)" }
+        func suffix(_ position: Int) -> String { (position == 0 ? "-ask" : "-ask-\(position + 1)") + place.version }
         let completed = step["completedInteractions"] as? [JSON] ?? [], arguments = Self.arguments(step)
+        let command = (step["runCommand"] as? JSON)?["commandLine"] as? String
         var events: [ConversationEvent] = []
         func settle(_ position: Int, _ interaction: JSON, as state: ConversationAsk.State) {
             let id = self.id(index) + suffix(position)
             requests[id] = nil
-            var ask = AntigravityConversationAsk(interaction, arguments: arguments, folder: folder).ask
+            var ask = AntigravityConversationAsk(interaction, arguments: arguments, command: command, folder: folder).ask
             if case .ask(let before)? = shown[id]?.body { ask = before }
             ask.state = state
             events += show(place.record(.ask(ask), suffix: suffix(position)))
@@ -502,7 +512,8 @@ struct AntigravityConversationDecoder {
         }
         let next = completed.count, id = self.id(index) + suffix(next)
         if status == "WAITING", let interaction = step["requestedInteraction"] as? JSON {
-            let request = AntigravityConversationAsk(interaction, arguments: arguments, folder: folder)
+            let asked = AntigravityConversationAsk(interaction, arguments: arguments, command: command, folder: folder)
+            let request = place.version.isEmpty ? asked.onlyInTerminal : asked
             requests[id] = .step(index: index, request)
             events += show(place.record(.ask(request.ask), suffix: suffix(next)))
         } else if Self.isOver(status) {
@@ -521,6 +532,15 @@ struct AntigravityConversationDecoder {
             ask.state = .interrupted
             return .ask(ask)
         }
+    }
+
+    /// Keeps the subagents that still run, because they don't start over.
+    mutating func startOver() -> [ConversationEvent] {
+        let running = subagents.filter { runsSubagent($0.key) }, tasks = Set(running.values.map(\.taskID)), old = shown.keys.filter { !tasks.contains($0) }
+        var fresh = Self()
+        (fresh.subagents, fresh.shown, fresh.folder) = (running, shown.filter { tasks.contains($0.key) }, folder)
+        self = fresh
+        return old.sorted().map { .removed(id: $0) }
     }
 
     mutating func stopWork() -> [ConversationEvent] {
@@ -551,18 +571,18 @@ struct AntigravityConversationDecoder {
               about["requestFeedback"] as? Bool == true, let uri = ((action["actionResult"] as? JSON)?["edit"] as? JSON)?["absoluteUri"] as? String,
               plan.map({ $0.index < index }) ?? true, !readMessages.values.contains(where: { $0 > index }) else { return [] }
         let isNextPlan = plan.map { $0.record.turnID != place.turnID } ?? false, withdrawn = isNextPlan ? closePlan([]) : []
-        plan = .init(index: index, uri: uri, record: place.record(.ask(.init(kind: .plan, why: about["summary"] as? String, answerableInChat: false)), suffix: "-plan"))
+        plan = .init(index: index, uri: uri, record: place.record(.ask(.init(kind: .plan, why: about["summary"] as? String, answerableInChat: false)), suffix: "-plan" + place.version), canBeAnswered: !place.version.isEmpty)
         return withdrawn
     }
 
     private mutating func openPlan() -> [ConversationEvent] {
         guard var open = plan, !open.isOpen, case .ask(var ask) = open.record.body else { return [] }
         ask.plan = URL(string: open.uri).flatMap(readPlan)
-        ask.answerableInChat = ask.plan != nil
+        ask.answerableInChat = ask.plan != nil && open.canBeAnswered
         open.record.body = .ask(ask)
         open.isOpen = true
         plan = open
-        requests[open.record.id] = .plan(uri: open.uri)
+        if open.canBeAnswered { requests[open.record.id] = .plan(uri: open.uri) }
         return show(open.record)
     }
 
