@@ -6684,6 +6684,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.61** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
 
+**CHAT-2.62** While the new Chat is on, when Graftty creates a worktree with Claude, its pane shall start Claude in Chat, and other agents shall start as before.
+
+**CHAT-2.63** The application shall start a new Claude in Chat only after the user turns the new Chat on, and only if the app contains its command line tool.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
