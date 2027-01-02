@@ -866,11 +866,10 @@ struct ChatHelperTests {
     }
 
     @Test func stoppingAClaudeThatDoesNotAnswerYetIsNoFailure() async throws {
-        try claude.set("mute")
+        try claude.set("mute.1")
         try await withHelper { _, app in
             try await eventually { claude.wasStarted(1) }
             _ = try await app.send("Hello", id: a)
-            try claude.unset("mute")
             #expect(try await app.perform(.forceStop) == .accepted)
             try await eventually { claude.messages(2) == [a] }
             #expect(!app.records.contains { if case .notice = $0.body { true } else { false } })
