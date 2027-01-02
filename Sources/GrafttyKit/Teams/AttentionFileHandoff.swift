@@ -146,10 +146,11 @@ public struct AppliedPromptFiles {
     public mutating func forget(_ removed: [URL]) { files.subtract(removed) }
 }
 
-public enum AttentionFileHandoffError: Error {
+public enum AttentionFileHandoffError: Error, Equatable {
     case unsafeDirectory
     case invalidRecap
     case contextUnavailable
+    case unverifiedContextHost
 }
 
 /// A read-only brief and capability receipt from the host that owns this worktree.
@@ -263,18 +264,33 @@ public struct AttentionFileHandoff: Sendable {
         }
     }
 
+    public static func contextReadMessage(for error: Error) -> String {
+        switch error {
+        case AttentionFileHandoffError.unverifiedContextHost:
+            return "cannot verify the context snapshot’s host process. Check that the host is running and its process is visible to this command."
+        case AttentionFileHandoffError.unsafeDirectory:
+            return "the context handoff directory must be private and owned by the current user"
+        default:
+            return "no readable context snapshot for this worktree. Check that the owning host is running and uses the same runtime directory."
+        }
+    }
+
     public func context(worktree: String,
                         isCurrentHost: (Int32, Int64) -> Bool = { ProcessIdentityReader.startTimeMicroseconds(ofPID: $0) == $1 }) throws -> WorktreeContextSnapshot {
         try ensureDirectory()
         let decoder = JSONDecoder()
+        var failure = AttentionFileHandoffError.contextUnavailable
         for url in [contextURL(worktree: worktree), legacyContextURL(worktree: worktree)] {
             guard let data = try? read(url, limit: Self.contextLimit),
                   let snapshot = try? decoder.decode(WorktreeContextSnapshot.self, from: data),
-                  snapshot.version == 1, snapshot.worktree == worktree,
-                  isCurrentHost(snapshot.hostPID, snapshot.hostStart) else { continue }
+                  snapshot.version == 1, snapshot.worktree == worktree else { continue }
+            guard isCurrentHost(snapshot.hostPID, snapshot.hostStart) else {
+                failure = .unverifiedContextHost
+                continue
+            }
             return snapshot
         }
-        throw AttentionFileHandoffError.contextUnavailable
+        throw failure
     }
 
     private var contextsDirectory: URL {
