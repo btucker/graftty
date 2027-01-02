@@ -130,7 +130,7 @@ struct AntigravityConversationDecoderTests {
         var decoder = AntigravityConversationDecoder()
         var thinks = step("PLANNER_RESPONSE", "GENERATING")
         thinks["plannerResponse"] = ["thinking": "Hmm."]
-        #expect(records(decoder.decode(update(steps: [0: user("m1", "Hello"), 1: thinks], status: "RUNNING"))).map(\.id) == ["run-1-started", "m1"])
+        #expect(records(decoder.decode(update(steps: [0: user("m1", "Hello"), 1: thinks], status: "RUNNING"))).map(\.id) == ["m1", "run-1-started"])
     }
 
     @Test func aStopEndsTheTurnAsStopped() throws {
@@ -162,6 +162,17 @@ struct AntigravityConversationDecoderTests {
         let events = try play("rejoin")
         #expect(!records(events).contains { if case .notice = $0.body { true } else { false } })
         #expect(turns(events).last == .ended(.completed))
+        #expect(latest(events).filter { if case .message(let message) = $0.body { message.text.hasPrefix("one\ntwo") } else { false } }.count == 1)
+    }
+
+    @Test func aFailedMessageStaysUntilAntigravityTriesAgain() {
+        var decoder = AntigravityConversationDecoder()
+        var events = decoder.decode(update(steps: [0: user("m1", "Count"), 1: says("One, tw", "ERROR"), 2: step("ERROR_MESSAGE")], status: "RUNNING"))
+        func words() -> [String] { messages(latest(events).map { .record($0) }).map(\.text) }
+        #expect(words() == ["Count", "One, tw"])
+        events += decoder.decode(update(steps: [3: says("One", "GENERATING")]))
+        events += decoder.decode(update(steps: [1: says("One, tw", "ERROR"), 3: says("One, two")], status: "IDLE", ended: "NO_TOOL_CALL"))
+        #expect(words() == ["Count", "One, two"])
     }
 
     @Test("@spec CHAT-9.5: If a step of Antigravity does not name its turn, then the application shall put it in the turn of the step before it, and a message of the user shall start a turn.")
@@ -211,6 +222,33 @@ struct AntigravityConversationDecoderTests {
         for line in lines[(waits + 1)...] { _ = decoder.decode(line) }
         #expect(decoder.queue.isEmpty)
         #expect(decoder.hasRead("m2"))
+    }
+
+    @Test(arguments: [false, true])
+    func aReplyShowsUnderTheMessageThatStartedItsTurn(isFromChat: Bool) throws {
+        let waits = try #require(try sample("question").map(object).compactMap { ($0["update"] as? JSON)?["pendingAgentMessagesUpdate"] as? JSON }
+            .first { $0["pendingAgentMessages"] != nil })
+        var decoder = AntigravityConversationDecoder()
+        var events = decoder.decode(update(steps: [0: user("m1", "Go")], status: "RUNNING"))
+        events += decoder.decode(try JSONSerialization.data(withJSONObject: ["update": ["trajectoryId": "t", "pendingAgentMessagesUpdate": waits] as JSON]))
+        events += decoder.decode(update(status: "IDLE", ended: "USER_CANCELED"))
+        if isFromChat { events.append(.record(CodexConversationMessage(id: "m3", input: [["type": "text", "text": "Hello"]]).record(.sent))) }
+        events += decoder.decode(update(steps: [1: user("m3", "Hello", turn: "run-2")], status: "RUNNING"))
+        events += decoder.decode(update(steps: [2: step("PLANNER_RESPONSE", turn: "run-2").merging(["plannerResponse": ["response": "Hi."]]) { $1 }]))
+        let requests = view(events).requests
+        #expect(requests.first { $0.id == "m2" }?.state == .waitingToStart)
+        #expect(requests.first { $0.rows.contains { $0.id == "t:2" } }?.id == "m3")
+    }
+
+    /// The first message was sent while the earlier turn ran, and nobody read it before that turn was stopped.
+    @Test func aMessageReadTogetherWithAnEarlierOneIsNotLeftWaiting() {
+        var decoder = AntigravityConversationDecoder()
+        func sent(_ id: String) -> ConversationEvent { .record(CodexConversationMessage(id: id, input: [["type": "text", "text": id]]).record(.sent)) }
+        var events = decoder.decode(update(steps: [0: user("m1", "Go")], status: "RUNNING")) + [sent("unread")]
+        events += decoder.decode(update(status: "IDLE", ended: "USER_CANCELED")) + [sent("m3")]
+        events += decoder.decode(update(steps: [1: user("unread", "unread", turn: "run-2"), 2: user("m3", "m3", turn: "run-2")], status: "RUNNING"))
+        events += decoder.decode(update(steps: [3: step("PLANNER_RESPONSE", turn: "run-2").merging(["plannerResponse": ["response": "Hi."]]) { $1 }]))
+        #expect(view(events).requests.first { $0.rows.contains { $0.id == "t:3" } }?.id == "m3")
     }
 
     // MARK: Steps
@@ -289,6 +327,15 @@ struct AntigravityConversationDecoderTests {
         #expect(asks.first { $0.state != .open }?.state == .answered(summary: "Denied"))
     }
 
+    @Test func aCommandSaysWhereItRunsAndThatItHasNoSandbox() {
+        var decoder = AntigravityConversationDecoder()
+        let risky = waiting("command", "make", args: ["CommandLine": "make", "Cwd": "/other", "BypassSandbox": "true"])
+        let events = decoder.decode(update(steps: [0: user("m1", "Go"), 1: risky, 2: waiting("command", "ls", args: ["CommandLine": "ls", "BypassSandbox": "false"])], status: "RUNNING"))
+        #expect(asks(events).map(\.folder) == ["/other", nil])
+        #expect(asks(events).map(\.why) == ["Do it\nThis runs outside the sandbox.", "Do it"])
+        #expect(records(events).compactMap { if case .step(let step) = $0.body { step.folder } else { nil } } == ["/other"])
+    }
+
     @Test("@spec CHAT-9.10: When Antigravity asks before it changes a file, the application shall show the change, and if it can not show the whole change, then the application shall offer the terminal.")
     func aFileChangeShowsItsDiff() throws {
         let ask = try #require(asks("approval").first { $0.diff != nil })
@@ -326,12 +373,47 @@ struct AntigravityConversationDecoderTests {
         #expect(ask?.sessionRule == "Changes to a.txt")
     }
 
+    @Test func theFirstRequestShowsItsFolder() throws {
+        var decoder = AntigravityConversationDecoder()
+        var first = try object(update(steps: [0: user("m1", "Go"), 1: waiting("command", "make", args: ["CommandLine": "make"])], status: "RUNNING"))
+        var body = first["update"] as? JSON ?? [:], main = body["mainTrajectoryUpdate"] as? JSON ?? [:]
+        main["metadata"] = ["workspaceUris": ["file:///work"]]
+        body["mainTrajectoryUpdate"] = main
+        first["update"] = body
+        #expect(asks(decoder.decode(try JSONSerialization.data(withJSONObject: first))).map(\.folder) == ["/work"])
+    }
+
     @Test func otherPermissionsSayWhatTheyAllow() {
         var decoder = AntigravityConversationDecoder()
         let asked = asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: waiting("read_url", "example.com", args: [:])], status: "RUNNING")))
         #expect(asked.first?.why == "Do it\nread_url: example.com")
         #expect(asked.first?.sessionRule == "read_url: example.com")
         #expect(asked.first?.answerableInChat == true)
+    }
+
+    @Test func otherPermissionsShowWhatTheToolGets() {
+        var decoder = AntigravityConversationDecoder()
+        let call = waiting("mcp", "tracker/create", args: ["title": "Secret", "labels": ["a", "b"], "toolSummary": "Create", "toolAction": "Creating"])
+        let asked = asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: call], status: "RUNNING")))
+        #expect(asked.first?.why == "Do it\nmcp: tracker/create\nlabels: [\"a\",\"b\"]\ntitle: Secret")
+        #expect(asked.first?.sessionRule == "mcp: tracker/create")
+    }
+
+    @Test func aStepOfAnUnknownKindCanAsk() {
+        var decoder = AntigravityConversationDecoder()
+        var new = waiting("read_url", "example.com", args: [:])
+        new["type"] = "CORTEX_STEP_TYPE_BRAND_NEW"
+        let events = decoder.decode(update(steps: [0: user("m1", "Go"), 1: new], status: "RUNNING"))
+        #expect(records(events).contains { $0.body == .unknown(kind: "BRAND_NEW") })
+        #expect(asks(events).map(\.state) == [.open])
+    }
+
+    @Test func answersOfOtherKindsCount() {
+        func state(_ response: JSON) -> ConversationAsk.State { AntigravityConversationAsk.state(of: ["trajectoryId": "t", "stepIndex": 1].merging(response) { $1 }) }
+        #expect(state(["runCommand": ["confirm": true]]) == .answered(summary: "Answered"))
+        #expect(state(["mcp": JSON()]) == .answered(summary: "Answered"))
+        #expect(state(["timedOut": true]) == .answered(summary: "Not answered"))
+        #expect(state(["askQuestion": ["responses": [["question": "Size?", "skipped": true] as JSON]]]) == .answered(summary: "Not answered"))
     }
 
     @Test func aRequestOfAnUnknownKindIsForTheTerminal() {
@@ -391,6 +473,19 @@ struct AntigravityConversationDecoderTests {
         #expect(asks(decoder.decode(update(steps: [0: user("m1", "Plan it"), 1: plan()], status: "IDLE"))).map(\.state) == [.open])
         let next = decoder.decode(update(steps: [2: user("m2", "Forget it", turn: "run-2")], status: "RUNNING"))
         #expect(asks(next).map(\.state) == [.withdrawn])
+    }
+
+    @Test func aLaterPlanWithdrawsTheOneBefore() {
+        var decoder = AntigravityConversationDecoder { _ in "# Plan" }
+        var events = decoder.decode(update(steps: [0: user("m1", "Go"), 1: plan()], status: "IDLE"))
+        var later = plan(), start = step("SYSTEM_MESSAGE", turn: "run-2")
+        later["metadata"] = ["executionId": "run-2"]
+        start["systemMessage"] = ["message": "A command ended"]
+        events += decoder.decode(update(steps: [2: start, 3: later], status: "RUNNING")) + decoder.decode(update(status: "IDLE"))
+        let plans = latest(events).compactMap { if case .ask(let ask) = $0.body { ask.state } else { nil } }
+        #expect(plans == [.withdrawn, .open])
+        #expect(decoder.request("t:1-plan") == nil)
+        #expect(decoder.request("t:3-plan") != nil)
     }
 
     @Test func aPlanThatCanNotBeReadIsForTheTerminal() {

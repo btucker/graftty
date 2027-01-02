@@ -24,8 +24,9 @@ struct AntigravityConversationAsk {
             content = .permission
             switch action {
             case "command":
-                ask = .init(kind: .approval, why: about, command: target, folder: folder, sessionRule: target.isEmpty ? nil : target,
-                            answerableInChat: !target.isEmpty)
+                let isUnprotected = Self.isTrue(arguments["BypassSandbox"])
+                ask = .init(kind: .approval, why: Self.joined([about, isUnprotected ? "This runs outside the sandbox." : nil]), command: target,
+                            folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : target, answerableInChat: !target.isEmpty)
             case "write_file":
                 let diff = Self.diff(arguments, target: target, folder: folder)
                 let replaces = arguments["Content"] != nil && Self.isTrue(arguments["Overwrite"])
@@ -33,8 +34,8 @@ struct AntigravityConversationAsk {
                             sessionRule: target.isEmpty ? nil : "Changes to \(Self.relative(target, to: folder))", answerableInChat: diff != nil)
             default:
                 let rule = "\(action): \(target)", isClear = !action.isEmpty && !target.isEmpty
-                ask = .init(kind: .approval, why: Self.joined([about, isClear ? rule : nil]), folder: folder, sessionRule: isClear ? rule : nil,
-                            answerableInChat: isClear)
+                ask = .init(kind: .approval, why: Self.joined([about, isClear ? rule : nil] + Self.described(arguments)), folder: folder,
+                            sessionRule: isClear ? rule : nil, answerableInChat: isClear)
             }
         } else if let entries = (interaction["askQuestion"] as? JSON)?["questions"] as? [JSON], let read = Self.questions(entries) {
             content = .questions(entries: entries, optionIDs: read.optionIDs)
@@ -81,6 +82,8 @@ struct AntigravityConversationAsk {
         }
     }
 
+    private static let fieldsOfEachResponse: Set<String> = ["trajectoryId", "stepIndex", "timedOut", "remoteControlDetails"]
+
     static func state(of response: JSON) -> ConversationAsk.State {
         if let permission = response["permission"] as? JSON {
             guard permission["allow"] as? Bool == true else { return .answered(summary: "Denied") }
@@ -90,7 +93,10 @@ struct AntigravityConversationAsk {
             default: .answered(summary: "Always allowed")
             }
         }
-        let entries = (response["askQuestion"] as? JSON)?["responses"] as? [JSON] ?? []
+        guard let question = response["askQuestion"] as? JSON else {
+            return .answered(summary: Set(response.keys).isSubset(of: fieldsOfEachResponse) ? "Not answered" : "Answered")
+        }
+        let entries = question["responses"] as? [JSON] ?? []
         let words = entries.flatMap { entry -> [String] in
             let picked = entry["selectedOptionIds"] as? [String] ?? []
             return (entry["options"] as? [JSON] ?? []).filter { picked.contains($0["id"] as? String ?? "") }.compactMap { $0["text"] as? String }
@@ -117,7 +123,16 @@ struct AntigravityConversationAsk {
         return questions.isEmpty ? nil : (questions, optionIDs)
     }
 
-    private static let understoodArguments: Set<String> = ["Path", "Target", "Replacement", "Content", "Overwrite", "toolSummary", "toolAction"]
+    /// What the agent says about its own call.
+    private static let descriptions: Set<String> = ["toolSummary", "toolAction"]
+    private static let understoodArguments = descriptions.union(["Path", "Target", "Replacement", "Content", "Overwrite"])
+
+    private static func described(_ arguments: JSON) -> [String] {
+        arguments.filter { !descriptions.contains($0.key) }.sorted { $0.key < $1.key }.map { name, value in
+            let json = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes])
+            return "\(name): \(value as? String ?? json.map { String(decoding: $0, as: UTF8.self) } ?? "?")"
+        }
+    }
 
     /// Nil when it would not show the whole change.
     private static func diff(_ arguments: JSON, target: String, folder: String?) -> String? {

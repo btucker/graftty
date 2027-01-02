@@ -51,6 +51,9 @@ struct AntigravityConversationDecoder {
     private var shown: [String: ConversationRecord] = [:]
     /// The message that is the answer of the current turn when nothing follows it.
     private var answer: (index: Int, record: ConversationRecord)?
+    private var failedMessage: Int?
+    /// Antigravity wrote these again from the start, after an error.
+    private var replacedMessages: Set<Int> = []
     private var plan: Plan?
     private var requests: [String: Request] = [:]
     private var commands: [String: Int] = [:]
@@ -93,7 +96,9 @@ struct AntigravityConversationDecoder {
             trajectoryID = id
         }
         let page = Self.stepsUpdate(update)
-        var steps = Dictionary(uniqueKeysWithValues: history.enumerated().map { ($0.offset, $0.element) })
+        // The history is newer than the message. What was added since comes again in the messages after this one.
+        let old = history.prefix(page["totalLength"] as? Int ?? history.count)
+        var steps = Dictionary(uniqueKeysWithValues: old.enumerated().map { ($0.offset, $0.element) })
         for (index, step) in zip(page["indices"] as? [Int] ?? [], page["steps"] as? [JSON] ?? []) { steps[index] = step }
         if let total = page["totalLength"] as? Int, turnOfStep.keys.contains(where: { $0 >= total }) { return moved() }
         var events = learn(executorsOf: update)
@@ -131,7 +136,9 @@ struct AntigravityConversationDecoder {
     }
 
     private mutating func learn(executorsOf update: JSON) -> [ConversationEvent] {
-        let known = ((update["mainTrajectoryUpdate"] as? JSON)?["executorMetadatasUpdate"] as? JSON)?["executorMetadatas"] as? [JSON] ?? []
+        let main = update["mainTrajectoryUpdate"] as? JSON, known = (main?["executorMetadatasUpdate"] as? JSON)?["executorMetadatas"] as? [JSON] ?? []
+        // The first turn reports its own settings only when it ends.
+        if folder == nil { folder = Self.onlyFolder((main?["metadata"] as? JSON)?["workspaceUris"]) }
         var corrected: Set<String> = []
         for executor in known + [update["executorMetadata"] as? JSON].compactMap({ $0 }) {
             if let turn = executor["executionId"] as? String, executor["terminationReason"] is String || executor["executionError"] is String {
@@ -144,7 +151,7 @@ struct AntigravityConversationDecoder {
             if let preset = (tools?["permissionConfig"] as? JSON)?["effectivePermissionPreset"] as? String {
                 settings.mode = AntigravityConversationProtocol.mode(ofPreset: preset)
             }
-            if let folders = config["dynamicWorkspaceUris"] as? [String], folders.count == 1 { folder = Self.path(folders[0]) }
+            if let only = Self.onlyFolder(config["dynamicWorkspaceUris"]) { folder = only }
         }
         return corrected.sorted().flatMap { turn -> [ConversationEvent] in
             guard let before = endedTurns[turn], before != reason(of: turn).reason else { return [] }
@@ -204,8 +211,9 @@ struct AntigravityConversationDecoder {
         return isMessage ? id(index) : previous ?? id(index)
     }
 
-    private mutating func begin(_ turn: String, with step: JSON, type: String, at index: Int) -> [ConversationEvent] {
-        guard currentTurnID != turn, endedTurns[turn] == nil else { return [] }
+    /// The turn starts after its message. Otherwise it would count for one that waits for a later turn.
+    private mutating func begin(_ turn: String, with step: JSON, type: String, after message: [ConversationEvent]) -> [ConversationEvent] {
+        guard currentTurnID != turn, endedTurns[turn] == nil else { return message }
         let ended = endTurn()
         currentTurnID = turn
         var cause: String?
@@ -213,7 +221,7 @@ struct AntigravityConversationDecoder {
             let sender = Self.letter(step).sender
             cause = taskOfCommand[sender] ?? subagents[sender]?.taskID
         }
-        return ended + [.record(.init(id: turn + "-started", turnID: turn, causeID: cause, actor: type == "SYSTEM_MESSAGE" ? .graftty : .agent,
+        return ended + message + [.record(.init(id: turn + "-started", turnID: turn, causeID: cause, actor: type == "SYSTEM_MESSAGE" ? .graftty : .agent,
                                       at: Self.date(step), body: .turn(.started)))]
     }
 
@@ -235,19 +243,14 @@ struct AntigravityConversationDecoder {
     private mutating func apply(_ step: JSON, at index: Int) -> [ConversationEvent] {
         let type = Self.name(step["type"] as? String ?? "UNSPECIFIED", without: AntigravityConversationProtocol.stepPrefix)
         let stepStatus = Self.name(step["status"] as? String ?? "", without: "CORTEX_STEP_STATUS_")
-        var events: [ConversationEvent] = []
-        let turn: String
-        if let known = turnOfStep[index] {
-            turn = known
-        } else {
-            turn = self.turn(of: step, at: index, isMessage: type == "USER_INPUT")
-            turnOfStep[index] = turn
-            events = begin(turn, with: step, type: type, at: index)
-        }
+        let isNew = turnOfStep[index] == nil, turn = turnOfStep[index] ?? turn(of: step, at: index, isMessage: type == "USER_INPUT")
+        turnOfStep[index] = turn
         if stepStatus == "CANCELED" { stoppedTurns.insert(turn) }
+        var events = type == "USER_INPUT" ? message(step, at: index, turn: turn) : []
+        if isNew { events = begin(turn, with: step, type: type, after: events) }
         let place = Place(id: id(index), turnID: turn, at: Self.date(step))
         switch type {
-        case "USER_INPUT": return events + message(step, at: index, turn: turn)
+        case "USER_INPUT": return events
         case "PLANNER_RESPONSE": return events + response(step, status: stepStatus, at: index, place: place)
         case "SYSTEM_MESSAGE": return events + letter(step, place: place)
         case "ERROR_MESSAGE":
@@ -261,14 +264,14 @@ struct AntigravityConversationDecoder {
         default:
             switch AntigravityConversationProtocol.steps[type] {
             case .hidden: return events
-            case .notSupported, nil: return events + show(place.record(.unknown(kind: type)))
+            case .notSupported, nil: return events + show(place.record(.unknown(kind: type))) + asks(step, status: stepStatus, at: index, place: place)
             case .shown: break
             }
             guard stepStatus != "GENERATING" else { return events }
             if let last = answer, index > last.index { answer = nil }
             events += show(place.record(.step(tool(step, type: type, status: stepStatus))))
             events += tasks(step, status: stepStatus, place: place)
-            if stepStatus == "DONE" { notePlan(step, at: index, place: place) }
+            if stepStatus == "DONE" { events += notePlan(step, at: index, place: place) }
         }
         return events + asks(step, status: stepStatus, at: index, place: place)
     }
@@ -297,14 +300,27 @@ struct AntigravityConversationDecoder {
 
     private mutating func response(_ step: JSON, status: String, at index: Int, place: Place) -> [ConversationEvent] {
         let text = (step["plannerResponse"] as? JSON)?["response"] as? String ?? "", id = id(index)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !["INVALID", "CLEARED"].contains(status) else {
-            if answer?.index == index { answer = nil }
-            return shown.removeValue(forKey: id) == nil ? [] : [.removed(id: id)]
-        }
+        guard !replacedMessages.contains(index) else { return [] }
+        let replaced = replaceFailedMessage(at: index)
+        if status == "ERROR" { failedMessage = index }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !["INVALID", "CLEARED"].contains(status) else { return replaced + hideMessage(at: index) }
         let isComplete = Self.isOver(status), message = place.record(.message(.init(text: text, isComplete: isComplete)))
-        guard turnOfStep[index] == currentTurnID else { return shown[id] == nil ? show(message) : [] }
+        guard turnOfStep[index] == currentTurnID else { return replaced + (shown[id] == nil ? show(message) : []) }
         if isComplete { answer = (index, message) }
-        return show(message)
+        return replaced + show(message)
+    }
+
+    private mutating func replaceFailedMessage(at index: Int) -> [ConversationEvent] {
+        guard let failed = failedMessage, failed < index else { return [] }
+        failedMessage = nil
+        guard turnOfStep[failed] == turnOfStep[index] else { return [] }
+        replacedMessages.insert(failed)
+        return hideMessage(at: failed)
+    }
+
+    private mutating func hideMessage(at index: Int) -> [ConversationEvent] {
+        if answer?.index == index { answer = nil }
+        return shown.removeValue(forKey: id(index)) == nil ? [] : [.removed(id: id(index))]
     }
 
     /// Antigravity shows its agent what others sent as text with a heading.
@@ -336,6 +352,7 @@ struct AntigravityConversationDecoder {
             let name = Self.toolName(step)
             tool = name.map { AntigravityConversationProtocol.genericTools[$0] ?? $0 } ?? "Tool"
             command = arguments["CommandLine"] as? String
+            directory = arguments["Cwd"] as? String
             paths = place(arguments["Path"])
             summary = arguments["toolSummary"] as? String
         case "RUN_COMMAND":
@@ -464,11 +481,13 @@ struct AntigravityConversationDecoder {
 
     // MARK: Plans
 
-    private mutating func notePlan(_ step: JSON, at index: Int, place: Place) {
+    private mutating func notePlan(_ step: JSON, at index: Int, place: Place) -> [ConversationEvent] {
         guard let action = step["codeAction"] as? JSON, action["isArtifactFile"] as? Bool == true, let about = action["artifactMetadata"] as? JSON,
               about["requestFeedback"] as? Bool == true, let uri = ((action["actionResult"] as? JSON)?["edit"] as? JSON)?["absoluteUri"] as? String,
-              plan.map({ $0.index < index }) ?? true, !readMessages.values.contains(where: { $0 > index }) else { return }
+              plan.map({ $0.index < index }) ?? true, !readMessages.values.contains(where: { $0 > index }) else { return [] }
+        let isNextPlan = plan.map { $0.record.turnID != place.turnID } ?? false, withdrawn = isNextPlan ? closePlan([]) : []
         plan = .init(index: index, uri: uri, record: place.record(.ask(.init(kind: .plan, why: about["summary"] as? String, answerableInChat: false)), suffix: "-plan"))
+        return withdrawn
     }
 
     private mutating func openPlan() -> [ConversationEvent] {
@@ -506,7 +525,8 @@ struct AntigravityConversationDecoder {
         waiting = waiting.filter { $0.key < total }
         for (index, entry) in zip(indices, update["pendingAgentMessages"] as? [JSON] ?? []) { waiting[index] = AntigravityQueuedMessage(entry) }
         queue = waiting.sorted { $0.key < $1.key }.map(\.value).filter { !deleted.contains($0.entryID) }
-        return queue.filter { !hasRead($0.id) }.flatMap { waiting in
+        // The answer to a plan waits here too, and it has no words.
+        return queue.filter { !hasRead($0.id) && !$0.message.isEmpty }.flatMap { waiting in
             show(waiting.message.record(waiting.isForNextTurn ? .queued : .sent, startsNextTurn: waiting.isForNextTurn))
         }
     }
@@ -552,6 +572,11 @@ struct AntigravityConversationDecoder {
     private static func name(_ value: String, without prefix: String) -> String { value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : value }
 
     private static func isOver(_ status: String) -> Bool { !["GENERATING", "QUEUED", "PENDING", "RUNNING", "WAITING"].contains(status) }
+
+    private static func onlyFolder(_ uris: Any?) -> String? {
+        guard let uris = uris as? [String], uris.count == 1 else { return nil }
+        return path(uris[0])
+    }
 
     static func path(_ uri: String) -> String { URL(string: uri).flatMap { $0.isFileURL ? $0.path : nil } ?? uri }
 

@@ -44,6 +44,10 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     /// Antigravity does these only after `release`.
     func hold(_ method: String) { lock.withLock { late[method] = [] } }
     func release(_ method: String) { lock.withLock { late.removeValue(forKey: method) }?.forEach { $0.resume() } }
+    /// Antigravity does these at once, and replies only after `releaseReply`.
+    func holdReply(to method: String) { hold(Self.reply(to: method)) }
+    func releaseReply(to method: String) { release(Self.reply(to: method)) }
+    private static func reply(to method: String) -> String { "the reply to " + method }
     func give(_ step: JSON, asDetailOf index: Int) { lock.withLock { details[index] = step } }
     /// A long conversation: the first message has only its end.
     func hideStart() { lock.withLock { hidesStart = true } }
@@ -73,6 +77,15 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
             steps[index].merge(fields) { $1 }
             steps[index]["status"] = "CORTEX_STEP_STATUS_" + status
             push(steps: [index])
+        }
+    }
+
+    /// The end of a background command starts a turn that no message asked for.
+    func continueAlone() {
+        lock.withLock {
+            turn += 1
+            status = "RUNNING"
+            append("SYSTEM_MESSAGE", ["systemMessage": ["message": "A command ended"]])
         }
     }
 
@@ -138,21 +151,29 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
 
     func call(_ method: String, _ body: Data) async throws -> Data {
         lock.withLock { calls.append((method, Self.object(body))) }
+        await waitForRelease(of: method)
+        let reply = Result {
+            try lock.withLock {
+                guard isRunning else { throw URLError(.cannotConnectToHost) }
+                beforeCall.removeValue(forKey: method)?()
+                if let error = errors[method] { throw error }
+                let reply = try carryOut(method, Self.object(body))
+                if lost.contains(method) { throw URLError(.networkConnectionLost) }
+                return Self.data(reply)
+            }
+        }
+        await waitForRelease(of: Self.reply(to: method))
+        return try reply.get()
+    }
+
+    private func waitForRelease(of name: String) async {
         await withCheckedContinuation { continuation in
             let isLate = lock.withLock {
-                guard late[method] != nil else { return false }
-                late[method]?.append(continuation)
+                guard late[name] != nil else { return false }
+                late[name]?.append(continuation)
                 return true
             }
             if !isLate { continuation.resume() }
-        }
-        return try lock.withLock {
-            guard isRunning else { throw URLError(.cannotConnectToHost) }
-            beforeCall.removeValue(forKey: method)?()
-            if let error = errors[method] { throw error }
-            let reply = try carryOut(method, Self.object(body))
-            if lost.contains(method) { throw URLError(.networkConnectionLost) }
-            return Self.data(reply)
         }
     }
 
@@ -271,6 +292,8 @@ private final class Watcher: @unchecked Sendable {
 
     func message(_ id: String) -> ConversationMessage? { if case .message(let message) = record(id)?.body { message } else { nil } }
     func delivery(_ id: String) -> ConversationMessage.Delivery? { message(id)?.delivery }
+    /// Chat also shows a message as waiting when only the reply came. That record has a date, and the report of the queue has none.
+    func isInQueue(_ id: String, as delivery: ConversationMessage.Delivery = .queued) -> Bool { self.delivery(id) == delivery && record(id)?.at == nil }
     func ask(_ id: String) -> ConversationAsk? { if case .ask(let ask) = record(id)?.body { ask } else { nil } }
 
     func send(_ id: String, _ text: String = "Words", later: Bool = false) async -> ConversationOutcome {
@@ -279,6 +302,13 @@ private final class Watcher: @unchecked Sendable {
 
     func answer(_ ask: String, _ decision: AgentChatDecision, note: String? = nil) async -> ConversationOutcome {
         await connection.perform(.answer(askID: ask, answerID: "answer", decision: decision, mode: nil, note: note))
+    }
+}
+
+private extension AntigravityConversationConnection {
+    /// Tasks that an actor makes start in that order, and child tasks of a test do not.
+    func start(_ commands: [ConversationCommand]) -> [Task<ConversationOutcome, Never>] {
+        commands.map { command in Task { await self.perform(command) } }
     }
 }
 
@@ -339,6 +369,22 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
+    @Test func aConversationThatGrowsWhileItIsReadStaysOpen() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity()
+            agy.begin("first", "The start")
+            agy.says("One")
+            agy.hideStart()
+            agy.before("GetCascadeTrajectorySteps") {
+                agy.says("Two")
+                agy.says("Three")
+            }
+            let chat = try await join(agy)
+            #expect(await eventually { chat.message("t:2")?.text == "Two" && chat.message("t:3")?.text == "Three" })
+            #expect(!chat.streamIsOver)
+        }
+    }
+
     @Test("@spec CHAT-9.15: When Antigravity ends, the application shall report that the agent is gone; when only the connection closes, or the user opens another conversation in the terminal, it shall let the devices open the conversation again.")
     func antigravityEnds() async throws {
         try await withFolder {
@@ -386,7 +432,7 @@ struct AntigravityConversationConnectionTests {
             #expect(await chat.send("m1") == .accepted)
             #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("m2", later: true) == .accepted)
-            #expect(await eventually { chat.delivery("m2") == .queued })
+            #expect(await eventually { chat.isInQueue("m2") })
             #expect(await chat.send("m2", later: true) == .accepted)
             #expect(agy.sent("SendUserCascadeMessage").count == 2)
         }
@@ -400,7 +446,7 @@ struct AntigravityConversationConnectionTests {
             #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("now") == .accepted)
             #expect(await chat.send("later", later: true) == .accepted)
-            #expect(await eventually { chat.delivery("now") == .sent && chat.delivery("later") == .queued })
+            #expect(await eventually { chat.isInQueue("now", as: .sent) && chat.isInQueue("later") })
             #expect(chat.message("later")?.startsNextTurn == true)
             #expect(agy.sent("SendUserCascadeMessage").map { $0["deliveryStrategy"] as? String } == [nil, "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"])
             agy.readJoined()
@@ -432,7 +478,7 @@ struct AntigravityConversationConnectionTests {
             }()
             #expect(arrived != .refused("Graftty couldn't save this message."))
             var deriver = ConversationDeriver()
-            #expect(await eventually { chat.delivery("waits") == .queued })
+            #expect(await eventually { chat.isInQueue("waits") })
             _ = deriver.apply(chat.all)
             #expect(agy.queued == ["waits"])
         }
@@ -449,6 +495,29 @@ struct AntigravityConversationConnectionTests {
             agy.fail("SendUserCascadeMessage", nil)
             #expect(await chat.send("m1") == .accepted)
             #expect(await eventually { chat.delivery("m1") == .seen && savedFile == nil })
+        }
+    }
+
+    @Test func aMessageRefusedDuringStopCanWaitLater() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            agy.fail("SendUserCascadeMessage", ScriptedAntigravity.refusal("resource_exhausted", "Too many messages."))
+            agy.hold("SendUserCascadeMessage")
+            async let sending = chat.send("a", later: true)
+            #expect(await eventually { agy.sent("SendUserCascadeMessage").count == 1 })
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            agy.release("SendUserCascadeMessage")
+            #expect(await sending == .refused("Too many messages."))
+
+            agy.fail("SendUserCascadeMessage", nil)
+            agy.begin("m2")
+            #expect(await eventually { chat.delivery("m2") == .seen })
+            for id in ["a", "b"] { #expect(await chat.send(id, later: true) == .accepted) }
+            #expect(await eventually { chat.isInQueue("b") })
+            #expect(chat.delivery("a") == .queued)
+            #expect(agy.queued == ["a", "b"])
         }
     }
 
@@ -476,17 +545,54 @@ struct AntigravityConversationConnectionTests {
             agy.begin("m1")
             #expect(await eventually { chat.delivery("m1") == .seen })
             for id in ["a", "b", "c"] { #expect(await chat.send(id, later: true) == .accepted) }
-            #expect(await eventually { ["a", "b", "c"].allSatisfy { chat.delivery($0) == .queued } })
+            #expect(await eventually { ["a", "b", "c"].allSatisfy { chat.isInQueue($0) } })
             #expect(await chat.connection.perform(.edit(id: "a", text: "Other words")) == .accepted)
-            #expect(await eventually { chat.message("a")?.text == "Other words" && chat.delivery("a") == .queued })
+            #expect(await eventually { chat.message("a")?.text == "Other words" && chat.isInQueue("a") })
             #expect(await chat.connection.perform(.takeBack(id: "b")) == .accepted)
             #expect(await eventually { chat.record("b") == nil })
-            #expect(agy.queued.sorted() == ["a", "c"])
+            #expect(agy.queued == ["a", "c"])
             agy.fail("DeleteAgentMessage", ScriptedAntigravity.refusal("failed_precondition", "message has already been delivered"))
             #expect(await chat.connection.perform(.takeBack(id: "c")) == .refused("Antigravity is already reading this message."))
             #expect(await chat.connection.perform(.edit(id: "c", text: "No")) == .refused("Antigravity is already reading this message."))
             #expect(savedFile?.contains("No") != true)
             #expect(await chat.connection.perform(.takeBack(id: "gone")) == .refused("This message is no longer there."))
+        }
+    }
+
+    @Test func anEditedMessageKeepsItsPlace() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            for id in ["a", "b", "c"] { #expect(await chat.send(id, later: true) == .accepted) }
+            #expect(await eventually { ["a", "b", "c"].allSatisfy { chat.isInQueue($0) } })
+            #expect(await chat.connection.perform(.edit(id: "a", text: "Other words")) == .accepted)
+            #expect(agy.queued == ["a", "b", "c"])
+            agy.finishTurn()
+            #expect(await eventually { chat.delivery("a") == .seen })
+            #expect(agy.read == ["m1", "a"])
+            #expect(chat.message("a")?.text == "Other words")
+            #expect(["b", "c"].allSatisfy { chat.delivery($0) == .queued })
+        }
+    }
+
+    @Test func stopHoldsMessagesThatFollowAnEditedOne() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            for id in ["a", "b"] { #expect(await chat.send(id, later: true) == .accepted) }
+            #expect(await eventually { ["a", "b"].allSatisfy { chat.isInQueue($0) } })
+            agy.holdReply(to: "SendUserCascadeMessage")
+            async let editing = chat.connection.perform(.edit(id: "a", text: "Other words"))
+            #expect(await eventually { chat.message("a")?.text == "Other words" })
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            agy.releaseReply(to: "SendUserCascadeMessage")
+            #expect(await editing == .accepted)
+            #expect(await eventually { isHeld("a", in: chat) && isHeld("b", in: chat) })
+            #expect(savedFile?.contains("Other words") == true)
+            #expect(agy.queued.isEmpty)
+            #expect(agy.read == ["m1"])
         }
     }
 
@@ -496,7 +602,7 @@ struct AntigravityConversationConnectionTests {
             let agy = ScriptedAntigravity(), chat = try await join(agy)
             agy.begin("m1")
             agy.typeInTerminal("typed", "From the terminal")
-            #expect(await eventually { chat.delivery("typed") == .queued })
+            #expect(await eventually { chat.isInQueue("typed") })
             #expect(await chat.connection.perform(.takeBack(id: "typed")) != .accepted)
             #expect(await chat.connection.perform(.edit(id: "typed", text: "No")) != .accepted)
             #expect(await chat.connection.perform(.stop) == .accepted)
@@ -511,7 +617,7 @@ struct AntigravityConversationConnectionTests {
             let agy = ScriptedAntigravity(), chat = try await join(agy)
             agy.begin("m1")
             agy.typeInTerminal("typed", "From the terminal")
-            #expect(await eventually { chat.delivery("typed") == .queued })
+            #expect(await eventually { chat.isInQueue("typed") })
             agy.dropFromQueue("typed")
             #expect(await eventually { chat.record("typed") == nil })
         }
@@ -522,8 +628,9 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), chat = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("a", later: true) == .accepted)
-            #expect(await eventually { chat.delivery("a") == .queued })
+            #expect(await eventually { chat.isInQueue("a") })
             #expect(await chat.connection.perform(.stop) == .accepted)
             #expect(await eventually { isHeld("a", in: chat) })
             let count = chat.all.count
@@ -545,7 +652,7 @@ struct AntigravityConversationConnectionTests {
             #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("now", "First") == .accepted)
             #expect(await chat.send("later", "Second", later: true) == .accepted)
-            #expect(await eventually { chat.delivery("now") == .sent && chat.delivery("later") == .queued })
+            #expect(await eventually { chat.isInQueue("now", as: .sent) && chat.isInQueue("later") })
             let file = folder.appendingPathComponent(Self.waiting)
             let saved = Locked("")
             agy.before("DeleteAgentMessage") { saved.set((try? String(contentsOf: file, encoding: .utf8)) ?? "") }
@@ -566,8 +673,9 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), chat = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("now") == .accepted)
-            #expect(await eventually { chat.delivery("now") == .sent })
+            #expect(await eventually { chat.isInQueue("now", as: .sent) })
             agy.before("DeleteAgentMessage") { agy.readJoined() }
             #expect(await chat.connection.perform(.stop) == .accepted)
             #expect(await eventually { chat.delivery("now") == .seen })
@@ -581,8 +689,9 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), chat = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
             #expect(await chat.send("a", later: true) == .accepted)
-            #expect(await eventually { chat.delivery("a") == .queued })
+            #expect(await eventually { chat.isInQueue("a") })
             agy.fail("DeleteAgentMessage", URLError(.timedOut))
             #expect(await chat.connection.perform(.takeBack(id: "a")) == .refused("Antigravity is not responding. Try again."))
             #expect(await chat.connection.perform(.stop) == .accepted)
@@ -601,17 +710,106 @@ struct AntigravityConversationConnectionTests {
             agy.hold("CancelCascadeInvocation")
             async let sending = chat.send("a", later: true)
             #expect(await eventually { agy.sent("SendUserCascadeMessage").count == 1 })
-            async let behind = chat.send("b", later: true)
-            async let stopping = chat.connection.perform(.stop)
+            let next = await chat.connection.start([.send(id: "b", text: "Words", files: [], images: [], afterThisTurn: true), .stop])
             #expect(await eventually { agy.sent("CancelCascadeInvocation").count == 1 })
             agy.release("SendUserCascadeMessage")
             #expect(await sending == .accepted)
             agy.release("CancelCascadeInvocation")
-            #expect(await stopping == .accepted)
-            _ = await behind
-            #expect(await eventually { isHeld("a", in: chat) })
+            for command in next { #expect(await command.value == .accepted) }
+            #expect(await eventually { isHeld("a", in: chat) && isHeld("b", in: chat) })
             #expect(agy.queued.isEmpty)
             #expect(agy.read == ["m1"])
+        }
+    }
+
+    /// The report of the queue can come long before the reply to the message.
+    @Test(arguments: [false, true])
+    func aLateReplyDoesNotDropAHeldMessage(replyIsLost: Bool) async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            if replyIsLost { agy.loseReply(to: "SendUserCascadeMessage") }
+            agy.holdReply(to: "SendUserCascadeMessage")
+            async let sending = chat.send("a", later: true)
+            #expect(await eventually { chat.isInQueue("a") })
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            agy.releaseReply(to: "SendUserCascadeMessage")
+            #expect(await sending == .accepted)
+            #expect(savedFile?.contains("Words") == true)
+            #expect(await chat.connection.perform(.edit(id: "a", text: "Other words")) == .accepted)
+            #expect(await eventually { chat.message("a")?.text == "Other words" && isHeld("a", in: chat) })
+        }
+    }
+
+    @Test func aRemovalWithoutAReplyIsHeld() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            #expect(await chat.send("a", later: true) == .accepted)
+            #expect(await eventually { chat.isInQueue("a") })
+            agy.loseReply(to: "DeleteAgentMessage")
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(agy.queued.isEmpty)
+            #expect(await eventually { isHeld("a", in: chat) })
+            #expect(savedFile?.contains("Words") == true)
+        }
+    }
+
+    @Test func aRemovalThatShowsLateIsHeld() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            #expect(await chat.send("a", later: true) == .accepted)
+            #expect(await eventually { chat.isInQueue("a") })
+            agy.fail("DeleteAgentMessage", URLError(.timedOut))
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(!isHeld("a", in: chat))
+            agy.dropFromQueue("a")
+            #expect(await eventually { isHeld("a", in: chat) })
+            #expect(savedFile?.contains("Words") == true)
+        }
+    }
+
+    @Test func stopDuringAnEditHoldsTheNewWords() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            #expect(await chat.send("a", later: true) == .accepted)
+            #expect(await eventually { chat.isInQueue("a") })
+            agy.holdReply(to: "SendUserCascadeMessage")
+            async let editing = chat.connection.perform(.edit(id: "a", text: "Other words"))
+            #expect(await eventually { chat.message("a")?.text == "Other words" })
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(agy.queued.isEmpty)
+            agy.releaseReply(to: "SendUserCascadeMessage")
+            #expect(await editing == .accepted)
+            #expect(await eventually { isHeld("a", in: chat) })
+            #expect(savedFile?.contains("Other words") == true)
+        }
+    }
+
+    @Test func aMessageTakenBackDuringStopIsNotHeld() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { chat.delivery("m1") == .seen })
+            #expect(await chat.send("a", later: true) == .accepted)
+            #expect(await eventually { chat.isInQueue("a") })
+            agy.hold("DeleteAgentMessage")
+            async let takingBack = chat.connection.perform(.takeBack(id: "a"))
+            #expect(await eventually { agy.sent("DeleteAgentMessage").count == 1 })
+            async let stopping = chat.connection.perform(.stop)
+            #expect(await eventually { agy.sent("DeleteAgentMessage").count == 2 || agy.sent("CancelCascadeInvocation").count == 1 })
+            agy.release("DeleteAgentMessage")
+            #expect(await takingBack == .accepted)
+            #expect(await stopping == .accepted)
+            #expect(agy.sent("DeleteAgentMessage").count == 1)
+            #expect(await eventually { chat.record("a") == nil })
+            #expect(savedFile == nil)
         }
     }
 
@@ -622,8 +820,9 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), before = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
             #expect(await before.send("a", later: true) == .accepted)
-            #expect(await eventually { before.delivery("a") == .queued })
+            #expect(await eventually { before.isInQueue("a") })
             #expect(await before.connection.perform(.stop) == .accepted)
             await before.connection.stop()
 
@@ -642,8 +841,9 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), before = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
             #expect(await before.send("a", later: true) == .accepted)
-            #expect(await eventually { before.delivery("a") == .queued })
+            #expect(await eventually { before.isInQueue("a") })
             agy.hold("DeleteAgentMessage")
             let stopping = Task { await before.connection.perform(.stop) }
             #expect(await eventually { savedFile?.contains("Words") == true })
@@ -679,14 +879,72 @@ struct AntigravityConversationConnectionTests {
         try await withFolder {
             let agy = ScriptedAntigravity(), before = try await join(agy)
             agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
             #expect(await before.send("now", "First") == .accepted)
             #expect(await before.send("later", "Second", later: true) == .accepted)
-            #expect(await eventually { before.delivery("now") == .sent && before.delivery("later") == .queued })
+            #expect(await eventually { before.isInQueue("now", as: .sent) && before.isInQueue("later") })
             agy.quit()
             #expect(await eventually { before.streamIsOver })
             let next = ScriptedAntigravity(), chat = try await join(next)
             #expect(await eventually { isHeld("now", in: chat) && isHeld("later", in: chat) })
             #expect(next.sent("SendUserCascadeMessage").isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func anEndThatGrafttyCanNotSeeKeepsWhatWaits(chatIsClosed: Bool) async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), before = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
+            #expect(await before.send("a", later: true) == .accepted)
+            #expect(await eventually { before.isInQueue("a") })
+            if chatIsClosed {
+                await before.connection.stop()
+            } else {
+                agy.fail("GetCascadeModelConfigData", URLError(.networkConnectionLost))
+                agy.disconnect()
+            }
+            #expect(await eventually { before.streamIsOver })
+            let chat = try await join(ScriptedAntigravity())
+            #expect(await eventually { isHeld("a", in: chat) })
+        }
+    }
+
+    @Test func aRemovalThatShowsAsTheChatClosesIsHeld() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), before = try await join(agy, grace: .seconds(60))
+            agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
+            #expect(await before.send("a", later: true) == .accepted)
+            #expect(await eventually { before.isInQueue("a") })
+            agy.fail("DeleteAgentMessage", URLError(.timedOut))
+            #expect(await before.connection.perform(.stop) == .accepted)
+            agy.dropFromQueue("a")
+            agy.says("Later")
+            #expect(await eventually { before.message("t:1") != nil })
+            await before.connection.stop()
+            let chat = try await join(ScriptedAntigravity())
+            #expect(await eventually { isHeld("a", in: chat) })
+        }
+    }
+
+    @Test func aStopThatOutlivesTheChatKeepsWhatWaits() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), before = try await join(agy)
+            agy.begin("m1")
+            #expect(await eventually { before.delivery("m1") == .seen })
+            #expect(await before.send("a", later: true) == .accepted)
+            #expect(await eventually { before.isInQueue("a") })
+            agy.hold("DeleteAgentMessage")
+            agy.fail("DeleteAgentMessage", URLError(.networkConnectionLost))
+            async let stopping = before.connection.perform(.stop)
+            #expect(await eventually { agy.sent("DeleteAgentMessage").count == 1 })
+            await before.connection.stop()
+            agy.release("DeleteAgentMessage")
+            _ = await stopping
+            let chat = try await join(ScriptedAntigravity())
+            #expect(await eventually { isHeld("a", in: chat) })
         }
     }
 
@@ -763,6 +1021,30 @@ struct AntigravityConversationConnectionTests {
             #expect(review["comment"] as? String == "Shorter")
             #expect(review["approvalStatus"] as? String == "ARTIFACT_APPROVAL_STATUS_REQUESTED_CHANGES")
             #expect(await eventually { chat.ask("t:1-plan")?.state == .answered(summary: "Shorter") })
+        }
+    }
+
+    @Test func aPlanAnswerThatWaitsIsNoMessage() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy), file = folder.appendingPathComponent("plan.md")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("# Plan".utf8).write(to: file)
+            agy.begin("m1")
+            agy.add("CODE_ACTION", ["codeAction": [
+                "isArtifactFile": true, "artifactMetadata": ["requestFeedback": true, "summary": "A plan"] as [String: Any],
+                "actionResult": ["edit": ["absoluteUri": file.absoluteString]],
+            ] as [String: Any]])
+            agy.finishTurn()
+            agy.continueAlone()
+            #expect(await eventually { chat.ask("t:1-plan")?.state == .open })
+            #expect(await chat.answer("t:1-plan", .accept) == .accepted)
+            #expect(agy.queued == ["answer"])
+            agy.says("Later")
+            #expect(await eventually { chat.message("t:3") != nil })
+            #expect(chat.record("answer") == nil)
+            agy.finishTurn()
+            #expect(await eventually { chat.ask("t:1-plan")?.state == .answered(summary: "Approved") })
+            #expect(chat.record("answer") == nil)
         }
     }
 

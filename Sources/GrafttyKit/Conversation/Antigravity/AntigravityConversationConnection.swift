@@ -46,6 +46,8 @@ public actor AntigravityConversationConnection: ConversationConnection {
     private var holding: Set<String> = []
     /// The user pressed Stop before these came into the queue.
     private var toHold: Set<String> = []
+    /// Antigravity did not say whether it removed these, so the next report of its queue has to.
+    private var unclearRemovals: [String: CodexConversationMessage] = [:]
     private var stopCount = 0
     private var lastDetail: (id: String, content: Data)?
 
@@ -135,17 +137,16 @@ public actor AntigravityConversationConnection: ConversationConnection {
 
     private func streamEnded() async {
         guard phase != .stopped else { return }
-        do { _ = try await call("GetCascadeModelConfigData") } catch Failure.notSent {
-            // Nobody reads them any more.
-            try? held.hold(decoder.queue.filter { held.isQueuedByGraftty($0.id) }.map(\.message) + given.values.filter { held[$0.id] == nil })
-            return finish(reason: AgentChatBackendReason.agentExited)
-        } catch {}
+        do { _ = try await call("GetCascadeModelConfigData") } catch Failure.notSent { return finish(reason: AgentChatBackendReason.agentExited) } catch {}
         finish()
     }
 
     private func finish(reason: String? = nil) {
         guard phase != .stopped else { return }
         phase = .stopped
+        // The queue ends with Antigravity, and that can happen before the next connection.
+        try? held.hold(decoder.queue.filter { held.isQueuedByGraftty($0.id) }.map(\.message)
+            + (Array(given.values) + unclearRemovals.values).filter { held[$0.id] == nil })
         reader?.cancel()
         loaded?.resume(throwing: Self.unreachable)
         loaded = nil
@@ -169,6 +170,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         given[id] = nil
         uncertain.remove(id)
         toHold.remove(id)
+        unclearRemovals[id] = nil
         try? held.forget(id)
     }
 
@@ -263,8 +265,10 @@ public actor AntigravityConversationConnection: ConversationConnection {
         do {
             try held.willQueue(id)
             given[id] = message
+            toHold.remove(id)
             _ = try await call("SendUserCascadeMessage", waits ? body.merging(["deliveryStrategy": "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"]) { $1 } : body)
-            guard !decoder.hasRead(id) else { return .accepted }
+            // Stop can have saved it before this reply came.
+            guard !decoder.hasRead(id), held.isQueuedByGraftty(id) else { return .accepted }
             try? held.forgetHeld(id)
             if queued(id) == nil { emit([.record(message.record(waits ? .queued : isWorking ? .sent : .sending, at: Date(), startsNextTurn: waits))]) }
             if stops != stopCount {
@@ -273,7 +277,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
             }
             return .accepted
         } catch Failure.noAnswer {
-            guard !decoder.hasRead(id), queued(id) == nil else { return .accepted }
+            guard !decoder.hasRead(id), queued(id) == nil, held.isQueuedByGraftty(id) else { return .accepted }
             given[id] = nil
             uncertain.insert(id)
             // When Graftty starts again and Antigravity doesn't have it, the user can send it.
@@ -315,8 +319,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
             return .accepted
         }
         guard held.isQueuedByGraftty(id) else { return .refused(Self.isFromElsewhere) }
-        holding.insert(id)
-        defer { holding.remove(id) }
+        let behind = decoder.queue.drop { $0.id != id }.dropFirst().filter { $0.isForNextTurn == entry.isForNextTurn && held.isQueuedByGraftty($0.id) }
         do { try held.hold([message]) } catch { return .refused(Self.notSaved) }
         switch await remove(entry) {
         case .alreadyRead: return .refused(Self.isReading)
@@ -328,7 +331,17 @@ public actor AntigravityConversationConnection: ConversationConnection {
             showHeld(message)
             return .accepted
         }
+        if outcome == .accepted { await moveToEnd(behind, stops: stops) }
         return outcome
+    }
+
+    /// Antigravity adds a message only at the end, so the ones behind an edited message have to follow it again.
+    private func moveToEnd(_ entries: [AntigravityQueuedMessage], stops: Int) async {
+        for entry in entries where queued(entry.id)?.entryID == entry.entryID {
+            do { try held.hold([entry.message]) } catch { return }
+            guard case .removed = await remove(entry) else { return }
+            if case .refused = await deliver(entry.message, afterThisTurn: entry.isForNextTurn, stops: stops) { showHeld(entry.message) }
+        }
     }
 
     private func takeBack(_ id: String) async -> ConversationOutcome {
@@ -356,6 +369,8 @@ public actor AntigravityConversationConnection: ConversationConnection {
     /// What the disk says follows from the result: only a message that is certainly gone from the queue stays held.
     private func remove(_ entry: AntigravityQueuedMessage) async -> Removal {
         let id = entry.id
+        holding.insert(id)
+        defer { holding.remove(id) }
         do {
             try await call("DeleteAgentMessage", ["messageId": entry.entryID, "recipient": conversationID])
         } catch Failure.refused(let code, _) where code == "not_found" && !decoder.hasRead(id) {
@@ -364,16 +379,23 @@ public actor AntigravityConversationConnection: ConversationConnection {
             decoder.dropQueued(entry.entryID)
             if !decoder.hasRead(id) { given[id] = entry.message }
             return .alreadyRead
+        } catch Failure.noAnswer where queued(id) == nil {
+            try? await Task.sleep(for: grace)
+            if decoder.hasRead(id) { return .alreadyRead }
         } catch {
+            if case Failure.noAnswer = error { unclearRemovals[id] = entry.message }
             keepQueued(id)
             return .unknown
         }
         decoder.dropQueued(entry.entryID)
         given[id] = nil
+        unclearRemovals[id] = nil
         return .removed
     }
 
     private func keepQueued(_ id: String) {
+        // After the end, only the disk has the words.
+        guard phase != .stopped else { return }
         do {
             try held.willQueue(id)
             try held.forgetHeld(id)
@@ -398,6 +420,10 @@ public actor AntigravityConversationConnection: ConversationConnection {
         try? await Task.sleep(for: grace)
         guard case .live = phase, !decoder.hasRead(id), queued(id) == nil, held[id] == nil, given[id] == nil, !uncertain.contains(id),
               !holding.contains(id), decoder.shows(id) else { return }
+        if let message = unclearRemovals.removeValue(forKey: id) {
+            try? held.hold([message])
+            return showHeld(message)
+        }
         try? held.forget(id)
         decoder.forget(id)
         emit([.removed(id: id)])
