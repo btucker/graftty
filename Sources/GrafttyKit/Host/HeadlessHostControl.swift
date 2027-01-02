@@ -10,10 +10,21 @@ public enum PairedHostRequest {
         return authorizedComputer(in: store) != nil
     }
 
+    /// Only a phone or tablet held by a person may approve, never another computer.
+    public static func canAnswerApprovals(in store: TrustedPeerStore) -> Bool {
+        authenticatedPeer(in: store)?.canAnswerApprovals == true
+    }
+
     static func authorizedComputer(in store: TrustedPeerStore) -> RemoteDeviceKind? {
-        guard let identity, let peer = try? store.get(id: identity.deviceID) else { return nil }
-        return peer.fingerprint == identity.fingerprint && (peer.kind == .mac || peer.kind == .linux)
-            && peer.capabilities.terminalControl == .allowed && peer.capabilities.worktreeManagement == .allowed ? peer.kind : nil
+        guard let peer = authenticatedPeer(in: store), peer.kind == .mac || peer.kind == .linux,
+              peer.controlsTerminalsAndWorktrees else { return nil }
+        return peer.kind
+    }
+
+    private static func authenticatedPeer(in store: TrustedPeerStore) -> TrustedPeer? {
+        guard let identity, let peer = try? store.get(id: identity.deviceID),
+              peer.fingerprint == identity.fingerprint else { return nil }
+        return peer
     }
 }
 
@@ -176,8 +187,9 @@ public extension HeadlessHostRuntime {
                 }
                 guard !Task.isCancelled, let listener = PortBinding.worktreePorts(from: bindings, requestedHost: host)
                         .first(where: { $0.port == port }),
-                      let url = listener.url, BrowserTunnelApprovalStore.shared.permits(listener) else {
-                    return .error(code: "port-unavailable", message: "No matching loopback listener is running in this worktree.", forceAllowed: false, shortStatus: nil)
+                      let url = listener.url else { return PageAccess.serverStopped(port) }
+                guard BrowserTunnelApprovalStore.shared.admits(listener, among: bindings) else {
+                    return PageAccess.needsHostApproval(port, hostHasSettings: false)
                 }
                 return .openResource(.url(url))
             case .open(let path): _ = try await openWorktree(path)

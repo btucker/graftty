@@ -1660,6 +1660,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **ATTN-2.43** If macOS does not wake the application when a control-socket client finishes sending, then the application shall notice on its next check, within 50 milliseconds, rather than wait out the two-second read timeout.
 
+**ATTN-2.44** When a host's open approval cards change, its sidebar snapshot shall carry a new revision that describes no card, and clients shall decode a snapshot whose revision is missing or malformed as having none.
+
+**ATTN-2.45** While a control request waits for approval, the Mac shall accept the first answer from its own prompt or a paired iPhone or iPad, and shall close the prompt when the phone answers.
+
+**ATTN-2.46** When a verified control request goes unanswered, the Mac shall keep it open to paired phones for 15 minutes, and shall let one later request with the same content, worktree and target through after a late approval.
+
+**ATTN-2.47** While a request is open only on paired phones, its refusal shall say to run the same command again within 15 minutes.
+
+**ATTN-2.48** If a pane number names a different pane when its approved command runs again, then the Mac shall ask for approval again.
+
+**ATTN-2.49** If the Mac cannot show or finish its own approval prompt, such as while it is locked, then it shall keep waiting for a paired phone until the prompt would have expired.
+
+**ATTN-2.50** If Graftty cannot verify the worktree behind a request, then the request shall not stay open to paired phones after its command stops waiting.
+
+**ATTN-2.51** When ten requests are open to paired phones, the Mac shall keep further requests on its own prompt only.
+
+**ATTN-2.52** When the user forgets approvals, the Mac shall close requests left open to paired phones and discard late approvals.
+
+**ATTN-2.53** The Mac shall show, announce and accept approvals only for an iPhone or iPad whose current pairing key matches and which may control terminals and manage worktrees.
+
+**ATTN-2.54** When the user remembers an approval, the Mac shall close the other requests that it covers on paired phones.
+
+**ATTN-2.55** The approval card on a paired phone shall show the whole request, and the prompt on the Mac and the notification shall shorten long text.
+
 ### ATTN-3.x — Error Handling
 
 **ATTN-3.1** If the application is not running, then the CLI shall print "Graftty is not running" and exit with code 1.
@@ -3380,7 +3404,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
 
-**IOS-4.82** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
+**IOS-4.82** When the device takes control of a terminal that a page or sheet covers, the application shall wait until the terminal is uncovered before it shows the terminal's keyboard.
 
 **IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
 
@@ -3391,6 +3415,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-4.86** When the terminal shows after this device gained control of it while it was hidden, the application shall send the terminal's size before any input typed since. When the host already has the size, input shall leave at once and no resize shall follow.
 
 **IOS-4.87** While an agent is open on iPhone, the application shall keep its header just below the status bar and the message field above the keyboard, however little height the keyboard, a waiting question and the text size leave.
+
+**IOS-4.88** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
 
 ### IOS-5.x — Multi-pane layout
 
@@ -3853,6 +3879,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-13.53** When the user touches and holds a linked worktree row or pinned tile on mobile, the application shall offer Pin Worktree for an unpinned worktree on disk or Unpin Worktree for a pinned one, unless creation or deletion is in progress.
 
 **IOS-13.54** When the viewer moves between worktrees or hosts on GrafttyMobile, the application shall keep the unsent draft of each agent tab with that tab alone.
+
+**IOS-13.55** When a directly paired host reports a changed approval revision or reconnects, the application shall fetch that host's open approval cards without waking it, and when the host reports no revision it shall clear the cards without a request.
+
+**IOS-13.56** If an approval list reply arrives after a newer list was requested, then the application shall discard it, and if a connected host's list request fails, then the application shall request it again.
+
+**IOS-13.57** When the user approves a card, the application shall authenticate the device owner every time and only then send the answer, remembering the approval only when the card offers it and the user left it on.
+
+**IOS-13.58** If device owner authentication fails, is cancelled, or is still pending when the application enters the background, then the application shall send no answer and keep the approval card.
+
+**IOS-13.59** When the user denies a card, the application shall send the denial without authenticating, and if the host cannot be reached it shall keep the card and explain the failure.
+
+**IOS-13.60** If an approval card expired or was answered elsewhere, then the application shall remove it, say so in an open sheet, and send no approval for any other card.
+
+**IOS-13.61** When the user taps an approval notification, the application shall connect to the host that sent it and open the card it names, or say the request expired or was already answered, without opening a worktree.
+
+**IOS-13.62** While more than one host is paired, the application shall answer a card only on the host that listed it, and when a host is removed it shall clear only that host's cards.
+
+**IOS-13.63** The approval card shall draw the whole text of a request, including one of the longest size a host sends.
+
+**IOS-13.64** While another sheet or an alert is open, when an approval card opens, the application shall show it above them and below the app lock, and when the card closes it shall leave them open.
 
 ## IPAD — iPad Layout
 
@@ -6656,6 +6702,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.35** When Graftty reads the history of a Claude in Chat again, also after the helper starts again, the helper shall name the files and images of each message.
 
+**CHAT-2.36** When Graftty connects to a Claude that runs in Chat, the application shall show what Claude saved before the helper's history once, and then the helper's history.
+
+**CHAT-2.37** When the connection to a Claude that runs in Chat breaks, the application shall connect again and show each later event once.
+
+**CHAT-2.38** If a helper refuses Graftty because Graftty was replaced while it ran, then the application shall keep the conversation readable and ask the user to reopen Graftty.
+
+**CHAT-2.39** While a Claude that runs in Chat waits for an answer, the application shall refuse text for its pane and give none of it to Claude.
+
+**CHAT-2.41** When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.
+
+**CHAT-2.42** When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.
+
+**CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
@@ -6800,6 +6860,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
 
+**CHAT-4.45** While the conversation shows a key moment that someone chose, the application shall tell that moment apart from one that scrolling reached, until they go to Now, to another row or scroll by hand.
+
+**CHAT-4.46** If it is not known whether a message of the user arrived, then the application shall say that it may arrive twice and offer to send it again as a new message, which arrives once however often and wherever they choose that.
+
+**CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
+
+**CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
@@ -6870,6 +6938,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.8** The application shall keep an agent's unsent text, attachments and unanswered actions while another agent shows, when the mode changes and when the connection is lost.
 
+**CHAT-7.9** While a usage limit with a known reset time stops an agent that can continue by itself, the application shall offer above the message box to continue at that time, and once this is planned, say so and offer to cancel it.
+
 **CHAT-7.20** While the message box is empty and the agent has suggested the next message, the application shall show the suggestion as quiet text.
 
 **CHAT-7.21** When the user takes the suggestion, the application shall put it in the message box without sending it.
@@ -6887,6 +6957,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-7.45** When the user types a slash as the first character of a message, the application shall list the agent's commands and skills that match until the name ends.
 
 **CHAT-7.46** The application shall mark the commands that work only in the agent's terminal with Open in terminal, and leave them out where no terminal can open.
+
+**CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
 
 ## AGENT — AGENT
 
@@ -9343,6 +9415,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-5.113** When a localhost page returns to its own port under another localhost address, the application shall forward that port once instead of reporting that the port is in use.
 
 **PORTS-5.114** If this device can't forward every port that a page needs, then the application shall give the reason for the port that failed and name only that port.
+
+**PORTS-5.115** While a page keeps connecting to the worktree server that its device opened, the host shall keep the device's access, and shall end it 15 minutes after the last connection.
+
+**PORTS-5.116** When a page that stayed open without connecting needs its server again, the host shall restore access if the same server still listens.
+
+**PORTS-5.117** If another server took over an open page's port, or the host can't tell whether it is the same one, then the host shall refuse the page until the user opens the port again.
+
+**PORTS-5.118** When a worktree restarts its server with the same command in the same folder, the host shall keep the access of a page that uses it, and shall refuse connections while nothing listens.
+
+**PORTS-5.119** When a host refuses a connection from a page that is still open, the application shall ask the host to check the page's server and retry the connection; if the host ended the access, then the application shall close the page's local port.
+
+**PORTS-5.120** If a host refuses to open a worktree port, then the application shall show the host's reason.
+
+**PORTS-5.121** While a device uses a port that the user approved on the host for 15 minutes, the host shall end that access after 15 minutes even if the device keeps connecting.
+
+**PORTS-5.122** If a host ends access to the server of a page that is open on an iPhone or iPad, then the application shall close the page and show the host's reason.
 
 ## PROJECT — PROJECT
 

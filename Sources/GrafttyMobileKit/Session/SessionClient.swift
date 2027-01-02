@@ -297,7 +297,7 @@ public final class SessionClient {
     /// and leaves with the trailing resize, so the PTY adopts the grid before
     /// any byte and nothing overtakes input queued before promotion.
     private var ownerTransitionResizePending = false
-    /// IOS-4.82: a resize came due while the terminal was hidden. It goes out when the terminal shows.
+    /// IOS-4.88: a resize came due while the terminal was hidden. It goes out when the terminal shows.
     @ObservationIgnored
     private var owesResize = false
     private struct OwnerResize: Equatable {

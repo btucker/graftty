@@ -46,14 +46,18 @@ public actor PortScanner {
     }
 
     public init() {
-        #if os(Linux)
-        socketScanner = LinuxProcSocketScanner()
-        #elseif canImport(Darwin)
-        socketScanner = DarwinLibprocSocketScanner()
-        #else
-        socketScanner = LsofPortSocketScanner()
-        #endif
+        socketScanner = Self.platformSocketScanner()
         walker = ProcessTreeWalker()
+    }
+
+    static func platformSocketScanner() -> any PortSocketScanning {
+        #if os(Linux)
+        LinuxProcSocketScanner()
+        #elseif canImport(Darwin)
+        DarwinLibprocSocketScanner()
+        #else
+        LsofPortSocketScanner()
+        #endif
     }
 
     public func setOnChange(_ callback: @escaping @MainActor @Sendable (PaneSlotID, [PortBinding]) -> Void) {
@@ -279,7 +283,7 @@ public actor PortScanner {
         }
     }
 
-    private static func listenerBinding(_ row: LsofOutputParser.Row) -> PortBinding {
+    static func listenerBinding(_ row: LsofOutputParser.Row) -> PortBinding {
         let host: String
         switch row.address {
         case "*": host = row.isIPv6 ? "::1" : "127.0.0.1"

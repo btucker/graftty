@@ -11,7 +11,7 @@ enum SocketClient {
         SocketServer.defaultRequestTimeoutSeconds + 1
     static let socketSendTimeoutSeconds = 2
     static let oneWayAdmissionTimeoutSeconds = 2
-    static let approvalNotice = "Waiting for approval on this Mac. Answer the prompt within 60 seconds."
+    static let approvalNotice = "Waiting for approval on this Mac or a paired iPhone or iPad. Answer the prompt within 60 seconds."
     static let serverBusyRetryDelays: [TimeInterval] = [0.05, 0.1, 0.2, 0.4]
 
     /// One-way command with a transport-level admission acknowledgement.

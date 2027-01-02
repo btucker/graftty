@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import NIOConcurrencyHelpers
 
 /// Holds explicit file offers, never a remotely supplied filesystem path.
 /// Bytes are snapshotted so edits on the host cannot corrupt an in-flight preview;
@@ -355,6 +356,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
     public struct PortRequestContext: Sendable {
         public let deviceID: RemoteDeviceID
         public let capability: PairedDeviceCapabilities.PortTunnel
+        let found = NIOLockedValueBox<PortBinding?>(nil)
 
         public init(deviceID: RemoteDeviceID, capability: PairedDeviceCapabilities.PortTunnel) {
             self.deviceID = deviceID
@@ -366,15 +368,35 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
 
     public static let shared = BrowserTunnelApprovalStore()
     private struct Approval {
-        var expires = Date.distantPast
+        /// `graftty open`, sign-in and the host's own confirmation approve a port for a set time.
+        var fixedUntil = Date.distantPast
         var confirmedUntil = Date.distantPast
+        var opened: OpenedServer?
+
+        func isActive(at now: Date) -> Bool {
+            fixedUntil > now || opened.map { !$0.wasReplaced && $0.expires > now } ?? false
+        }
+        func isWorthKeeping(at now: Date) -> Bool {
+            isActive(at: now) || opened.map { $0.expires.addingTimeInterval(BrowserTunnelApprovalStore.longestPause) > now } ?? false
+        }
     }
+    /// How long an open page can make no connections and still get its access back.
+    private static let longestPause: TimeInterval = 24 * 60 * 60
+    private struct OpenedServer {
+        var known: KnownServer
+        var expires: Date
+        var wasReplaced = false
+    }
+    public static let accessDuration: TimeInterval = 900
     private let lock = NSLock()
     private var approvals: [RemoteDeviceID: [BrowserDestination: Approval]] = [:]
     private var revisions: [RemoteDeviceID: UInt64] = [:]
     private var subscribers: [UUID: AsyncStream<RemoteDeviceID>.Continuation] = [:]
 
-    public init() {}
+    private let servers: ListeningServerReader
+
+    public convenience init() { self.init(servers: .live) }
+    init(servers: ListeningServerReader) { self.servers = servers }
 
     public func permits(_ listener: WorktreePort, request: PortRequestContext? = BrowserTunnelApprovalStore.portRequest) -> Bool {
         guard let url = listener.url, let destination = BrowserDestination(url: url), !destination.isBlocked else { return false }
@@ -383,6 +405,96 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         if request.capability == .allowedLoopback { return destination.isLoopback }
         return request.capability == .askEachTime && isApproved(deviceID: request.deviceID, host: destination.host,
             port: Int(destination.port), requiresHostConfirmation: true)
+    }
+
+    /// Like `permits`, and notes which process the device is about to reach.
+    /// The host's own confirmation is for a set time, so that access isn't tied to a process that could renew it.
+    public func admits(_ listener: WorktreePort, among bindings: [PortBinding]) -> Bool {
+        guard permits(listener) else { return false }
+        if let request = Self.portRequest, listener.scope == .loopback || request.capability == .allowedLoopback {
+            let server = bindings.filter { $0.port == listener.port && $0.host == listener.host }.min { $0.pid < $1.pid }
+            request.found.withLockedValue { $0 = server }
+        }
+        return true
+    }
+
+    /// The server that a device opened, and the request that finds it in its worktree.
+    public struct KnownServer: Sendable {
+        var listening: ListeningServer
+        let request: WorktreeManagementRequest
+    }
+
+    public func serverFound(by context: PortRequestContext, for request: WorktreeManagementRequest) -> KnownServer? {
+        context.found.withLockedValue { $0 }.flatMap(servers.read).map { KnownServer(listening: $0, request: request) }
+    }
+
+    /// Answers `.ok` if the device may connect now, and renews access to a server that it opened.
+    /// An open page can also restore access that ran out while it made no connections.
+    public func access(by peer: TrustedPeer, host: String, port: Int, pageIsOpen: Bool, now: Date = Date(),
+                       resolve: @Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse) async -> WorktreeManagementResponse {
+        guard peer.capabilities.portTunnel != .disabled else { return PageAccess.disabled }
+        let context = PortRequestContext(deviceID: peer.id, capability: peer.capabilities.portTunnel)
+        let ended = PageAccess.accessEnded(UInt16(clamping: port))
+        guard let destination = BrowserDestination(host: host, port: port).map(Self.shared) else { return ended }
+        let (approval, revision) = lock.withLock {
+            (approvals[context.deviceID]?[destination], revisions[context.deviceID, default: 0])
+        }
+        guard let approval, approval.isWorthKeeping(at: now) else { return ended }
+        var answer = ended
+        if let opened = approval.opened {
+            if opened.wasReplaced { answer = PageAccess.serverChanged(destination.port) }
+            else if pageIsOpen || opened.expires > now {
+                let identity = RemoteMacConnectionSummary.ID(deviceID: peer.id, fingerprint: peer.fingerprint)
+                guard let checked = await PairedHostRequest.$identity.withValue(identity, operation: {
+                    await check(opened.known, at: destination, context: context, revision: revision, now: now, resolve: resolve)
+                }) else {
+                    return await access(by: peer, host: host, port: port, pageIsOpen: pageIsOpen, now: now, resolve: resolve)
+                }
+                answer = checked
+            }
+        }
+        return lock.withLock {
+            guard revisions[context.deviceID, default: 0] == revision else { return ended }
+            return approval.fixedUntil > now ? .ok : answer
+        }
+    }
+
+    /// `nil` if the device opened the port again during the check.
+    private func check(_ known: KnownServer, at destination: BrowserDestination, context: PortRequestContext, revision: UInt64, now: Date,
+                       resolve: @Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse) async -> WorktreeManagementResponse? {
+        var current = known.listening
+        var isSameServer = await servers.isListening(current)
+        if !isSameServer {
+            let response = await Self.$portRequest.withValue(context) { await resolve(known.request) }
+            guard case .openResource(.url(let url)) = response else {
+                if case .error = response { return response }
+                return PageAccess.serverStopped(destination.port)
+            }
+            guard BrowserDestination(url: url).map(Self.shared) == destination else {
+                return PageAccess.serverStopped(destination.port)
+            }
+            if let found = serverFound(by: context, for: known.request)?.listening {
+                isSameServer = found.isSameProcess(as: current) || found.isRestart(of: current)
+                if isSameServer { current = found }
+            } else if context.found.withLockedValue({ $0?.pid == current.binding.pid }) {
+                // The scan began before the server stopped.
+                return PageAccess.serverStopped(destination.port)
+            }
+        }
+        return lock.withLock {
+            guard revisions[context.deviceID, default: 0] == revision,
+                  var opened = approvals[context.deviceID]?[destination]?.opened else {
+                return PageAccess.accessEnded(destination.port)
+            }
+            let latest = opened.known.listening
+            guard latest.isSameProcess(as: known.listening) || latest.isSameProcess(as: current) else { return nil }
+            if isSameServer {
+                opened.known.listening = current
+                opened.expires = max(opened.expires, now.addingTimeInterval(Self.accessDuration))
+            } else { opened.wasReplaced = true }
+            approvals[context.deviceID]?[destination]?.opened = opened
+            return isSameServer ? .ok : PageAccess.serverChanged(destination.port)
+        }
     }
 
     /// Every localhost name reaches the same server, so they share an approval.
@@ -397,7 +509,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
     /// Non-loopback endpoints require host confirmation of the numeric address and port.
     @discardableResult
     public func approve(deviceID: RemoteDeviceID, host: String = "localhost", port: UInt16, until expiry: Date,
-                        requiredRevision: UInt64? = nil, hostConfirmed: Bool = false) -> Bool {
+                        requiredRevision: UInt64? = nil, hostConfirmed: Bool = false, server: KnownServer? = nil) -> Bool {
         guard let destination = BrowserDestination(host: host, port: Int(port)),
               destination.numericHost != nil, !destination.isBlocked,
               destination.isLoopback || hostConfirmed else { return false }
@@ -405,7 +517,8 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             if let requiredRevision, requiredRevision != revisions[deviceID, default: 0] { return false }
             let destination = Self.shared(destination)
             var approval = approvals[deviceID]?[destination] ?? Approval()
-            approval.expires = max(approval.expires, expiry)
+            if let server { approval.opened = OpenedServer(known: server, expires: expiry) }
+            else { approval.fixedUntil = max(approval.fixedUntil, expiry) }
             if hostConfirmed { approval.confirmedUntil = max(approval.confirmedUntil, expiry) }
             approvals[deviceID, default: [:]][destination] = approval
             return true
@@ -416,9 +529,9 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
                            requiresHostConfirmation: Bool = false) -> Bool {
         guard let destination = BrowserDestination(host: host, port: port) else { return false }
         return lock.withLock {
-            let active = approvals[deviceID]?.filter { $0.value.expires > now } ?? [:]
-            approvals[deviceID] = active.isEmpty ? nil : active
-            guard let approval = active[Self.shared(destination)] else { return false }
+            let kept = approvals[deviceID]?.filter { $0.value.isWorthKeeping(at: now) } ?? [:]
+            approvals[deviceID] = kept.isEmpty ? nil : kept
+            guard let approval = kept[Self.shared(destination)], approval.isActive(at: now) else { return false }
             return !requiresHostConfirmation || approval.confirmedUntil > now
         }
     }

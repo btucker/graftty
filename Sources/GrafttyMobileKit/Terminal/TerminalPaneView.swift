@@ -205,14 +205,32 @@ public struct TerminalPaneView: UIViewRepresentable {
         /// while the counters survive remounts (IPAD-8.9).
         var onFocusRequestsConsumed: (() -> Void)?
 
+        private var hasPendingFocusRequest = false
+        private var isWaitingToBeUncovered = false
+
         func applyFocusRequest(_ pendingRequests: Int, to view: TerminalInputContainerView) {
-            guard pendingRequests > 0 else { return }
+            hasPendingFocusRequest = pendingRequests > 0
+            guard hasPendingFocusRequest else { return }
             DispatchQueue.main.async { [weak self, weak view] in
-                guard let self, let view,
-                      view.controlAttachmentID == self.controlAttachmentID else { return }
-                if view.focusKeyboardInput() {
-                    self.onFocusRequestsConsumed?()
-                }
+                guard let self, let view else { return }
+                self.focusOnceUncovered(view)
+            }
+        }
+
+        private func focusOnceUncovered(_ view: TerminalInputContainerView, afterWaiting: Bool = false) {
+            guard hasPendingFocusRequest, !isWaitingToBeUncovered,
+                  view.controlAttachmentID == controlAttachmentID else { return }
+            guard view.isCovered else {
+                let userChoseAnotherField = afterWaiting && view.window?.focusedResponder is UITextInput
+                if userChoseAnotherField || view.focusKeyboardInput() { onFocusRequestsConsumed?() }
+                return
+            }
+            // UIKit doesn't announce when a view controller's presentation ends.
+            isWaitingToBeUncovered = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak view] in
+                guard let self else { return }
+                self.isWaitingToBeUncovered = false
+                if let view { self.focusOnceUncovered(view, afterWaiting: true) }
             }
         }
     }

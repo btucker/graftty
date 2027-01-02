@@ -259,18 +259,20 @@ public struct OfferFailure: LocalizedError, Equatable, Sendable {
     public init(refused message: String) { self.init(message, canRetry: false, isLink: false) }
 
     /// What a host said went wrong.
-    public init(fromHost text: String, isLink: Bool) {
+    public init(fromHost text: String, isLink: Bool) { self.init(Self.hostText(text), isLink: isLink) }
+
+    public static func hostText(_ text: String) -> String {
         let hidden: Set<Unicode.GeneralCategory> = [.format, .privateUse, .surrogate]
         let breaks: Set<Unicode.GeneralCategory> = [.lineSeparator, .paragraphSeparator]
         // Read only what could be shown. A host can send megabytes.
-        let scalars = text.unicodeScalars.prefix(4 * Self.hostTextLimit).compactMap { scalar -> Unicode.Scalar? in
+        let scalars = text.unicodeScalars.prefix(4 * hostTextLimit).compactMap { scalar -> Unicode.Scalar? in
             let category = scalar.properties.generalCategory
             if hidden.contains(category) { return nil }
             if scalar == "\n" || scalar == "\t" || breaks.contains(category) { return " " }
             return category == .control ? nil : scalar
         }
         let line = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces)
-        self.init(line.count > Self.hostTextLimit ? line.prefix(Self.hostTextLimit - 1) + "…" : line, isLink: isLink)
+        return line.count > hostTextLimit ? line.prefix(hostTextLimit - 1) + "…" : line
     }
     private static let hostTextLimit = 200
 }

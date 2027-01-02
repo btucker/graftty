@@ -136,7 +136,7 @@ struct MessageBoxOutlinedButton: View {
                     Text(title).conversationText(style.metrics.body, weight: ConversationMetrics.strong).padding(style.buttonPadding)
                 }
             }
-            .foregroundStyle(isQuiet ? style.palette.text : style.palette.yours)
+            .foregroundStyle(isQuiet ? style.palette.text : style.palette.link)
             .background(isHovered ? isQuiet ? style.palette.selected : style.palette.raised : .clear, in: shape)
             .overlay { shape.strokeBorder(style.palette.yours, lineWidth: style.border) }
             .contentShape(shape)

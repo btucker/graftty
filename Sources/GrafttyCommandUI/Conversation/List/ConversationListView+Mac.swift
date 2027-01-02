@@ -118,7 +118,7 @@ private final class ConversationUndrawnRow: NSAccessibilityElement {
 
     override func setAccessibilityFocused(_ isFocused: Bool) {
         guard isFocused else { return }
-        MainActor.assumeIsolated { engine?.scroll(to: id, animated: false) }
+        MainActor.assumeIsolated { engine?.voiceOverReached(id) }
     }
 }
 

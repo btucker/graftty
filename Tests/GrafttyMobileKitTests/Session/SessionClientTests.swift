@@ -3230,7 +3230,7 @@ struct SessionClientTests {
         clock.advance(by: window)
     }
 
-    @Test("@spec IOS-4.82: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
+    @Test("@spec IOS-4.88: While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.",
           .timeLimit(.minutes(1)), arguments: [false, true])
     func aHiddenTerminalKeepsItsResizeForLater(isQueuedBehindInput: Bool) async throws {
         let ws = FakeWS(), clock = VirtualClock()

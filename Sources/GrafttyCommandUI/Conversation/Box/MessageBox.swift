@@ -9,8 +9,6 @@ public struct MessageBox: View {
     @Bindable private var sent: SentState
     private let style: MessageBoxStyle
     private let agentName: String
-    private let isWorking: Bool
-    private let failure: MessageBoxFailure?
     private let openTerminal: (() -> Void)?
     private let restart: (() -> Void)?
 
@@ -27,20 +25,18 @@ public struct MessageBox: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Without `openTerminal` or `restart`, the box does not offer them.
-    public init(model: ConversationModel, sent: SentState, theme: GhosttyThemeColors, agentName: String, isWorking: Bool,
-                failure: MessageBoxFailure? = nil, openTerminal: (() -> Void)?, restart: (() -> Void)?) {
-        self.init(model: model, sent: sent, style: .init(theme: theme), agentName: agentName, isWorking: isWorking,
-                  failure: failure, openTerminal: openTerminal, restart: restart)
+    public init(model: ConversationModel, sent: SentState, theme: GhosttyThemeColors, agentName: String,
+                openTerminal: (() -> Void)?, restart: (() -> Void)?) {
+        self.init(model: model, sent: sent, style: .init(theme: theme), agentName: agentName,
+                  openTerminal: openTerminal, restart: restart)
     }
 
-    init(model: ConversationModel, sent: SentState, style: MessageBoxStyle, agentName: String, isWorking: Bool, failure: MessageBoxFailure? = nil,
+    init(model: ConversationModel, sent: SentState, style: MessageBoxStyle, agentName: String,
          menu: MessageBoxMenu.Kind? = nil, openTerminal: (() -> Void)? = nil, restart: (() -> Void)? = nil) {
         self.model = model
         self.sent = sent
         self.style = style
         self.agentName = agentName
-        self.isWorking = isWorking
-        self.failure = failure
         self.openTerminal = openTerminal
         self.restart = restart
         _menu = State(initialValue: menu)
@@ -49,7 +45,9 @@ public struct MessageBox: View {
     // MARK: What shows
 
     private var settings: ConversationSettings { model.view.settings }
+    private var isWorking: Bool { model.view.isTurnRunning }
     private var stopRequestedAt: Date? { sent.stopRequestedAt(in: model.view) }
+    private var limitResetsAt: Date? { if case .usageLimit(let date)? = model.view.requests.last?.failureCause { date } else { nil } }
     private var hasCommands: Bool { CommandMenu.hasCommands(settings, hasTerminal: openTerminal != nil) }
 
     private func buttons(suggestion: ConversationSettings.Suggestion?) -> MessageBoxButtons {
@@ -57,12 +55,12 @@ public struct MessageBox: View {
     }
 
     private var notice: MessageBoxNotice? {
-        .init(connection: model.connection, buttons: buttons(suggestion: nil), isForcing: sent.isForcing, refusal: sent.refusal, newest: model.view.requests.last,
-              failure: failure, agentName: agentName, canOpenTerminal: openTerminal != nil, canRestart: restart != nil)
+        .init(connection: model.connection, buttons: buttons(suggestion: nil), isForcing: sent.isForcing, refusal: sent.refusal, planRefusal: sent.planRefusal(in: model.view),
+              newest: model.view.requests.last, isWorking: isWorking, settings: settings, now: max(clock, Date()), agentName: agentName, canOpenTerminal: openTerminal != nil, canRestart: restart != nil)
     }
 
     private var suggestion: ConversationSettings.Suggestion? {
-        notice == nil && sent.missing(from: model.view).isEmpty && !sent.preparation.isLoading ? model.suggestion(isWorking: isWorking) : nil
+        notice == nil && sent.missing(from: model.view).isEmpty && !sent.preparation.isLoading ? model.suggestion : nil
     }
 
     private var typedCommands: MessageBoxMenu? {
@@ -119,6 +117,12 @@ public struct MessageBox: View {
             guard let stopRequestedAt else { return }
             let wait = MessageBoxButtons.forceStopDelay - Date().timeIntervalSince(stopRequestedAt)
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            clock = Date()
+        }
+        .task(id: limitResetsAt) {
+            guard let limitResetsAt else { return }
+            // In steps, because a sleep until a far date overflows.
+            while limitResetsAt > Date(), !Task.isCancelled { try? await Task.sleep(for: .seconds(min(limitResetsAt.timeIntervalSinceNow, 3_600))) }
             clock = Date()
         }
         .sheet(isPresented: Binding(get: { style.isPhone && menu != nil }, set: { if !$0 { menu = nil } }), onDismiss: { afterSheet.take().map(perform) }) {
@@ -318,14 +322,16 @@ public struct MessageBox: View {
         case .connect: Task { await model.open() }
         case .openTerminal: openTerminal?()
         case .restart: restart?()
+        case .continueAfterLimit: sent.continueAfterLimit(true, in: model)
+        case .cancelContinuing: sent.continueAfterLimit(false, in: model)
         }
     }
 }
 
 extension ConversationModel {
     /// The agent's guess, while it is still about what comes next.
-    func suggestion(isWorking: Bool) -> ConversationSettings.Suggestion? {
-        guard let suggestion = view.settings.suggestion, !suggestion.text.isEmpty, draft.isEmpty, !isWorking, openAsk == nil else { return nil }
+    var suggestion: ConversationSettings.Suggestion? {
+        guard let suggestion = view.settings.suggestion, !suggestion.text.isEmpty, draft.isEmpty, !view.isTurnRunning, openAsk == nil else { return nil }
         switch view.requests.last?.state {
         case .done, .replied: return suggestion
         default: return nil
@@ -348,7 +354,7 @@ private struct MessageBoxTakeButton: View {
     var body: some View {
         Button(action: action) {
             if style.isPhone {
-                Text("Use").conversationText(style.metrics.body, weight: ConversationMetrics.strong).foregroundStyle(style.palette.yours)
+                Text("Use").conversationText(style.metrics.body, weight: ConversationMetrics.strong).foregroundStyle(style.palette.link)
                     .padding(.leading, style.pillSpace).padding(.trailing, style.noticeGap).frame(height: style.target).contentShape(Rectangle())
             } else {
                 Text("Tab").conversationText(.init(size: 12, line: 18)).foregroundStyle(style.palette.quiet)

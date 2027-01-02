@@ -529,6 +529,7 @@ variables, and `PWD`). Unknown or model-supplied caller arguments are rejected
 before dispatch (`additionalProperties: false`).
 Attention answers and dismissals on a paired remote Mac go through the same
 Touch ID approval as the CLI. Creating a worktree there needs no approval.
+You can also [approve from a paired iPhone or iPad](cli.md#approve-from-iphone-or-ipad).
 The `graftty` CLI remains the canonical fallback for raw terminal panes,
 scripts, and CLI-only operations such as cross-project `graftty agent add --project` or `graftty worktree add --remote`.
 

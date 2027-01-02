@@ -21,6 +21,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     private var reading = false
     private var closed = false
     private var inputClosed = false
+    private var opened = false
     private var channel: Channel?
     private static let capacity = TunnelCapacity()
     // Each SSH child channel grants a 16 MiB receive window (REMOTE-9.26, set
@@ -77,6 +78,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     public func handlerAdded(context: ChannelHandlerContext) {
         let channel = context.channel
         self.channel = channel
+        opened = channel.isActive
         if startsConnection {
             channel.eventLoop.scheduleTask(in: .seconds(10)) { [weak self] in
                 guard let self, !self.readyFinished else { return }
@@ -121,6 +123,7 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     }
 
     public func channelActive(context: ChannelHandlerContext) {
+        opened = true
         if startsConnection && readyFinished { activate() }
         context.fireChannelActive()
     }
@@ -211,7 +214,8 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
         guard !closed else { return }
         closed = true
         finishReady(.failure(ChannelError.ioOnClosedChannel))
-        connection.cancel()
+        // The caller can try a refused channel again with the same socket.
+        if startsConnection || opened { connection.cancel() }
         channel?.close(promise: nil)
     }
 }

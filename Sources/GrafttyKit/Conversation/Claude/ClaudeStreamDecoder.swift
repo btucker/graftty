@@ -53,6 +53,9 @@ struct ClaudeStreamDecoder {
         modes: [.init(id: "default", label: "Ask first"), .init(id: "acceptEdits", label: "Accept edits"),
                 .init(id: "plan", label: "Plan first"), .init(id: "auto", label: "Auto")],
         capabilities: ["stop", "stopTask", "setModel", "setEffort", "setMode"])
+    /// The step whose whole output or diff to keep. Its record has only the end of it.
+    var detailedRecordID: String?
+    private(set) var detail: String?
     private var folder: String?
     private var turnID: String?
     private var lastTurnID: String?
@@ -442,6 +445,7 @@ struct ClaudeStreamDecoder {
             return [.record(call.record(.ask(ask(call, state: .answered(summary: summary))), at: at))]
         }
         let text = Self.text(result["content"])
+        if call.recordID == detailedRecordID { detail = isError ? text : Self.diff(call.name, call.input) ?? text }
         var step = call.step
         step.state = call.isDenied || details?["interrupted"] as? Bool == true || result["wasDenied"] as? Bool == true ? .stopped : isError ? .failed : .finished
         if isError, let code = text.firstMatch(of: #/^Exit code (\d+)/#) { step.exitStatus = Int(code.1) }

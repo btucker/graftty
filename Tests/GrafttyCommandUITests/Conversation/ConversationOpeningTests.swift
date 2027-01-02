@@ -108,6 +108,44 @@ struct ConversationOpeningTests {
         #expect(list.went.last == "end")
     }
 
+    @Test("""
+    @spec CHAT-4.45: While the conversation shows a key moment that someone chose, the application shall tell that moment apart from one that scrolling reached, until they go to Now, to another row or scroll by hand.
+    """)
+    func knowsWhichMomentWasChosen() {
+        let list = List(), place = ConversationPlace()
+        place.list = list
+        list.tops = ["a": 80, "b": 700, "c": 1_400]
+
+        place.placeChanged(in: moments)
+        #expect(place.momentID == "a-moment")
+        #expect(place.chosenMomentID == nil, "Scrolling got there")
+
+        func choose() {
+            place.go(to: moments[0])
+            place.placeChanged(in: moments)
+            #expect(place.chosenMomentID == "a-moment", "The page arrived")
+        }
+        choose()
+        place.placeChanged(in: moments)
+        #expect(place.momentID == "a-moment")
+        #expect(place.chosenMomentID == nil, "A scroll by hand near the moment")
+
+        choose()
+        place.goToNow()
+        #expect(place.chosenMomentID == nil)
+        place.placeChanged(in: moments)
+
+        choose()
+        place.show(rowID: "x")
+        #expect(place.chosenMomentID == nil)
+        place.placeChanged(in: moments)
+
+        place.step(1, in: moments)
+        #expect(place.chosenMomentID == "b-moment")
+        place.wentElsewhere()
+        #expect(place.chosenMomentID == nil)
+    }
+
     @Test func stepsThroughMomentsAndStopsAtTheEnds() {
         let list = List(), place = ConversationPlace()
         place.list = list
@@ -126,10 +164,10 @@ struct ConversationOpeningTests {
         let list = List(), place = ConversationPlace()
         place.list = list
         list.tops = ["a": -900, "b": 40, "c": 700]
-        place.readerMoved(in: moments)
+        place.placeChanged(in: moments)
         #expect(place.momentID == "b-moment")
         list.isFollowing = true
-        place.readerMoved(in: moments)
+        place.placeChanged(in: moments)
         #expect(place.momentID == nil)
     }
 

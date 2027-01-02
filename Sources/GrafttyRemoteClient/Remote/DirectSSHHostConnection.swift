@@ -386,16 +386,16 @@ public actor DirectSSHHostConnection {
         return try await sendWorktreeManagementV1Persistent(request, canRetryAfterClose: canRetryAfterClose)
     }
 
-    private static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
+    static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
              .agentModels, .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
-             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText, .deletionPreview:
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText, .deletionPreview, .hostApproval(.list):
             return true
         case .openResource(_, let resource):
             switch resource {
             case .list, .read: return true
-            case .port, .authenticate, .openOnHost: return false
+            case .port, .keepPort, .authenticate, .openOnHost: return false
             }
         default:
             return false
@@ -651,15 +651,21 @@ public actor DirectSSHHostConnection {
     #if canImport(Network)
     public func openBrowserTunnel(_ socket: NWConnection, host: String, port: Int,
                                   handshakeReply: Data = BrowserProxy.socksSuccessReply) async throws {
-        let (parent, handler) = try connectedTransport()
-        _ = try await SSHSocketTransport(parent: parent, handler: handler.handler)
+        _ = try await socketTransport()
             .bridge(socket, host: host, port: port, handshakeReply: handshakeReply)
     }
 
     public func forwardLocalPort(host: String, port: Int) async throws -> LocalPortForward {
+        try await LocalPortForward.start(transport: socketTransport(), host: host, port: port)
+    }
+
+    private func socketTransport() throws -> SSHSocketTransport {
         let (parent, handler) = try connectedTransport()
-        return try await LocalPortForward.start(transport: SSHSocketTransport(parent: parent, handler: handler.handler),
-                                                host: host, port: port)
+        return SSHSocketTransport(parent: parent, handler: handler.handler) { [weak self] host, port in
+            guard let self, let port = UInt16(exactly: port),
+                  let response = try? await self.sendWorktreeManagement(PageAccess.request(host: host, port: port)) else { return .unchanged }
+            return PageAccess(response)
+        }
     }
     #endif
 

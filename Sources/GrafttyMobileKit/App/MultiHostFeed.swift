@@ -19,6 +19,7 @@ public final class MultiHostFeed {
     public private(set) var hosts: [Host] = []
     public let worktreeDetails = WorktreeDetailCache()
     let downstreamConnections = DownstreamHostConnections<UUID>()
+    let approvals: HostApprovalsModel
     /// True once every host has either answered or failed at least once.
     public private(set) var hasSettled = false
 
@@ -74,9 +75,15 @@ public final class MultiHostFeed {
                 updates: (@MainActor (Host) -> AsyncStream<RemoteWorktreeUpdate>?)? = nil,
                 isPaired: (@MainActor (Host) -> Bool)? = nil,
                 cache: HostSnapshotCache = HostSnapshotCache(),
+                approvals: HostApprovalsModel? = nil,
                 onStateChange: (@MainActor (MultiHostFeed) -> Void)? = nil,
                 stateChangeDebounce: Duration = .milliseconds(250)) {
         self.isPaired = isPaired
+        self.approvals = approvals ?? HostApprovalsModel(send: { request, host, wakesHost in
+            guard let coordinator else { throw RemoteConnectionCoordinator.ConnectionError.unavailable }
+            return try await coordinator.sendWorktreeManagement(.hostApproval(request), to: host,
+                                                                wake: wakesHost ? .now : .never)
+        })
         self.coordinator = updates == nil ? coordinator : nil
         self.updates = updates
         self.cache = cache
@@ -96,6 +103,7 @@ public final class MultiHostFeed {
         let removedDeviceIDs = Set(self.hosts.filter { !pairedHostIDs.contains($0.id) }.compactMap(\.remoteDeviceID))
         loadedCacheDeviceIDs.subtract(removedDeviceIDs)
         self.hosts = paired
+        approvals.hostsChanged(paired)
         for removedID in previousHostIDs.subtracting(pairedHostIDs) {
             worktreeDetails.removeEntries(matchingPrefix: "\(removedID.uuidString)\u{0}")
         }
@@ -187,6 +195,7 @@ public final class MultiHostFeed {
     private func observe(_ host: Host) async {
         let stream = updates?(host) ?? coordinator?.worktreeUpdates(for: host, wake: .never)
         guard let stream else { markSettled(host.id); return }
+        approvals.hostIsReconnecting(host.id)
         for await update in stream {
             guard !Task.isCancelled else { return }
             // The saved host may have been renamed since this stream opened.
@@ -198,8 +207,10 @@ public final class MultiHostFeed {
         markSettled(host.id)
         switch update {
         case .unavailable:
+            approvals.hostBecameUnavailable(host.id)
             updateStateIfChanged { $0.markUnavailableIfChanged(host.id) }
         case let .frame(.snapshot(rows, metadata, revision)):
+            if let metadata { approvals.receive(revision: metadata.approvalRevision, from: host) }
             apply(rows, projects: metadata?.projects ?? SidebarProjection.projects(rows), from: host.id)
             saveSnapshot(of: host, wireRows: rows, wireSidebar: metadata, revision: revision)
         case .frame(.resources), .frame(.ping), .frame(.pong), .frame(.hello), .frame(.delta), .frame(.resyncRequired):

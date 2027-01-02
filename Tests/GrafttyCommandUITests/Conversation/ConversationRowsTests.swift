@@ -10,7 +10,7 @@ import Testing
 struct ConversationRowsTests {
     private func context(_ model: ConversationModel, open: ConversationOpenRows? = nil) -> ConversationRowContext {
         .init(model: model, open: open ?? .init(), agentName: "Claude", theme: .fallback, palette: .init(theme: .fallback),
-              detail: { _, _ in nil }, openTerminal: {})
+              openTerminal: {})
     }
 
     private func model(_ sample: SampleConversation) async -> ConversationModel {
@@ -59,6 +59,20 @@ struct ConversationRowsTests {
         #expect(commands.joined(separator: "\n") == command)
         open.toggleStep(record, in: "r#1") { _, _ in nil }
         #expect(open.outputs.isEmpty)
+    }
+
+    @Test func anOpenedStepLoadsItsOutputFromTheConversation() async throws {
+        let model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { _ in .accepted }, detail: { id, offset in
+            id == "s" ? Data("All passed".utf8).dropFirst(offset) : nil
+        }))
+        let record = ConversationRecord(id: "s", actor: .agent, body: .step(.init(tool: "Bash", summary: "Run the tests", outputBytes: 10, state: .finished)))
+        let open = ConversationOpenRows(), row = ConversationRow(id: "r", content: .steps(.init(steps: [record])))
+        let line = try #require(ConversationPart.parts(of: row, isOpen: true).dropFirst().first)
+        try await whenItSays("Run the tests", ConversationRowView(part: line, context: context(model, open: open))) { host in
+            #expect(accessibilityPress(label: "Run the tests", in: host))
+            for _ in 0 ..< 200 where open.outputs["s"]?.copyText == nil { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(open.outputs["s"]?.copyText == "All passed")
+        }
     }
 
     @Test func saysWhenOutputIsMissingOrCouldNotLoad() async throws {
@@ -240,7 +254,6 @@ struct ConversationRowsTests {
         #expect(words(.queued, next: true)?.0 == "Waits for the next turn")
         #expect(words(.failed(retrySafe: true))?.1 == [.sendAgain])
         #expect(words(.failed(retrySafe: false))?.1 == [])
-        #expect(words(.uncertain)?.1 == [], "It may have arrived")
         #expect(words(.seen)?.0 == "Seen")
         #expect(words(.seen, working: false) == nil)
     }
@@ -329,6 +342,43 @@ struct ConversationRowsTests {
             #expect(await sent.commands == [.takeBack(id: "r")])
             #expect(model.draft.text == "Read it")
         }
+    }
+
+    @Test("""
+    @spec CHAT-4.46: If it is not known whether a message of the user arrived, then the application shall say that it may arrive twice and offer to send it again as a new message, which arrives once however often and wherever they choose that.
+    """)
+    func sendsAnUncertainMessageAgainAsANewOne() async throws {
+        let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
+        func row(_ id: String) -> ConversationRowView {
+            .init(part: part(.message(.init(id: id, actor: .user, body: .message(.init(text: "Hi", delivery: .uncertain, startsNextTurn: true))))), context: context(model))
+        }
+        func press(_ id: String) async throws {
+            try await whenItSays("it may arrive twice", row(id)) { host in
+                #expect(accessibilityPress(label: "Send again", in: host))
+                for _ in 0 ..< 200 where !accessibilityContainsText("Sent again.", in: host) {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(accessibilityContainsText("Sent again.", in: host))
+                #expect(!accessibilityPress(label: "Send again", in: host))
+            }
+        }
+        for id in ["r", "r", "s"] { try await press(id) }
+        let first = try #require(await sent.commands.first)
+        guard case .send(let id, "Hi", [], [], true) = first else { Issue.record("\(first)"); return }
+        #expect(id != "r")
+        #expect(UUID(uuidString: id) != nil, "Claude takes no other kind of ID")
+        #expect(id == id.lowercased(), "Claude reports it in lowercase")
+        #expect(await sent.commands.dropLast() == [first, first], "The host delivers one ID once")
+        #expect(await sent.commands.count == 3)
+        #expect(await sent.commands.last != first)
+    }
+
+    @Test func anUncertainMessageWithFilesNeedsThemAttachedAgain() {
+        #expect(delivered(.uncertain)?.text == "It’s not known whether this message arrived. If you send it again, it may arrive twice.")
+        #expect(delivered(.uncertain, attachments: ["plan.md"])?.text == "It’s not known whether this message arrived. If you attach the files again and send it, it may arrive twice.")
+        #expect(delivered(.uncertain, attachments: ["plan.md"])?.actions == [.editCopy])
+        #expect(delivered(.uncertain, own: false)?.actions == [])
     }
 
     @Test func aMessageOfOnlyFilesHasNoTextToEditOrSay() {

@@ -31,6 +31,11 @@ struct DirectSSHHostConnectionTests {
         #expect(DirectSSHHostConnection.launchResponse(legacy, for: .listRepositories) == legacy)
     }
 
+    @Test func onlyListingApprovalsIsRepeatedAfterTheChannelCloses() {
+        #expect(DirectSSHHostConnection.isIdempotentRead(.hostApproval(.list)))
+        #expect(!DirectSSHHostConnection.isIdempotentRead(.hostApproval(.answer(id: UUID(), decision: .once))))
+    }
+
     @Test("@spec REMOTE-20.15: When a direct SSH connection dials its host, the application shall run the connection on NIO's shared event loop group rather than starting an event-loop thread per connection.", .timeLimit(.minutes(1)))
     func dialsOnSharedEventLoopGroup() async throws {
         let host = try await SilentSSHHost.start()

@@ -58,7 +58,7 @@ extension ConversationSettings {
         let model = chosenModel(choices), effort = chosenEffort(choices), efforts = models.first { $0.id == model }?.efforts ?? []
         var sections: [MessageBoxMenu.Section] = []
         if canSet(.model), !models.isEmpty {
-            sections.append(.init(title: "Model", rows: models.map { .init(title: $0.label, isPicked: $0.id == model, action: .set(.model, $0.id)) }))
+            sections.append(.init(title: "Model", rows: models.map { .init(title: $0.label, about: $0.about, isPicked: $0.id == model, action: .set(.model, $0.id)) }))
         }
         if canSet(.effort), !efforts.isEmpty {
             sections.append(.init(title: "Effort", rows: efforts.map { .init(title: SessionControlValues.effortLabel($0), isPicked: $0 == effort, action: .set(.effort, $0)) }))
@@ -75,7 +75,7 @@ extension MessageBoxMenu {
             return .init(title: "Model and effort", sections: settings.modelSections(choices), note: note)
         case .mode:
             let mode = choices[.mode] ?? settings.mode
-            let rows = settings.offeredModes.map { Row(title: $0.label, isPicked: $0.id == mode, action: .set(.mode, $0.id)) }
+            let rows = settings.offeredModes.map { Row(title: $0.label, about: $0.about, isPicked: $0.id == mode, action: .set(.mode, $0.id)) }
             return .init(title: "Permission mode", sections: [.init(title: "Permission mode", rows: rows)], note: note)
         }
     }
