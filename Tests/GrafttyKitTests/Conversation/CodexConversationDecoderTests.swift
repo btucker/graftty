@@ -334,6 +334,7 @@ struct CodexConversationDecoderTests {
         let ask = try #require(run.asks.last)
         #expect(ask.why == "Need the other folder\nAccess to the internet.\nChange /work/other.")
         #expect(ask.sessionRule == "Access to the internet. Change /work/other.")
+        #expect(ask.answerableInChat)
         let id = try #require(run.latest.last { if case .ask = $0.body { true } else { false } }?.id)
         let request = try #require(run.decoder.request(id))
         let once = try request.answer(.accept, note: nil).result, never = try request.answer(.decline, note: nil).result
@@ -344,6 +345,54 @@ struct CodexConversationDecoderTests {
         var odd = started()
         odd.send(#"{"method":"item/permissions/requestApproval","id":0,"params":{"threadId":"main","turnId":"t1","itemId":"p","permissions":{"network":{"enabled":true},"camera":{"enabled":true}}}}"#)
         #expect(odd.asks.first?.answerableInChat == false)
+    }
+
+    /// The two requests of Codex that can ask for more permissions.
+    private func requests(for permissions: String, environment: String = "null") -> [ConversationAsk] {
+        var run = started()
+        run.send(#"{"method":"item/permissions/requestApproval","id":0,"params":{"threadId":"main","turnId":"t1","itemId":"p","environmentId":\#(environment),"permissions":\#(permissions)}}"#)
+        run.send(#"{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"main","turnId":"t1","itemId":"c","command":"make","environmentId":\#(environment),"additionalPermissions":\#(permissions)}}"#)
+        return run.asks
+    }
+
+    @Test(arguments: [
+        #""all""#,
+        #"{"fileSystem":{"write":["/work/other"]},"network":"all"}"#,
+        #"{"network":{"enabled":true,"hosts":["example.com"]}}"#,
+        #"{"network":{"enabled":"always"},"fileSystem":{"write":["/work/other"]}}"#,
+        #"{"network":{"enabled":true},"fileSystem":["/work/other"]}"#,
+        #"{"fileSystem":{"write":["/work/other"],"execute":["/work/tool"]}}"#,
+        #"{"fileSystem":{"write":["/work/other"],"read":"/work"}}"#,
+        #"{"fileSystem":{"read":["/work/other"],"write":["/work/one",7]}}"#,
+        #"{"fileSystem":{"write":["/work/other"],"entries":"all"}}"#,
+        #"{"fileSystem":{"write":["/work/other"],"entries":["/work"]}}"#,
+        #"{"fileSystem":{"write":["/work/other"],"globScanMaxDepth":"all"}}"#,
+        #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"path","path":"/work/other"},"follows":true}]}}"#,
+        #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"path","path":"/work/other","pattern":"/**"}}]}}"#,
+        #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"remote","path":"/work/other"}}]}}"#,
+        #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"special","value":{"kind":"tmpdir","subpath":"one"}}}]}}"#,
+    ])
+    func permissionsThatTheCardCannotShowAreForTheTerminal(permissions: String) {
+        #expect(requests(for: permissions).map(\.answerableInChat) == [false, false])
+    }
+
+    @Test(arguments: [(3, "Patterns are searched at most 3 folders deep."), (1, "Patterns are searched at most 1 folder deep.")])
+    func theSearchDepthOfAPatternHasWords(depth: Int, words: String) {
+        let asks = requests(for: #"{"network":null,"fileSystem":{"read":null,"write":null,"globScanMaxDepth":\#(depth),"entries":[{"access":"deny","path":{"type":"glob_pattern","pattern":"/work/**/.env"}},{"access":"read","path":{"type":"special","value":{"kind":"project_roots","subpath":null}}}]}}"#)
+        #expect(asks.map(\.why) == Array(repeating: "No access to /work/**/.env.\nRead this project.\n\(words)", count: 2))
+        #expect(asks.map(\.answerableInChat) == [true, true])
+    }
+
+    @Test("@spec CHAT-5.45: When Codex asks for approval of something outside the local environment, the application shall name the environment.",
+          arguments: [(#""build-box""#, "\nIn the environment build-box."), (#""local""#, ""), ("null", "")])
+    func anotherEnvironmentIsNamed(environment: String, words: String) {
+        let asks = requests(for: #"{"network":{"enabled":true}}"#, environment: environment)
+        #expect(asks.map(\.why) == Array(repeating: "Access to the internet.\(words)", count: 2))
+    }
+
+    @Test func everyFileOfAnotherEnvironmentIsNotOnThisComputer() {
+        let asks = requests(for: #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"special","value":{"kind":"root"}}}]}}"#, environment: #""build-box""#)
+        #expect(asks.map(\.why) == Array(repeating: "Change every file on the computer.\nIn the environment build-box.", count: 2))
     }
 
     @Test("@spec CHAT-5.18: When a tool server of Codex asks for approval or for an answer, the application shall show the tool with its input, or the question with its choices.")
@@ -372,6 +421,46 @@ struct CodexConversationDecoderTests {
         let ask = try #require(run.asks.first)
         #expect(ask.why == why)
         #expect(ask.questions.map(\.text) == questions)
+    }
+
+    @Test("@spec CHAT-5.46: When a tool of Codex asks with a form, the application shall mark each field that the tool does not need, and leave out of the answer each one that the user left empty.")
+    func fieldsThatTheToolDoesNotNeed() throws {
+        func request(required: String) throws -> CodexConversationAsk {
+            var run = started()
+            run.send(#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"main","turnId":"t1","serverName":"s","mode":"form","message":"Deploy?","requestedSchema":{"type":"object","properties":{"copies":{"type":"integer"},"size":{"type":"string","enum":["small","large"]}}\#(required)}}}"#)
+            let id = try #require(run.latest.last?.id)
+            return try #require(run.decoder.request(id))
+        }
+        let form = try request(required: #","required":["size"]"#), open = try request(required: "")
+        #expect(form.ask.questions.map(\.isOptional) == [true, false])
+        #expect(open.ask.questions.map(\.isOptional) == [true, true])
+        #expect(try form.answer(.answers(["size": ["large"]]), note: nil).result["content"] as? [String: String] == ["size": "large"])
+        #expect(try form.answer(.answers(["size": ["large"], "copies": ["2"]]), note: nil).result["content"].map { ($0 as? JSON)?["copies"] as? Int } == 2)
+        #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["copies": ["2"]]), note: nil) }
+        #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["size": ["large"], "other": ["2"]]), note: nil) }
+        #expect(try form.answer(.answers(["size": ["large"]]), note: nil).summary == "size: large", "Both questions show, so the answer names its own")
+        #expect(try form.answer(.answers(["size": ["large"], "copies": ["2"]]), note: nil).summary == "2, large")
+        let empty = try open.answer(.answers([:]), note: nil)
+        #expect(empty.result["action"] as? String == "accept")
+        #expect((empty.result["content"] as? JSON)?.isEmpty == true)
+        #expect(empty.summary == "Left empty")
+    }
+
+    @Test(arguments: [
+        (#"{"type":"boolean","title":"Overwrite?","default":true}"#, "Overwrite? (default: Yes)"),
+        (#"{"type":"boolean","title":"Overwrite?","default":false}"#, "Overwrite? (default: No)"),
+        (#"{"type":"integer","title":"Copies","default":1}"#, "Copies (default: 1)"),
+        (#"{"type":"string","title":"Size","oneOf":[{"const":"l","title":"Large"}],"default":"l"}"#, "Size (default: Large)"),
+        (#"{"type":"string","title":"Team","default":""}"#, "Team"),
+    ])
+    func anOptionalFieldNamesItsDefault(field: String, words: String) throws {
+        func text(required: String) throws -> String? {
+            var run = started()
+            run.send(#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"main","turnId":"t1","serverName":"s","mode":"form","message":"Go?","requestedSchema":{"type":"object","properties":{"one":\#(field)},"required":\#(required)}}}"#)
+            return run.asks.first?.questions.first?.text
+        }
+        #expect(try text(required: "[]") == words)
+        #expect(try text(required: #"["one"]"#) == words.components(separatedBy: " (default").first)
     }
 
     @Test func questionsGoBackWithTheirNote() throws {

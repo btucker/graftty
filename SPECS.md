@@ -6940,6 +6940,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
 
+**CHAT-5.45** When Codex asks for approval of something outside the local environment, the application shall name the environment.
+
+**CHAT-5.46** When a tool of Codex asks with a form, the application shall mark each field that the tool does not need, and leave out of the answer each one that the user left empty.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
@@ -6991,6 +6995,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
 
 **CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
+
+**CHAT-6.35** While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
+
+**CHAT-6.36** While an optional question has no answer, the application shall not send the other answers on Return, but only with the button.
 
 ### CHAT-7.x
 

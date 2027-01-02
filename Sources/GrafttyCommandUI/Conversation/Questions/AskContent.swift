@@ -15,6 +15,11 @@ struct AskContent: Equatable {
         let header: String?
         let choices: [Choice]
         let multiSelect: Bool
+        let isOptional: Bool
+        var hint: String? {
+            let hints = [isOptional ? "Optional" : nil, multiSelect ? "Pick any that apply" : nil].compactMap(\.self)
+            return hints.isEmpty ? nil : hints.joined(separator: ". ")
+        }
     }
 
     struct Choice: Equatable {
@@ -70,7 +75,7 @@ struct AskContent: Equatable {
         case .plan:
             title = "Approve this plan?"
             questions = [.init(id: "plan", text: title, header: nil,
-                               choices: Self.planChoices(ask.modes, settings: settings, agentName: agentName), multiSelect: false)]
+                               choices: Self.planChoices(ask.modes, settings: settings, agentName: agentName), multiSelect: false, isOptional: false)]
             answer = ask.answerableInChat ? .choices : .terminal
         case .approval:
             title = ask.command != nil ? "Run this command?" : ask.diff != nil ? "Make this change?" : "Allow this?"
@@ -89,7 +94,8 @@ struct AskContent: Equatable {
                     return Choice(label: option.label, name: name ?? option.label, about: about.isEmpty ? nil : about,
                                   facts: effect?.facts(agentName: agentName) ?? [])
                 }
-                return Question(id: question.id, text: question.text, header: question.header, choices: choices, multiSelect: question.multiSelect)
+                return Question(id: question.id, text: question.text, header: question.header, choices: choices, multiSelect: question.multiSelect,
+                                isOptional: question.isOptional)
             }
             answer = ask.answerableInChat && !questions.isEmpty ? .choices : .terminal
         }
