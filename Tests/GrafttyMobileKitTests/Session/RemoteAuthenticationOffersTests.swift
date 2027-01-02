@@ -204,8 +204,7 @@ struct RemoteAuthenticationOffersTests {
         let model = ChromeTabViewerModel(), driver = AmbiguousOfferDriver()
         var completions = 0
         let run = Task { await model.run(target: "pane", initialLaunch: ChromeTabInitialLaunch(offer: offer), onLaunch: { completions += 1 }, makeDriver: { driver }) }
-        while driver.actions().count < 2 { await Task.yield() }
-        for _ in 0..<100 { await Task.yield() }
+        try await boundedWait { model.initialLaunchError != nil }
         #expect(await model.send(.select(tabID: "already-created"), target: "pane"))
         #expect(model.state.selectedTabID == "already-created")
         #expect(completions == 0)
