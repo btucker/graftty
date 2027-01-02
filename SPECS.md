@@ -1184,6 +1184,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.16** While remote-tracking refs are unchanged, the Linux worktree monitor shall inspect only their directories, and it shall detect any created, updated or deleted ref regardless of how many exist.
 
+**GIT-2.17** When the application contacts a remote for a repository whose Git configuration names a remote helper, upload-pack command, connection proxy, alternate reference command or URL rewrite that runs a command, the application shall not run that command.
+
+**GIT-2.18** When a local Git command finds an object missing, the application shall not run an upload-pack command that the repository's configuration names for the remote that should supply it.
+
+**GIT-2.19** When the application runs Git, it shall use the credential helpers, password prompts and signing programs from the user's own Git configuration and ignore those from the repository's.
+
+**GIT-2.20** When a Git command that the application runs would start Git's automatic maintenance, the application shall prevent it, because maintenance can run a command that the repository's configuration names.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -3367,6 +3375,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-4.80** When opening directly into a terminal on iPhone or iPad, the application shall lay out the selected session’s terminal grid on the first presentation in the navigation stack or split view.
 
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
+
+**IOS-4.82** When the device takes control of a terminal that a page or sheet covers, the application shall wait until the terminal is uncovered before it shows the terminal's keyboard.
 
 ### IOS-5.x — Multi-pane layout
 

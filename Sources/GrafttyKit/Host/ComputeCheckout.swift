@@ -30,7 +30,8 @@ public enum ComputeCheckout {
     }
 
     private static func git(_ args: [String], at directory: String, index: Index? = nil) async throws -> Data {
-        var env = environment
+        var env = try await GitIsolation.environment(for: args, at: directory, using: CLIRunner(terminatesOnCancellation: true), timeout: .seconds(20))
+            .merging(environment) { $1 }
         if let index {
             env["GIT_INDEX_FILE"] = index.folder.appendingPathComponent("index").path
             env["GIT_OBJECT_DIRECTORY"] = index.folder.appendingPathComponent("objects").path

@@ -3,7 +3,7 @@ import GrafttyProtocol
 import Testing
 @testable import GrafttyCommandUI
 
-@MainActor @Suite(.timeLimit(.minutes(1)))
+@MainActor
 struct ConversationModelTests {
     private final class Host: @unchecked Sendable {
         private let lock = NSLock()
@@ -35,13 +35,44 @@ struct ConversationModelTests {
         .init(sequence: sequence, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [
             .appendText(rowID: "a", utf16Offset: offset, text: text)])]))
     }
-    private func until(_ condition: () -> Bool) async { while !Task.isCancelled, !condition() { await Task.yield() } }
+
+    /// A time limit alone would count the time that other tests keep the main thread.
+    private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let start = ContinuousClock.now
+        var turns = 0
+        while !condition() {
+            let hasTimeLeft = turns < 1000 || ContinuousClock.now - start < .seconds(10)
+            try #require(hasTimeLeft && !Task.isCancelled, "The wait ended first", sourceLocation: sourceLocation)
+            turns += 1
+            await Task.yield()
+        }
+    }
+
+    /// Calls that wait until the test answers them.
+    @MainActor private final class Calls<Answer: Sendable> {
+        private var waiting: [CheckedContinuation<Answer, Never>] = []
+        func answer() async -> Answer { await withCheckedContinuation { waiting.append($0) } }
+        var next: CheckedContinuation<Answer, Never>? { waiting.isEmpty ? nil : waiting.removeFirst() }
+    }
+
+    private func next<Answer>(_ calls: Calls<Answer>, sourceLocation: SourceLocation = #_sourceLocation) async throws -> CheckedContinuation<Answer, Never> {
+        var call = calls.next
+        try await until({ call = call ?? calls.next; return call != nil }, sourceLocation: sourceLocation)
+        return try #require(call)
+    }
+
+    private func end(_ task: Task<Void, Never>, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        var hasEnded = false
+        Task { await task.value; hasEnded = true }
+        try await until({ hasEnded }, sourceLocation: sourceLocation)
+    }
+
     private func text(_ model: ConversationModel) -> String? {
         guard case .message(let record)? = model.view.requests.first?.rows.first?.content, case .message(let message) = record.body else { return nil }
         return message.text
     }
 
-    @Test func itFollowsUpdatesAndReportsALostConnection() async {
+    @Test func itFollowsUpdatesAndReportsALostConnection() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates)]).client)
         #expect(model.connection == .connecting)
@@ -49,19 +80,19 @@ struct ConversationModelTests {
         #expect(model.connection == .live)
         feed.yield(Self.append("old", at: 2, sequence: 3))
         feed.yield(Self.append("!", at: 2, sequence: 4))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         #expect(text(model) == "Hi!")
     }
 
-    @Test func itReopensFromTheLastUpdateItHolds() async {
+    @Test func itReopensFromTheLastUpdateItHolds() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let host = Host([.attached(Self.page("Hi", sequence: 3), updates), .attached(Self.page("Hi!?", sequence: 5), AsyncStream { _ in })])
         let model = ConversationModel(client: host.client)
         await model.open()
         feed.yield(Self.append("!", at: 2, sequence: 4))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         await model.open()
         #expect(host.cursors.map { $0?.sequence } == [nil, 4])
         #expect(text(model) == "Hi!?")
@@ -72,13 +103,13 @@ struct ConversationModelTests {
     @spec CHAT-1.23: When a device opens a conversation again and the host still holds every update it missed, \
     the application shall keep what it shows and load only those updates.
     """)
-    func itResumesWithWhatItMissed() async {
+    func itResumesWithWhatItMissed() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let (missed, more) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates), .resumed(missed)]).client)
         await model.open()
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         await model.open()
         #expect(model.connection == .live)
         #expect(text(model) == "Hi")
@@ -88,31 +119,29 @@ struct ConversationModelTests {
         #expect(text(model) == "Hi!")
     }
 
-    @Test func aChangeThatDoesNotFitLoadsTheConversationAgain() async {
+    @Test func aChangeThatDoesNotFitLoadsTheConversationAgain() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let host = Host([.attached(Self.page("Hi", sequence: 3), updates), .attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in })])
         let model = ConversationModel(client: host.client)
         await model.open()
         model.draft.text = "Mine"
         feed.yield(Self.append("?", at: 99, sequence: 4))
-        await until { text(model) == "Hi there" }
+        try await until { text(model) == "Hi there" }
         #expect(host.cursors.count == 2 && host.cursors.allSatisfy { $0 == nil })
         #expect(model.draft.text == "Mine")
     }
 
-    @Test func onlyTheLastOfTwoOpensCounts() async {
-        typealias Reply = CheckedContinuation<ConversationFeed, Never>
-        let (asked, ask) = AsyncStream<Reply>.makeStream()
-        let model = ConversationModel(client: .init(open: { _ in await withCheckedContinuation { _ = ask.yield($0) } }, perform: { _ in .accepted }))
-        var replies = asked.makeAsyncIterator()
+    @Test func onlyTheLastOfTwoOpensCounts() async throws {
+        let opens = Calls<ConversationFeed>()
+        let model = ConversationModel(client: .init(open: { _ in await opens.answer() }, perform: { _ in .accepted }))
         let first = Task { await model.open() }
-        let early = await replies.next()
+        let early = try await next(opens)
         let second = Task { await model.open() }
-        let late = await replies.next()
-        late?.resume(returning: .attached(Self.page("Hi!", sequence: 4), AsyncStream { _ in }))
-        await second.value
-        early?.resume(returning: .attached(Self.page("Hi", sequence: 3), AsyncStream { $0.finish() }))
-        await first.value
+        let late = try await next(opens)
+        late.resume(returning: .attached(Self.page("Hi!", sequence: 4), AsyncStream { _ in }))
+        try await end(second)
+        early.resume(returning: .attached(Self.page("Hi", sequence: 3), AsyncStream { $0.finish() }))
+        try await end(first)
         for _ in 0..<100 { await Task.yield() }
         #expect(text(model) == "Hi!")
         #expect(model.connection == .live)
@@ -143,17 +172,15 @@ struct ConversationModelTests {
 
     // MARK: Earlier pages
 
-    private typealias EarlierReply = CheckedContinuation<ConversationPage?, Never>
-
     /// A model that shows only the last row of request `u`, and a host whose earlier page comes when the test says so.
     private func splitRequest(reopens: [ConversationFeed] = []) async
-        -> (ConversationModel, AsyncStream<ConversationUpdate>.Continuation, AsyncStream<EarlierReply>) {
+        -> (ConversationModel, AsyncStream<ConversationUpdate>.Continuation, Calls<ConversationPage?>) {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
-        let (asked, ask) = AsyncStream<EarlierReply>.makeStream()
+        let asked = Calls<ConversationPage?>()
         var page = Self.page("Hi", sequence: 3)
         page.earlier = "k"
         var client = Host([.attached(page, updates)] + reopens).client
-        client.earlier = { _ in await withCheckedContinuation { _ = ask.yield($0) } }
+        client.earlier = { _ in await asked.answer() }
         let model = ConversationModel(client: client)
         await model.open()
         return (model, feed, asked)
@@ -170,53 +197,51 @@ struct ConversationModelTests {
     }
 
     @Test("@spec CHAT-3.16: When the user scrolls to the start of what a device holds, the application shall add the earlier part without losing or repeating a change that arrives while it loads.")
-    func anEarlierPageJoinsTheRequestItSplit() async {
+    func anEarlierPageJoinsTheRequestItSplit() async throws {
         let (model, feed, asked) = await splitRequest()
-        var replies = asked.makeAsyncIterator()
         let load = Task { await model.loadEarlier() }
-        let reply = await replies.next()
+        let reply = try await next(asked)
         let again = Task { await model.loadEarlier() }
         feed.yield(Self.append("!", at: 2, sequence: 4))
         for _ in 0..<200 { await Task.yield() }
-        reply?.resume(returning: Self.earlierPage(sequence: 5))
+        reply.resume(returning: Self.earlierPage(sequence: 5))
         for _ in 0..<200 { await Task.yield() }
         #expect(model.view.requests.map(\.id) == ["u"])
         feed.yield(Self.append("?", at: 3, sequence: 5))
-        await load.value
-        await again.value
+        try await end(load)
+        try await end(again)
         #expect(model.view.requests.map(\.id) == ["t", "u"])
         #expect(model.view.requests.last?.rows.map(\.id) == ["asked", "a"])
         #expect(model.earlier == nil)
         feed.yield(.init(sequence: 6, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [
             .appendText(rowID: "asked", utf16Offset: 5, text: " more"), .appendText(rowID: "a", utf16Offset: 4, text: ".")])])))
-        await until { if case .message(let record)? = model.view.requests.last?.rows.last?.content, case .message(let message) = record.body { message.text == "Hi!?." } else { false } }
+        try await until { if case .message(let record)? = model.view.requests.last?.rows.last?.content, case .message(let message) = record.body { message.text == "Hi!?." } else { false } }
         #expect(model.connection == .live)
     }
 
-    @Test func aLostConnectionEndsTheLoad() async {
+    @Test func aLostConnectionEndsTheLoad() async throws {
         let (model, feed, asked) = await splitRequest(reopens: [.attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in })])
-        var replies = asked.makeAsyncIterator()
         let load = Task { await model.loadEarlier() }
-        let reply = await replies.next()
+        let reply = try await next(asked)
         feed.yield(Self.append("!", at: 2, sequence: 4))
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         await model.open()
-        reply?.resume(returning: Self.earlierPage(sequence: 4))
-        await load.value
+        reply.resume(returning: Self.earlierPage(sequence: 4))
+        try await end(load)
         #expect(model.view.requests.map(\.id) == ["u"])
         #expect(text(model) == "Hi there")
     }
 
-    @Test func anEarlierPageIsNotMixedIntoAConversationThatOpensAgain() async {
+    @Test func anEarlierPageIsNotMixedIntoAConversationThatOpensAgain() async throws {
         var page = Self.page("Hi", sequence: 3)
         page.earlier = "k"
         let shown = page
-        let (opened, opening) = AsyncStream<CheckedContinuation<ConversationFeed, Never>>.makeStream()
+        let opens = Calls<ConversationFeed>()
         var client = Host([]).client
         client.open = { cursor in
             if cursor == nil { return .attached(shown, AsyncStream { _ in }) }
-            return await withCheckedContinuation { _ = opening.yield($0) }
+            return await opens.answer()
         }
         let (released, release) = AsyncStream<Void>.makeStream()
         client.earlier = { _ in
@@ -226,60 +251,57 @@ struct ConversationModelTests {
         let model = ConversationModel(client: client)
         await model.open()
         let reopen = Task { await model.open() }
-        var openings = opened.makeAsyncIterator()
-        let reply = await openings.next()
+        let reply = try await next(opens)
         let load = Task { await model.loadEarlier() }
         for _ in 0..<200 { await Task.yield() }
-        reply?.resume(returning: .attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in }))
-        await reopen.value
+        reply.resume(returning: .attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in }))
+        try await end(reopen)
         release.finish()
-        await load.value
+        try await end(load)
         #expect(model.view.requests.map(\.id) == ["u"])
         #expect(text(model) == "Hi there")
     }
 
-    @Test func anEarlierPageAskedForWhileTheConversationOpensLoadsAfterwards() async {
+    @Test func anEarlierPageAskedForWhileTheConversationOpensLoadsAfterwards() async throws {
         var page = Self.page("Hi", sequence: 3)
         page.earlier = "k"
         let shown = page
-        let (opened, opening) = AsyncStream<CheckedContinuation<ConversationFeed, Never>>.makeStream()
+        let opens = Calls<ConversationFeed>()
         var client = Host([]).client
         client.open = { cursor in
             if cursor == nil { return .attached(shown, AsyncStream { _ in }) }
-            return await withCheckedContinuation { _ = opening.yield($0) }
+            return await opens.answer()
         }
         client.earlier = { _ in await Self.earlierPage(sequence: 3) }
         let model = ConversationModel(client: client)
         await model.open()
-        var openings = opened.makeAsyncIterator()
         let replaced = Task { await model.open() }
-        let early = await openings.next()
+        let early = try await next(opens)
         let load = Task { await model.loadEarlier() }
         for _ in 0..<200 { await Task.yield() }
         let latest = Task { await model.open() }
-        let late = await openings.next()
-        late?.resume(returning: .resumed(AsyncStream { _ in }))
-        await latest.value
-        early?.resume(returning: .unavailable("Replaced"))
-        await replaced.value
-        await load.value
+        let late = try await next(opens)
+        late.resume(returning: .resumed(AsyncStream { _ in }))
+        try await end(latest)
+        early.resume(returning: .unavailable("Replaced"))
+        try await end(replaced)
+        try await end(load)
         #expect(model.view.requests.map(\.id) == ["t", "u"])
     }
 
-    @Test func thereIsNoEarlierPageToAdd() async {
+    @Test func thereIsNoEarlierPageToAdd() async throws {
         let (model, feed, asked) = await splitRequest()
-        var replies = asked.makeAsyncIterator()
         let load = Task { await model.loadEarlier() }
-        let reply = await replies.next()
+        let reply = try await next(asked)
         feed.yield(Self.append("!", at: 2, sequence: 4))
         for _ in 0..<200 { await Task.yield() }
         #expect(text(model) == "Hi")
-        reply?.resume(returning: nil)
-        await load.value
+        reply.resume(returning: nil)
+        try await end(load)
         #expect(text(model) == "Hi!")
     }
 
-    @Test func resultsAreReadOnceTheRowBeforeThemIs() async {
+    @Test func resultsAreReadOnceTheRowBeforeThemIs() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         var page = Self.page("Hi", sequence: 3)
         page.view.requests[0].rows += [.init(id: "u-results", content: .results([]))]
@@ -289,23 +311,23 @@ struct ConversationModelTests {
         #expect(model.isRead("u-results"))
         let row = ConversationRow(id: "b", content: .message(.init(id: "b", actor: .agent, body: .message(.init(text: "New")))))
         feed.yield(.init(sequence: 4, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [.upsert(row, after: "a")])])))
-        await until { model.view.requests[0].rows.count == 3 }
+        try await until { model.view.requests[0].rows.count == 3 }
         #expect(model.isRead("a"))
         #expect(!model.isRead("b"))
         #expect(!model.isRead("u-results"))
         #expect(!model.isRead("nothing"))
     }
 
-    @Test func theReadPositionFollowsOtherDevicesAndOnlyForward() async {
+    @Test func theReadPositionFollowsOtherDevicesAndOnlyForward() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates)]).client)
         await model.open()
         let row = ConversationRow(id: "b", content: .message(.init(id: "b", actor: .agent, body: .message(.init(text: "New")))))
         feed.yield(.init(sequence: 4, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [.upsert(row, after: "a")])], readRowID: "b")))
-        await until { model.readRowID == "b" }
+        try await until { model.readRowID == "b" }
         feed.yield(.init(sequence: 5, change: .init(readRowID: "a")))
         feed.yield(Self.append("!", at: 2, sequence: 6))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         #expect(model.readRowID == "b")
     }
 }

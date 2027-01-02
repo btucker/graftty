@@ -650,6 +650,13 @@ public final class TerminalInputContainerView: UIView,
             && point.y >= snapshotScrollView.frame.minY + snapshotScrollView.topContentInset
     }
 
+    /// Whether a page, sheet or dialog is on top of the terminal.
+    var isCovered: Bool {
+        let controller = sequence(first: self as UIResponder, next: \.next).lazy.compactMap { $0 as? UIViewController }.first
+        // A page reports that it is being dismissed while a finger drags it, and the drag can still be cancelled.
+        return controller?.presentedViewController != nil
+    }
+
     @discardableResult
     func focusKeyboardInput() -> Bool {
         terminalView.becomeFirstResponder()
