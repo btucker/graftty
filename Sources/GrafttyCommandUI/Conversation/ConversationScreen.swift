@@ -7,6 +7,7 @@ public struct ConversationScreen: View {
     private let slots: ConversationSlots
     private let theme: GhosttyThemeColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.conversationPanelMovement) private var panelMovement
     @Environment(\.askHost) private var askHost
     @Environment(\.conversationWindowWidth) private var windowWidth
     @State private var readBack = ConversationReadBack()
@@ -62,7 +63,7 @@ public struct ConversationScreen: View {
         #endif
     }
 
-    private var movement: Animation? { ConversationMotion.animation(ConversationMotion.move, reduceMotion: reduceMotion) }
+    private var movement: Animation? { reduceMotion ? nil : panelMovement }
 
     /// The question's own sheet holds its plan and its picture.
     private var isShownByQuestion: Bool { model.openAsk.map { [.plan($0.id), .ask($0.id)].contains(model.panel) } ?? false }
@@ -98,6 +99,11 @@ private struct ScreenArea: Shape {
 
 private struct ConversationWindowWidthKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    /// Tests replace this to hold the panel where it starts.
+    @Entry var conversationPanelMovement = ConversationMotion.animation(ConversationMotion.move, reduceMotion: false)
 }
 
 public extension EnvironmentValues {

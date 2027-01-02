@@ -2,9 +2,26 @@
 import AppKit
 import GrafttyProtocol
 import GrafttyTestSupport
+import os
 import SwiftUI
 import Testing
 @testable import GrafttyCommandUI
+
+/// Stays at its start until the test lets it end, so a slow computer cannot miss it.
+private struct HeldMovement: CustomAnimation {
+    final class Hold: Sendable {
+        private let isOver = OSAllocatedUnfairLock(initialState: false)
+        func release() { isOver.withLock { $0 = true } }
+        var isReleased: Bool { isOver.withLock { $0 } }
+    }
+
+    let hold: Hold
+
+    static func == (one: Self, other: Self) -> Bool { one.hold === other.hold }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(hold)) }
+
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? { hold.isReleased ? nil : .zero }
+}
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(2)))
 struct SidePanelTests {
@@ -22,7 +39,8 @@ struct SidePanelTests {
         private(set) var list = CGRect.zero
         private(set) var panel = CGRect.zero
 
-        init(_ client: ConversationClient, size: CGSize, windowWidth: CGFloat? = nil, safeBottom: CGFloat = 0, loader: ConversationPanelHost, moves: Bool = false) async {
+        init(_ client: ConversationClient, size: CGSize, windowWidth: CGFloat? = nil, safeBottom: CGFloat = 0, loader: ConversationPanelHost,
+             movement: HeldMovement.Hold? = nil, reducesMotion: Bool? = nil) async {
             _ = NSApplication.shared
             announceAssistiveApp(true)
             model = ConversationModel(client: client)
@@ -42,7 +60,8 @@ struct SidePanelTests {
                 .environment(\.conversationWindowWidth, windowWidth)
                 .environment(\.conversationPanelHost, loader)
                 .environment(\.accessibilityEnabled, true)
-                .environment(\._accessibilityReduceMotion, !moves)
+                .environment(\._accessibilityReduceMotion, reducesMotion ?? (movement == nil))
+                .environment(\.conversationPanelMovement, movement.map { Animation(HeldMovement(hold: $0)) } ?? EnvironmentValues().conversationPanelMovement)
                 .safeAreaPadding(.bottom, safeBottom)
                 .frame(width: size.width, height: size.height))
             host.sizingOptions = []
@@ -84,17 +103,7 @@ struct SidePanelTests {
             await settle()
         }
 
-        /// How far right of its place the panel was, each time that it was seen while it came in.
-        func closeButtonOffsets() async -> [CGFloat] {
-            var edges: [CGFloat] = []
-            let end = ContinuousClock.now + .seconds(1)
-            while ContinuousClock.now < end {
-                host.layoutSubtreeIfNeeded()
-                if let frame = accessibilityFrame("conversation.panel.close", in: host) { edges.append(frame.maxX) }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            return edges.last.map { last in edges.map { $0 - last } } ?? []
-        }
+        var closeButtonEdge: CGFloat? { accessibilityFrame("conversation.panel.close", in: host)?.maxX }
 
         /// Whether the drawing shows its dark ink in its top left corner.
         func drawsInk() async throws -> Bool {
@@ -135,8 +144,9 @@ struct SidePanelTests {
     private nonisolated static let wide = CGSize(width: 1208, height: 800), narrow = CGSize(width: 393, height: 800)
 
     private func withChat(_ sample: SampleConversation = .ordinary, client: ConversationClient? = nil, size: CGSize = wide, windowWidth: CGFloat? = nil,
-                          safeBottom: CGFloat = 0, loader: ConversationPanelHost = .init(), moves: Bool = false, _ body: (Chat) async throws -> Void) async throws {
-        let chat = await Chat(client ?? sample.client(), size: size, windowWidth: windowWidth, safeBottom: safeBottom, loader: loader, moves: moves)
+                          safeBottom: CGFloat = 0, loader: ConversationPanelHost = .init(),
+                          movement: HeldMovement.Hold? = nil, reducesMotion: Bool? = nil, _ body: (Chat) async throws -> Void) async throws {
+        let chat = await Chat(client ?? sample.client(), size: size, windowWidth: windowWidth, safeBottom: safeBottom, loader: loader, movement: movement, reducesMotion: reducesMotion)
         defer { chat.close() }
         try await body(chat)
     }
@@ -178,22 +188,12 @@ struct SidePanelTests {
     while the conversation keeps its left edge and becomes narrower at once.
     """)
     func thePanelSlidesInBesideTheConversation() async throws {
-        #expect(ConversationMotion.move == 0.2)
-        try await withChat(moves: true) { chat in
+        #expect(EnvironmentValues().conversationPanelMovement == .easeOut(duration: 0.2))
+        let movement = HeldMovement.Hold()
+        var end: CGFloat?
+        try await withChat(movement: movement) { chat in
             #expect(chat.list.minX == 0)
-            chat.model.panel = .results
-            let starts = await chat.closeButtonOffsets()
-            #expect(starts.contains { $0 > 1 && $0 <= 48 } && starts.allSatisfy { $0 >= -0.5 && $0 <= 48.5 }, "\(starts)")
-            #expect(chat.list.minX == 0 && chat.list.width == 380)
-        }
-        try await withChat { chat in
-            chat.model.panel = .results
-            let starts = await chat.closeButtonOffsets()
-            #expect(!starts.isEmpty && starts.allSatisfy { abs($0) < 0.5 }, "Reduce Motion: \(starts)")
-        }
-    }
-
-    @Test("""
+            chat.model.panel = .results     @Test("""
     @spec CHAT-8.3: While a question has a picture, the application shall show in the side panel the picture of the picked choice, with its \
     limits in words beneath, and the picture of today while nothing is picked.
     """)
