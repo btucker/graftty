@@ -6,6 +6,7 @@ import SwiftUI
 struct MessageBoxNotice: Equatable {
     enum Action: Equatable {
         case forceStop, connect, openTerminal, restart
+        case continueAfterLimit(resetsAt: Date), cancelContinuing
     }
 
     let title: String
@@ -26,8 +27,8 @@ struct MessageBoxNotice: Equatable {
     }
 
     /// The most urgent thing to say.
-    init?(connection: ConversationModel.Connection, buttons: MessageBoxButtons, isForcing: Bool, refusal: String?,
-          newest: ConversationRequest?, failure: MessageBoxFailure?, agentName: String, canOpenTerminal: Bool, canRestart: Bool) {
+    init?(connection: ConversationModel.Connection, buttons: MessageBoxButtons, isForcing: Bool, refusal: String?, planRefusal: String?,
+          newest: ConversationRequest?, isWorking: Bool, settings: ConversationSettings, now: Date, agentName: String, canOpenTerminal: Bool, canRestart: Bool) {
         switch connection {
         case .lost:
             self.init(title: "Connection lost", text: "You’re reading what was saved. Messages wait here until it’s back.", isBad: true, action: .connect)
@@ -44,19 +45,22 @@ struct MessageBoxNotice: Equatable {
         } else if let refusal {
             self.init(title: "That didn’t work", text: refusal, isBad: true, staysWhileTyping: true)
         } else {
-            let cause: MessageBoxFailure
+            let reason: String?
             switch newest?.state {
-            case .failed(let reason): cause = failure ?? .unknown(reason)
-            case .stopped:
-                // A turn that the agent's silence cut off is stopped, and has a cause.
-                guard let failure else {
-                    self.init(title: "\(agentName) is stopped", text: "Send a message to start it again.")
-                    return
-                }
-                cause = failure
+            case .failed(let words): reason = words
+            case .stopped where !isWorking: reason = nil
             default: return nil
             }
-            self.init(cause, agentName: agentName, canOpenTerminal: canOpenTerminal, canRestart: canRestart)
+            switch newest?.failureCause {
+            case .usageLimit(let date): self.init(limitUntil: date, reason: reason, refusal: planRefusal, settings: settings, now: now, agentName: agentName)
+            case .signedOut:
+                self.init(title: "\(agentName) is signed out", text: "Sign in in the terminal, then send your message again.", isBad: true, action: canOpenTerminal ? .openTerminal : nil)
+            case .notResponding:
+                self.init(title: "\(agentName) isn’t responding", text: canRestart ? "The conversation and your files are kept." : "Send a message to try again.",
+                          isBad: true, action: canRestart ? .restart : nil)
+            // The name of an unknown cause comes from a newer host and is no text for the user.
+            case .unknown, nil: self.init(reason: reason, agentName: agentName)
+            }
         }
     }
 
@@ -65,29 +69,34 @@ struct MessageBoxNotice: Equatable {
         return Calendar.current.isDateInToday(date) ? "at \(time)" : "on \(date.formatted(.dateTime.month().day())) at \(time)"
     }
 
-    private init(_ failure: MessageBoxFailure, agentName: String, canOpenTerminal: Bool, canRestart: Bool) {
-        switch failure {
-        case .usageLimit(let date):
-            self.init(title: "Usage limit reached", text: "\(date.map { "It resets \(Self.moment($0))." } ?? "Send your message again after it resets.") Nothing is lost.")
+    private init(limitUntil date: Date?, reason: String?, refusal: String?, settings: ConversationSettings, now: Date, agentName: String) {
+        if let continuesAt = settings.continuesAt {
+            self.init(title: "\(agentName) continues \(Self.moment(continuesAt))", text: refusal ?? "The usage limit resets then.", isBad: refusal != nil, action: .cancelContinuing)
+        } else if let date, date <= now {
+            self.init(title: "The usage limit has reset", text: "Send a message to go on.")
+        } else {
+            let canContinue = settings.capabilities.contains(ConversationSettings.continueAfterLimit)
+            // Without a reset time, waiting may not end it, and only the agent's words say what does.
+            let wayOut = date.map { "It resets \(Self.moment($0))." } ?? reason.flatMap(Self.sentence) ?? "Send your message again after it resets."
+            self.init(title: "Usage limit reached", text: refusal ?? wayOut + " Nothing is lost.",
+                      isBad: refusal != nil, action: canContinue ? date.map { .continueAfterLimit(resetsAt: $0) } : nil)
             isLimit = true
-        case .signedOut:
-            self.init(title: "\(agentName) is signed out", text: "Sign in in the terminal, then send your message again.", isBad: true, action: canOpenTerminal ? .openTerminal : nil)
-        case .notResponding:
-            self.init(title: "\(agentName) isn’t responding", text: canRestart ? "The conversation and your files are kept." : "Send a message to try again.",
-                      isBad: true, action: canRestart ? .restart : nil)
-        case .unknown(let words):
-            let reason = words.trimmingCharacters(in: .whitespacesAndNewlines)
-            let ends = reason.last.map { ".!?…".contains($0) } ?? true
-            self.init(title: "\(agentName) couldn’t finish", text: [reason.isEmpty ? nil : ends ? reason : reason + ".", "Send a message to try again."].compactMap { $0 }.joined(separator: " "), isBad: true)
         }
     }
-}
 
-/// Why the newest request failed or broke off, when that has a next step of its own.
-public enum MessageBoxFailure: Equatable, Sendable {
-    case usageLimit(resetsAt: Date?)
-    case signedOut, notResponding
-    case unknown(String)
+    private init(reason: String?, agentName: String) {
+        guard let reason else {
+            self.init(title: "\(agentName) is stopped", text: "Send a message to start it again.")
+            return
+        }
+        self.init(title: "\(agentName) couldn’t finish", text: [Self.sentence(reason), "Send a message to try again."].compactMap { $0 }.joined(separator: " "), isBad: true)
+    }
+
+    private static func sentence(_ words: String) -> String? {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = words.last else { return nil }
+        return ".!?…".contains(last) ? words : words + "."
+    }
 }
 
 struct MessageBoxNoticeView: View {
@@ -145,6 +154,8 @@ struct MessageBoxNoticeView: View {
         case .connect: "Try now"
         case .openTerminal: "Open terminal"
         case .restart: "Restart \(agentName)"
+        case .continueAfterLimit(let date): "Continue \(MessageBoxNotice.moment(date))"
+        case .cancelContinuing: "Cancel"
         }
     }
 }

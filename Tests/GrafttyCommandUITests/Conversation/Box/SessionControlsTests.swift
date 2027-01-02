@@ -50,6 +50,19 @@ struct SessionControlsTests {
         #expect(menu.sections.flatMap(\.rows).map(\.title) == ["Ask first"])
     }
 
+    @Test("""
+    @spec CHAT-7.47: When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
+    """)
+    func descriptionsShowInTheMenus() {
+        let described = settings {
+            $0.models = [.init(id: "l", label: "Large", about: "For complex work"), .init(id: "s", label: "Small")]
+            $0.modes = [.init(id: "ask", label: "Ask first", about: "Asks before each edit")]
+        }
+        func abouts(_ setting: SentState.Setting) -> [String?] { MessageBoxMenu.settings(setting, described, choices: [:], agentName: "Claude").rows.map(\.about) }
+        #expect(abouts(.model) == ["For complex work", nil])
+        #expect(abouts(.mode) == ["Asks before each edit"])
+    }
+
     @Test func modelAndEffortShareAMenu() {
         let menu = MessageBoxMenu.settings(.model, settings(), choices: [:], agentName: "Claude")
         #expect(menu.sections.map(\.title) == ["Model", "Effort"])
