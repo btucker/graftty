@@ -102,8 +102,8 @@ struct StandInClaude {
     }
 
     /// Ends the turn at a usage limit.
-    func reachLimit(resetsAt date: Date, start: Int = 1) throws {
-        try say(["type": "rate_limit_event", "uuid": "l", "rate_limit_info": ["status": "rejected", "resetsAt": Int(date.timeIntervalSince1970)]],
+    func reachLimit(_ type: String = "five_hour", resetsAt date: Date, start: Int = 1) throws {
+        try say(["type": "rate_limit_event", "uuid": "l", "rate_limit_info": ["status": "rejected", "rateLimitType": type, "resetsAt": Int(date.timeIntervalSince1970)]],
                 ["type": "assistant", "uuid": "u-limit", "error": "rate_limit",
                  "message": ["id": "limit", "model": "<synthetic>", "content": [["type": "text", "text": "No more for now."]]]],
                 ["type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "result": "No more for now.", "uuid": "r-limit"],

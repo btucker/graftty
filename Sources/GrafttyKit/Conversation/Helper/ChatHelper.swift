@@ -907,6 +907,7 @@ public actor ChatHelper {
         // Approving a plan changes it too.
         if type == "system" { mode = message?["permissionMode"] as? String ?? mode }
         if message?["subtype"] as? String == "session_state_changed" { sessionState = message?["state"] as? String }
+        let wasAtLimit = decoder.limit != nil
         for var event in message.map({ decoder.decode($0) }) ?? decoder.decode(line) {
             if case .record(let record) = event {
                 event = .record(settle(record))
@@ -921,9 +922,7 @@ public actor ChatHelper {
         switch type {
         case "control_request": refuseIfUnknown(message ?? [:])
         case "control_response": settle(message?["response"] as? JSON ?? [:])
-        case "rate_limit_event":
-            let status = (message?["rate_limit_info"] as? JSON)?["status"] as? String
-            if ["allowed", "allowed_warning"].contains(status) { goOn { $0.limitEnded() } }
+        case "rate_limit_event": if wasAtLimit, decoder.limit == nil { goOn { $0.limitEnded() } }
         case "result":
             ask("get_context_usage", ["detail": "summary"])
             deliver()

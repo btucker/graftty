@@ -250,6 +250,16 @@ struct ClaudeStreamDecoderTests {
         }
     }
 
+    /// Some models have a limit of their own, and a subagent can use another model.
+    @Test(arguments: ["five_hour", nil])
+    func anotherLimitThatIsNotReachedKeepsTheResetTime(type: String?) {
+        let own = ["rateLimitType": "seven_day_opus"], known = ConversationFailureCause.usageLimit(resetsAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let other = limit("allowed", resetsAt: 1_700_000_000, type.map { ["rateLimitType": $0] } ?? [:])
+        let reached = [limit("rejected", resetsAt: 1_800_000_000, own), other] + broken("p", "rate_limit")
+        #expect(causes(decode(reached)) == [known])
+        #expect(causes(decode(reached + [limit("allowed", own)] + broken("q", "rate_limit"))) == [known, .usageLimit(resetsAt: nil)])
+    }
+
     @Test func aLimitThatOnlyCreditsEndHasNoResetTime() {
         let lines = [limit("rejected", resetsAt: 1_800_000_000, ["errorCode": "credits_required"])] + broken("p", "rate_limit")
         #expect(causes(decode(lines)) == [.usageLimit(resetsAt: nil)])

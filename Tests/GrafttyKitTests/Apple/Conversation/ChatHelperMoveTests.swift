@@ -165,7 +165,7 @@ struct ChatHelperMoveTests {
         #expect(try await app.perform(.send(id: b, text: "Go on", files: files, images: [], afterThisTurn: false)) == .accepted)
     }
 
-    @Test("@spec CHAT-2.54: When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.", arguments: [AgentMove.whenIdle, .stopNow], [true, false])
+    @Test("@spec CHAT-2.61: When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.", arguments: [AgentMove.whenIdle, .stopNow], [true, false])
     func movingEndsTheWaitForALimit(move: AgentMove, hasMessage: Bool) async throws {
         try await withPaneAtLimit { app, clock, reset in
             #expect(try await app.perform(.continueAfterLimit(true)) == .accepted)

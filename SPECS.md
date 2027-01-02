@@ -6646,15 +6646,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
-**CHAT-2.50** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
+**CHAT-2.57** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
 
-**CHAT-2.51** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
+**CHAT-2.58** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
 
-**CHAT-2.52** When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.
+**CHAT-2.59** When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.
 
-**CHAT-2.53** If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.
+**CHAT-2.60** If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.
 
-**CHAT-2.54** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
+**CHAT-2.61** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
 
 ### CHAT-3.x
 

@@ -276,7 +276,7 @@ struct ChatHelperTests {
         }
     }
 
-    @Test("@spec CHAT-2.52: When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.", arguments: [true, false])
+    @Test("@spec CHAT-2.59: When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.", arguments: [true, false])
     func aMessageTakenBackCanBeSentAgain(claudeHadIt: Bool) async throws {
         try claude.set("answer.cancel_async_message", #"{"cancelled":true}"#)
         try await withHelper { _, app in
@@ -348,7 +348,7 @@ struct ChatHelperTests {
         return claude.messages()
     }
 
-    @Test("@spec CHAT-2.50: While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.")
+    @Test("@spec CHAT-2.57: While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.")
     func aMessageWaitsForTheReset() async throws {
         try await withLimit { app, clock in
             let reset = clock.start + 3600
@@ -468,7 +468,7 @@ struct ChatHelperTests {
         }
     }
 
-    @Test("@spec CHAT-2.51: When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.")
+    @Test("@spec CHAT-2.58: When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.")
     func theHelperContinuesAtTheReset() async throws {
         try await withLimit { app, clock in
             let reset = clock.start + 3600
@@ -511,7 +511,7 @@ struct ChatHelperTests {
             _ = try await app.send("Go on", id: b)
             #expect(try await settledMessages(app) == [a])
             if isReported {
-                try claude.say(["type": "rate_limit_event", "uuid": "l2", "rate_limit_info": ["status": "allowed"]])
+                try claude.say(["type": "rate_limit_event", "uuid": "l2", "rate_limit_info": ["status": "allowed", "rateLimitType": "five_hour"]])
                 try await eventually { claude.messages() == [a, b] }
             } else {
                 _ = try await app.send("And this", id: c)
@@ -521,6 +521,15 @@ struct ChatHelperTests {
                 try claude.finish()
                 try await eventually { claude.messages() == [a, b, c] }
             }
+        }
+    }
+
+    @Test func theWaitStaysWhenAnotherLimitIsNotReached() async throws {
+        try await withLimit { app, clock in
+            _ = try await app.send("Go on", id: b)
+            try claude.say(["type": "rate_limit_event", "uuid": "l2", "rate_limit_info": ["status": "allowed", "rateLimitType": "seven_day_sonnet"]])
+            #expect(try await settledMessages(app) == [a])
+            #expect(app.waitsUntil(b) == clock.start + 3600)
         }
     }
 
@@ -665,7 +674,7 @@ struct ChatHelperTests {
         }
     }
 
-    @Test("@spec CHAT-2.53: If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.", arguments: [true, false])
+    @Test("@spec CHAT-2.60: If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.", arguments: [true, false])
     func onlySilenceIsReportedAsNotResponding(isSilent: Bool) async throws {
         var configuration = configuration
         configuration.patience.forWork = .milliseconds(300)
