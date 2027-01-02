@@ -5,7 +5,7 @@ import Testing
 /// Screens captured with `zmx history <session> --vt --screen` from Claude
 /// Code 2.1.337 in a sandbox zmx session at 120 columns. Rows above the
 /// input region are blanked so cursor positions stay valid.
-@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.")
+@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a draft too tall for the screen or for Claude's box as clipped, and missing boxes as unreadable.")
 struct ClaudeInputBoxParserTests {
     private func box(_ name: String) throws -> ClaudeInputBox {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -115,6 +115,15 @@ struct ClaudeInputBoxParserTests {
         #expect(ClaudeInputBoxParser.parse(vt: "  second line\r\n\r\n  last line\r\n\(rule)\r\n  status") == .clipped("  second line\n\n  last line"))
         #expect(ClaudeInputBoxParser.parse(vt: "❯ first line\r\n  last line\r\n\(rule)") == .clipped("❯ first line\n  last line"))
         #expect(ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n  more\r\n\(rule)") == .unreadable)
+    }
+
+    /// Claude Code 2.1.358 shows only the last rows of a long draft, and counts the others in the top border.
+    @Test func aBoxThatScrolledShowsItsEnd() {
+        let rule = String(repeating: "─", count: 60)
+        let scrolled = "─── ↑ 26 more " + String(repeating: "─", count: 46)
+        func parse(_ rows: String) -> ClaudeInputBox { ClaudeInputBoxParser.parse(vt: "⏺ A reply\r\n\r\n\(rows)\r\n  status") }
+        #expect(parse("\(scrolled)\r\n  line 38\r\n\r\n  line 39\r\n\(rule)") == .clipped("  line 38\n\n  line 39"))
+        #expect(parse("\(scrolled)\r\n  line 38\r\n─── ↓ 3 more \(rule)") == .unreadable)
     }
 
     @Test func aPermissionDialogIsUnreadable() throws {
