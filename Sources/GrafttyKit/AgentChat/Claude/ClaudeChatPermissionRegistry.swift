@@ -19,6 +19,8 @@ public struct ChatPermissionRequest: Codable, Sendable, Equatable {
     public var toolCallKey: String?
     /// Set when a subagent asks. Its calls are not in the session's transcript.
     public var subagentID: String?
+    /// The whole tool input as JSON. Nil from an older hook, and when it is too long.
+    public var wholeInput: Data?
 
     public init(requestID: String, secret: String, sessionID: String, paneSessionName: String?,
                 toolName: String, toolInput: [String: String], hookPID: Int32, questions: [AgentChatQuestion]? = nil) {
@@ -106,23 +108,30 @@ public actor ClaudeChatPermissionRegistry {
     }
 
     /// Records Chat's answer. Fails when the request is gone or already decided.
-    public func decide(requestID: String, decision: AgentChatDecision) -> Bool {
+    public func decide(requestID: String, decision: AgentChatDecision, note: String? = nil) -> Bool {
         prune()
         guard let entry = entries[requestID], entry.decision == nil else { return false }
         let question = entry.request.toolName == "AskUserQuestion"
         switch decision {
         case .answers(let answers):
             guard question, let questions = entry.request.questions,
-                  AgentChatQuestion.accepts(answers, for: questions) else { return false }
-            entries[requestID]?.decision = .answers(answers.mapValues { $0.joined(separator: ", ") })
+                  AgentChatQuestion.accepts(answers, for: questions) || note != nil && answers.isEmpty else { return false }
+            entries[requestID]?.decision = .answers(Self.text(of: answers, note: note, for: questions))
         case .accept, .acceptForSession:
             guard !question else { return false }
             entries[requestID]?.decision = .allow
         case .decline, .cancel:
             guard !question else { return false }
-            entries[requestID]?.decision = .deny(message: Self.declineMessage)
+            entries[requestID]?.decision = .deny(message: note.map { "The user said no. They said: \($0)" } ?? Self.declineMessage)
         }
         return true
+    }
+
+    /// The hook gives Claude only answers, so a note goes with the first one.
+    static func text(of answers: [String: [String]], note: String?, for questions: [AgentChatQuestion]) -> [String: String] {
+        var text = answers.mapValues { $0.joined(separator: ", ") }
+        if let note, let first = questions.first?.id { text[first] = text[first].map { "\($0) (\(note))" } ?? note }
+        return text
     }
 
     private func prune() {

@@ -24,17 +24,30 @@ enum ClaudeInputBoxParser {
     }
 
     static func parse(_ screen: TerminalScreenRows) -> ClaudeInputBox {
+        read(screen).box
+    }
+
+    /// The message that Claude suggests, which its empty box shows in faint text.
+    static func suggestion(vt: String) -> String? {
+        guard let faint = read(TerminalScreenRows(vt: vt)).faintText, !hints.contains(where: faint.hasPrefix) else { return nil }
+        return faint
+    }
+
+    /// What Claude shows in an empty box when it has nothing to suggest.
+    private static let hints = ["Try \"", "Press up to edit", "Message @"]
+
+    private static func read(_ screen: TerminalScreenRows) -> (box: ClaudeInputBox, faintText: String?) {
         let texts = screen.rows.indices.map(screen.text)
         let rules = texts.indices.filter { isRule(texts[$0]) }
         if let bottom = rules.first, rules.count == 1, bottom > 0, (0..<bottom).allSatisfy({ row in
             texts[row].isEmpty || texts[row].hasPrefix("  ") || (row == 0 && texts[row].hasPrefix("❯"))
         }) {
-            return .clipped(texts[..<bottom].joined(separator: "\n"))
+            return (.clipped(texts[..<bottom].joined(separator: "\n")), nil)
         }
         guard let bottom = rules.last,
               let top = texts.indices.last(where: { $0 < bottom - 1 && (isRule(texts[$0]) || isNamedRule(texts[$0])) }),
               rules.allSatisfy({ $0 <= top || $0 == bottom }),
-              texts[top + 1].hasPrefix("❯") else { return .unreadable }
+              texts[top + 1].hasPrefix("❯") else { return (.unreadable, nil) }
         let width = texts[bottom].count - 2
         let lines = (top + 1..<bottom).map { index -> (text: String, cells: ArraySlice<TerminalScreenRows.Cell>) in
             let cells = screen.rows[index].dropFirst(2)
@@ -43,8 +56,7 @@ enum ClaudeInputBoxParser {
             return (text, cells)
         }
         let visible = lines.flatMap(\.cells).filter { !$0.char.isWhitespace }
-        // The placeholder is the only faint text the box shows.
-        if visible.isEmpty || visible.allSatisfy(\.faint) { return .empty }
+        if visible.isEmpty { return (.empty, nil) }
 
         var draft = lines[0].text
         for (previous, line) in zip(lines, lines.dropFirst()) {
@@ -52,10 +64,12 @@ enum ClaudeInputBoxParser {
             let wrapped = previous.text.count + 1 + firstWord.count > width
             draft += (wrapped ? " " : "\n") + line.text
         }
+        // The placeholder is the only faint text the box shows.
+        if visible.allSatisfy(\.faint) { return (.empty, draft) }
         if lines.contains(where: { $0.text.range(of: pastedToken, options: .regularExpression) != nil }) {
-            return .opaque(draft)
+            return (.opaque(draft), nil)
         }
-        return .draft(draft)
+        return (.draft(draft), nil)
     }
 
     /// Whether Escape would leave a vim mode instead of interrupting the turn.

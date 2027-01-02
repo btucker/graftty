@@ -7040,6 +7040,34 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
 
+### CHAT-10.x
+
+**CHAT-10.1** When a device opens a Claude that the user started in a shell, the application shall show what Claude saved and follow what it does next, without a permission hook.
+
+**CHAT-10.2** When a device opens a Claude whose permission hook is from an older Graftty, the application shall let the user answer a request only if Claude's saved call proves its whole input.
+
+**CHAT-10.3** While Claude runs in its terminal, the application shall report only Stop and Run in Chat as its capabilities, and refuse every command that needs Claude to run in Chat.
+
+**CHAT-10.4** While Claude is idle in its terminal, the application shall offer the faint text in Claude's input box as the suggestion, and never text that the user typed there or Claude's own example.
+
+**CHAT-10.5** When the user sends a message to an idle Claude in its terminal, the application shall type it into the empty input box and show it under its own ID once Claude has saved it, also after the conversation opens again.
+
+**CHAT-10.6** If Claude's input box has text that the user has not sent, then the application shall refuse a message from Chat and leave that text alone.
+
+**CHAT-10.7** While Claude works in its terminal, the application shall keep a message for after this turn on this Mac, let the user edit it or take it back, and type it when Claude is idle.
+
+**CHAT-10.8** If a message still waits for Claude in its terminal when Chat disconnects, the user stops Claude, or the input box has unsent text, then the application shall hold it until the user sends it again.
+
+**CHAT-10.9** When Claude's permission hook asks in the terminal, the application shall show the whole request and give the user's answer, with their note, to the hook.
+
+**CHAT-10.10** While Claude waits in its terminal for an answer that no hook asks for, the application shall show what it waits for and say that only the terminal can answer it.
+
+**CHAT-10.11** When the Claude in a terminal goes on in another conversation, the application shall disconnect Chat without reporting that the agent ended, so that devices open the new conversation, and shall never type a waiting message into it.
+
+**CHAT-10.12** When the user goes back to an earlier message in Claude's terminal, the application shall disconnect Chat, so that devices open the conversation without what was taken back.
+
+**CHAT-10.13** When the user sends a message, allows a command and answers a question in Chat, the application shall show equal requests at every step for a Claude that runs in Chat and for one that runs in its terminal.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
