@@ -1210,6 +1210,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.29** While a project has been used with a Dev Container, when the application contacts a remote, the application shall ignore the proxy, certificate check and trusted certificate authorities that the project's Git configuration sets, and shall use those from the user's own Git configuration.
 
+**GIT-2.30** While a project has been used with a Dev Container, when the application runs Git in it, the application shall ignore each of the project's settings in which Git LFS would find a further setting.
+
+**GIT-2.31** While a project has been used with a Dev Container, when the application contacts a remote, the application shall send no HTTP header other than Authorization that the project's Git configuration adds, and shall follow redirects only as the user's own Git configuration allows.
+
+**GIT-2.32** When the application creates a worktree in a project that has been used with a Dev Container, the application shall give the new worktree every setting that Git copies from the project's main worktree.
+
+**GIT-2.33** If a container puts a link where the application saves a new worktree's settings, then the application shall not write through that link.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
