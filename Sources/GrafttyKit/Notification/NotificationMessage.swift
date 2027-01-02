@@ -1179,6 +1179,8 @@ public enum ResponseMessage: Sendable, Equatable {
     case teamInbox(messages: [TeamInboxMessage], nextBeforeID: String?, nextAfterID: String?, snapshotThroughID: String?)
     case worktreeCreate(WorktreeCreateStatus)
     case worktreeCreateRetry(operationID: String)
+    case worktreeSetupPending(operationID: String)
+    case worktreeStatusUnavailable(operationID: String, message: String)
     case worktreeRemove(WorktreeRemoveStatus)
     case worktreeRemoveDryRun(WorktreeRemoveDryRunResult)
     /// `ControlCapability` raw values; unknown names from a newer app are kept.
@@ -1204,7 +1206,7 @@ public extension ResponseMessage {
         case .remoteHosts: "remote_hosts"
         case .linuxSetupIdentity: "linux_setup_identity"
         case .ok: "ok"
-        case .error, .serverBusy: "error"
+        case .error, .serverBusy, .worktreeStatusUnavailable: "error"
         case .paneList: "pane_list"
         case .worktreeQueue: "worktree_queue"
         case .paneShow: "pane_show"
@@ -1212,7 +1214,7 @@ public extension ResponseMessage {
         case .teamHookOutput: "team_hook_output"
         case .teamInbox: "team_inbox"
         case .worktreeCreate: "worktree_create"
-        case .worktreeCreateRetry: "worktree_create_retry"
+        case .worktreeCreateRetry, .worktreeSetupPending: "worktree_create_retry"
         case .worktreeRemove: "worktree_remove"
         case .worktreeRemoveDryRun: "worktree_remove_dry_run"
         case .capabilities: "capabilities"
@@ -1286,6 +1288,13 @@ extension ResponseMessage: Codable {
             try container.encodeIfPresent(snapshotThroughID, forKey: .snapshotThroughID)
         case .worktreeCreateRetry(let operationID):
             try container.encode(operationID, forKey: .operationID)
+        case .worktreeSetupPending(let operationID):
+            try container.encode(operationID, forKey: .operationID)
+            try container.encode("pending", forKey: .state)
+        case .worktreeStatusUnavailable(let operationID, let message):
+            try container.encode(operationID, forKey: .operationID)
+            try container.encode("worktree_status_unavailable", forKey: .code)
+            try container.encode(message, forKey: .message)
         case .worktreeCreate(let operation):
             try container.encode(operation, forKey: .operation)
         case .worktreeRemove(let operation):
@@ -1333,9 +1342,11 @@ extension ResponseMessage: Codable {
             self = .ok
         case "error":
             let msg = try container.decode(String.self, forKey: .message)
-            if try container.decodeIfPresent(String.self, forKey: .code)
-                == Self.serverBusyCode || msg == Self.serverBusyCode {
+            let code = try container.decodeIfPresent(String.self, forKey: .code)
+            if code == Self.serverBusyCode || msg == Self.serverBusyCode {
                 self = .serverBusy
+            } else if code == "worktree_status_unavailable" {
+                self = .worktreeStatusUnavailable(operationID: try container.decode(String.self, forKey: .operationID), message: msg)
             } else {
                 self = .error(msg)
             }
@@ -1361,7 +1372,9 @@ extension ResponseMessage: Codable {
             let snapshotThroughID = try container.decodeIfPresent(String.self, forKey: .snapshotThroughID)
             self = .teamInbox(messages: messages, nextBeforeID: nextBeforeID, nextAfterID: nextAfterID, snapshotThroughID: snapshotThroughID)
         case "worktree_create_retry":
-            self = .worktreeCreateRetry(operationID: try container.decode(String.self, forKey: .operationID))
+            let id = try container.decode(String.self, forKey: .operationID)
+            self = try container.decodeIfPresent(String.self, forKey: .state) == "pending"
+                ? .worktreeSetupPending(operationID: id) : .worktreeCreateRetry(operationID: id)
         case "worktree_create":
             self = .worktreeCreate(
                 try container.decode(WorktreeCreateStatus.self, forKey: .operation)

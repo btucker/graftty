@@ -157,6 +157,17 @@ final class RemoteTeamRouter {
         target: String, request: RemoteWorktreeRequest, repos: [RepoEntry],
         readOrigin: GitRepositoryOrigin.Loader? = nil
     ) async -> ResponseMessage {
+        let response = await routeWorktree(target: target, request: request, repos: repos, readOrigin: readOrigin)
+        if request.creation != nil, case .worktreeStatusUnavailable(_, let message) = response {
+            return .error(message)
+        }
+        return response
+    }
+
+    private func routeWorktree(
+        target: String, request: RemoteWorktreeRequest, repos: [RepoEntry],
+        readOrigin: GitRepositoryOrigin.Loader?
+    ) async -> ResponseMessage {
         let cutoff = Date().addingTimeInterval(-60 * 60)
         worktreeTargets = worktreeTargets.filter { $0.value.lastUsed > cutoff }
         setupOperations = setupOperations.filter { id, operation in
@@ -174,7 +185,7 @@ final class RemoteTeamRouter {
             let matches = ids.isEmpty ? selected.filter { $0.1 == target } : ids
             guard matches.count == 1 else {
                 let choices = selected.map { "\($0.1): \($0.0.value)" }.sorted().joined(separator: ", ")
-                return .error("\(matches.isEmpty ? "Unknown or disconnected" : "Ambiguous") Mac '\(target)'. Connected Macs: \(choices.isEmpty ? "none" : choices)")
+                return .error("\(matches.isEmpty ? "Unknown or disconnected" : "Ambiguous") host '\(target)'. Connected hosts: \(choices.isEmpty ? "none" : choices)")
             }
             device = matches[0].0
         }
@@ -182,16 +193,19 @@ final class RemoteTeamRouter {
         worktreeTargets[request.operationID] = (device, Date())
         switch setupOperations[request.operationID] {
         case .running:
+            if case .status = request { return .worktreeSetupPending(operationID: request.operationID) }
             return .worktreeCreateRetry(operationID: request.operationID)
-        case .finished(.worktreeCreate, _):
-            // The host has fresher progress than the retained reply, also for MCP, which polls by resending the launch.
-            return await dispatch(.status(operationID: request.operationID), to: device)
-        case .finished(_, reported: true) where request.creation != nil:
-            // The caller already saw this failure, so this is a retry.
-            setupOperations[request.operationID] = nil
-        case .finished(let response, _):
-            setupOperations[request.operationID] = .finished(response, reported: true)
-            return response
+        case .finished(let response, let reported):
+            if !reported { setupOperations[request.operationID] = .finished(response, reported: true) }
+            switch response {
+            case .worktreeCreate, .worktreeStatusUnavailable:
+                if case .worktreeStatusUnavailable = response, !reported, request.creation != nil { return response }
+                // MCP polls by resending the launch. Only ask for status once the host may have accepted it.
+                return await dispatch(.status(operationID: request.operationID), to: device)
+            default:
+                guard reported, request.creation != nil else { return response }
+                setupOperations[request.operationID] = nil
+            }
         case nil: break
         }
         let outgoing: RemoteWorktreeRequest
@@ -206,7 +220,7 @@ final class RemoteTeamRouter {
             }
         } catch { return .error(String(describing: error)) }
         guard preferredRoute(for: device) != nil else {
-            return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
+            return unavailable(request, on: device, reason: "The destination host is disconnected.")
         }
         guard let setUpProject, let target = setupTarget(for: outgoing, on: device, in: repos) else {
             return await launch(outgoing, on: device, in: repos)
@@ -259,14 +273,8 @@ final class RemoteTeamRouter {
                 incompleteSetups.remove(target)
                 let creation = request.targeting(project: project)
                 var response = await launch(creation, on: device, in: repos)
-                // The destination deduplicates by operation ID, so a lost reply is safe to resend.
-                for _ in 0..<30 {
-                    guard case .worktreeCreateRetry = response else { break }
-                    try await Task.sleep(for: .seconds(1))
-                    response = await launch(creation, on: device, in: repos)
-                }
                 if case .worktreeCreateRetry = response {
-                    response = .error("The project is ready, but the host did not confirm worktree creation. Check it before retrying.")
+                    response = unavailable(creation, on: device, reason: "The host did not confirm worktree creation.")
                 }
                 // No agent was named, so setup installed none. The next launch can name one.
                 if response == .error(AgentPreference.Error.noDefault.localizedDescription) { incompleteSetups.insert(target) }
@@ -318,9 +326,18 @@ final class RemoteTeamRouter {
         return await GitRelay.forward(request, send: route.send)
     }
 
+    private func unavailable(_ request: RemoteWorktreeRequest, on device: RemoteDeviceID, reason: String) -> ResponseMessage {
+        .worktreeStatusUnavailable(operationID: request.operationID,
+            message: "\(reason) Operation \(request.operationID) may still finish. "
+                + RemoteWorktreeRequest.recoveryAdvice(operationID: request.operationID, target: device.value))
+    }
+
     private func dispatch(_ request: RemoteWorktreeRequest, to device: RemoteDeviceID) async -> ResponseMessage {
         guard let route = preferredRoute(for: device) else {
-            return .error("Destination Mac \(device.value) is disconnected; operation \(request.operationID) may still finish. Check that Mac before creating another worktree")
+            if request.creation != nil {
+                return .error("The host disconnected before worktree creation could be sent. Reconnect and retry the launch.")
+            }
+            return unavailable(request, on: device, reason: "The destination host is disconnected.")
         }
         do {
             let data = try await route.send(JSONEncoder().encode(RemoteTeamRequest.worktree(request)))
@@ -334,16 +351,19 @@ final class RemoteTeamRouter {
                     worktreePath: status.worktreePath, messageAddress: address.rawValue, error: status.error, progress: status.progress))
             case .error(let message):
                 if request.selection != nil && message.hasPrefix("Invalid remote team request") {
-                    return .error("The destination rejected the model, effort or role request. Update Graftty on both Macs.")
+                    return .error("The destination rejected the model, effort or role request. Update Graftty here and on the host.")
                 }
                 return .error(message)
             case .ok, .members, .gitRelay:
-                throw RemoteWorktreeError("Unexpected response; update Graftty on both Macs")
+                throw RemoteWorktreeError("Unexpected response. Update Graftty here and on the host.")
             }
         } catch TeamRPCSession.SessionError.timedOut {
+            if case .status = request {
+                return unavailable(request, on: device, reason: "The remote status request timed out.")
+            }
             return .worktreeCreateRetry(operationID: request.operationID)
         } catch {
-            return .error("Remote worktree operation \(request.operationID) was not acknowledged and may still finish. Check the destination before creating another worktree. Both Macs must support remote worktree creation: \(error)")
+            return unavailable(request, on: device, reason: "The host did not acknowledge the worktree request (\(error)).")
         }
     }
 

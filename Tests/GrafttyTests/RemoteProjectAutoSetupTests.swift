@@ -30,7 +30,10 @@ struct RemoteProjectAutoSetupTests {
     private func settled(_ poll: () async -> ResponseMessage) async throws -> ResponseMessage {
         for _ in 0..<500 {
             let response = await poll()
-            guard case .worktreeCreateRetry = response else { return response }
+            switch response {
+            case .worktreeCreateRetry, .worktreeSetupPending: break
+            default: return response
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
         throw URLError(.timedOut)
@@ -54,7 +57,7 @@ struct RemoteProjectAutoSetupTests {
             #expect(response == .worktreeCreateRetry(operationID: "op-1"))
         }
         let polled = await router.worktree(target: "Studio", request: .status(operationID: "op-1"), repos: [repo])
-        #expect(polled == .worktreeCreateRetry(operationID: "op-1"))
+        #expect(polled == .worktreeSetupPending(operationID: "op-1"))
         await gate.open()
         let response = try await settled { await create(router, request) }
         guard case .worktreeCreate(let status) = response else { Issue.record("Unexpected \(response)"); return }
@@ -74,6 +77,100 @@ struct RemoteProjectAutoSetupTests {
             }
             #expect(latest.state == .ready)
         }
+    }
+
+    @Test("@spec AGENT-5.50: If the host does not acknowledge a launch after project setup, then the sender shall query the same operation on that host after reconnect without launching again.")
+    func recoversLostLaunchAfterSetup() async throws {
+        let router = RemoteTeamRouter()
+        let host = Host()
+        let connection = UUID()
+        router.register(deviceID: device, connectionID: connection, label: "Studio") { data in
+            let reply = try await host.answer(data)
+            if case .worktreeCreate = try JSONDecoder().decode(RemoteTeamResponse.self, from: reply) {
+                throw TeamRPCSession.SessionError.channelClosed
+            }
+            return reply
+        }
+        router.setUpProject = { _, _, _ in
+            host.origin = Host.projectOrigin
+            return "/host/projects/app"
+        }
+        let launch = creation("op-1")
+        let response = try await settled { await create(router, launch) }
+        guard case .error(let message) = response else { Issue.record("Expected lost acknowledgement"); return }
+        #expect(message.contains("graftty worktree status 'op-1' --remote 'studio'"))
+        #expect(!message.localizedCaseInsensitiveContains("both Macs"))
+
+        router.unregister(deviceID: device, connectionID: connection)
+        let lookup = RemoteWorktreeRequest.status(operationID: "op-1")
+        router.register(deviceID: device, connectionID: UUID(), label: "Renamed") { data in
+            #expect(try JSONDecoder().decode(RemoteTeamRequest.self, from: data) == .worktree(lookup))
+            throw TeamRPCSession.SessionError.timedOut
+        }
+        let unavailable = await router.worktree(target: "Studio", request: lookup, repos: [])
+        guard case .worktreeStatusUnavailable("op-1", let reason) = unavailable else {
+            Issue.record("Expected an unavailable status"); return
+        }
+        #expect(reason.contains("timed out"))
+        registerHost(router, host)
+        let recovered = await router.worktree(target: "Studio", request: lookup, repos: [])
+        guard case .worktreeCreate(let status) = recovered else { Issue.record("Expected host status"); return }
+        #expect(status.state == .pending)
+        host.finishWorktrees()
+        guard case .worktreeCreate(let latest) = await create(router, launch) else {
+            Issue.record("Expected host status for the same launch"); return
+        }
+        #expect(latest.state == .ready)
+        #expect(host.requests.compactMap(\.creation).count == 2)
+        #expect(host.requests.suffix(2) == [lookup, lookup])
+    }
+
+    @Test("A status-first lookup after setup recovers a timed-out launch without resending it")
+    func statusFirstAfterTimeout() async throws {
+        let router = RemoteTeamRouter()
+        let host = Host()
+        router.register(deviceID: device, connectionID: UUID(), label: "Studio") { data in
+            let reply = try await host.answer(data)
+            if case .worktree(let request) = try JSONDecoder().decode(RemoteTeamRequest.self, from: data),
+               request.creation?.project != nil {
+                throw TeamRPCSession.SessionError.timedOut
+            }
+            return reply
+        }
+        router.setUpProject = { _, _, _ in
+            host.origin = Host.projectOrigin
+            return "/host/projects/app"
+        }
+        let launch = creation("op-1")
+        _ = await create(router, launch)
+        let lookup = RemoteWorktreeRequest.status(operationID: launch.operationID)
+        let recovered = try await settled { await router.worktree(target: "Studio", request: lookup, repos: []) }
+        guard case .worktreeCreate = recovered else { Issue.record("Expected host status"); return }
+        #expect(await create(router, launch) == recovered)
+        #expect(host.requests.suffix(2) == [lookup, lookup])
+        #expect(host.requests.compactMap(\.creation).count == 2)
+    }
+
+    @Test("Disconnection before the first post-setup dispatch leaves the launch retryable")
+    func disconnectBeforeLaunch() async throws {
+        let router = RemoteTeamRouter()
+        let host = Host()
+        let connection = UUID()
+        router.register(deviceID: device, connectionID: connection, label: "Studio") { try await host.answer($0) }
+        router.setUpProject = { [weak router] device, _, _ in
+            host.origin = Host.projectOrigin
+            router?.unregister(deviceID: device, connectionID: connection)
+            return "/host/projects/app"
+        }
+        let launch = creation("op-1")
+        guard case .error = try await settled({ await create(router, launch) }) else {
+            Issue.record("Expected a disconnected host"); return
+        }
+        registerHost(router, host)
+        guard case .worktreeCreate = await create(router, launch) else {
+            Issue.record("Expected a first launch after reconnect"); return
+        }
+        #expect(host.statuses.count == 1)
     }
 
     @Test("@spec AGENT-5.45: If automatic remote project setup fails, then the application shall report the reason to the CLI and create no worktree, and a launch sent again with that operation ID shall start over.")

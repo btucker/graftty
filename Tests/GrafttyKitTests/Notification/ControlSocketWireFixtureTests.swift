@@ -251,6 +251,9 @@ struct ControlSocketWireFixtureTests {
             (.capabilities(["worktree_base", "pane_agent"]),
              #"{"capabilities":["worktree_base","pane_agent"],"type":"capabilities"}"#),
             (.worktreeCreateRetry(operationID: "op"), #"{"operation_id":"op","type":"worktree_create_retry"}"#),
+            (.worktreeSetupPending(operationID: "op"), #"{"operation_id":"op","state":"pending","type":"worktree_create_retry"}"#),
+            (.worktreeStatusUnavailable(operationID: "op", message: "Check again"),
+             #"{"code":"worktree_status_unavailable","message":"Check again","operation_id":"op","type":"error"}"#),
             (.worktreeRemove(removeStatus),
              #"{"operation":{"error":"dirty","force_allowed":true,"operation_id":"op","short_status":"M a","state":"failed","worktree_path":"/r/wt"},"type":"worktree_remove"}"#),
             (.worktreeRemoveDryRun(removeDryRun),
@@ -301,7 +304,7 @@ struct ControlSocketWireFixtureTests {
         switch response {
         case .linuxSetupIdentity, .ok, .error, .serverBusy, .paneList, .paneShow, .teamList, .teamHookOutput, .worktreeQueue,
              .agents, .teamInbox, .worktreeCreate, .worktreeCreateRetry, .worktreeRemove, .worktreeRemoveDryRun, .capabilities, .mcpConnections, .mcpProxy, .gitRelay, .hostFile, .agentSkills, .compute, .placement, .remoteHosts, .chatPermission,
-             .worktreeList, .worktreeContext, .attentionList: break
+             .worktreeSetupPending, .worktreeStatusUnavailable, .worktreeList, .worktreeContext, .attentionList: break
         }
     }
 
