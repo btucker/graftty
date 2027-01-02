@@ -39,7 +39,9 @@ final class DevContainerProjects: @unchecked Sendable {
         guard let gitDirectory else { return common }
         let isLinkedWorktree = (gitDirectory as NSString).deletingLastPathComponent == common + "/worktrees"
         guard gitDirectory != common, !isLinkedWorktree, isInside(gitDirectory, common) || isInside(gitDirectory, project) else { return common }
-        return sharedDirectory(of: gitDirectory)
+        let shared = sharedDirectory(of: gitDirectory)
+        // A container can write `commondir`, so it must not lead to another repository on this computer.
+        return isInside(shared, common) || isInside(shared, project) ? shared : common
     }
 
     private static func commonDirectory(of repository: String) -> String {

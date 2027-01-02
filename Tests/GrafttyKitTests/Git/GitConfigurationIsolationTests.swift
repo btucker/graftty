@@ -505,6 +505,23 @@ struct GitConfigurationIsolationTests {
         #expect(!fixture.commandRan)
     }
 
+    /// A container can write every file that leads Git to a repository inside the project.
+    @Test(.timeLimit(.minutes(1)))
+    func repositoryInsideContainerProjectCannotBorrowAnother() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let worktree = fixture.repository + "/.worktrees/topic"
+        try await fixture.git(["worktree", "add", "-q", worktree], at: fixture.repository)
+        let planted = worktree + "/planted"
+        try FileManager.default.createDirectory(atPath: planted, withIntermediateDirectories: true)
+        try Data("ref: refs/heads/main\n".utf8).write(to: URL(fileURLWithPath: planted + "/HEAD"))
+        try Data((fixture.source + "/.git\n").utf8).write(to: URL(fileURLWithPath: planted + "/commondir"))
+        try Data("gitdir: \(planted)\n".utf8).write(to: URL(fileURLWithPath: worktree + "/.git"))
+        DevContainerProjects.shared.insert(fixture.repository)
+        _ = try? await GitRunner.run(args: ["update-ref", "refs/heads/written", "HEAD"], at: worktree)
+        #expect(try await fixture.git(["for-each-ref", "refs/heads/written"], at: fixture.source).isEmpty)
+    }
+
     @Test("@spec GIT-2.27: When the application creates a worktree in a project that has been used with a Dev Container and has a sparse checkout, the application shall give the new worktree the same sparse checkout.", .timeLimit(.minutes(1)))
     func containerProjectKeepsSparseCheckout() async throws {
         let fixture = try await Fixture()
