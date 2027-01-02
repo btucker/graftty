@@ -809,6 +809,7 @@ struct GrafttyApp: App {
             _ = services.statsStore.stats
             _ = services.claudeSessionRegistry.livenessBySession
             _ = services.remoteBranchStore.branchesByRepo
+            _ = services.remoteMacsModel.socketApprovals.requests.revision
         })
         // The sidebar's host-derived data (other hosts' projects and rows, the
         // saved order, remote icons) refreshes once for the app, so each window

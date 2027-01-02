@@ -203,6 +203,7 @@ public struct RemoteRepositoryInfo: Codable, Sendable, Hashable {
 public enum WorktreeManagementRequest: Sendable, Equatable {
     case compute(ComputeRequest)
     case hostFile(HostFileRequest)
+    case hostApproval(HostApprovalRequest)
     case agentSkills(RemoteSkillTransferRequest)
     case placement(HostPlacementRequest)
     case agentModels(provider: String, target: String? = nil)
@@ -266,7 +267,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
 
 extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case projectSetup, setupProject, compute, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
+        case projectSetup, setupProject, compute, hostApproval, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
              existingSource, force, endProcesses, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, isEnabled, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
@@ -299,6 +300,9 @@ extension WorktreeManagementRequest: Codable {
         case .hostFile(let request):
             try c.encode("host_file", forKey: .type)
             try c.encode(request, forKey: .hostFile)
+        case .hostApproval(let request):
+            try c.encode("host_approval", forKey: .type)
+            try c.encode(request, forKey: .hostApproval)
         case .agentSkills(let request):
             try c.encode("agent_skills", forKey: .type)
             try c.encode(request, forKey: .agentSkills)
@@ -481,6 +485,8 @@ extension WorktreeManagementRequest: Codable {
                     ? try c.decode(String.self, forKey: .model) : nil,
                 operationID: try c.decode(UUID.self, forKey: .operationID))
         case "compute": self = .compute(try c.decode(ComputeRequest.self, forKey: .compute))
+        case "host_approval":
+            self = .hostApproval(try c.decode(HostApprovalRequest.self, forKey: .hostApproval))
         case "host_file": self = .hostFile(try c.decode(HostFileRequest.self, forKey: .hostFile))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferRequest.self, forKey: .agentSkills))
         case "project_setup_action": self = .projectSetup(try c.decode(ProjectSetupAction.self, forKey: .projectSetup))
@@ -628,6 +634,8 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
     case terminalText(String)
     case compute(ComputeReply)
     case hostFile(HostFileReply)
+    /// The cards still open, for both listing and answering.
+    case hostApprovals([HostApprovalCard])
     case agentSkills(RemoteSkillTransferStatus)
     case placement(HostPlacementRecord)
     case agentModels([String])
@@ -654,7 +662,7 @@ public enum WorktreeManagementResponse: Sendable, Equatable {
 
 extension WorktreeManagementResponse: Codable {
     private enum CodingKeys: String, CodingKey {
-        case projectSetup, agentCompletions, agentModels
+        case projectSetup, agentCompletions, agentModels, hostApprovals
         case openResource, compute, placement, hostFile, agentSkills, agentID, action, conversation
         case type, watchAccess, endpoint, wakeOnLAN, presentation, repositories, remoteMacConnections,
              worktreeID, paneID, dismissed, code, message, forceAllowed,
@@ -679,6 +687,9 @@ extension WorktreeManagementResponse: Codable {
         case .hostFile(let reply):
             try c.encode("host_file", forKey: .type)
             try c.encode(reply, forKey: .hostFile)
+        case .hostApprovals(let cards):
+            try c.encode("host_approvals", forKey: .type)
+            try c.encode(cards, forKey: .hostApprovals)
         case .agentSkills(let status):
             try c.encode("agent_skills", forKey: .type)
             try c.encode(status, forKey: .agentSkills)
@@ -749,6 +760,8 @@ extension WorktreeManagementResponse: Codable {
         case "project_setup_reply": self = .projectSetup(try c.decode(ProjectSetupReply.self, forKey: .projectSetup))
         case "terminal_text": self = .terminalText(try c.decode(String.self, forKey: .text))
         case "compute": self = .compute(try c.decode(ComputeReply.self, forKey: .compute))
+        case "host_approvals":
+            self = .hostApprovals(try c.decode([HostApprovalCard].self, forKey: .hostApprovals))
         case "host_file": self = .hostFile(try c.decode(HostFileReply.self, forKey: .hostFile))
         case "agent_skills": self = .agentSkills(try c.decode(RemoteSkillTransferStatus.self, forKey: .agentSkills))
         case "placement": self = .placement(try c.decode(HostPlacementRecord.self, forKey: .placement))

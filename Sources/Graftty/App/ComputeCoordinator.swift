@@ -144,7 +144,7 @@ final class ComputeCoordinator {
                     guard !asking, pressure.canAsk(at: now), !permissions.blocked(peer) else { return local }
                     asking = true
                     let prompt = SocketApprovalPrompt.compute(host: label, fingerprint: peer.fingerprint.display, origin: origin)
-                    let allowed = await router.requestHostConfirmation(prompt) != .deny
+                    let allowed = await router.requestHostConfirmation(prompt).isApproval
                     asking = false
                     guard current(), connected(peer, model: model) else { return local }
                     guard allowed else { pressure.decline(); return local }

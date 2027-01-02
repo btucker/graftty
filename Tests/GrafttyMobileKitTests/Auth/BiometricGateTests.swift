@@ -18,7 +18,7 @@ struct BiometricGateTests {
     final class FakeAuthenticator: BiometricAuthenticator, @unchecked Sendable {
         var outcome: Result<Void, Error> = .success(())
         var callCount = 0
-        func authenticate() async -> Result<Void, Error> {
+        func authenticate(reason: String) async -> Result<Void, Error> {
             callCount += 1
             return outcome
         }
@@ -28,7 +28,7 @@ struct BiometricGateTests {
         private(set) var callCount = 0
         private var replies: [CheckedContinuation<Result<Void, Error>, Never>] = []
 
-        func authenticate() async -> Result<Void, Error> {
+        func authenticate(reason: String) async -> Result<Void, Error> {
             callCount += 1
             return await withCheckedContinuation { replies.append($0) }
         }

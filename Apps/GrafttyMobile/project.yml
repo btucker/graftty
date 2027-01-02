@@ -198,6 +198,7 @@ targets:
           - App/QuestionKeyboardTests.swift
           # Needs the app host's window scene.
           - App/FirstRunTests.swift
+          - UI/HostApprovalWindowTests.swift
           - App/LayoutPassProbe.swift
       - path: ../../Tests/GrafttyMobileKitTests/App/LayoutPassProbe.swift
         group: SharedTestSupport
@@ -235,6 +236,8 @@ targets:
       - path: ../../Tests/GrafttyMobileKitTests/UI/HostBrowserProxyTests.swift
         group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/UI/ChromeTabViewerTests.swift
+        group: GrafttyMobileBrowserTests
+      - path: ../../Tests/GrafttyMobileKitTests/UI/HostApprovalWindowTests.swift
         group: GrafttyMobileBrowserTests
       - path: ../../Tests/GrafttyMobileKitTests/UI/RemoteBrowserButtonTests.swift
         group: GrafttyMobileBrowserTests

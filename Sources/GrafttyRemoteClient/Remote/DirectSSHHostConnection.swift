@@ -386,11 +386,11 @@ public actor DirectSSHHostConnection {
         return try await sendWorktreeManagementV1Persistent(request, canRetryAfterClose: canRetryAfterClose)
     }
 
-    private static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
+    static func isIdempotentRead(_ request: WorktreeManagementRequest) -> Bool {
         switch request {
         case .listRepositories, .hostPresentation, .wakeOnLAN, .tailcatEndpoint,
              .agentModels, .agentCompletions, .worktreeAgentCompletions, .listRemoteMacConnections,
-             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText, .deletionPreview:
+             .projectIcon, .worktreeIcon, .worktreeDetail, .terminalText, .deletionPreview, .hostApproval(.list):
             return true
         case .openResource(_, let resource):
             switch resource {

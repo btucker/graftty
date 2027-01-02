@@ -37,6 +37,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
     let projects: [SidebarProject]
     let icons: [String: Data]
     let needingYou: [MergedWorktreeRow]
+    let approvals: [HostApprovalsModel.Entry]
+    let onOpenApproval: (HostApprovalsModel.Entry) -> Void
     let workingAgents: [WorkingAgentItem]
     let projectWorkingCounts: [String: Int]
     let listEditMode: EditMode
@@ -75,6 +77,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         projects: [SidebarProject],
         icons: [String: Data],
         needingYou: [MergedWorktreeRow],
+        approvals: [HostApprovalsModel.Entry],
+        onOpenApproval: @escaping (HostApprovalsModel.Entry) -> Void,
         workingAgents: [WorkingAgentItem],
         projectWorkingCounts: [String: Int],
         snoozeStore: MobileDecisionSnoozeStore? = nil,
@@ -97,6 +101,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         self.projects = projects
         self.icons = icons
         self.needingYou = needingYou
+        self.approvals = approvals
+        self.onOpenApproval = onOpenApproval
         self.workingAgents = workingAgents
         self.projectWorkingCounts = projectWorkingCounts
         self._snoozeStore = State(initialValue: snoozeStore ?? MobileDecisionSnoozeStore())
@@ -165,7 +171,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if !listEditMode.isEditing {
-                bottomTabBar(liveDecisionCount: currentHub?.allLiveCount ?? 0)
+                bottomTabBar(waitingCount: (currentHub?.allLiveCount ?? 0) + approvals.count)
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
@@ -261,6 +267,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
 
     private func homeTabView(_ hub: MobileHomeHub) -> some View {
         List {
+            HostApprovalRows(entries: approvals, onOpen: onOpenApproval)
             pendingCreationRows()
 
             if !projects.isEmpty {
@@ -912,7 +919,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
 
     // MARK: - Bottom Tab Bar
 
-    private func bottomTabBar(liveDecisionCount: Int) -> some View {
+    private func bottomTabBar(waitingCount: Int) -> some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
@@ -920,7 +927,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
                     tab: .home,
                     title: "Home",
                     systemImage: activeTab == .home ? "square.grid.2x2.fill" : "square.grid.2x2",
-                    badge: liveDecisionCount > 0 ? "\(liveDecisionCount)" : nil,
+                    badge: waitingCount > 0 ? "\(waitingCount)" : nil,
                     badgeColor: SidebarAttentionStyle.text(isDark: colorScheme == .dark)
                 )
                 tabButton(

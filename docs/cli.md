@@ -109,6 +109,12 @@ Commands outside a verified Graftty pane still ask every time for the actions th
 
 Choose **Forget All Approvals**, turn off the setting, or quit Graftty to clear the approvals.
 
+### Approve from iPhone or iPad
+
+Requests that need approval also appear in GrafttyMobile on an iPhone or iPad paired directly with the Mac. The first answer wins, and the prompt on the Mac closes. Approving asks for Face ID, Touch ID or the device passcode every time. To be alerted while the app is closed, sign in to push notifications on both devices.
+
+The command stops waiting after about a minute, but the request stays on the phone for 15 minutes. If you approve it in that time, the agent can run the same command again once from the same worktree without asking. A changed command, or a pane or agent that has since been replaced, asks again. Only a request from a verified Graftty pane stays open this way.
+
 ## Compute Expansion
 
 When your Mac stays busy, Graftty can tell agents that a paired computer may

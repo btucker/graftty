@@ -142,6 +142,10 @@ final class SocketRequestRouter {
     /// create/remove messages (routing `graftty-mac:` recipients through
     /// `remoteTeamRouter`) and hands the rest to `handlePaneRequest`.
     func handleRequest(_ message: NotificationMessage) async -> ResponseMessage? {
+        await Self.$approvalSubject.withValue(ApprovalSubject(message)) { await dispatchRequest(message) }
+    }
+
+    private func dispatchRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         if case .compute(let offer) = message {
             guard let peer = SocketServer.requestPeer, let tree = await callerWorktree(peer: peer),
                   let repo = state.repo(forWorktreePath: tree.path), repo.isGitTracked else {
@@ -159,17 +163,22 @@ final class SocketRequestRouter {
             case .createWorktree(let request) where request.managedAgent != nil:
                 return .error("Pane and session reservations are host-managed.")
             case .createWorktree(let request):
-                let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
-                                               prompt: request.agentPrompt, selection: request.selection)
-                let reason = "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
-                guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
+                func reason() -> ApprovalText {
+                    let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the configured agent",
+                                                   prompt: request.agentPrompt, selection: request.selection)
+                    return "Create worktree \(Self.quoted(request.worktreeName)) from \(Self.quoted(request.callerWorktree)) and launch \(detail)."
+                }
+                guard await authorizeSocketWorktree(request.callerWorktree, peer: peer, reason: reason()) else { return approvalRefusal(worktree: true) }
             case .agent(let request) where request.action == .add:
                 let scope = request.worktree ?? request.callerWorktree
-                let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent",
-                                               prompt: request.prompt, selection: request.selection)
-                let destination = request.worktree.map(Self.quoted) ??
-                    "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
-                guard await authorizeAgentLaunch(scope, peer: peer, reason: "Launch \(detail) in \(destination).") else {
+                func reason() -> ApprovalText {
+                    let detail = Self.launchDetail(command: nil, runtime: request.provider?.rawValue ?? "the configured agent",
+                                                   prompt: request.prompt, selection: request.selection)
+                    let destination = request.worktree.map(Self.quoted) ??
+                        "new worktree \(Self.quoted(request.name ?? "")) from \(Self.quoted(request.callerWorktree))"
+                    return "Launch \(detail) in \(destination)."
+                }
+                guard await authorizeAgentLaunch(scope, peer: peer, reason: reason()) else {
                     return approvalRefusal(worktree: true)
                 }
             case .agent(let request) where request.action == .resume:
@@ -182,8 +191,9 @@ final class SocketRequestRouter {
                     return nil
                 }
                 guard let before = target() else { return .error(AgentControlError.unknownAgent.localizedDescription) }
-                let reason = "Resume \(Self.quoted(before.agent.name)) in \(Self.quoted(before.path))."
-                guard await authorizeSocketWorktree(before.path, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
+                let reason: ApprovalText = "Resume \(Self.quoted(before.agent.name)) in \(Self.quoted(before.path))."
+                let agent = "\(before.agent.id) \(before.agent.assignmentID)"
+                guard await authorizeSocketWorktree(before.path, peer: peer, reason: reason, target: agent) else { return approvalRefusal(worktree: true) }
                 guard let current = target(), current.path == before.path, current.agent.assignmentID == before.agent.assignmentID else {
                     return .error("The target agent changed. Retry the request.")
                 }
@@ -204,11 +214,11 @@ final class SocketRequestRouter {
                     }
                     let host = RemoteMacConnectionSummary.ID(deviceID: resolved.mac.id, fingerprint: resolved.mac.fingerprint)
                     let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
-                    let reason = "Answer Attention ask in \(Self.quoted(resolved.row.path)) on \(destination) with \(Self.quoted(option ?? text))."
+                    let reason: ApprovalText = "Answer Attention ask in \(Self.quoted(resolved.row.path)) on \(destination) with \(Self.quoted(option ?? text))."
                     guard await authorizeRemembered(
                         peer: peer, caller: callerWorktree, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
-                        reason: reason
+                        reason: reason, target: "\(host.fingerprint.display) \(resolved.row.path)"
                     ) else { return approvalRefusal() }
                     boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
                         identity: resolved.identity,
@@ -235,7 +245,7 @@ final class SocketRequestRouter {
                           AttentionOccurrenceToken.id(for: stop.occurrence) == trimmedOccurrence else {
                         return .error("This request has changed or already cleared.")
                     }
-                    let reason = "Answer Attention ask in \(Self.quoted(worktree.path)) with \(Self.quoted(option ?? text))."
+                    let reason: ApprovalText = "Answer Attention ask in \(Self.quoted(worktree.path)) with \(Self.quoted(option ?? text))."
                     guard await authorizeSocketWorktree(worktree.path, peer: peer, reason: reason) else { return approvalRefusal(worktree: true) }
                     authorizedLocalAnswerPath = worktree.path
                     effectiveMessage = .answerAttention(
@@ -263,11 +273,11 @@ final class SocketRequestRouter {
                     let host = RemoteMacConnectionSummary.ID(deviceID: resolved.mac.id, fingerprint: resolved.mac.fingerprint)
                     let destination = Self.hostDescription(resolved.mac.id, label: resolved.mac.label)
                     let itemKind = allNotices ? "notices" : "item"
-                    let reason = "Dismiss Attention \(itemKind) in \(Self.quoted(resolved.row.path)) on \(destination)."
+                    let reason: ApprovalText = "Dismiss Attention \(itemKind) in \(Self.quoted(resolved.row.path)) on \(destination)."
                     guard await authorizeRemembered(
                         peer: peer, caller: nil, operation: .attention(host),
                         scope: "answer or dismiss Attention items on \(destination)",
-                        reason: reason
+                        reason: reason, target: "\(host.fingerprint.display) \(resolved.row.path)"
                     ) else { return approvalRefusal() }
                     boundRemoteAttentionTarget = BoundRemoteAttentionTarget(
                         identity: resolved.identity,
@@ -310,6 +320,9 @@ final class SocketRequestRouter {
     private var awaitingSocketConfirmation = false
     /// `worktree` marks a request that needs no approval from a pane of its own target worktree.
     private func approvalRefusal(worktree: Bool = false) -> ResponseMessage {
+        if Self.approvalSubject?.hasOpenCard == true {
+            return .error(SocketApprovalPrompt.openCardRefusal + (worktree ? SocketApprovalPrompt.worktreeHint : ""))
+        }
         if awaitingSocketConfirmation { return .error("Another host approval is pending. Retry after it finishes.") }
         return .error(worktree ? SocketApprovalPrompt.worktreeRefusal : SocketApprovalPrompt.refusal)
     }
@@ -351,50 +364,54 @@ final class SocketRequestRouter {
     }
 
     /// Keep action descriptions readable in the system dialog and escape embedded control characters.
-    private static func quoted(_ value: String) -> String {
+    private static func quoted(_ value: String) -> ApprovalText {
         let limit = 240
-        let scalars = value.unicodeScalars
-        let preview = scalars.prefix(limit).map { scalar in
+        let scalars = value.unicodeScalars.map { scalar in
             if scalar.properties.generalCategory == .format { return "\\u{\(String(scalar.value, radix: 16))}" }
             return String(scalar)
-        }.joined().debugDescription
-        return scalars.count > limit ? "\(preview) (first \(limit) of \(scalars.count) Unicode scalars)" : preview
+        }
+        let whole = scalars.joined().debugDescription
+        guard scalars.count > limit else { return .init(whole: whole, brief: whole) }
+        let preview = scalars.prefix(limit).joined().debugDescription
+        return .init(whole: whole, brief: "\(preview) (first \(limit) of \(scalars.count) Unicode scalars)")
     }
 
     private static func launchDetail(command: String?, runtime: String, prompt: String?,
-                                     selection: AgentLaunchSelection? = nil) -> String {
-        var detail = command.map { "command \(quoted($0))" } ?? runtime
-        if let model = selection?.model { detail += " with model \(quoted(model))" }
-        if let effort = selection?.effort { detail += " with effort \(quoted(effort))" }
-        if let role = selection?.role { detail += " for role \(quoted(role))" }
-        if let prompt { detail += " with prompt \(quoted(prompt))" }
+                                     selection: AgentLaunchSelection? = nil) -> ApprovalText {
+        var detail: ApprovalText = command.map { "command \(quoted($0))" } ?? "\(runtime)"
+        if let model = selection?.model { detail = "\(detail) with model \(quoted(model))" }
+        if let effort = selection?.effort { detail = "\(detail) with effort \(quoted(effort))" }
+        if let role = selection?.role { detail = "\(detail) for role \(quoted(role))" }
+        if let prompt { detail = "\(detail) with prompt \(quoted(prompt))" }
         return detail
     }
 
-    private func authorizeSocketWorktree(_ path: String, peer: SocketServer.RequestPeer, reason: String) async -> Bool {
+    private func authorizeSocketWorktree(
+        _ path: String, peer: SocketServer.RequestPeer, reason: @autoclosure () -> ApprovalText, target: String? = nil
+    ) async -> Bool {
         if await callerWorktree(peer: peer, in: path) != nil { return SocketServer.requestIsActive() }
-        return await requestHostConfirmation(reason)
+        return await requestHostConfirmation(reason(), target: target ?? state.worktree(forPath: path)?.id.uuidString)
     }
 
     /// Only agent launches can be remembered here. Shell commands, pane input and resumes in another
     /// worktree go through `authorizeSocketWorktree` and always ask.
-    private func authorizeAgentLaunch(_ path: String, peer: SocketServer.RequestPeer, reason: String) async -> Bool {
+    private func authorizeAgentLaunch(_ path: String, peer: SocketServer.RequestPeer, reason: @autoclosure () -> ApprovalText) async -> Bool {
         if await callerWorktree(peer: peer, in: path) != nil { return SocketServer.requestIsActive() }
-        guard let project = state.repo(forWorktreePath: path) else { return await requestHostConfirmation(reason) }
+        guard let project = state.repo(forWorktreePath: path) else { return await requestHostConfirmation(reason()) }
         let approved = await authorizeRemembered(
             peer: peer, operation: .localAgents(project: project.id),
             scope: "launch agents with any prompt in project \(Self.quoted(project.path))",
-            reason: reason, title: "Approve agent launch?")
+            reason: reason(), title: "Approve agent launch?", target: state.worktree(forPath: path)?.id.uuidString)
         return approved && state.repo(forWorktreePath: path)?.id == project.id
     }
 
     private func authorizeRemembered(
         peer: SocketServer.RequestPeer, caller: String? = nil, operation: RemoteSocketApprovals.Operation,
-        scope: String, reason: String, title: String = SocketApprovalPrompt.remoteTitle
+        scope: String, reason: ApprovalText, title: String = SocketApprovalPrompt.remoteTitle, target: String? = nil
     ) async -> Bool {
         let approvals = remoteMacsModel.socketApprovals
         guard let tree = await callerWorktree(peer: peer), caller == nil || caller == tree.path else {
-            return await requestHostConfirmation(reason)
+            return await requestHostConfirmation(reason, target: target)
         }
         let grant = RemoteSocketApprovals.Grant(worktree: tree.id, operation: operation)
         if approvals.grants.contains(grant) { return SocketServer.requestIsActive() }
@@ -402,24 +419,76 @@ final class SocketRequestRouter {
         let prompt = SocketApprovalPrompt(reason: reason,
             scope: "Remembering allows all panes in \(Self.quoted(tree.path)) to \(scope) until Graftty quits.",
             rememberByDefault: approvals.rememberByDefault, title: title)
-        let decision = await requestHostConfirmation(prompt)
-        guard decision != .deny, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
+        let decision = await requestHostConfirmation(prompt, target: target, caller: tree, grant: grant)
+        guard decision.isApproval, state.worktree(forPath: tree.path)?.id == tree.id else { return false }
         if decision == .remember { approvals.remember(grant, generation: generation) }
         return true
     }
 
-    private func requestHostConfirmation(_ reason: String) async -> Bool {
-        await requestHostConfirmation(SocketApprovalPrompt(reason: reason)) != .deny
+    private func requestHostConfirmation(_ reason: ApprovalText, target: String? = nil) async -> Bool {
+        await requestHostConfirmation(SocketApprovalPrompt(reason: reason), target: target).isApproval
     }
 
-    func requestHostConfirmation(_ prompt: SocketApprovalPrompt) async -> SocketApprovalPrompt.Decision {
-        guard SocketServer.requestIsActive(), !awaitingSocketConfirmation else { return .deny }
+    func requestHostConfirmation(_ prompt: SocketApprovalPrompt, target: String? = nil, caller: WorktreeEntry? = nil,
+                                 grant: RemoteSocketApprovals.Grant? = nil) async -> SocketApprovalPrompt.Decision {
+        // The server keeps a request active until it times out, even after its command was killed.
+        let commandIsWaiting = { SocketServer.requestIsActive() && SocketServer.requestPeer?.isRunning != false }
+        let requests = remoteMacsModel.socketApprovals.requests
+        let requester = requests.hasApprovers() ? await approvalRequester(target: target, caller: caller, grant: grant) : nil
+        guard commandIsWaiting() else { return .deny }
+        if let requester, let approval = requests.takeLateApproval(for: requester.key) { return approval }
+        defer {
+            if let requester { Self.approvalSubject?.hasOpenCard = requests.hasOpenCard(for: requester.key) }
+        }
+        guard !awaitingSocketConfirmation else {
+            if let requester { requests.park(prompt, from: requester) }
+            return .deny
+        }
         awaitingSocketConfirmation = true
         defer { awaitingSocketConfirmation = false }
         SocketServer.reportHostConfirmation()
-        let decision = await confirmSocketAction(prompt)
-        return SocketServer.requestIsActive() ? decision : .deny
+        let decision = await requests.decision(for: prompt, from: requester, isActive: commandIsWaiting) { [confirmSocketAction] in
+            await confirmSocketAction(prompt)
+        }
+        return commandIsWaiting() ? decision : .deny
     }
+
+    /// Nil when Graftty cannot verify which worktree asked, or the request cannot be repeated.
+    private func approvalRequester(target: String?, caller: WorktreeEntry?,
+                                   grant: RemoteSocketApprovals.Grant?) async -> HostApprovalRequests.Requester? {
+        guard let peer = SocketServer.requestPeer, let request = Self.approvalSubject?.request else { return nil }
+        let verified: WorktreeEntry? = if let caller { caller } else { await callerWorktree(peer: peer) }
+        guard let tree = verified, let repo = state.repo(forWorktreePath: tree.path) else { return nil }
+        let defaultBranch = remoteBranchStore.resolvedDefaultBranch(forRepoAt: repo.path, hint: repo.defaultBranchHint)
+        let label = SidebarWorktreeLabel.text(for: tree, inRepoAtPath: repo.path,
+            siblingPaths: repo.worktrees.map(\.path), defaultBranch: defaultBranch)
+        return .init(key: .init(worktree: tree.id, request: request, target: target),
+                     source: "\(repo.displayName) / \(label)",
+                     grant: grant)
+    }
+
+    /// One control request, as an approval has to recognize it again.
+    private final class ApprovalSubject {
+        /// Nil when the request cannot be repeated.
+        let request: NotificationMessage?
+        var hasOpenCard = false
+
+        init(_ message: NotificationMessage) {
+            switch message {
+            case .compute: request = nil
+            // Each attempt to launch gets a new ID. Elsewhere the ID names what the user approves.
+            case .createWorktree(var creation):
+                creation.operationID = nil
+                request = .createWorktree(creation)
+            case .agent(var control):
+                control.operationID = nil
+                request = .agent(control)
+            default: request = message
+            }
+        }
+    }
+
+    @TaskLocal private static var approvalSubject: ApprovalSubject?
 
     struct PaneBinding: Equatable {
         let slot: PaneSlotID
@@ -430,20 +499,22 @@ final class SocketRequestRouter {
             self.slot = slot
             session = tree.paneSessions[slot]
         }
+
+        var approvalTarget: String { "\(slot.id.uuidString) \(session.map { ZmxLauncher.sessionName(for: $0) } ?? "")" }
     }
 
-    private static func hostDescription(_ device: RemoteDeviceID, label: String?) -> String {
+    private static func hostDescription(_ device: RemoteDeviceID, label: String?) -> ApprovalText {
         guard let label, label != device.value else { return quoted(device.value) }
         return "\(quoted(label)) (\(quoted(device.value)))"
     }
 
-    private func fileHostDescription(_ host: RemoteMacConnectionSummary.ID) -> String {
+    private func fileHostDescription(_ host: RemoteMacConnectionSummary.ID) -> ApprovalText {
         let saved = remoteMacsModel.savedRemoteMacs.first { $0.id == host.deviceID && $0.fingerprint == host.fingerprint }
         return Self.hostDescription(host.deviceID, label: saved?.label)
     }
 
     private func authorizeSocketAction(_ message: NotificationMessage, peer: SocketServer.RequestPeer) async -> Bool {
-        let reason: String
+        let reason: ApprovalText
         switch message {
         case let .hostFile(host, .openSource(path)):
             let destination = fileHostDescription(host)
@@ -466,12 +537,17 @@ final class SocketRequestRouter {
         case .addPane(let request):
             // Only AgentControl supplies reservations, after targeted add/resume passed the wire gate.
             if request.managedAgent != nil { return SocketServer.requestIsActive() }
-            let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the default shell", prompt: request.agentPrompt)
-            return await authorizeSocketWorktree(request.path, peer: peer, reason: "Open a pane in \(Self.quoted(request.path)) with \(detail).")
+            func reason() -> ApprovalText {
+                let detail = Self.launchDetail(command: request.command, runtime: request.agentRuntime?.rawValue ?? "the default shell", prompt: request.agentPrompt)
+                return "Open a pane in \(Self.quoted(request.path)) with \(detail)."
+            }
+            return await authorizeSocketWorktree(request.path, peer: peer, reason: reason())
         case .sendPane(let path, let index, let text, let enter):
             if Self.authorizedAttentionSendPath == path { return SocketServer.requestIsActive() }
-            let action = "Send \(Self.quoted(text)) to pane \(index) in \(Self.quoted(path))\(enter ? " and press Enter" : "")."
-            return await authorizeSocketWorktree(path, peer: peer, reason: action)
+            let pane = PaneBinding(tree: state.worktree(forPath: path), index: index)
+            return await authorizeSocketWorktree(path, peer: peer,
+                reason: "Send \(Self.quoted(text)) to pane \(index) in \(Self.quoted(path))\(enter ? " and press Enter" : "").",
+                target: pane?.approvalTarget)
         default: return true
         }
         return await requestHostConfirmation(reason)

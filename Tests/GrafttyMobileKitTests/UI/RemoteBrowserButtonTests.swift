@@ -640,7 +640,7 @@ struct RemoteBrowserButtonTests {
     }
 
     private struct BrowserUnlockAuthenticator: BiometricAuthenticator {
-        func authenticate() async -> Result<Void, Error> { .success(()) }
+        func authenticate(reason: String) async -> Result<Void, Error> { .success(()) }
     }
 
     @Test("@spec IMAGE-2.4: When a mobile preview request arrives for the focused owning pane, the application shall automatically present the file preview once and retain a Preview action for manual reopening after dismissal.", .timeLimit(.minutes(1)))
