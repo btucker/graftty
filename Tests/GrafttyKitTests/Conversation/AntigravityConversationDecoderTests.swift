@@ -365,6 +365,7 @@ struct AntigravityConversationDecoderTests {
         let other = ask([:], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
         #expect(other?.command == "ls && make")
         #expect(other?.sessionRule == "unsandboxed: ls")
+        #expect(other?.why == "Do it\nunsandboxed: ls")
         let unclear = ask(["CommandLine": "ls"], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
         #expect(unclear?.answerableInChat == false)
         #expect(unclear?.why == "Do it\nunsandboxed: ls")

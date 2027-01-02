@@ -27,7 +27,7 @@ struct AntigravityConversationAsk {
                 let runs = Self.command(arguments["CommandLine"], command), rule = action == "command" ? target : "\(action): \(target)"
                 let facts = [about, Self.isTrue(arguments["BypassSandbox"]) ? "This runs outside the sandbox." : nil,
                              Self.isTrue(arguments["IsDaemon"]) ? "This keeps running in the background." : nil,
-                             runs == nil ? (action == "command" ? "command: \(target)" : rule) : nil]
+                             runs == nil || action != "command" ? "\(action): \(target)" : nil]
                 ask = .init(kind: .approval, why: Self.joined(facts + Self.described(arguments.filter { !Self.isUnderstood($0.key, $0.value) })),
                             command: runs, folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : rule,
                             answerableInChat: runs != nil && !target.isEmpty && !action.isEmpty)

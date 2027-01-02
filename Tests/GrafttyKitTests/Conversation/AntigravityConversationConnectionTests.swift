@@ -56,6 +56,9 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     func give(_ step: JSON, asDetailOf index: Int) { lock.withLock { details[index] = step } }
     /// A long conversation: the first message has only its end.
     func hideStart() { lock.withLock { hidesStart = true } }
+    func message(withSteps count: Int) -> Data {
+        Self.data(["update": ["trajectoryId": trajectory, "mainTrajectoryUpdate": ["stepsUpdate": ["indices": [Int](), "steps": [JSON](), "totalLength": count] as JSON]] as JSON])
+    }
 
     func quit() {
         lock.withLock { isRunning = false }
@@ -181,6 +184,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
         lock.withLock {
             calls.append((method, Self.object(body)))
             guard isRunning else { return continuation.finish(throwing: URLError(.cannotConnectToHost)) }
+            if let error = errors[method] { return continuation.finish(throwing: error) }
             streams.append(continuation)
             let shown = hidesStart ? Array(steps.indices.dropFirst(1)) : Array(steps.indices)
             var first = stepsUpdate(shown)
@@ -1239,9 +1243,85 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
-    private func outOfSight(_ id: String, _ chat: Watcher) async -> Bool {
+    private func withWaitingSubagent(grace: Duration, _ body: (ScriptedAntigravity, Watcher) async throws -> Void) async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy, grace: grace)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            try await body(runner, chat)
+        }
+    }
+
+    @Test func anAnswerWaitsAsSoonAsAConversationGoesBack() async throws {
+        try await withWaitingSubagent(grace: .milliseconds(10)) { runner, chat in
+            #expect(await !chat.connection.receive(runner.message(withSteps: 0), isFirst: false, from: "runner"))
+            #expect(await chat.answer("s:0-ask", .accept) == .refused("Antigravity is not responding. Try again."))
+            #expect(runner.sent("HandleCascadeUserInteraction").isEmpty)
+        }
+    }
+
+    @Test func anAnswerWaitsUntilTheWholeConversationIsRead() async throws {
+        try await withWaitingSubagent(grace: .milliseconds(50)) { runner, chat in
+            let steps = "GetCascadeTrajectorySteps"
+            runner.hideStart()
+            runner.fail(steps, URLError(.timedOut))
+            runner.disconnect()
+            #expect(await eventually { !runner.sent(steps).isEmpty })
+            #expect(await chat.answer("s:0-ask", .accept) == .refused("Antigravity is not responding. Try again."))
+            #expect(runner.sent("HandleCascadeUserInteraction").isEmpty)
+            runner.fail(steps, nil)
+            #expect(await outOfSight("runner", chat, is: false))
+            #expect(await chat.answer("s:0-ask", .accept) == .accepted)
+        }
+    }
+
+    @Test func anAnswerArrivesSoonAfterAntigravityIsBack() async throws {
+        try await withWaitingSubagent(grace: .milliseconds(100)) { runner, chat in
+            runner.quit()
+            #expect(await eventually { runner.sent("StreamAgentStateUpdates").count == 5 })
+            runner.comeBack()
+            #expect(await chat.answer("s:0-ask", .accept) == .accepted)
+        }
+    }
+
+    @Test func aSubagentThatIsGoneNoLongerAsks() async throws {
+        try await withWaitingSubagent(grace: .milliseconds(10)) { runner, chat in
+            runner.fail("StreamAgentStateUpdates", AntigravityRPCError.streamEnded("not_found: trajectory not found"))
+            runner.disconnect()
+            #expect(await eventually { chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: false)) })
+            #expect(chat.ask("s:0-ask")?.state == .interrupted)
+            #expect(runner.sent("StreamAgentStateUpdates").count == 4)
+        }
+    }
+
+    @Test func twoSubagentsOfTheSameStepStayApart() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), first = ScriptedAntigravity(trajectory: "a"), second = ScriptedAntigravity(trajectory: "b")
+            let chat = try await join(agy)
+            agy.serve("first", first)
+            agy.serve("second", second)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            first.says("Working.")
+            runner.startSubagent("first", "First", first)
+            #expect(await eventually { first.sent("StreamAgentStateUpdates").count == 1 })
+            let task = chat.full("s:0-agent-0")
+            runner.rewind(to: 0)
+            second.says("Working.")
+            runner.startSubagent("second", "Second", second)
+            #expect(await eventually { second.sent("StreamAgentStateUpdates").count == 1 && chat.full("s:0-agent-0") != task })
+            let other = chat.full("s:0-agent-0")
+            first.becomeIdle()
+            #expect(await eventually { chat.record(task)?.body == .task(.init(name: "First", isRunning: false)) })
+            #expect(chat.record(other)?.body == .task(.init(name: "Second", isRunning: true)))
+        }
+    }
+
+    private func outOfSight(_ id: String, _ chat: Watcher, is expected: Bool = true) async -> Bool {
         for _ in 0..<600 {
-            if await chat.connection.conversationsOutOfSight.contains(id) { return true }
+            if await chat.connection.conversationsOutOfSight.contains(id) == expected { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
         return false

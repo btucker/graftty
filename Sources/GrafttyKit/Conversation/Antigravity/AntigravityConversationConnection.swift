@@ -151,7 +151,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         guard id != conversationID, subagentsBeingRead.insert(id).inserted else { return }
         subagents[id] = subagents[id] ?? subagent
         subagentReaders.append(Task { [weak self] in
-            var emptyReads = 0
+            var emptyReads = 0, refusals = 0
             repeat {
                 guard let messages = try? await self?.updates(of: id) else { return }
                 var isFirst = true
@@ -159,21 +159,20 @@ public actor AntigravityConversationConnection: ConversationConnection {
                     for try await message in messages {
                         guard await self?.receive(message, isFirst: isFirst, from: id) == true else { break }
                         isFirst = false
-                        emptyReads = 0
+                        (emptyReads, refusals) = (0, 0)
                     }
-                } catch {}
+                } catch AntigravityRPCError.streamEnded(let words) where words.hasPrefix("not_found") { refusals += 1 } catch {}
                 if isFirst { emptyReads += 1 }
-            } while await self?.hasMoreToRead(of: id, emptyReads: emptyReads) == true
+            } while await self?.hasMoreToRead(of: id, emptyReads: emptyReads, isGone: refusals == 3) == true
         })
     }
 
     /// False when what Chat shows of the subagent is no longer true.
-    private func receive(_ message: Data, isFirst: Bool, from id: String) async -> Bool {
-        let history = isFirst ? await history(before: message, of: id) ?? [] : []
-        guard case .live = phase, var subagent = subagents[id] else { return false }
+    func receive(_ message: Data, isFirst: Bool, from id: String) async -> Bool {
+        guard let history = isFirst ? await history(before: message, of: id) : [], case .live = phase, var subagent = subagents[id] else { return false }
         let events = subagent.decode(message, history: history), started = subagent.takeSubagentsToFollow()
         subagents[id] = subagent
-        if !subagent.decoder.hasMoved { conversationsOutOfSight.remove(id) }
+        if subagent.decoder.hasMoved { conversationsOutOfSight.insert(id) } else { conversationsOutOfSight.remove(id) }
         emit(events)
         emit(setSubagent(id, isRunning: !subagent.decoder.isFullyIdle))
         started.forEach(follow)
@@ -187,14 +186,14 @@ public actor AntigravityConversationConnection: ConversationConnection {
         return subagents[parent]?.setSubagent(id, isRunning: isRunning) ?? []
     }
 
-    private func hasMoreToRead(of id: String, emptyReads: Int) async -> Bool {
+    private func hasMoreToRead(of id: String, emptyReads: Int, isGone: Bool) async -> Bool {
         guard case .live = phase, let subagent = subagents[id] else { return false }
         conversationsOutOfSight.insert(id)
         if subagent.decoder.hasMoved {
             emit(subagents[id]?.startOver() ?? [])
             return true
         }
-        try? await Task.sleep(for: grace * (1 << min(emptyReads, 4)))
+        if isGone { emit(setSubagent(id, isRunning: false)) } else { try? await Task.sleep(for: emptyReads > 1 ? grace * 2 : grace) }
         guard case .live = phase else { return false }
         if decoder.runsSubagent(id) || subagents.values.contains(where: { $0.decoder.runsSubagent(id) }) { return true }
         emit((subagents[id]?.interruptRequests() ?? []) + (subagents[id]?.stopWork() ?? []))

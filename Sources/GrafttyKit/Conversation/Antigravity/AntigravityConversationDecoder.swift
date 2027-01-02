@@ -32,10 +32,11 @@ struct AntigravityConversationDecoder {
     }
 
     private struct Subagent {
-        let firstTaskID: String
+        let taskName: String
+        let version: String
         let follower: AntigravitySubagent
         var runs = 1
-        var taskID: String { runs == 1 ? firstTaskID : "\(firstTaskID)-\(runs)" }
+        var taskID: String { taskName + (runs == 1 ? "" : "-\(runs)") + version }
     }
 
     private(set) var trajectoryID: String?
@@ -452,9 +453,9 @@ struct AntigravityConversationDecoder {
         let started = step["invokeSubagent"] as? JSON ?? [:]
         return zip(started["subagents"] as? [JSON] ?? [], started["results"] as? [JSON] ?? []).enumerated().flatMap { position, pair -> [ConversationEvent] in
             guard let id = pair.1["conversationId"] as? String, subagents[id] == nil else { return [] }
-            let name = (pair.0["role"] ?? pair.0["typeName"]) as? String ?? "Agent", task = place.record(.task(.init(name: name, isRunning: true)), suffix: "-agent-\(position)")
+            let name = (pair.0["role"] ?? pair.0["typeName"]) as? String ?? "Agent", task = place.record(.task(.init(name: name, isRunning: true)), suffix: "-agent-\(position)" + place.version)
             let follower = AntigravitySubagent(conversationID: id, name: name, causeID: place.id, turnID: place.turnID)
-            subagents[id] = .init(firstTaskID: task.id, follower: follower)
+            subagents[id] = .init(taskName: place.id + "-agent-\(position)", version: place.version, follower: follower)
             subagentsToFollow.append(follower)
             return show(task)
         }
