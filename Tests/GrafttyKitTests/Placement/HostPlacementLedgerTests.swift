@@ -66,6 +66,25 @@ struct HostPlacementLedgerTests {
         }
     }
 
+    @Test("@spec GIT-2.24: When the application accepts a request to open a project in a Dev Container, the application shall treat the project as used with a Dev Container from then on, including after the host restarts and after the worktree is deleted.",
+          arguments: [true, false])
+    func remembersProjectsUsedWithADevContainer(container: Bool) throws {
+        let url = file(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let project = "/project-" + UUID().uuidString
+        let intent = HostPlacementIntent(repositoryID: project, worktreeName: "task", branchName: "task", demand: demand,
+                                         devContainer: container ? .init() : nil)
+        var sample = sample()
+        sample.diskPath = project
+        let projects = DevContainerProjects()
+        _ = try HostPlacementLedger(fileURL: url, containerProjects: projects)
+            .admit(operationID: UUID(), owner: owner(), intent: intent, sample: sample, at: now)
+        #expect(projects.contains(project) == container)
+        try HostPlacementLedger(fileURL: url).releaseDeletedWorktree(intent.worktreePath)
+        let restarted = DevContainerProjects()
+        _ = try HostPlacementLedger(fileURL: url, containerProjects: restarted)
+        #expect(restarted.contains(project) == container)
+    }
+
     @Test func drainPersistenceFailureStillRejectsAdmissionInMemory() throws {
         let url = file(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let ledger = try HostPlacementLedger(fileURL: url)
