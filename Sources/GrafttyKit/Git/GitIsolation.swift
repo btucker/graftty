@@ -31,6 +31,21 @@ enum GitIsolation {
         return Array(args[...index]) + ["--stdin"] + Array(args[(index + 1)...])
     }
 
+    /// A submodule has its own configuration, and Git runs its filters to see whether its files changed.
+    static func ignoringSubmoduleFiles(_ args: [String]) -> [String] {
+        guard let index = commandIndex(args), ["diff", "status"].contains(args[index]) else { return args }
+        return Array(args[...index]) + ["--ignore-submodules=dirty"] + Array(args[(index + 1)...])
+    }
+
+    /// The project at `directory` when Git must use a clean copy of its settings. Commands that read or change settings, or
+    /// that report the repository's location, need the project's own directory. They run none of its programs.
+    static func containerCheckout(for args: [String], at directory: String) -> DevContainerProjects.Checkout? {
+        guard let index = commandIndex(args), !["config", "remote"].contains(args[index]),
+              !(args[index] == "worktree" && ["list", "prune", "repair"].contains(args.dropFirst(index + 1).first)),
+              !(args[index] == "rev-parse" && args.contains { ["--git-common-dir", "--git-path"].contains($0) }) else { return nil }
+        return DevContainerProjects.shared.checkout(at: directory)
+    }
+
     private static func commandIndex(_ args: [String]) -> Int? {
         var index = 0
         while index < args.count, ["-c", "--no-optional-locks"].contains(args[index]) { index += args[index] == "-c" ? 2 : 1 }
@@ -50,6 +65,9 @@ enum GitIsolation {
             // Git ignores `core.gitProxy` when this variable exists.
             "GIT_PROXY_COMMAND": inherited["GIT_PROXY_COMMAND"] ?? "",
         ]
+        if let checkout = containerCheckout(for: args, at: directory) {
+            environment["GIT_COMMON_DIR"] = try await CleanGitDirectories.shared.path(for: checkout, using: runner, timeout: timeout)
+        }
         // Any command can fetch missing objects, and Git then takes the upload-pack command from the repository.
         // A remote on this computer runs that command here. A command may therefore use such a remote or
         // fetch missing objects, but not both. Either choice is safe if the repository changes meanwhile.

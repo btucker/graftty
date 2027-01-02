@@ -310,4 +310,134 @@ struct GitConfigurationIsolationTests {
         _ = try await GitRunner.run(args: args, at: slow.root.path, timeout: .seconds(20), using: slow.runner)
         #expect(slow.commandStarted)
     }
+
+    enum ContainerRoute: String, CaseIterable { case statusFilter, checkoutFilter, mergeDriver, hook, redirectedWorktree }
+
+    @Test("@spec GIT-2.21: While a project has been used with a Dev Container, when the application runs Git in it, the application shall not run a content filter, merge driver or hook that the project's Git configuration names, or follow a working directory that it names.",
+          .timeLimit(.minutes(1)), arguments: ContainerRoute.allCases)
+    func containerProjectRunsNothingItsConfigurationNames(_ route: ContainerRoute) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        let worktree = fixture.repository + "/.worktrees/topic"
+        func attributes(_ text: String) throws {
+            try Data(("* " + text + "\n").utf8).write(to: URL(fileURLWithPath: fixture.repository + "/.git/info/attributes"))
+        }
+        func markFirstFileChanged() throws {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)],
+                                                  ofItemAtPath: fixture.repository + "/first")
+        }
+        switch route {
+        case .statusFilter:
+            try await fixture.configure([("filter.theirs.clean", fixture.command + "; cat")])
+            try attributes("filter=theirs")
+            try markFirstFileChanged()
+            #expect(try await GitRunner.run(args: WorktreeGitStatus.porcelainStatusArgs, at: fixture.repository).isEmpty)
+        case .checkoutFilter:
+            try await fixture.configure([("filter.theirs.smudge", fixture.command + "; cat")])
+            try attributes("filter=theirs")
+            try await GitWorktreeAdd.add(repoPath: fixture.repository, worktreePath: worktree, branch: .createNew(name: "topic"), startPoint: nil)
+            #expect(try String(contentsOfFile: worktree + "/first", encoding: .utf8) == "first")
+        case .mergeDriver:
+            try await fixture.git(["checkout", "-q", "-b", "topic"], at: fixture.repository)
+            try await fixture.commit("first", content: "theirs", at: fixture.repository)
+            try await fixture.git(["checkout", "-q", "main"], at: fixture.repository)
+            try await fixture.commit("first", content: "ours", at: fixture.repository)
+            try await fixture.configure([("user.name", "Fixture"), ("user.email", "test@example.invalid"),
+                                         ("merge.theirs.driver", fixture.command)])
+            try attributes("merge=theirs")
+            let output = try await GitRunner.captureAll(args: ["merge", "--no-edit", "topic"], at: fixture.repository)
+            #expect(output.stdout.contains("CONFLICT"), "\(output)")
+        case .hook:
+            try await fixture.configure([("hook.theirs.command", fixture.command), ("hook.theirs.event", "reference-transaction")])
+            _ = try await GitRunner.run(args: ["update-ref", "refs/heads/topic", "HEAD"], at: fixture.repository)
+        case .redirectedWorktree:
+            try await fixture.configure([("core.worktree", fixture.source)])
+            let root = try await GitRunner.run(args: ["rev-parse", "--show-toplevel"], at: fixture.repository)
+            #expect(CanonicalPath.canonicalize(root.trimmingCharacters(in: .whitespacesAndNewlines))
+                == CanonicalPath.canonicalize(fixture.repository))
+        }
+        #expect(!fixture.commandRan)
+    }
+
+    @Test("@spec GIT-2.22: While a project has never been used with a Dev Container, when the application runs Git in it, the application shall apply the content filters that the project's Git configuration names.", .timeLimit(.minutes(1)))
+    func otherProjectsKeepTheirFilters() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.configure([("filter.ours.smudge", fixture.command + "; cat")])
+        try Data("* filter=ours\n".utf8).write(to: URL(fileURLWithPath: fixture.repository + "/.git/info/attributes"))
+        try await GitWorktreeAdd.add(repoPath: fixture.repository, worktreePath: fixture.repository + "/.worktrees/topic",
+                                     branch: .createNew(name: "topic"), startPoint: nil)
+        #expect(fixture.commandRan)
+    }
+
+    @Test("@spec GIT-2.23: When the application creates a worktree in a project that has been used with a Dev Container, the application shall save the new branch's upstream in the project's own Git configuration.",
+          .timeLimit(.minutes(1)), arguments: [true, false])
+    func containerProjectKeepsNewBranchTracking(relativePaths: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        let worktree = fixture.repository + "/.worktrees/topic"
+        try await GitWorktreeAdd.add(repoPath: fixture.repository, worktreePath: worktree, branch: .createNew(name: "topic"),
+                                     startPoint: "origin/main", relativePaths: relativePaths)
+        #expect(try await fixture.git(["rev-parse", "--abbrev-ref", "topic@{upstream}"], at: worktree) == "origin/main")
+        let link = try String(contentsOfFile: worktree + "/.git", encoding: .utf8)
+        #expect(link.hasPrefix("gitdir: ../") == relativePaths, "\(link)")
+    }
+
+    @Test("@spec GIT-2.25: While a project has been used with a Dev Container, when the application reads the project's Git status or differences, the application shall not run a content filter that a submodule's Git configuration names.", .timeLimit(.minutes(1)))
+    func containerProjectRunsNoSubmoduleFilter() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        try await fixture.git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", fixture.upstream, "library"], at: fixture.repository)
+        try await fixture.git(["commit", "-q", "-m", "library"], at: fixture.repository)
+        let library = fixture.repository + "/library"
+        try await fixture.git(["config", "filter.theirs.clean", fixture.command + "; cat"], at: library)
+        try FileManager.default.createDirectory(atPath: fixture.repository + "/.git/modules/library/info", withIntermediateDirectories: true)
+        try Data("* filter=theirs\n".utf8).write(to: URL(fileURLWithPath: fixture.repository + "/.git/modules/library/info/attributes"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: library + "/first")
+        for args in [WorktreeGitStatus.porcelainStatusArgs, ["diff", "--shortstat", "HEAD"]] {
+            _ = try await GitRunner.run(args: args, at: fixture.repository)
+        }
+        #expect(!fixture.commandRan)
+    }
+
+    /// Git takes the main checkout's location from the folder that holds its settings.
+    @Test(.timeLimit(.minutes(1)))
+    func containerProjectReportsItsOwnLocation() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        let listed = try await GitWorktreeDiscovery.discover(repoPath: fixture.repository)
+        #expect(listed.map { CanonicalPath.canonicalize($0.path) } == [CanonicalPath.canonicalize(fixture.repository)])
+        let common = try await GitRunner.run(args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: fixture.repository)
+        #expect(CanonicalPath.canonicalize(common.trimmingCharacters(in: .newlines)) == CanonicalPath.canonicalize(fixture.repository + "/.git"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cleanCopyKeepsSettingsThatRunNothing() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        let name = #"A "quoted" \ name # not a comment"#
+        let worktree = fixture.repository + "/.worktrees/a"
+        try await fixture.git(["worktree", "add", "-q", worktree], at: fixture.repository)
+        try await fixture.configure([("user.name", name), ("branch.a.b\"c.remote", "origin"), ("core.pager", "theirs"), ("http.saveCookies", "true")])
+        // The link that a container can rewrite does not decide which settings apply.
+        try Data("gitdir: \(fixture.source)/.git\n".utf8).write(to: URL(fileURLWithPath: worktree + "/.git"))
+        for directory in [fixture.repository, worktree] {
+            let checkout = try #require(DevContainerProjects.shared.checkout(at: directory))
+            let copy = try await CleanGitDirectory.make(for: checkout, using: CLIRunner(), timeout: nil)
+            defer { copy.remove() }
+            func value(_ key: String) async throws -> String {
+                try await CLIRunner().capture(command: "git", args: ["config", "--file", copy.url.path + "/config", "--get", key], at: "/").stdout
+            }
+            #expect(try await value("user.name") == name + "\n")
+            #expect(try await value("branch.a.b\"c.remote") == "origin\n")
+            #expect(try await value("remote.origin.url") == fixture.upstream + "\n")
+            #expect(try await value("core.pager").isEmpty)
+            #expect(try await value("http.saveCookies").isEmpty)
+        }
+    }
 }
