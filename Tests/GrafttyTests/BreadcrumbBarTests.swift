@@ -301,7 +301,7 @@ struct BreadcrumbBarTests {
             let roomy = try await stage.show(fullBar(identity: identity, worktreePath: path), sidebarHidden: true, width: 1400)
             let whole = try (controls + ["header.pr"]).map { try #require(roomy[$0]).width }
             let holdings: [(showsPR: Bool, ports: [UInt16])] = [(true, [5173, 8080]), (true, [5173]), (true, []), (false, [5173, 8080]), (false, [5173])]
-            for (holding, web) in holdings.flatMap({ [($0, nil), ($0, .temporary)] }) as [((showsPR: Bool, ports: [UInt16]), WebServerController.Activity?)] {
+            for (holding, web) in holdings.flatMap({ [($0, nil), ($0, .lan)] }) as [((showsPR: Bool, ports: [UInt16]), WebServerController.Activity?)] {
                 let (showsPR, ports) = holding
                 let state = "\(identity) PR \(showsPR) ports \(ports) preview \(path == withPreview) web \(web != nil)"
                 let shown = try await stage.show(fullBar(identity: identity, ports: ports, showsPR: showsPR, worktreePath: path, webActivity: web), sidebarHidden: true, width: web == nil ? 480 : 520)
@@ -456,11 +456,11 @@ struct BreadcrumbBarTests {
     func webActivityLeavesTheHeaderItsRoom(sidebarHidden: Bool) async throws {
         let stage = Stage(self), window = stage.window
         defer { stage.close() }
-        let wholeName = try #require(try await stage.show(fullBar(webActivity: .temporary), sidebarHidden: sidebarHidden, width: 1400)["Recent worktrees"]).width
+        let wholeName = try #require(try await stage.show(fullBar(webActivity: .lan), sidebarHidden: sidebarHidden, width: 1400)["Recent worktrees"]).width
         for width in [480.0, 560, 900, 1200] {
             for path in ["/repo/.worktrees/parser", try worktreeWithPreview()] {
                 var flips = 0
-                let shown = try await stage.show(fullBar(worktreePath: path, webActivity: .temporary, flip: { flips += 1 }), sidebarHidden: sidebarHidden, width: width)
+                let shown = try await stage.show(fullBar(worktreePath: path, webActivity: .lan, flip: { flips += 1 }), sidebarHidden: sidebarHidden, width: width)
                 let web = try #require(shown["header.web"]), toggle = try #require(shown["workspace.agentView.switch"])
                 let sidebar = try #require(shown["worktree.context.open"]), name = try #require(shown["Recent worktrees"])
                 let chips = (["header.pr", "header.chips.folded"] + Self.portLabels).compactMap { shown[$0] }
@@ -480,7 +480,7 @@ struct BreadcrumbBarTests {
     func resizingDoesNotRebuildTheHeader(width: Double, showsWebActivity: Bool) async throws {
         let stage = Stage(self)
         defer { stage.close() }
-        let bar = fullBar(worktreePath: try worktreeWithPreview(), webActivity: showsWebActivity ? .temporary : nil)
+        let bar = fullBar(worktreePath: try worktreeWithPreview(), webActivity: showsWebActivity ? .lan : nil)
         var shown = try await stage.show(bar, width: width)
         /// Resizes in one pass. Nothing else can build a header meanwhile.
         func work(at width: CGFloat) -> (built: [HeaderForm.Piece], measured: [HeaderForm.Piece]) {
