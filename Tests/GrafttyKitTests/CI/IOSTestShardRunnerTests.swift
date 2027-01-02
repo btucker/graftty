@@ -269,7 +269,9 @@ struct IOSTestShardRunnerTests {
         let log = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
 
-        let bundles = try String(contentsOf: state.appendingPathComponent("result-bundles"), encoding: .utf8)
+        let recordedBundles = state.appendingPathComponent("result-bundles")
+        try #require(fileManager.fileExists(atPath: recordedBundles.path), "The runner never started xcodebuild:\n\(log)")
+        let bundles = try String(contentsOf: recordedBundles, encoding: .utf8)
             .split(separator: "\n").map { root.appendingPathComponent(String($0)) }
         return FixtureResult(
             exitCode: process.terminationStatus,
@@ -291,12 +293,14 @@ struct IOSTestShardRunnerTests {
         )
     }
 
+    /// Install from a child process so parallel tests cannot inherit a writable
+    /// descriptor for the executable and cause ETXTBSY on Linux.
     private func writeExecutable(to url: URL, contents: String) throws {
-        try contents.write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755],
-            ofItemAtPath: url.path
-        )
+        let source = url.appendingPathExtension("source")
+        try contents.write(to: source, atomically: true, encoding: .utf8)
+        let install = try Process.run(URL(fileURLWithPath: "/usr/bin/install"), arguments: ["-m", "755", source.path, url.path])
+        install.waitUntilExit()
+        try #require(install.terminationStatus == 0)
     }
 
     private func integer(at url: URL) throws -> Int {
