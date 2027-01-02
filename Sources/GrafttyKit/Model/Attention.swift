@@ -33,6 +33,12 @@ public struct Attention: Codable, Sendable, Equatable {
     /// Stands for the calls that Codex's app server reports without naming them.
     static let codexServerCall = "codex-app-server"
 
+    private static let chatCallPrefix = "chat:"
+    /// Stands for a request that a Claude in Chat made to its helper.
+    static func chatCall(_ requestID: String) -> String { chatCallPrefix + requestID }
+
+    var chatCalls: [String] { openCalls.compactMap(\.toolCall).filter { $0.hasPrefix(Self.chatCallPrefix) } }
+
     func waits(forCall toolCall: String) -> Bool { openCalls.contains { $0.toolCall == toolCall } }
 
     private var openCalls: [PromptCall] {
@@ -88,7 +94,8 @@ public struct Attention: Codable, Sendable, Equatable {
             let remaining = calls.filter { call in
                 guard call.askedAt <= date else { return true }
                 switch end {
-                case .all: return false
+                case .processEnded: return false
+                case .all: return call.toolCall?.hasPrefix(Self.chatCallPrefix) == true
                 case .toolCall(let toolCall): return call.toolCall != toolCall || call.waitForBatch == true
                 }
             }

@@ -176,6 +176,10 @@ public actor ChatHelper {
         }
         // From here to the end nothing waits, so the app finds a helper that is complete.
         try listen()
+        if let pane = configuration.environment["ZMX_SESSION"], let process = ChatHelperClaude.Identity(pid: getpid()) {
+            try? ChatHelperRecord(paneSessionName: pane, process: process)
+                .write(to: configuration.stateDirectory, sessionID: configuration.sessionID)
+        }
         catchUp()
         for event in log.endingOpenWork(.cutOff) { emit(event) }
         for message in queue.messages where message.state == .held || message.state == .uncertain { report(message) }
@@ -198,6 +202,7 @@ public actor ChatHelper {
         }
         if let claude = running?.claude { await claude.end(patience: configuration.patience.toEnd) }
         while running != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        if lock != nil { ChatHelperRecord.remove(from: configuration.stateDirectory, sessionID: configuration.sessionID) }
         lock = nil
     }
 

@@ -213,7 +213,7 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
             changed = endPrompts(.all, ownedBy: sessionKey, at: date)
         case .processEnded(let date):
             changed = updateAttention {
-                $0.ending(.all, of: { item in
+                $0.ending(.processEnded, of: { item in
                     item.providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: sessionKey) } == true
                 }, at: date)
             }
@@ -271,6 +271,28 @@ public struct WorktreeEntry: Codable, Sendable, Identifiable, Equatable {
         paneAttention[pane] = shownLeft
         dismissedPrompts?[pane] = dismissedLeft
         return true
+    }
+
+    mutating func endChatRequests(where isOver: (_ owner: String, _ call: String) -> Bool) -> Bool {
+        updateAttention { attention in
+            attention.openItems.reduce(Optional(attention)) { left, item in
+                guard let owner = item.providerSessionKey else { return left }
+                return item.chatCalls.filter { isOver(owner, $0) }.reduce(left) {
+                    $0?.ending(.toolCall($1), of: { $0.providerSessionKey == owner }, at: .distantFuture)
+                }
+            }
+        }
+    }
+
+    /// Claude runs a request's hook before it asks the helper.
+    private static let chatHookSettles: TimeInterval = 5
+
+    mutating func endHookPromptsInChat(ownedBy sessionKey: String, readAt: Date) -> Bool {
+        updateAttention {
+            $0.ending(.all, of: { item in
+                item.providerSessionKey.map { AgentHookAttentionIdentity.isOwned($0, bySession: sessionKey) } == true
+            }, at: readAt - Self.chatHookSettles)
+        }
     }
 
     private mutating func rememberDismissed(_ attention: Attention, in pane: PaneSlotID) {

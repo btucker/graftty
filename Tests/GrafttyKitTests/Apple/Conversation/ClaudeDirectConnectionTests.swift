@@ -381,7 +381,7 @@ struct ClaudeDirectConnectionTests {
 }
 
 /// Opens links to a helper, or to nobody when the test replies itself.
-private final class Links: @unchecked Sendable {
+final class Links: @unchecked Sendable {
     private let helper: ChatHelper?
     private let lock = NSLock()
     private var ends: [(requests: AsyncStream<Data>.Continuation, lines: AsyncStream<Data>.Continuation)] = []

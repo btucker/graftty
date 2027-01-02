@@ -440,7 +440,7 @@ public extension AppState {
     /// EnterWorktree change. Its subagents' prompts stay in the worktree where
     /// the session started, so only the session or pane finds them.
     @discardableResult
-    private mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
+    mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
         var changed = false
         for repo in repos.indices {
             for index in repos[repo].worktrees.indices {

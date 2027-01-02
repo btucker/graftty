@@ -6646,6 +6646,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
+**CHAT-2.50** When a Claude in Chat waits for an answer to a question, a plan or an approval, the application shall show the request once in Needs Attention until the request is no longer open.
+
+**CHAT-2.51** When Graftty starts again while a Claude in Chat still waits for an answer, the application shall show the request and shall not notify the user of it a second time.
+
+**CHAT-2.52** When a hook and the helper report the same request of a Claude in Chat, the application shall show one item and notify the user once.
+
+**CHAT-2.53** When Claude moves to its terminal, the application shall remove the requests that Claude made in Chat and keep the ones that it makes in the terminal.
+
+**CHAT-2.54** When the helper of a Claude in Chat ends, the application shall remove the requests that the helper reported.
+
+**CHAT-2.55** While a helper runs, the application shall know the pane of its Claude and every request that Claude waits for, also while no Chat is open.
+
+**CHAT-2.56** If a helper runs but does not answer, then the application shall keep the requests that it reported.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
