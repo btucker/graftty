@@ -9,6 +9,16 @@ public enum RemoteWorktreeRequest: Codable, Sendable, Equatable {
     case createWithSelection(RemoteWorktreeCreation, AgentLaunchSelection)
     case status(operationID: String)
 
+    public static func statusCommand(operationID: String, target: String?) -> String {
+        let remote = target.map { " --remote " + WorktreeAgentLaunchCommand.shellLiteral($0) } ?? ""
+        return "graftty worktree status \(WorktreeAgentLaunchCommand.shellLiteral(operationID))\(remote)"
+    }
+
+    public static func recoveryAdvice(operationID: String, target: String) -> String {
+        let command = statusCommand(operationID: operationID, target: target)
+        return "Do not launch again. Once connected, check with \(command)"
+    }
+
     public var selection: AgentLaunchSelection? {
         if case .createWithSelection(_, let selection) = self { return selection }
         return nil

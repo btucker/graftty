@@ -1042,7 +1042,7 @@ struct SocketRouterCharacterizationTests {
         #expect(await router.paneDispatch(.reconnectRemoteClient(target: "mac"), box)
             == .error("Unknown or disconnected viewing Mac 'mac'. Connected clients: none"))
         #expect(await router.paneDispatch(Self.remoteWorktreeStatus, box)
-            == .error("Unknown or disconnected Mac 'mac'. Connected Macs: none"))
+            == .error("Unknown or disconnected host 'mac'. Connected hosts: none"))
         #expect(await router.paneDispatch(
             .teamReply(callerWorktree: Self.worktreePath, messageID: "m", text: "t", priority: .normal), box
         ) == .error("This request is not handled by the Mac app"))
@@ -1055,7 +1055,7 @@ struct SocketRouterCharacterizationTests {
         #expect(await router.route(.reconnectRemoteClient(target: "mac"), box)
             == .error("Unknown or disconnected viewing Mac 'mac'. Connected clients: none"))
         #expect(await router.route(Self.remoteWorktreeStatus, box)
-            == .error("Unknown or disconnected Mac 'mac'. Connected Macs: none"))
+            == .error("Unknown or disconnected host 'mac'. Connected hosts: none"))
         // The shared core's reply handler rejects an unknown message.
         guard case .error(let replyError)? = await router.route(
             .teamReply(callerWorktree: Self.worktreePath, messageID: "m", text: "t", priority: .normal), box
