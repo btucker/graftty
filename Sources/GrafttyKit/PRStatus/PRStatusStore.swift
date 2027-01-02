@@ -791,6 +791,28 @@ extension PRStatusStore {
         )
     }
 
+    package func routeTransitions(
+        to dispatcher: TeamEventDispatcher,
+        repos: @escaping @MainActor () -> [RepoEntry]
+    ) {
+        onTransition = { routable, subjectWorktreePath, attrs in
+            let event = ChannelServerMessage.event(
+                type: routable.wireType,
+                attrs: attrs,
+                body: routable.defaultBody(attrs: attrs)
+            )
+            do {
+                try dispatcher.dispatchRoutableEvent(
+                    event,
+                    subjectWorktreePath: subjectWorktreePath,
+                    repos: repos()
+                )
+            } catch {
+                NSLog("[Graftty] dispatchRoutableEvent failed: %@", String(describing: error))
+            }
+        }
+    }
+
     public func start(
         ticker: PollingTickerLike,
         getRepos: @escaping @MainActor () -> [RepoEntry]

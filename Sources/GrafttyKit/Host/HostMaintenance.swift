@@ -4,6 +4,7 @@ import GrafttyProtocol
 @MainActor
 final class HostMaintenance: WorktreeMonitorDelegate {
     weak var runtime: HeadlessHostRuntime?
+    private let pollRepos: @MainActor () -> [RepoEntry]
     let handoff: AttentionFileHandoff
     let monitor = WorktreeMonitor(watchContents: true)
     var task: Task<Void, Never>?
@@ -22,7 +23,12 @@ final class HostMaintenance: WorktreeMonitorDelegate {
     init(runtime: HeadlessHostRuntime, handoff: AttentionFileHandoff) {
         self.runtime = runtime
         self.handoff = handoff
+        pollRepos = { [weak runtime] in
+            guard let runtime, !runtime.isShuttingDown else { return [] }
+            return runtime.state.repos
+        }
         monitor.delegate = self
+        runtime.prStatusStore.routeTransitions(to: runtime.controlPlatform.teamEventDispatcher, repos: pollRepos)
     }
     func start() {
         guard let runtime else { return }
@@ -100,10 +106,7 @@ final class HostMaintenance: WorktreeMonitorDelegate {
             do { try await runtime.refreshWorktree(path) } catch { dirtyWorktrees.insert(path) }
         }
         guard !Task.isCancelled else { return }
-        runtime.prStatusStore.poll { [weak runtime] in
-            guard let runtime, !runtime.isShuttingDown else { return [] }
-            return runtime.state.repos
-        }
+        runtime.prStatusStore.poll(getRepos: pollRepos)
     }
     private func refresh(_ path: String, runningOnly: Bool) async -> Bool {
         guard let runtime else { return true }

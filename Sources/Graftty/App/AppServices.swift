@@ -242,26 +242,8 @@ final class AppServices {
             directory: AppState.defaultDirectory.appendingPathComponent("git-relay"), processes: parentMCPProcesses))
         self.remoteMacAccessEnabled = Self.remoteMacAccessEnabledDefault()
 
-        // Route PRStatusStore transitions through the inbox dispatcher.
-        // `appStateProvider` is set later in startup() once @State is live;
-        // before that point the dispatch sees no repos and is a no-op.
-        self.prStatusStore.onTransition = { [weak self] routable, subjectWorktreePath, attrs in
-            guard let self else { return }
-            let appState = self.appStateProvider?() ?? AppState()
-            let event = ChannelServerMessage.event(
-                type: routable.wireType,
-                attrs: attrs,
-                body: routable.defaultBody(attrs: attrs)
-            )
-            do {
-                try self.teamEventDispatcher.dispatchRoutableEvent(
-                    event,
-                    subjectWorktreePath: subjectWorktreePath,
-                    repos: appState.repos
-                )
-            } catch {
-                NSLog("[Graftty] dispatchRoutableEvent failed: %@", String(describing: error))
-            }
+        prStatusStore.routeTransitions(to: teamEventDispatcher) { [weak self] in
+            self?.appStateProvider?().repos ?? []
         }
         if !recoveryPromptFiles.isEmpty {
             self.agentPromptRecoveryTask = Task {

@@ -3188,6 +3188,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.34** When GitLab still reports an earlier commit's pipeline as an open merge request's head pipeline, the application shall report no checks for the merge request. The application shall keep the status of merged-results and merge-train pipelines, whose commit never matches the merge request's head.
 
+**PR-8.35** When a headless host observes a PR transition without viewers, the application shall deliver it once to the local inboxes selected by project routing preferences and suppress repeats on unchanged polls and viewer reconnection.
+
 ## IOS — iOS App
 
 ### IOS-1.x — Target and platform
