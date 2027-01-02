@@ -163,6 +163,8 @@ final class HostService {
         }
         admin = HostAdministrationServer(configuration: configuration) { [weak self] request in
             switch request {
+            case .doctor:
+                return .doctor(HostToolAvailability(configuration: configuration))
             case .status:
                 let service = self
                 return await MainActor.run { .status(HostStatus(running: true, configuration: configuration,

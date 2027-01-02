@@ -5454,6 +5454,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-22.73** If another process already holds the host lease, then the application shall report the host as busy and close only its own lock file descriptor.
 
+**REMOTE-22.74** When doctor reaches a matching runner, the application shall report its executable checks without disclosing paths or inferring provider sign-in.
+
+**REMOTE-22.75** If runner directories are absent or unsafe, then doctor shall report blockers and recovery steps without creating or repairing files.
+
+**REMOTE-22.76** If Git or all provider executables are missing, then doctor shall flag launch blockers and exclude agent wrappers.
+
 ### REMOTE-23.x
 
 **REMOTE-23.1** When reading Linux process identity, the application shall parse process names containing spaces and closing parentheses without shifting the parent PID or start time fields.

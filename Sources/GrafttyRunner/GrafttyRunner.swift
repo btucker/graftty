@@ -7,17 +7,24 @@ import GrafttyProtocol
 struct GrafttyRunnerCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "graftty-runner",
         abstract: "Persistent Graftty terminal and worktree host.",
-        subcommands: [Serve.self, Invite.self, TrustClient.self, EnrollParent.self, Status.self, Project.self, Setup.self])
+        subcommands: [Serve.self, Invite.self, TrustClient.self, EnrollParent.self, Status.self, Doctor.self, Project.self, Setup.self])
 }
 
 struct HostOptions: ParsableArguments {
     @Option(help: "Persistent state directory.") var stateDirectory: String?
     @Option(help: "Private Unix socket directory.") var runtimeDirectory: String?
 
+    var stateURL: URL {
+        stateDirectory.map { URL(fileURLWithPath: $0).standardizedFileURL } ?? HostConfiguration.defaultStateDirectory()
+    }
+
     func resolved() throws -> HostConfiguration {
-        let state = stateDirectory.map { URL(fileURLWithPath: $0).standardizedFileURL } ?? HostConfiguration.defaultStateDirectory()
-        var result = try HostConfiguration.load(stateDirectory: state) ?? HostConfiguration(stateDirectory: state)
-        result.stateDirectory = state
+        try applyingOverrides(to: HostConfiguration.load(stateDirectory: stateURL))
+    }
+
+    func applyingOverrides(to saved: HostConfiguration?) -> HostConfiguration {
+        var result = saved ?? HostConfiguration(stateDirectory: stateURL)
+        result.stateDirectory = stateURL
         if let runtimeDirectory { result.runtimeDirectory = URL(fileURLWithPath: runtimeDirectory).standardizedFileURL }
         return result
     }
