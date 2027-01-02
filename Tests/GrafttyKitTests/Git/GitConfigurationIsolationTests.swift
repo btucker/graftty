@@ -1,0 +1,313 @@
+import Foundation
+import Testing
+@testable import GrafttyKit
+
+/// A Dev Container can write the Git configuration that its worktree shares with the host.
+/// Each case starts many processes, so running them together would starve tests with short time limits.
+@Suite("Host Git commands with untrusted repository configuration", .serialized)
+struct GitConfigurationIsolationTests {
+    private struct Fixture {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
+        var upstream: String { root.appendingPathComponent("upstream.git").path }
+        var repository: String { root.appendingPathComponent("repository").path }
+        var source: String { root.appendingPathComponent("source").path }
+        private var marker: String { root.appendingPathComponent("ran").path }
+        /// A shell command that records that it ran.
+        var command: String { "touch " + marker }
+        var commandRan: Bool { FileManager.default.fileExists(atPath: marker) }
+
+        init() async throws {
+            try FileManager.default.createDirectory(atPath: source, withIntermediateDirectories: true)
+            try await git(["init", "-q", "--bare", "-b", "main", upstream], at: root.path)
+            try await git(["init", "-q", "-b", "main"], at: source)
+            try await commit("first", at: source)
+            try await git(["push", "-q", upstream, "main"], at: source)
+            try await git(["clone", "-q", upstream, repository], at: root.path)
+            try await commit("second", at: source)
+            try await git(["push", "-q", upstream, "main"], at: source)
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        func configure(_ settings: [(String, String)]) async throws {
+            for (key, value) in settings { try await git(["config", "--add", key, value], at: repository) }
+        }
+
+        func executable(_ name: String) throws -> String {
+            let url = root.appendingPathComponent(name)
+            try Data("#!/bin/sh\n\(command)\nexit 1\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url.path
+        }
+
+        func commit(_ name: String, content: String? = nil, at path: String) async throws {
+            try Data((content ?? name).utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent(name))
+            try await git(["add", "."], at: path)
+            try await git(["commit", "-q", "-m", name], at: path)
+        }
+
+        /// Deletes an object that Git can then fetch only from another remote.
+        func promiseElsewhere(_ object: String) async throws {
+            try await configure([
+                ("extensions.partialClone", "other"), ("remote.other.promisor", "true"),
+                ("remote.other.url", upstream), ("remote.other.uploadpack", command + "; git-upload-pack"),
+            ])
+            try await git(["config", "--replace-all", "core.repositoryFormatVersion", "1"], at: repository)
+            try FileManager.default.removeItem(atPath: repository + "/.git/objects/\(object.prefix(2))/\(object.dropFirst(2))")
+        }
+
+        /// Runs Git as a person or a container would, without Graftty's restrictions.
+        @discardableResult
+        func git(_ arguments: [String], at path: String) async throws -> String {
+            try await CLIRunner().run(command: "/usr/bin/env", args: ["GIT_CONFIG_GLOBAL=/dev/null", "git",
+                "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false",
+            ] + arguments, at: path).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    enum Route: String, CaseIterable { case unknownHelper, allowedHelper, relayHelper, uploadPack, remoteGroup, alternates, proxy, rewrite }
+
+    @Test("@spec GIT-2.17: When the application contacts a remote for a repository whose Git configuration names a remote helper, upload-pack command, connection proxy, alternate reference command or URL rewrite that runs a command, the application shall not run that command.",
+          .timeLimit(.minutes(1)), arguments: Route.allCases)
+    func fetchRunsNoRepositoryCommand(_ route: Route) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        func helper(_ name: String) -> [(String, String)] {
+            [("alias.remote-" + name, "!\(fixture.command); false"), ("protocol.\(name).allow", "always")]
+        }
+        switch route {
+        case .unknownHelper: try await fixture.configure([("remote.origin.vcs", "other")] + helper("other"))
+        case .allowedHelper: try await fixture.configure([("remote.origin.vcs", "ssh")] + helper("ssh"))
+        case .relayHelper: try await fixture.configure([("remote.origin.vcs", "graftty")] + helper("graftty"))
+        case .uploadPack: try await fixture.configure([("remote.origin.uploadpack", fixture.command + "; git-upload-pack")])
+        case .remoteGroup:
+            try await fixture.configure([("remotes.origin", "one two")] + ["one", "two"].flatMap {
+                [("remote.\($0).url", fixture.upstream), ("remote.\($0).uploadpack", fixture.command + "; git-upload-pack")]
+            })
+        case .alternates:
+            try Data((fixture.source + "/.git/objects\n").utf8)
+                .write(to: URL(fileURLWithPath: fixture.repository + "/.git/objects/info/alternates"))
+            try await fixture.configure([("core.alternateRefsCommand", fixture.command + "; true")])
+        case .proxy:
+            try await fixture.git(["remote", "set-url", "origin", "git://127.0.0.1:9/app"], at: fixture.repository)
+            try await fixture.configure([("core.gitProxy", fixture.executable("proxy"))])
+        case .rewrite: try await fixture.configure([("url.other::x.insteadOf", fixture.upstream)] + helper("other"))
+        }
+        _ = try? await WorktreeStatsStore.defaultFetch(fixture.repository)
+        #expect(!fixture.commandRan)
+        // Only these routes leave a remote that can still be fetched.
+        if [.uploadPack, .alternates].contains(route) {
+            #expect(try await fixture.git(["rev-parse", "origin/main"], at: fixture.repository)
+                == fixture.git(["rev-parse", "main"], at: fixture.upstream))
+        }
+        _ = try? await GitDefaultBranchPull.pull(repoPath: fixture.repository, branchName: "main")
+        #expect(!fixture.commandRan)
+    }
+
+    @Test("@spec GIT-2.18: When a local Git command finds an object missing, the application shall not run an upload-pack command that the repository's configuration names for the remote that should supply it.", .timeLimit(.minutes(1)))
+    func lazyFetchRunsNoRepositoryCommand() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let object = try await fixture.git(["rev-parse", "HEAD:first"], at: fixture.repository)
+        try await fixture.promiseElsewhere(object)
+        _ = try await GitRunner.capture(args: ["cat-file", "-p", object], at: fixture.repository)
+        #expect(!fixture.commandRan)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func lazyFetchDuringPullRunsNoRepositoryCommand() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let object = try await fixture.git(["rev-parse", "HEAD:first"], at: fixture.repository)
+        // Git reads the old content to describe what the pull changed.
+        try await fixture.commit("first", content: "changed", at: fixture.source)
+        try await fixture.git(["push", "-q", fixture.upstream, "main"], at: fixture.source)
+        try await fixture.promiseElsewhere(object)
+        _ = try? await GitDefaultBranchPull.pull(repoPath: fixture.repository, branchName: "main")
+        #expect(!fixture.commandRan)
+    }
+
+    @Test("@spec GIT-2.20: When a Git command that the application runs would start Git's automatic maintenance, the application shall prevent it, because maintenance can run a command that the repository's configuration names.",
+          .timeLimit(.minutes(1)), arguments: [true, false])
+    func fetchStartsNoMaintenance(namesCommand: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.git(["repack", "-adq"], at: fixture.repository)
+        try await fixture.configure([("fetch.unpackLimit", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")])
+        if namesCommand { try await fixture.configure([("gc.recentObjectsHook", fixture.command)]) }
+        // Git asks the command only about old objects that nothing refers to.
+        try Data("unused".utf8).write(to: URL(fileURLWithPath: fixture.repository + "/unused"))
+        let object = try await fixture.git(["hash-object", "-w", "unused"], at: fixture.repository)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)],
+            ofItemAtPath: fixture.repository + "/.git/objects/\(object.prefix(2))/\(object.dropFirst(2))")
+        let output = try await GitRunner.captureAll(args: ["fetch", "--no-tags", "--prune", "origin"], at: fixture.repository, allowSSH: true)
+        #expect(output.exitCode == 0)
+        #expect(!output.stderr.contains("error:"), "\(output.stderr)")
+        #expect(!fixture.commandRan)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func originWithTheGitProtocolStaysReachable() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.git(["remote", "set-url", "origin", "git://127.0.0.1:9/app"], at: fixture.repository)
+        let output = try await GitRunner.captureAll(args: ["fetch", "origin"], at: fixture.repository, allowSSH: true)
+        #expect(output.stderr.contains("127.0.0.1"), "\(output.stderr)")
+        #expect(!output.stderr.contains("not allowed"), "\(output.stderr)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func keepsConfigurationFromTheEnvironment() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        var runner = CLIRunner()
+        runner.environment = ["GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "From the environment",
+                              "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "7"]
+        for (key, value) in [("user.name", "From the environment"), ("gc.auto", "7"), ("alias.remote-ssh", "!false")] {
+            #expect(try await GitRunner.run(args: ["config", "--get", key], at: fixture.repository, using: runner) == value + "\n")
+        }
+    }
+
+    @Test("@spec GIT-2.19: When the application runs Git, it shall use the credential helpers, password prompts and signing programs from the user's own Git configuration and ignore those from the repository's.", .timeLimit(.minutes(1)))
+    func usesOnlyPersonalPrograms() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let personal = fixture.root.appendingPathComponent("personal")
+        try Data("""
+        [credential]
+            helper = mine
+        [credential "https://example.invalid"]
+            helper =
+            helper = !mine for one host
+        [gpg]
+            program = my-gpg
+        """.utf8).write(to: personal)
+        try await fixture.configure([
+            ("credential.helper", "theirs"), ("credential.https://example.invalid.helper", "theirs"),
+            ("core.askPass", "theirs"), ("gpg.program", "theirs"), ("gpg.ssh.program", "theirs"), ("gpg.openpgp.program", "theirs"),
+        ])
+        var runner = CLIRunner()
+        runner.environment["GIT_CONFIG_GLOBAL"] = personal.path
+        runner.environment["SSH_ASKPASS"] = "my-askpass"
+        func values(_ key: String) async throws -> [String] {
+            try await GitRunner.isolatedRunner(runner, for: ["fetch"], at: fixture.repository)
+                .run(command: "git", args: ["config", "--null", "--get-all", key], at: fixture.repository).stdout
+                .split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init)
+        }
+        // Git forgets every helper before an empty one, whichever host the earlier ones were for.
+        let helpers = try await values("credential.helper")
+        #expect(helpers.last == "mine")
+        #expect(!helpers.suffix(from: try #require(helpers.lastIndex(of: ""))).contains("theirs"))
+        #expect(try await values("credential.https://example.invalid.helper").suffix(2) == ["", "!mine for one host"])
+        #expect(try await values("core.askPass").last == "my-askpass")
+        #expect(try await values("gpg.program").last == "my-gpg")
+        #expect(try await values("gpg.ssh.program").last == "ssh-keygen")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func mergePullSignsWithoutTheRepositorysProgram() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.commit("local", at: fixture.repository)
+        try await fixture.configure([("user.name", "Fixture"), ("user.email", "test@example.invalid"),
+            ("commit.gpgSign", "true"), ("gpg.program", fixture.executable("gpg")), ("gpg.openpgp.program", fixture.executable("gpg"))])
+        _ = try await GitRunner.captureAll(args: ["pull", "--no-edit", "--no-rebase", "--", "origin", "refs/heads/main"],
+                                           at: fixture.repository, allowSSH: true)
+        #expect(!fixture.commandRan)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func copyingAProjectToALinuxHostRunsNoRepositoryCommand() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let object = try await fixture.git(["rev-parse", "HEAD^{tree}"], at: fixture.repository)
+        try await fixture.promiseElsewhere(object)
+        let bundle = fixture.root.appendingPathComponent("bundle").path
+        func copy() async throws {
+            _ = try await LinuxHostSetupLocalRunner().capture(command: "git", args: ["bundle", "create", bundle, "--branches"],
+                                                              at: fixture.repository, timeout: .seconds(20))
+        }
+        try await copy()
+        #expect(!fixture.commandRan)
+        try await fixture.configure([("core.sshCommand", fixture.command + "; false")])
+        try await fixture.git(["config", "remote.other.url", "ssh://host.invalid/app"], at: fixture.repository)
+        try await copy()
+        #expect(!fixture.commandRan)
+    }
+
+    /// Git 2.54 runs these hooks and offers no setting that turns off all of them.
+    @Test(.timeLimit(.minutes(1)), .enabled("Needs Git 2.55") {
+        let version = try await CLIRunner().run(command: "git", args: ["--version"], at: "/").stdout.split(separator: " ")[2]
+        return version.compare("2.55", options: .numeric) != .orderedAscending
+    })
+    func configuredHooksDoNotRun() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        try await fixture.configure([("hook.other.command", fixture.command), ("hook.other.event", "reference-transaction"),
+                                     ("hook.other.event", "post-index-change")])
+        try await WorktreeStatsStore.defaultFetch(fixture.repository)
+        #expect(!fixture.commandRan)
+        // Git saves the index, and so calls the hook, when a file's date has changed.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)],
+                                              ofItemAtPath: fixture.repository + "/first")
+        _ = try await ComputeCheckout.capture(at: fixture.repository)
+        #expect(!fixture.commandRan)
+    }
+
+    /// Without these settings Git would run anyway and report a sign-in problem.
+    @Test(.timeLimit(.minutes(1)))
+    func readingPersonalSettingsMayTakeAllOfTheCallersTime() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let limits = AsyncStream<TimeInterval>.makeStream()
+        let runner = CLIRunner(scheduler: SubprocessScheduler { seconds, _ in
+            limits.continuation.yield(seconds)
+            return {}
+        })
+        _ = try await GitRunner.run(args: ["fetch", "origin"], at: fixture.repository, timeout: .seconds(600), using: runner)
+        limits.continuation.finish()
+        let shortest = await limits.stream.reduce(.infinity) { min($0, $1) }
+        #expect(shortest > 300)
+    }
+
+    /// A Git that never finishes reading the user's settings and records any other command.
+    private struct SlowSettings {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-isolation-" + UUID().uuidString)
+        var runner: CLIRunner { CLIRunner(resolver: ExecutablePathResolver(path: root.path)) }
+        private var marker: String { root.appendingPathComponent("started").path }
+        var commandStarted: Bool { FileManager.default.fileExists(atPath: marker) }
+
+        init() throws {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let git = root.appendingPathComponent("git")
+            try Data("""
+            #!/bin/sh
+            case "$*" in *--show-scope*) exec sleep 60 ;; esac
+            touch '\(marker)'
+            """.utf8).write(to: git)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func readingPersonalSettingsCountsTowardTheCallersTimeout() async throws {
+        let slow = try SlowSettings()
+        defer { try? FileManager.default.removeItem(at: slow.root) }
+        await #expect(throws: CLIError.self) {
+            try await GitRunner.run(args: ["merge", "topic"], at: slow.root.path, timeout: .milliseconds(500), using: slow.runner)
+        }
+        #expect(!slow.commandStarted)
+    }
+
+    /// These have little time, and a busy computer is slow to start the extra process.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        WorktreeGitStatus.porcelainStatusArgs, ["rev-parse", "HEAD"], ["symbolic-ref", "HEAD"], ["remote", "get-url", "origin"],
+        ["config", "--get", "remote.origin.url"],
+    ])
+    func localQueriesDoNotWaitForPersonalSettings(_ args: [String]) async throws {
+        let slow = try SlowSettings()
+        defer { try? FileManager.default.removeItem(at: slow.root) }
+        _ = try await GitRunner.run(args: args, at: slow.root.path, timeout: .seconds(20), using: slow.runner)
+        #expect(slow.commandStarted)
+    }
+}

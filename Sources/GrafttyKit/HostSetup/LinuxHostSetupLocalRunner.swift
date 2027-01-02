@@ -15,12 +15,17 @@ struct LinuxHostSetupLocalRunner: CLIExecutor {
         let output: CLIOutput
         // A partial clone may fetch missing objects even for a local Git command.
         let offline = localObjectsOnly && command == "git"
-        let environment = offline ? ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="] : []
-        if command == "git", args.starts(with: ["bundle", "create"]) {
-            let process = LinuxHostSSHRunner(executable: "/usr/bin/env", timeout: 300, directory: directory)
-            output = try await process.capture(arguments: environment + [command] + args, inputFile: nil)
-        } else if offline {
-            output = try await runner.capture(command: "/usr/bin/env", args: environment + [command] + args, at: directory, timeout: timeout)
+        if command == "git" {
+            var isolated = try await GitRunner.isolatedRunner(runner, for: args, at: directory, timeout: timeout)
+            if offline { isolated.environment.merge(["GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""]) { $1 } }
+            let arguments = GitRunner.arguments(args, allowSSH: true)
+            if args.starts(with: ["bundle", "create"]) {
+                var process = LinuxHostSSHRunner(executable: "/usr/bin/env", timeout: 300, directory: directory)
+                process.environment = isolated.environment
+                output = try await process.capture(arguments: [command] + arguments, inputFile: nil)
+            } else {
+                output = try await isolated.capture(command: command, args: arguments, at: directory, timeout: timeout)
+            }
         } else {
             output = try await runner.capture(command: command, args: args, at: directory, timeout: timeout)
         }

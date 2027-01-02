@@ -13,7 +13,8 @@ struct GitDefaultBranchPullTests {
         fake.stub(command: "git", args: options + ["-c", "core.sshCommand=/usr/bin/false"] + restrictions
                   + ["branch", "--show-current"], output: .init(stdout: "main\n", stderr: "", exitCode: 0))
         fake.stub(command: "git", args: options + ["-c", "core.sshCommand=ssh"] + restrictions
-                  + ["pull", "--ff-only", "--", "origin", "refs/heads/main"], output: .init(stdout: "", stderr: "", exitCode: 0))
+                  + ["pull", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "--ff-only", "--", "origin", "refs/heads/main"],
+                  output: .init(stdout: "", stderr: "", exitCode: 0))
         try await GitDefaultBranchPull.pull(repoPath: "/tmp/repo", branchName: "main", using: fake)
     }
 
