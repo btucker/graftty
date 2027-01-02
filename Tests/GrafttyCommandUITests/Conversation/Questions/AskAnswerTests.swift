@@ -3,7 +3,8 @@ import GrafttyProtocol
 import Testing
 @testable import GrafttyCommandUI
 
-@MainActor @Suite(.timeLimit(.minutes(1)))
+/// No time limit: nothing here waits for anything, and a limit would count the time that other suites hold the main actor.
+@MainActor @Suite
 struct AskAnswerTests {
     /// Answers each command with the next outcome, and keeps the commands.
     private final class Agent: @unchecked Sendable {

@@ -102,6 +102,10 @@ import WebKit
                     }
                 }
                 try await settle()
+                if place.window == nil, name.hasPrefix("picture") {
+                    #expect(accessibilityPress("conversation.ask.lift", in: host))
+                    try await settle()
+                }
                 switch name {
                 case "picture-picked": #expect(accessibilityPress("conversation.ask.choice.0.0", in: host))
                 case "diff": model.panel = model.view.requests.flatMap(\.rows).first { $0.id.hasSuffix("-results") }.map { .diff($0.id) }
