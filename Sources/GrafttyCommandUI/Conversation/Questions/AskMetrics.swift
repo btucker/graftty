@@ -122,7 +122,11 @@ struct AskButtonRow: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity, lines = lines(width, subviews)
-        let natural = lines.map { $0.map(\.size.width).reduce(0, +) + gap * CGFloat($0.count - 1) }.max() ?? 0
+        let natural = lines.map { line -> CGFloat in
+            let contentWidth = line.reduce(CGFloat.zero) { total, item in total + item.size.width }
+            let spacing = gap * CGFloat(line.count - 1)
+            return contentWidth + spacing
+        }.max() ?? 0
         return CGSize(width: width.isFinite ? width : natural, height: lines.map(height).reduce(0, +) + gap * CGFloat(max(0, lines.count - 1)))
     }
 
