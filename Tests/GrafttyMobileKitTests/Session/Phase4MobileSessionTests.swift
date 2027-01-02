@@ -130,11 +130,7 @@ struct Phase4MobileSessionTests {
         }
 
         // Wait until initial list + select complete.
-        for _ in 0..<50 {
-            if model.state.selectedTabID == "tab-1" { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(model.state.selectedTabID == "tab-1")
+        try await boundedWait { model.state.selectedTabID == "tab-1" }
 
         // Push a frame directly from CDP arrival and verify it lands immediately without any .frame poll.
         let pushed = ChromeTabFrame(
@@ -146,11 +142,7 @@ struct Phase4MobileSessionTests {
             viewportID: 1
         )
         driver.continuation.yield(pushed)
-        for _ in 0..<50 {
-            if model.state.frame?.sequence == 7 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(model.state.frame?.sequence == 7)
+        try await boundedWait { model.state.frame?.sequence == 7 }
         // Sleep past the legacy 250ms poll interval and verify ZERO .frame polls were sent!
         try await Task.sleep(for: .milliseconds(320))
         let sawFramePoll = driver.actions.contains { action in
@@ -219,7 +211,7 @@ struct Phase4MobileSessionTests {
 @MainActor
 @Suite("Mobile adaptive output pump")
 struct MobileAdaptivePacingTests {
-    @Test func pumpReportsParseTimingOnCompletionAndNilOnCheckpointDiscard() async {
+    @Test func pumpReportsParseTimingOnCompletionAndNilOnCheckpointDiscard() async throws {
         var gates: [CheckedContinuation<Void, Never>] = []
         var completions: [(bytes: Int, elapsed: UInt64?)] = []
         let pump = PagedBinaryOutputPump(
@@ -238,9 +230,7 @@ struct MobileAdaptivePacingTests {
         await pump.enqueue(first) { elapsed in completions.append((first.count, elapsed)) }
         await pump.enqueue(second) { elapsed in completions.append((second.count, elapsed)) }
 
-        for _ in 0..<50 where gates.isEmpty {
-            await Task.yield()
-        }
+        try await boundedWait { !gates.isEmpty }
         #expect(gates.count == 1)
         #expect(completions.isEmpty)
 
@@ -257,17 +247,13 @@ struct MobileAdaptivePacingTests {
         // finishing the superseded generation's first chunk must NOT clear the new generation's flag.
         let third = Data(repeating: 0x43, count: 32)
         await pump.enqueue(third) { elapsed in completions.append((third.count, elapsed)) }
-        for _ in 0..<50 where gates.count < 2 {
-            await Task.yield()
-        }
+        try await boundedWait { gates.count >= 2 }
         #expect(gates.count == 2)
         pump.noteCursorSync()
         #expect(pump.hasUnappliedPreSyncOutput)
 
         gates[0].resume()
-        for _ in 0..<50 where completions.count < 2 {
-            await Task.yield()
-        }
+        try await boundedWait { completions.count >= 2 }
         #expect(completions.count == 2)
         #expect(completions[1].bytes == first.count)
         #expect(completions[1].elapsed == 640)
@@ -280,5 +266,18 @@ struct MobileAdaptivePacingTests {
         #expect(completions[2].bytes == third.count)
         #expect(completions[2].elapsed == 320)
         #expect(!pump.hasUnappliedPreSyncOutput)
+    }
+}
+
+/// Gives a busy Mac both ten seconds and a thousand turns, then fails at the caller's line.
+@MainActor
+func boundedWait(sourceLocation: SourceLocation = #_sourceLocation, until condition: () -> Bool) async throws {
+    let start = ContinuousClock.now
+    var turns = 0
+    while !condition() {
+        let hasTimeLeft = turns < 1000 || ContinuousClock.now - start < .seconds(10)
+        try #require(hasTimeLeft && !Task.isCancelled, "The wait ended first", sourceLocation: sourceLocation)
+        turns += 1
+        await Task.yield()
     }
 }
