@@ -7106,6 +7106,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-9.32** When a device asks for the whole output or the whole change of a step, the application shall read it from Antigravity from the requested byte.
 
+**CHAT-9.33** When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x

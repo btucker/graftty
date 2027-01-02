@@ -30,7 +30,6 @@ struct AntigravityConversationDecoder {
 
     private struct Subagent {
         let taskID: String
-        let name: String
     }
 
     private(set) var trajectoryID: String?
@@ -59,6 +58,7 @@ struct AntigravityConversationDecoder {
     private var commands: [String: Int] = [:]
     private var taskOfCommand: [String: String] = [:]
     private var subagents: [String: Subagent] = [:]
+    private var subagentsToFollow: [AntigravitySubagent] = []
     private var waiting: [Int: AntigravityQueuedMessage] = [:]
     /// Graftty deleted these, and a report from before that can come later.
     private var deleted: Set<String> = []
@@ -434,7 +434,8 @@ struct AntigravityConversationDecoder {
         return zip(started["subagents"] as? [JSON] ?? [], started["results"] as? [JSON] ?? []).enumerated().flatMap { position, pair -> [ConversationEvent] in
             guard let id = pair.1["conversationId"] as? String, subagents[id] == nil else { return [] }
             let name = (pair.0["role"] ?? pair.0["typeName"]) as? String ?? "Agent", task = place.record(.task(.init(name: name, isRunning: true)), suffix: "-agent-\(position)")
-            subagents[id] = .init(taskID: task.id, name: name)
+            subagents[id] = .init(taskID: task.id)
+            subagentsToFollow.append(.init(conversationID: id, name: name, causeID: place.id, turnID: place.turnID))
             return show(task)
         }
     }
@@ -444,6 +445,14 @@ struct AntigravityConversationDecoder {
         task.isRunning = false
         record.body = .task(task)
         return show(record)
+    }
+
+    mutating func takeSubagentsToFollow() -> [AntigravitySubagent] {
+        defer { subagentsToFollow = [] }
+        return subagentsToFollow.filter { subagent in
+            guard let taskID = subagents[subagent.conversationID]?.taskID, case .task(let task)? = shown[taskID]?.body else { return false }
+            return task.isRunning
+        }
     }
 
     private mutating func endTasks() -> [ConversationEvent] {

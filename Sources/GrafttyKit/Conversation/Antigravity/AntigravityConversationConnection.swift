@@ -37,6 +37,8 @@ public actor AntigravityConversationConnection: ConversationConnection {
     private var events: AsyncStream<ConversationEvent>.Continuation?
     private var loaded: CheckedContinuation<Void, any Error>?
     private var reader: Task<Void, Never>?
+    private var subagents: [String: AntigravitySubagent] = [:]
+    private var subagentReaders: [Task<Void, Never>] = []
     private var lastDelivery: Task<Void, Never>?
 
     /// Antigravity took them, and has not shown them yet.
@@ -89,8 +91,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         let (stream, continuation) = AsyncStream<ConversationEvent>.makeStream()
         events = continuation
         phase = .loading
-        let request: JSON = ["conversationId": conversationID, "subscriberId": "graftty-\(UUID().uuidString)", "trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI"]
-        let messages = rpc.stream("StreamAgentStateUpdates", try JSONSerialization.data(withJSONObject: request))
+        let messages = try updates(of: conversationID)
         reader = Task { [weak self] in
             do { for try await message in messages { await self?.receive(message) } } catch {}
             await self?.streamEnded()
@@ -101,6 +102,18 @@ public actor AntigravityConversationConnection: ConversationConnection {
 
     public func stop() async { finish() }
 
+    private func updates(of conversation: String) throws -> AsyncThrowingStream<Data, Error> {
+        let request: JSON = ["conversationId": conversation, "subscriberId": "graftty-\(UUID().uuidString)", "trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI"]
+        return rpc.stream("StreamAgentStateUpdates", try JSONSerialization.data(withJSONObject: request))
+    }
+
+    /// Nil when Antigravity doesn't give the steps that its first message leaves out.
+    private func history(before first: Data, of conversation: String) async -> [JSON]? {
+        guard AntigravityConversationDecoder.missesSteps(first) else { return [] }
+        let reply = try? await call("GetCascadeTrajectorySteps", ["cascadeId": conversation, "trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI"])
+        return reply?["steps"] as? [JSON]
+    }
+
     private func receive(_ message: Data) async {
         switch phase {
         case .connecting, .stopped: return
@@ -110,16 +123,13 @@ public actor AntigravityConversationConnection: ConversationConnection {
             emit(decoder.decode(message))
             // The devices hold what the user took back in the terminal, so they have to open the conversation again.
             guard !decoder.hasMoved else { return finish() }
+            decoder.takeSubagentsToFollow().forEach(follow)
             await queueChanged(from: before)
         }
     }
 
     private func load(_ first: Data) async {
-        var history: [JSON] = []
-        if AntigravityConversationDecoder.missesSteps(first) {
-            guard let reply = try? await call("GetCascadeTrajectorySteps", ["trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI"]) else { return finish() }
-            history = reply["steps"] as? [JSON] ?? []
-        }
+        guard let history = await history(before: first, of: conversationID) else { return finish() }
         guard case .loading = phase else { return }
         emit(decoder.decode(first, history: history))
         showWaiting()
@@ -128,6 +138,33 @@ public actor AntigravityConversationConnection: ConversationConnection {
         loaded?.resume()
         loaded = nil
         Task { await self.loadModels() }
+        decoder.takeSubagentsToFollow().forEach(follow)
+    }
+
+    // MARK: Subagents
+
+    private func follow(_ subagent: AntigravitySubagent) {
+        let id = subagent.conversationID
+        guard subagents[id] == nil, id != conversationID, let messages = try? updates(of: id) else { return }
+        subagents[id] = subagent
+        subagentReaders.append(Task { [weak self] in
+            var isFirst = true
+            do {
+                for try await message in messages {
+                    await self?.receive(message, isFirst: isFirst, from: id)
+                    isFirst = false
+                }
+            } catch {}
+        })
+    }
+
+    private func receive(_ message: Data, isFirst: Bool, from id: String) async {
+        let history = isFirst ? await history(before: message, of: id) ?? [] : []
+        guard case .live = phase, var subagent = subagents[id] else { return }
+        let events = subagent.decode(message, history: history), started = subagent.takeSubagentsToFollow()
+        subagents[id] = subagent
+        emit(events)
+        started.forEach(follow)
     }
 
     private func loadModels() async {
@@ -136,8 +173,12 @@ public actor AntigravityConversationConnection: ConversationConnection {
     }
 
     private func streamEnded() async {
-        guard phase != .stopped else { return }
-        do { _ = try await call("GetCascadeModelConfigData") } catch Failure.notSent { return finish(reason: AgentChatBackendReason.agentExited) } catch {}
+        // When Antigravity ends, it closes its streams first and answers for a moment longer.
+        let limit = ContinuousClock.now + .seconds(1)
+        while phase != .stopped, ContinuousClock.now < limit {
+            do { _ = try await call("GetCascadeModelConfigData") } catch Failure.notSent { return finish(reason: AgentChatBackendReason.agentExited) } catch {}
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         finish()
     }
 
@@ -148,6 +189,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         try? held.hold(decoder.queue.filter { held.isQueuedByGraftty($0.id) }.map(\.message)
             + (Array(given.values) + unclearRemovals.values).filter { held[$0.id] == nil })
         reader?.cancel()
+        subagentReaders.forEach { $0.cancel() }
         loaded?.resume(throwing: Self.unreachable)
         loaded = nil
         if let reason { events?.yield(.ended(reason: reason)) }
@@ -479,13 +521,16 @@ public actor AntigravityConversationConnection: ConversationConnection {
     // MARK: Answers
 
     private func answer(_ askID: String, _ answerID: String, _ decision: AgentChatDecision, note: String?) async -> ConversationOutcome {
-        guard let request = decoder.request(askID) else { return .refused(Self.noLongerWaits) }
+        let asker = subagents.values.first { $0.decoder.request(askID) != nil }
+        guard let request = (asker?.decoder ?? decoder).request(askID) else { return .refused(Self.noLongerWaits) }
         let note = note.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         do {
             switch request {
             case .step(let index, let ask):
-                let interaction: JSON = ["trajectoryId": decoder.trajectoryID ?? "", "stepIndex": index]
-                try await call("HandleCascadeUserInteraction", ["interaction": interaction.merging(try ask.answer(decision, note: note)) { $1 }])
+                let interaction: JSON = ["trajectoryId": (asker?.decoder ?? decoder).trajectoryID ?? "", "stepIndex": index]
+                try await call("HandleCascadeUserInteraction", [
+                    "cascadeId": asker?.conversationID ?? conversationID, "interaction": interaction.merging(try ask.answer(decision, note: note)) { $1 },
+                ])
             case .plan(let uri):
                 try await call("SendUserCascadeMessage", ["clientMessageId": answerID, "artifactComments": [try Self.review(of: uri, decision, note: note)]])
             }
@@ -512,8 +557,9 @@ public actor AntigravityConversationConnection: ConversationConnection {
         if let text = decoder.text(of: recordID) { return Data(text.utf8.dropFirst(offset)) }
         // A long one is asked for in parts.
         if offset > 0, let lastDetail, lastDetail.id == recordID { return Data(lastDetail.content.dropFirst(offset)) }
-        guard let index = decoder.step(of: recordID),
-              let steps = try? await call("GetCascadeTrajectorySteps", ["stepOffset": index, "trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_DEBUG"])["steps"] as? [JSON],
+        let worker = subagents.values.first { $0.decoder.step(of: recordID) != nil }
+        guard let index = (worker?.decoder ?? decoder).step(of: recordID),
+              let steps = try? await call("GetCascadeTrajectorySteps", ["cascadeId": worker?.conversationID ?? conversationID, "stepOffset": index, "trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_DEBUG"])["steps"] as? [JSON],
               let step = steps.first else { return nil }
         let content = Data(AntigravityConversationDecoder.detail(step).utf8)
         lastDetail = (recordID, content)

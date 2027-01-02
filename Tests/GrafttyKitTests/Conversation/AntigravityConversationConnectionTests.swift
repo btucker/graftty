@@ -21,13 +21,16 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     private var status = "IDLE"
     private var turn = 0
     private var entries = 0
-    private var trajectory = "t"
+    private var trajectory: String
     private var late: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var errors: [String: any Error] = [:]
     private var lost: Set<String> = []
     private var beforeCall: [String: () -> Void] = [:]
     private var details: [Int: JSON] = [:]
     private var hidesStart = false
+    private var subagents: [String: any AntigravityRPC] = [:]
+
+    init(trajectory: String = "t") { self.trajectory = trajectory }
 
     // MARK: What a test sets and reads
 
@@ -57,11 +60,27 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
         disconnect()
     }
 
+    /// A real one closes its streams first, and answers for a moment longer.
+    func quitSlowly() {
+        before("GetCascadeModelConfigData") { self.lock.withLock { self.isRunning = false } }
+        disconnect()
+    }
+
     func disconnect() {
         lock.withLock {
             streams.forEach { $0.finish() }
             streams = []
         }
+    }
+
+    /// A subagent has a conversation of its own on the same server.
+    func startSubagent(_ id: String, _ role: String, _ subagent: any AntigravityRPC) {
+        lock.withLock { subagents[id] = subagent }
+        add("INVOKE_SUBAGENT", ["invokeSubagent": ["subagents": [["role": role]], "results": [["conversationId": id]]]])
+    }
+
+    private func subagent(for body: JSON) -> (any AntigravityRPC)? {
+        ((body["cascadeId"] ?? body["conversationId"]) as? String).flatMap { id in lock.withLock { subagents[id] } }
     }
 
     func begin(_ id: String, _ text: String = "Hello") { lock.withLock { start(["clientMessageId": id, "items": [["text": text]]]) } }
@@ -136,6 +155,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     // MARK: Antigravity
 
     func stream(_ method: String, _ body: Data) -> AsyncThrowingStream<Data, Error> {
+        if let subagent = subagent(for: Self.object(body)) { return subagent.stream(method, body) }
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
         lock.withLock {
             calls.append((method, Self.object(body)))
@@ -150,6 +170,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     }
 
     func call(_ method: String, _ body: Data) async throws -> Data {
+        if let subagent = subagent(for: Self.object(body)) { return try await subagent.call(method, body) }
         lock.withLock { calls.append((method, Self.object(body))) }
         await waitForRelease(of: method)
         let reply = Result {
@@ -260,6 +281,24 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     private static func data(_ object: JSON) -> Data { (try? JSONSerialization.data(withJSONObject: object)) ?? Data() }
 }
 
+/// Plays what a real Antigravity sent.
+private final class RecordedAntigravity: AntigravityRPC, Sendable {
+    private let lines: [Data]
+    private let rest: AsyncThrowingStream<Data, Error>.Continuation
+    private let stream: AsyncThrowingStream<Data, Error>
+
+    init(_ name: String) throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Samples/agy-1.6.7/\(name).jsonl")
+        lines = try Data(contentsOf: url).split(separator: UInt8(ascii: "\n")).map { Data($0) }
+        (stream, rest) = AsyncThrowingStream.makeStream()
+        rest.yield(lines[0])
+    }
+
+    func playRest() { lines.dropFirst().forEach { rest.yield($0) } }
+    func stream(_ method: String, _ body: Data) -> AsyncThrowingStream<Data, Error> { stream }
+    func call(_ method: String, _ body: Data) async throws -> Data { Data("{}".utf8) }
+}
+
 /// One Graftty that looks at the conversation.
 private final class Watcher: @unchecked Sendable {
     let connection: AntigravityConversationConnection
@@ -325,7 +364,7 @@ struct AntigravityConversationConnectionTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-chat-\(UUID().uuidString)")
     private static let waiting = "chat/antigravity-\(ScriptedAntigravity.conversation)/waiting.json"
 
-    private func join(_ agy: ScriptedAntigravity, grace: Duration = .milliseconds(50)) async throws -> Watcher {
+    private func join(_ agy: any AntigravityRPC, grace: Duration = .milliseconds(50)) async throws -> Watcher {
         try await Watcher(AntigravityConversationConnection.connect(
             conversationID: ScriptedAntigravity.conversation, rpc: agy, stateDirectory: folder, grace: grace))
     }
@@ -358,6 +397,20 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
+    @Test func aRecordedSessionPlaysThrough() async throws {
+        try await withFolder {
+            let agy = try RecordedAntigravity("rejoin"), chat = try await join(agy)
+            #expect(await eventually { chat.all.contains(.historyLoaded) })
+            let asks = chat.all.filter { if case .record(let record) = $0, case .ask = record.body { true } else { false } }
+            #expect(asks.count == 1)
+            agy.playRest()
+            #expect(await eventually {
+                chat.all.contains { if case .record(let record) = $0, case .message(let message) = record.body { message.finalAnswer == .position } else { false } }
+            })
+            #expect(!chat.streamIsOver)
+        }
+    }
+
     @Test func aLongHistoryIsReadWhole() async throws {
         try await withFolder {
             let agy = ScriptedAntigravity()
@@ -382,6 +435,16 @@ struct AntigravityConversationConnectionTests {
             let chat = try await join(agy)
             #expect(await eventually { chat.message("t:2")?.text == "Two" && chat.message("t:3")?.text == "Three" })
             #expect(!chat.streamIsOver)
+        }
+    }
+
+    @Test func antigravityAnswersWhileItEnds() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), chat = try await join(agy)
+            #expect(await eventually { agy.order.contains("GetCascadeModelConfigData") })
+            agy.quitSlowly()
+            #expect(await eventually { chat.streamIsOver })
+            #expect(chat.all.last == .ended(reason: AgentChatBackendReason.agentExited))
         }
     }
 
@@ -978,6 +1041,64 @@ struct AntigravityConversationConnectionTests {
             #expect(await eventually { chat.ask("t:1-ask")?.state == .answered(summary: "Allowed") })
             #expect(await chat.answer("t:1-ask", .accept) == .refused("Antigravity no longer waits for this."))
             #expect(agy.sent("HandleCascadeUserInteraction").count == 2)
+        }
+    }
+
+    @Test("@spec CHAT-9.33: When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.")
+    func aSubagentCanAsk() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            runner.begin("task")
+            runner.says("I will build it.")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", ["runCommand": ["commandLine": "make"], "requestedInteraction": [
+                "permission": ["resource": ["action": "command", "target": "make"], "actionDescription": "Build"] as [String: Any],
+            ]], status: "WAITING")
+            #expect(await eventually { chat.ask("s:2-ask")?.state == .open })
+            #expect(chat.record("s:2-ask")?.actor == .subagent(id: "runner", name: "Runner"))
+            #expect(chat.record("s:2-ask")?.turnID == "run-1")
+            #expect(chat.record("s:1") == nil)
+            #expect(chat.message("task") == nil)
+            #expect(await chat.answer("s:2-ask", .accept) == .accepted)
+            let sent = try #require(runner.sent("HandleCascadeUserInteraction").first)
+            #expect(sent["cascadeId"] as? String == "runner")
+            #expect((sent["interaction"] as? [String: Any])?["trajectoryId"] as? String == "s")
+            #expect(agy.sent("HandleCascadeUserInteraction").isEmpty)
+            runner.give(["type": "CORTEX_STEP_TYPE_RUN_COMMAND", "runCommand": ["combinedOutput": ["full": "Built"]]], asDetailOf: 2)
+            #expect(await chat.connection.detail("s:2", offset: 0) == Data("Built".utf8))
+            runner.disconnect()
+            agy.says("Done.")
+            #expect(await eventually { chat.record("t:2") != nil })
+            #expect(!chat.streamIsOver)
+        }
+    }
+
+    @Test func aRecordedSubagentAsks() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = try RecordedAntigravity("subagent"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            func asks() -> [ConversationAsk] {
+                chat.all.compactMap { if case .record(let record) = $0, case .ask(let ask) = record.body { ask } else { nil } }
+            }
+            #expect(await eventually { asks().last?.state == .open })
+            runner.playRest()
+            #expect(await eventually { asks().last?.state == .withdrawn })
+        }
+    }
+
+    /// Opening its conversation again would only show what is over.
+    @Test func aFinishedSubagentIsNotFollowed() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s")
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            agy.add("SYSTEM_MESSAGE", ["systemMessage": ["eventType": "agent_message", "message": "[Message] sender=runner content=Done"]])
+            let chat = try await join(agy)
+            agy.says("Done.")
+            #expect(await eventually { chat.record("t:3") != nil })
+            #expect(runner.sent("StreamAgentStateUpdates").isEmpty)
         }
     }
 

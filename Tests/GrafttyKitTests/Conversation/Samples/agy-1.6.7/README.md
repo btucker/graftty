@@ -6,4 +6,5 @@ that only repeat a growing text.
 - `plan`: a plan that is changed and then approved, a subagent and a background command.
 - `question`: two questions in one, a message for after the turn, and a background command that the user stops.
 - `queue`: messages that the agent gets while it works.
+- `subagent`: what a subagent does in its own conversation. It asks before a command, and nobody answers.
 - `rejoin`: a conversation that existed before the connection, with messages that waited since a stop.

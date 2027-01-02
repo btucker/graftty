@@ -37,7 +37,7 @@ struct AntigravityConversationDecoderTests {
         for case .hidden(let reason) in AntigravityConversationProtocol.steps.values { #expect(!reason.isEmpty) }
     }
 
-    @Test(arguments: ["approval", "plan", "question", "queue", "rejoin"])
+    @Test(arguments: ["approval", "plan", "question", "queue", "rejoin", "subagent"])
     func recordedSessionsHaveNothingUnknown(name: String) throws {
         let events = try play(name)
         #expect(!records(events).isEmpty)
@@ -58,7 +58,7 @@ struct AntigravityConversationDecoderTests {
     }
 
     /// Someone who opens Chat late sees what someone who watched saw.
-    @Test(arguments: ["approval", "plan", "question", "queue", "rejoin"])
+    @Test(arguments: ["approval", "plan", "question", "queue", "rejoin", "subagent"])
     func aLateClientSeesTheSame(name: String) throws {
         let lines = try sample(name)
         var steps: [Int: JSON] = [:], executors: [String: JSON] = [:], last: JSON = [:]
@@ -86,7 +86,7 @@ struct AntigravityConversationDecoderTests {
     private func whatStays(_ events: [ConversationEvent]) -> [ConversationRecord] {
         latest(events).compactMap { record in
             guard case .ask(let ask) = record.body else { return record.actor == .user && record.turnID == nil ? nil : record }
-            guard ask.kind != .approval || ask.state != .interrupted else { return nil }
+            guard ask.kind != .approval || ![.interrupted, .withdrawn].contains(ask.state) else { return nil }
             var record = record
             record.body = .ask(.init(kind: ask.kind, state: ask.state, questions: ask.questions, command: ask.command))
             return record
@@ -414,6 +414,11 @@ struct AntigravityConversationDecoderTests {
         #expect(state(["mcp": JSON()]) == .answered(summary: "Answered"))
         #expect(state(["timedOut": true]) == .answered(summary: "Not answered"))
         #expect(state(["askQuestion": ["responses": [["question": "Size?", "skipped": true] as JSON]]]) == .answered(summary: "Not answered"))
+    }
+
+    /// Antigravity continues without an answer after a minute.
+    @Test func aRequestThatRanOutIsWithdrawn() throws {
+        #expect(try asks("subagent").map(\.state) == [.open, .withdrawn])
     }
 
     @Test func aRequestOfAnUnknownKindIsForTheTerminal() {
