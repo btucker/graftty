@@ -12,6 +12,8 @@ final class ClaudeTranscriptTail {
     let url: URL
     /// The byte after the last complete line returned.
     private(set) var offset: UInt64
+    /// Whether the last read began again at the first line.
+    private(set) var hasStartedOver = false
 
     init(url: URL, startOffset: UInt64 = 0) {
         self.url = url
@@ -19,6 +21,8 @@ final class ClaudeTranscriptTail {
     }
 
     func readAvailable() throws -> [Data] {
+        let before = offset
+        hasStartedOver = false
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var info = stat()
@@ -30,6 +34,7 @@ final class ClaudeTranscriptTail {
         let size = try handle.seekToEnd()
         // A file rewritten shorter is a new file: read it from the start.
         if size < offset { offset = 0 }
+        hasStartedOver = offset < before
         try handle.seek(toOffset: offset)
         guard let bytes = try handle.readToEnd(), let lastNewline = bytes.lastIndex(of: 0x0A) else { return [] }
         let complete = bytes[bytes.startIndex..<lastNewline]

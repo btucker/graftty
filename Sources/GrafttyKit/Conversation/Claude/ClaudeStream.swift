@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// How Graftty starts a Claude that it talks to directly, and what it does with each kind of message.
 enum ClaudeStream {
@@ -16,6 +17,10 @@ enum ClaudeStream {
     ]
 
     static let forbiddenMode = "bypassPermissions"
+    static let modes: [ConversationChoice] = [
+        .init(id: "default", label: "Ask first"), .init(id: "acceptEdits", label: "Accept edits"),
+        .init(id: "plan", label: "Plan first"), .init(id: "auto", label: "Auto"),
+    ]
     /// Without it, Claude starts in the forbidden mode when that is the default in the user's settings.
     private static let settings = #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#
 

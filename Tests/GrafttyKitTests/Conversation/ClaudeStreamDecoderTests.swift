@@ -849,11 +849,16 @@ struct ClaudeStreamDecoderTests {
         #expect(messages(try imported(first + second + third)) == ["One", "First.", "Three", "Third."])
         #expect(messages(try imported(first + second + third + [row(prompt("p4", "Four"), after: "u-m2")])) == ["One", "First.", "Two", "Second.", "Four"])
         #expect(messages(try imported(first + second)) == ["One", "First.", "Two", "Second."])
+        let start = json(["type": "attachment", "uuid": "s0", "attachment": ["type": "hook_success"]])
+        #expect(messages(try imported([start, row(prompt("p1", "One"), after: "s0"), first[1], row(prompt("p2", "Two"), after: "s0")])) == ["Two"])
 
         let both = [try row(uses("m2", "t1", "Read", ["file_path": "/a"]), after: "p1"), try row(uses("m3", "t2", "Read", ["file_path": "/b"]), after: "u-m2"),
                     try row(returned("t1", "a", isError: false), after: "u-m2"), try row(returned("t2", "b", isError: false), after: "u-m3")]
         let steps = records(try imported([first[0]] + both + [row(prompt("p2", "Two"), after: "r-t2")])).filter { $0.id == "m2:0" }
         #expect(steps.count == 2)
+        let note = try row(json(["type": "user", "uuid": "n", "isMeta": true, "message": ["content": "[Image: 10x10]"]]), after: "r-t1")
+        let noted = try [first[0]] + both[...2] + [note, row(said("m4", "Seen."), after: "n"), both[3], row(prompt("p2", "Two"), after: "r-t2")]
+        #expect(messages(try imported(noted)) == ["One", "Seen.", "Two"])
 
         let interrupted = try row(prompt("i", "[Request interrupted by user for tool use]"), after: "u-m2")
         #expect(turns(try imported([first[0], both[0], interrupted, both[2]])) == [.started, .ended(.stopped)])
