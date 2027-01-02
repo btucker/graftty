@@ -9,7 +9,7 @@ enum ClaudeInputBox: Equatable, Sendable {
     /// The box holds content Chat cannot reproduce, such as a pasted-text
     /// token. The value is the box's text as drawn.
     case opaque(String)
-    /// The box is taller than the screen, so only its last rows show. The value is those rows as drawn.
+    /// The draft is too tall for the screen or the box, so only its last rows show. The value is those rows as drawn.
     case clipped(String)
 }
 
@@ -44,6 +44,10 @@ enum ClaudeInputBoxParser {
             texts[row].isEmpty || texts[row].hasPrefix("  ") || (row == 0 && texts[row].hasPrefix("❯"))
         }) {
             return (.clipped(texts[..<bottom].joined(separator: "\n")), nil)
+        }
+        if let bottom = rules.last, let top = texts[..<bottom].lastIndex(where: isScrolledRule), top + 1 < bottom,
+           texts[(top + 1)..<bottom].allSatisfy({ $0.isEmpty || $0.hasPrefix("  ") }) {
+            return (.clipped(texts[(top + 1)..<bottom].joined(separator: "\n")), nil)
         }
         guard let bottom = rules.last,
               let top = texts.indices.last(where: { $0 < bottom - 1 && (isRule(texts[$0]) || isNamedRule(texts[$0])) }),
@@ -98,6 +102,12 @@ enum ClaudeInputBoxParser {
 
     private static func isRule(_ text: String) -> Bool {
         text.count >= 20 && text.allSatisfy { $0 == "─" }
+    }
+
+    /// The box's top border while rows above it are hidden, such as `─── ↑ 26 more ───`, or `─── ↑ 26 more ── fix-login ─`
+    /// in a named session. A narrow pane leaves no dashes before the name.
+    private static func isScrolledRule(_ text: String) -> Bool {
+        text.range(of: #"^─+ ↑ \d+ more .*─$"#, options: .regularExpression) != nil
     }
 
     /// The box's top border in a named session, such as `──── fix-login ─`.

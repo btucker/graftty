@@ -418,7 +418,7 @@ struct ClaudeChatSessionTests {
         #expect(items.first?.submissionID == nil)
     }
 
-    @Test("@spec AGENT-6.238: If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box is taller than the screen, then the application shall not press Return and shall report the send as uncertain.")
+    @Test("@spec AGENT-6.238: If the terminal's input box holds anything but the pasted Chat text, ignoring whitespace, emoji and invisible characters, or its visible rows are not the end of that text when the box shows only its last rows, then the application shall not press Return and shall report the send as uncertain.")
     func returnWaitsForThePasteAlone() async throws {
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
@@ -449,9 +449,10 @@ struct ClaudeChatSessionTests {
         #expect(await folded.submit(submission("Run the tests", id: "sub-3"), features: .terminalDraft) == .accepted)
     }
 
-    /// The pane is shorter than the message, so the box's top rule has scrolled away.
-    @Test(arguments: [("", AgentChatSubmissionResult.accepted), ("xyz", .uncertain)])
-    func aMessageTallerThanTheScreenNeedsItsEndOnScreen(_ otherKeys: String, _ expected: AgentChatSubmissionResult) async throws {
+    /// The box's top rule has scrolled away in a pane that is shorter than the message, and counts the hidden rows in others.
+    @Test(arguments: [("", AgentChatSubmissionResult.accepted), ("xyz", .uncertain)], [nil, "─── ↑ 2 more " + String(repeating: "─", count: 107)])
+    func aMessageTallerThanItsBoxNeedsItsEndOnScreen(_ typed: (otherKeys: String, expected: AgentChatSubmissionResult), border: String?) async throws {
+        let (otherKeys, expected) = typed
         let rows = TerminalScreenRows(vt: try screen("paste-long-line"))
         let texts = rows.rows.indices.map(rows.text)
         let prompt = try #require(texts.lastIndex { $0.hasPrefix("❯") })
@@ -459,7 +460,7 @@ struct ClaudeChatSessionTests {
         func clipped(_ change: (String) -> String) -> String {
             var rows = Array(texts[(prompt + 1)...])
             rows[bottom - prompt - 2] = change(rows[bottom - prompt - 2])
-            return rows.joined(separator: "\r\n")
+            return ((border.map { ["⏺ A reply", "", $0] } ?? []) + rows).joined(separator: "\r\n")
         }
         let pane = FakePane([try screen("empty-placeholder")])
         let statuses = Replay<ClaudeSessionStatus?>([status(.idle)])
