@@ -83,6 +83,9 @@ jobs:
           swift --version
           test "$(/opt/zig/zig version)" = "$(tr -d '[:space:]' < deps/zig/VERSION)"
           echo /opt/zig >> "$GITHUB_PATH"
+      - name: Test shared SwiftPM wrapper
+        timeout-minutes: 2
+        run: scripts/test-swiftpm-shared.sh
       - name: Restore Linux SwiftPM build
         id: linux-build-cache
         uses: actions/cache/restore@v4
