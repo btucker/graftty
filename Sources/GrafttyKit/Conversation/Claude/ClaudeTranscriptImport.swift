@@ -7,15 +7,35 @@ enum ClaudeTranscriptImport {
     /// Stands for the end of a turn that the transcript doesn't have.
     static let cutOff = "graftty_cut_off"
 
-    static func events(at url: URL) throws -> [ConversationEvent] {
+    static func events(at url: URL) throws -> [ConversationEvent] { try session(at: url).events }
+
+    /// Also every permission mode that Claude saved, oldest first.
+    static func session(at url: URL) throws -> (events: [ConversationEvent], modes: [String]) {
+        let reader = try read(url, Reader())
+        return (reader.events, reader.modes)
+    }
+
+    /// The whole output or diff of a step. Claude saves each subagent in a file of its own.
+    static func detail(of recordID: String, at url: URL) throws -> String? {
+        if let detail = try read(url, Reader(detailedRecordID: recordID)).detail { return detail }
+        let messageID = Data(recordID.prefix { $0 != ":" }.utf8)
+        let folder = url.deletingPathExtension().appendingPathComponent("subagents")
+        let subagents = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return subagents.lazy.filter { file in
+            file.pathExtension == "jsonl" && (try? Data(contentsOf: file, options: .mappedIfSafe))?.range(of: messageID) != nil
+        }.compactMap { try? read($0, Reader(detailedRecordID: recordID, isSubagent: true)).detail }.first
+    }
+
+    private static func read(_ url: URL, _ empty: Reader) throws -> Reader {
         let lines = try Data(contentsOf: url, options: .mappedIfSafe).split(separator: UInt8(ascii: "\n"))
         let takenBack = linesTakenBack(lines)
-        var reader = Reader()
+        var reader = empty
         for (number, line) in lines.enumerated() where !takenBack.contains(number) {
             if let row = row(line) { reader.read(row) }
         }
         reader.endTurn()
-        return reader.events
+        reader.endBackgroundTasks()
+        return reader
     }
 
     private static func row(_ line: Data) -> ClaudeStreamDecoder.JSON? {
@@ -51,14 +71,24 @@ enum ClaudeTranscriptImport {
         typealias JSON = ClaudeStreamDecoder.JSON
 
         private(set) var events: [ConversationEvent] = []
+        private(set) var modes: [String] = []
+        private let isSubagent: Bool
         private var decoder = ClaudeStreamDecoder()
         private var ending: JSON = ["terminal_reason": cutOff]
         private var folder: String?
         private var lastTimestamp: String?
 
+        init(detailedRecordID: String? = nil, isSubagent: Bool = false) {
+            self.isSubagent = isSubagent
+            decoder.detailedRecordID = detailedRecordID
+        }
+
+        var detail: String? { decoder.detail }
+
         mutating func read(_ row: JSON) {
-            let isForClaudeOnly = ["isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"].contains { row[$0] as? Bool == true }
-            guard !isForClaudeOnly else { return }
+            let isForClaudeOnly = ["isCompactSummary", "isVisibleInTranscriptOnly"].contains { row[$0] as? Bool == true }
+            guard !isForClaudeOnly, isSubagent || row["isSidechain"] as? Bool != true else { return }
+            if let mode = row["permissionMode"] as? String { modes.append(mode) }
             if let cwd = row["cwd"] as? String, cwd != folder {
                 folder = cwd
                 feed(["type": "system", "subtype": "init", "cwd": cwd])
@@ -83,6 +113,9 @@ enum ClaudeTranscriptImport {
             feed(["type": "system", "subtype": "init"])
             ending = ["terminal_reason": cutOff]
         }
+
+        /// Claude doesn't save that it left a task behind.
+        mutating func endBackgroundTasks() { feed(["type": "system", "subtype": "background_tasks_changed", "tasks": [JSON]()]) }
 
         private var isTurnOver: Bool { ending["terminal_reason"] as? String != cutOff }
 
