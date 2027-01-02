@@ -161,18 +161,8 @@ struct ChromeTabViewerRenderingTests {
 
     @Test("A rendered browser page keeps input hidden until the keyboard is explicitly requested")
     func rendersPageWithKeyboardHiddenAndVisible() async throws {
-        let page = try renderBrowserFrame()
-        let model = ChromeTabViewerModel(), driver = RenderedPageDriver(page: page)
-        let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil },
-                                     onChooseDevice: { _ in }, model: model,
-                                     driverProvider: { driver })
-        let fixture = try makeFixture(viewer, scenePhase: .active)
+        let (fixture, model) = try await openPage(try renderBrowserFrame())
         defer { close(fixture) }
-        let connectedDeadline = ContinuousClock.now + .seconds(5)
-        while (!model.frameInputEnabled || model.image == nil), ContinuousClock.now < connectedDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(model.isConnected && model.frameInputEnabled && model.image != nil)
         try saveImage(try #require(model.image), name: "page-390-decoded-frame")
         #expect(hasInk(try #require(model.image)))
         #expect(hasBlueButton(try #require(model.image)))
@@ -220,6 +210,18 @@ struct ChromeTabViewerRenderingTests {
         try saveSceneRender(fixture, name: "page-390-keyboard-visible-scene")
     }
 
+    @Test("The page checks fail for a page without its text or its button", arguments: [PagePart.text, .button])
+    func pageChecksNoticeAMissingPart(missing: PagePart) async throws {
+        let (fixture, model) = try await openPage(try renderBrowserFrame(without: missing))
+        defer { close(fixture) }
+        let frame = try #require(model.image)
+        #expect(hasInk(frame) == (missing != .text))
+        #expect(hasBlueButton(frame) == (missing != .button))
+        fixture.host.view.layoutIfNeeded()
+        let view = try saveRender(fixture.host.view, name: "page-390-without-\(missing)")
+        #expect(hasInk(view, in: pageContentRect(fixture, model: model)) == (missing != .text))
+    }
+
     @Test("@spec CHROME-2.14: While a host Chrome tab selection or navigation awaits acknowledgment, the application shall prevent choosing the device and use the acknowledged selected tab's URL when the device is chosen afterward.")
     func deviceChoiceWaitsForHostAcknowledgment() async throws {
         let driver = DeviceChoiceDriver(), model = ChromeTabViewerModel()
@@ -256,6 +258,23 @@ struct ChromeTabViewerRenderingTests {
     }
 
     private typealias Fixture = (window: UIWindow, host: UIHostingController<AnyView>, previous: UIWindow?)
+
+    enum PagePart { case text, button }
+
+    private func openPage(_ page: UIImage) async throws -> (Fixture, ChromeTabViewerModel) {
+        let model = ChromeTabViewerModel(), driver = RenderedPageDriver(page: page)
+        let viewer = ChromeTabViewer(target: "pane", connectionProvider: { nil },
+                                     onChooseDevice: { _ in }, model: model,
+                                     driverProvider: { driver })
+        let fixture = try makeFixture(viewer, scenePhase: .active)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (!model.frameInputEnabled || model.image == nil), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if !model.isConnected || !model.frameInputEnabled || model.image == nil { close(fixture) }
+        try #require(model.isConnected && model.frameInputEnabled && model.image != nil)
+        return (fixture, model)
+    }
 
     private func modePicker(in fixture: Fixture) -> UISegmentedControl? {
         descendants(of: fixture.host.view).compactMap { $0 as? UISegmentedControl }.first
@@ -321,7 +340,7 @@ struct ChromeTabViewerRenderingTests {
         try saveImage(image, name: name)
     }
 
-    private func renderBrowserFrame() throws -> UIImage {
+    private func renderBrowserFrame(without missing: PagePart? = nil) throws -> UIImage {
         // The remote viewer consumes JPEG frames, not a live WebKit view.
         // Draw its input locally; HostBrowserProxyTests cover real navigation.
         let format = UIGraphicsImageRendererFormat()
@@ -330,25 +349,21 @@ struct ChromeTabViewerRenderingTests {
             UIColor.white.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 390, height: 700))
             let ink = UIColor(red: 0.12, green: 0.13, blue: 0.14, alpha: 1)
-            ("Sign in to continue" as NSString).draw(
-                in: CGRect(x: 24, y: 60, width: 342, height: 80),
-                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 30), .foregroundColor: ink])
-            ("Approve access with your account." as NSString).draw(
-                in: CGRect(x: 24, y: 150, width: 342, height: 80),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: ink])
-            ("Email" as NSString).draw(
-                at: CGPoint(x: 24, y: 250),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: ink])
+            func draw(_ text: String, in rect: CGRect, font: UIFont, color: UIColor) {
+                guard missing != .text else { return }
+                (text as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color])
+            }
+            draw("Sign in to continue", in: CGRect(x: 24, y: 60, width: 342, height: 80), font: .boldSystemFont(ofSize: 30), color: ink)
+            draw("Approve access with your account.", in: CGRect(x: 24, y: 150, width: 342, height: 80), font: .systemFont(ofSize: 24), color: ink)
+            draw("Email", in: CGRect(x: 24, y: 250, width: 342, height: 30), font: .systemFont(ofSize: 20), color: ink)
             UIColor.gray.setStroke()
             UIBezierPath(roundedRect: CGRect(x: 24, y: 286, width: 342, height: 56), cornerRadius: 8).stroke()
-            ("you@example.com" as NSString).draw(
-                at: CGPoint(x: 36, y: 300),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 22), .foregroundColor: ink])
-            UIColor(red: 0.14, green: 0.39, blue: 0.92, alpha: 1).setFill()
-            UIBezierPath(roundedRect: CGRect(x: 24, y: 370, width: 342, height: 56), cornerRadius: 8).fill()
-            ("Continue" as NSString).draw(
-                at: CGPoint(x: 150, y: 384),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 22), .foregroundColor: UIColor.white])
+            draw("you@example.com", in: CGRect(x: 36, y: 300, width: 320, height: 30), font: .systemFont(ofSize: 22), color: ink)
+            if missing != .button {
+                UIColor(red: 0.14, green: 0.39, blue: 0.92, alpha: 1).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 24, y: 370, width: 342, height: 56), cornerRadius: 8).fill()
+            }
+            draw("Continue", in: CGRect(x: 150, y: 384, width: 200, height: 30), font: .systemFont(ofSize: 22), color: .white)
         }
         try saveImage(image, name: "page-390-browser-source")
         return image
@@ -363,12 +378,17 @@ struct ChromeTabViewerRenderingTests {
                height: min(model.frameSize.height, 450))
     }
 
+    // In square points: the page's text covers at least 4100, the border of its empty field 44, and its button 18500.
     private func hasInk(_ image: UIImage, in rect: CGRect? = nil) -> Bool {
-        pixelCount(image, in: rect) { $0 < 180 && $1 < 180 && $2 < 180 } > 8
+        area(image, in: rect) { $0 < 180 && $1 < 180 && $2 < 180 } > 2000
     }
 
     private func hasBlueButton(_ image: UIImage) -> Bool {
-        pixelCount(image) { $0 < 100 && $1 < 150 && $2 > 180 } > 16
+        area(image) { $0 < 100 && $1 < 150 && $2 > 180 } > 10000
+    }
+
+    private func area(_ image: UIImage, in rect: CGRect? = nil, matching: (UInt8, UInt8, UInt8) -> Bool) -> Double {
+        Double(pixelCount(image, in: rect, matching: matching)) / (image.scale * image.scale)
     }
 
     private func pixelCount(_ image: UIImage, in rect: CGRect? = nil,
