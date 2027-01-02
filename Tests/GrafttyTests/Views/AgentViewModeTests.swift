@@ -335,7 +335,7 @@ struct AgentViewModeTests {
         let model = PromptModel(entry)
         model.entry.paneAttention[slot] = Attention(text: "Allow this command?", timestamp: Date(), source: .agentStop)
         try #require(model.entry.paneAttention[slot]?.awaitsAnswer == true)
-        let views = scratchAgentViews(.chat)
+        let views = scratchAgentViews(.chat, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         let page = PromptPage(model: model, views: views)
         let tab = model.entry.agentTab(slot)
 
