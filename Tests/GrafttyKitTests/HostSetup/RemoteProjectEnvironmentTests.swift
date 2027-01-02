@@ -4,6 +4,40 @@ import Testing
 @testable import GrafttyKit
 
 struct RemoteProjectEnvironmentTests {
+    @Test func inventoryDoesNotRequestInteractiveInput() async throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        try fixture.write("claude", """
+        #!/bin/sh
+        [ "$GIT_TERMINAL_PROMPT" = 0 ] && [ /dev/stdin -ef /dev/null ] || exit 1
+        echo '[]'
+        """, executable: true)
+        let executor = RemoteProjectEnvironment.executor(path: fixture.root.path)
+        let entries = try await RemoteProjectEnvironment.inventory(.claude, executor: executor)
+        #expect(entries.isEmpty)
+    }
+
+    @Test(arguments: TeamHookRuntime.allCases)
+    func pluginInventoryTimeout(provider: TeamHookRuntime) async throws {
+        let fixture = try SkillFixture()
+        defer { fixture.remove() }
+        let base = FakeCLIExecutor()
+        let executor = HostAgentEnvironment.executor(path: fixture.root.path, base: base)
+        let args = ["PATH=" + fixture.root.path, provider.executable, "plugin", "list", "--json"]
+        base.stub(command: "/usr/bin/env", args: args, error: .timedOut(command: "/usr/bin/env", seconds: 60))
+        let id = provider == .antigravity ? "graftty" : "graftty@graftty"
+        let profile = RemoteProjectEnvironment(author: .init(), provider: provider, plugins: [.init(id: id)])
+        do {
+            _ = try await profile.installPlugins(root: fixture.root, executor: executor)
+            Issue.record("Expected inventory timeout")
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains(provider.displayName))
+            #expect(message.contains("plugin inventory timed out"))
+            #expect(!message.contains("/usr/bin/env") && !message.contains(fixture.root.path))
+        }
+    }
+
     @Test("@spec REMOTE-28.33: When copying Codex configuration between hosts, the application shall query installed plugins without fetching the full catalog and fall back to the CLI inventory if the installed-only API is unavailable.", arguments: [true, false])
     func installedCodexPlugins(includeLocal: Bool) async throws {
         let local = includeLocal ? #"{"name":"flowers","plugins":[{"id":"lily@flowers","enabled":false,"installed":true,"source":{"type":"local","path":"/lily"}}]},"# : ""

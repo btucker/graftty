@@ -5708,6 +5708,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-28.33** When copying Codex configuration between hosts, the application shall query installed plugins without fetching the full catalog and fall back to the CLI inventory if the installed-only API is unavailable.
 
+**REMOTE-28.34** If a paired project configuration step fails, then the application shall report the stage, selected provider when applicable and corrective action without exposing command output, personal paths or credentials.
+
 ### REMOTE-29.x — AWS Spot evacuation
 
 **REMOTE-29.1** When configuring AWS compute, the application shall support Spot instances in the initial AWS provider implementation.
@@ -7247,6 +7249,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-5.48** If configuring a new remote checkout fails after the host registers it, then the application shall repeat setup on the project's next launch instead of starting an agent in the unconfigured checkout.
 
 **AGENT-5.49** If the host has no default agent for the launch that set up its project, then the application shall repeat setup on the project's next launch, so that an agent named there is installed before it starts.
+
+**AGENT-5.50** If automatic configuration fails after checkout, then the Mac shall identify the failed step, explain how to retry safely and reuse the checkout on the next attempt without transferring history again.
 
 ### AGENT-6.x
 

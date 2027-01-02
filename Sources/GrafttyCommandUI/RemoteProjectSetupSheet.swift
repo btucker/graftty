@@ -38,6 +38,7 @@ public struct RemoteProjectSetupSheet: View {
     @State private var transferProgress: (sent: Int, total: Int)?
     @State private var migration: WorktreeMigrationSheet.Request?
     @State private var error: String?
+    @State private var preparedOrigin: String?
     @State private var skippedSkills = SkippedSkillsNotice()
     @FocusState private var terminalFocused: Bool
 
@@ -147,7 +148,9 @@ public struct RemoteProjectSetupSheet: View {
     private var setupActions: some View {
         HStack {
             if job != nil {
-                if let progress = transferProgress, progress.sent < progress.total {
+                if preparedOrigin != nil {
+                    ProgressView("Configuring checkout").controlSize(.small)
+                } else if let progress = transferProgress, progress.sent < progress.total {
                     ProgressView(value: Double(progress.sent), total: Double(progress.total)) {
                         Text("Copying committed history")
                     }
@@ -158,7 +161,7 @@ public struct RemoteProjectSetupSheet: View {
             if terminal != nil, job == nil {
                 Button("Edit Setup") { terminal = nil; error = nil }
             }
-            Button("Set Up Project") { job = Task { await submit() } }
+            Button(preparedOrigin == setup.origin ? "Retry Configuration" : "Set Up Project") { job = Task { await submit() } }
                 .keyboardShortcut(.defaultAction)
                 .disabled(job != nil || setup.origin.isEmpty)
         }
@@ -249,7 +252,7 @@ public struct RemoteProjectSetupSheet: View {
     @MainActor public static func copyClaudeConfiguration(to repository: RemoteRepositoryInfo, from source: CopySource,
                                                     origin: String, destination: @escaping ProjectSetupSend) async throws -> [ClaudeProfileSkippedSkill] {
         guard let supported = repository.supportsRunnerClaudeProfile else {
-            throw WorktreeConversationMigration.Failure("Update the runner to copy Claude configuration, or turn the option off and retry.")
+            throw ProjectSetupFailure(.incompatible)
         }
         guard supported else { return [] }
         return try await RunnerClaudeSetup.copy(repositoryID: source.repositoryID, destinationID: repository.id,
@@ -283,6 +286,7 @@ public struct RemoteProjectSetupSheet: View {
     @MainActor private func submit() async {
         error = nil
         terminal = nil
+        preparedOrigin = nil
         defer { job = nil; transferProgress = nil }
         do {
             let setup = self.setup
@@ -298,6 +302,8 @@ public struct RemoteProjectSetupSheet: View {
             try Task.checkCancellation()
             switch response {
             case .repositories(let repositories) where repositories.count == 1:
+                preparedOrigin = setup.origin
+                terminal = nil
                 if let source, let originKey {
                     let configuredProviders: Set<TeamHookRuntime> = setup.copyProviderPlugins == true ? agents : []
                     let copyClaude = setup.copyClaudeProfile == true
@@ -320,12 +326,16 @@ public struct RemoteProjectSetupSheet: View {
                 dismiss()
                 ready(repositories[0], agents)
             case .error(let code, let message, _, _):
-                error = code == "malformed-request" ? "Update Graftty on the host to set up this project." : message
+                error = ProjectSetupFailure.checkoutMessage(code: code, message: message)
             default: error = "The host did not return the prepared checkout."
             }
         } catch is CancellationError {
         } catch {
-            self.error = "Couldn’t finish setup on \(host). \(error.localizedDescription)"
+            if preparedOrigin != nil {
+                self.error = ProjectSetupFailure.configurationMessage(error) + " Retry configuration to reuse the checkout."
+            } else {
+                self.error = "Couldn’t prepare the checkout. Check the connection and retry setup."
+            }
         }
     }
 }

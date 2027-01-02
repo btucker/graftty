@@ -161,7 +161,14 @@ struct RemoteProjectEnvironment: Codable, Sendable {
     }
 
     static func executor() async throws -> any CLIExecutor {
-        try await HostAgentEnvironment.executor(path: providerPath(), base: CLIRunner(terminatesOnCancellation: true))
+        try await executor(path: providerPath())
+    }
+
+    static func executor(path: String) -> any CLIExecutor {
+        var runner = CLIRunner(terminatesOnCancellation: true)
+        runner.standardInput = URL(fileURLWithPath: "/dev/null")
+        runner.environment["GIT_TERMINAL_PROMPT"] = "0"
+        return HostAgentEnvironment.executor(path: path, base: runner)
     }
 
     private static func readInstalledCodexPlugins(environment: [String: String]) throws -> [InventoryEntry] {
@@ -221,7 +228,9 @@ struct RemoteProjectEnvironment: Codable, Sendable {
     }
 
     static func capture(at path: String, provider: TeamHookRuntime?) async throws -> (Self, [ClaudeProfileSkippedSkill]) {
-        let author = try await captureAuthor(at: path, executor: CLIRunner())
+        let author = try await ProjectSetupFailure.during(.sourceAuthor) {
+            try await captureAuthor(at: path, executor: CLIRunner())
+        }
         guard let provider else { return (Self(author: author, provider: nil, plugins: []), []) }
         return try await capturePlugins(provider, author: author, executor: executor())
     }
@@ -320,7 +329,9 @@ extension RemoteProjectEnvironment {
         catch { throw RemoteSkillError("Another \(provider.displayName) plugin setup is running or its directory is unavailable. Retry setup.") }
         defer { withExtendedLifetime(lock) {} }
         func states() async throws -> [String: Bool] {
-            let entries = try await Self.inventory(provider, executor: executor, includeSources: false)
+            let entries = try await ProjectSetupFailure.during(.inventory, provider: provider) {
+                try await Self.inventory(provider, executor: executor, includeSources: false)
+            }
             return Dictionary(entries.map { ($0.id, $0.enabled) }, uniquingKeysWith: { _, latest in latest })
         }
         let installed = try await states()

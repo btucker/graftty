@@ -21,7 +21,7 @@ enum RemoteProjectAutoSetup {
     static func run(sourcePath: String, agents: Set<TeamHookRuntime>,
                     openSource: @escaping OpenProjectSetupChannel,
                     destination: @escaping ProjectSetupSend) async throws -> String {
-        guard let remote = try await GitRepositoryOrigin.advertisedRemote(repoPath: sourcePath) else {
+        guard let remote = try? await GitRepositoryOrigin.advertisedRemote(repoPath: sourcePath) else {
             throw RemoteWorktreeError("The project needs a network Git origin.")
         }
         let key = remote.origin.identityKey
@@ -31,7 +31,7 @@ enum RemoteProjectAutoSetup {
         setup.copyProviderPlugins = true
         // Rejects a URL containing credentials before it leaves this Mac.
         do { try PairedProjectSetup.validatedSource(setup) } catch {
-            throw RemoteWorktreeError(LinuxHostSetupError.message(for: error))
+            throw RemoteWorktreeError("Check that the project has an HTTPS or SSH Git origin without embedded credentials.")
         }
         let response: WorktreeManagementResponse
         do {
@@ -39,7 +39,7 @@ enum RemoteProjectAutoSetup {
                 openSource: openSource, destination: { try await destination(.projectSetup($0)) })
         } catch {
             // The host finishes an import whose reply was lost.
-            throw IncompleteSetupError(LinuxHostSetupError.message(for: error))
+            throw IncompleteSetupError("The checkout transfer was interrupted. Check the connection and retry setup to reuse any completed checkout.")
         }
         switch response {
         case .repositories(let repositories):
@@ -50,15 +50,15 @@ enum RemoteProjectAutoSetup {
                 skipped = try await RemoteProjectSetupSheet.configure(to: repository, from: source, origin: key,
                     providers: agents, copyClaude: setup.copyClaudeProfile == true, destination: destination)
             } catch {
-                throw IncompleteSetupError("The checkout is ready, but configuring it failed. Retry to finish, or name the project explicitly to launch without the rest. "
-                    + LinuxHostSetupError.message(for: error))
+                throw IncompleteSetupError(ProjectSetupFailure.configurationMessage(error)
+                    + " To retry configuration, repeat the same graftty worktree add --remote command. Setup will reuse the checkout.")
             }
             if !skipped.isEmpty {
-                logger.notice("Setup skipped \(skipped.map { "\($0.name): \($0.reason)" }.joined(separator: "; "), privacy: .private)")
+                logger.notice("Setup skipped \(skipped.count) configuration items.")
             }
             return repository.id
         case .error(let code, let message, _, _):
-            throw RemoteWorktreeError(code == "malformed-request" ? "Update Graftty on the host to set up this project." : message)
+            throw RemoteWorktreeError(ProjectSetupFailure.checkoutMessage(code: code, message: message))
         default: break
         }
         throw RemoteWorktreeError("The host did not return the prepared checkout.")

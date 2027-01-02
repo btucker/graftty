@@ -4,6 +4,43 @@ import Testing
 
 @MainActor
 struct RunnerClaudeSetupTests {
+    @Test("@spec REMOTE-28.34: If a paired project configuration step fails, then the application shall report the stage, selected provider when applicable and corrective action without exposing command output, personal paths or credentials.")
+    func legacyPluginTimeout() async throws {
+        let export = UUID(), upload = UUID()
+        var closed: [UUID] = []
+        let source: ProjectSetupSend = { request in
+            switch request {
+            case .projectSetup(.exportEnvironment):
+                return .projectSetup(.exportedEnvironment(export, .init(size: 1, sha256: "digest")))
+            case .projectSetup(.read): return .projectSetup(.bytes(Data([0])))
+            case .projectSetup(.close(let id)): closed.append(id)
+            default: Issue.record("Unexpected source action")
+            }
+            return .ok
+        }
+        let destination: ProjectSetupSend = { request in
+            switch request {
+            case .projectSetup(.receiveEnvironment): return .projectSetup(.started(upload))
+            case .projectSetup(.installEnvironment):
+                return .error(code: "project-setup-failed", message: "/usr/bin/env timed out. Check the network or repository size, then retry setup. /private/example token=fixture", forceAllowed: false, shortStatus: nil)
+            case .projectSetup(.close(let id)): closed.append(id)
+            default: break
+            }
+            return .ok
+        }
+        do {
+            _ = try await RunnerClaudeSetup.copyEnvironment(repositoryID: "source", destinationID: "dest",
+                origin: "origin", provider: .codex, source: source, destination: destination)
+            Issue.record("Expected configuration failure")
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains("Codex") && message.contains("plugin") && message.contains("timed out"))
+            #expect(message.contains("codex plugin list --json"))
+            #expect(!message.contains("/usr") && !message.contains("/private") && !message.contains("token"))
+        }
+        #expect(closed == [export, upload])
+    }
+
     @Test("@spec REMOTE-28.26: When copying a Claude profile to a runner, the application shall return the source's list of skipped skills to the client and send the runner only the profile size and digest.")
     func copyReturnsSkippedSkillsWithoutForwardingThem() async throws {
         let skipped = [ClaudeProfileSkippedSkill(name: "broken", reason: "Skill link escapes approved skill roots")]
