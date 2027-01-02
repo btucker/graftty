@@ -36,6 +36,7 @@ struct RunnerClaudeSetupTests {
             let message = error.localizedDescription
             #expect(message.contains("Codex") && message.contains("plugin") && message.contains("timed out"))
             #expect(message.contains("codex plugin list --json"))
+            #expect(message.contains("Update the Graftty runner") && message.contains("full catalog"))
             #expect(!message.contains("/usr") && !message.contains("/private") && !message.contains("token"))
         }
         #expect(closed == [export, upload])

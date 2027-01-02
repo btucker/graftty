@@ -96,6 +96,9 @@ package struct ProjectSetupFailure: LocalizedError {
         case .skills:
             return "\(name)skill installation \(result). Check write access to the host’s user skills directory."
         case .inventory:
+            if provider == .codex, timedOut {
+                return "Codex plugin inventory timed out. Update the Graftty runner and Codex on the host. Older versions can fetch the full catalog with codex plugin list --json."
+            }
             let command = provider.map { "\($0.executable) plugin list --json" } ?? "the provider’s plugin list command"
             return "\(name)plugin inventory \(result). On the host, check that \(command) finishes without prompting."
         case .plugins:
