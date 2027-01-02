@@ -182,6 +182,15 @@ public struct PinnedTilePile: Identifiable, Equatable, Sendable {
         return rows[0]
     }
 
+    /// The host to select as the pile fans out. Nil leaves the selection alone:
+    /// a host is already open, or none can open the worktree without being woken.
+    public func rowToOpen(openRowID: String?, recentRowIDs: [String],
+                          hasRoute: (MergedWorktreeRow) -> Bool = { _ in true }) -> MergedWorktreeRow? {
+        guard !containsSelection(selectedRowID: openRowID) else { return nil }
+        let openable = rows.filter { WorktreeStepRow.canOpen($0) && $0.row.state.hasOnDiskWorktree && hasRoute($0) }
+        return recentRowIDs.lazy.compactMap { id in openable.first { $0.id == id } }.first ?? openable.first
+    }
+
     public func containsSelection(selectedRowID: String?) -> Bool {
         guard let selectedRowID else { return false }
         return rows.contains { $0.id == selectedRowID }

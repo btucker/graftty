@@ -80,6 +80,36 @@ struct ListTouchTrackerTests {
         #expect(!recognizer.isTracking)
     }
 }
+
+@MainActor
+struct SidebarOutsideTouchTests {
+    @Test func reportsOnlyTouchesBesideTheSidebarInTheSameScreen() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let sidebar = UIView(frame: CGRect(x: 0, y: 100, width: 300, height: 400))
+        let detail = UIView(frame: CGRect(x: 300, y: 0, width: 500, height: 600))
+        controller.view.addSubview(sidebar)
+        controller.view.addSubview(detail)
+        let popover = UIView(frame: detail.frame)
+        window.addSubview(popover)
+
+        let recognizer = SidebarOutsideTouchRecognizer()
+        recognizer.sidebar = sidebar
+        var reports = 0
+        recognizer.onTouchOutside = { reports += 1 }
+        #expect(!recognizer.cancelsTouchesInView)
+        recognizer.noteTouch(at: CGPoint(x: 150, y: 200), in: sidebar)
+        recognizer.noteTouch(at: CGPoint(x: 150, y: 20), in: controller.view)
+        recognizer.noteTouch(at: CGPoint(x: 500, y: 200), in: popover)
+        #expect(reports == 0)
+        recognizer.noteTouch(at: CGPoint(x: 500, y: 200), in: detail)
+        #expect(reports == 1)
+    }
+}
+
 /// UIKit only honors a state change for a recognizer it's delivering touches to.
 private final class RecordingRecognizer: ListTouchRecognizer {
     private var recorded: UIGestureRecognizer.State = .possible

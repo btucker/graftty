@@ -805,6 +805,16 @@ struct RemoteMacsSection: View {
                     })
                 }
             }
+            if let autoTrack = worktree.autoTrack {
+                let item = ClosureMenuItem(title: autoTrack.title) {
+                    Task { @MainActor in
+                        do { try await model.setWorktreeAutoTrack(!autoTrack.isEnabled, worktree: worktree, on: remoteMac) }
+                        catch { NSAlert(error: error).runModal() }
+                    }
+                }
+                item.state = autoTrack.isEnabled ? .on : .off
+                menu.addItem(item)
+            }
             menu.addItem(ClosureMenuItem(title: "Rename Worktree…") {
                 DisplayNamePrompt.present(title: "Rename Worktree", name: worktree.displayName, in: NSApp.keyWindow) { name in
                     try await model.renameWorktree(worktree, name: name, on: remoteMac)

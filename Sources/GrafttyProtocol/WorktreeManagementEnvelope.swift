@@ -242,6 +242,7 @@ public enum WorktreeManagementRequest: Sendable, Equatable {
     case setPinnedRank(repositoryID: String, worktreeID: String, rank: String)
     case setWorktreeQueue(repositoryID: String, worktreeID: String, entryID: UUID, action: WorktreeQueueAction)
     case setWorktreePinned(repositoryID: String, worktreeID: String, isPinned: Bool, rank: String? = nil)
+    case setWorktreeAutoTrack(repositoryID: String, worktreeID: String, isEnabled: Bool)
     case setProjectRank(repositoryID: String, rank: String, changedAt: Double)
     case projectIcon(repositoryID: String, revision: String)
     /// A linked worktree's rendered drawing, answered only for the current revision.
@@ -267,7 +268,7 @@ extension WorktreeManagementRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case projectSetup, setupProject, compute, openResource, placement, hostFile, agentSkills, agentID, action, conversation, provider, model, target, operationID, launchDefaultAgent, agent
         case type, repositoryID, worktreeID, worktreeName, branchName, name, address,
-             existingSource, force, endProcesses, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, entryID, queueAction, changedAt, text, lines, preferSVG, sender
+             existingSource, force, endProcesses, paneID, deviceID, fingerprint, id, relativeTo, after, revision, knownRevision, occurrence, mode, rank, isPinned, isEnabled, entryID, queueAction, changedAt, text, lines, preferSVG, sender
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -356,6 +357,11 @@ extension WorktreeManagementRequest: Codable {
             try c.encode(worktreeID, forKey: .worktreeID)
             try c.encode(isPinned, forKey: .isPinned)
             try c.encodeIfPresent(rank, forKey: .rank)
+        case let .setWorktreeAutoTrack(repositoryID, worktreeID, isEnabled):
+            try c.encode("set_worktree_auto_track", forKey: .type)
+            try c.encode(repositoryID, forKey: .repositoryID)
+            try c.encode(worktreeID, forKey: .worktreeID)
+            try c.encode(isEnabled, forKey: .isEnabled)
         case let .setProjectRank(repositoryID, rank, changedAt):
             try c.encode("set_project_rank", forKey: .type)
             try c.encode(repositoryID, forKey: .repositoryID)
@@ -508,6 +514,10 @@ extension WorktreeManagementRequest: Codable {
                 isPinned: try c.decode(Bool.self, forKey: .isPinned),
                 rank: try c.decodeIfPresent(String.self, forKey: .rank)
             )
+        case "set_worktree_auto_track":
+            self = .setWorktreeAutoTrack(repositoryID: try c.decode(String.self, forKey: .repositoryID),
+                                         worktreeID: try c.decode(String.self, forKey: .worktreeID),
+                                         isEnabled: try c.decode(Bool.self, forKey: .isEnabled))
         case "set_project_rank":
             self = .setProjectRank(repositoryID: try c.decode(String.self, forKey: .repositoryID), rank: try c.decode(String.self, forKey: .rank), changedAt: try c.decode(Double.self, forKey: .changedAt))
         case "worktree_icon":

@@ -34,6 +34,7 @@ struct WorktreeBlock: View {
     var onRemove: (() -> Void)? = nil
     var removeConfirmation: WorktreeDeleteConfirmation? = nil
     var onSetPinned: ((Bool) -> Void)? = nil
+    var onSetAutoTrack: ((Bool) -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onQueueChange: ((WorktreeQueueAction) -> Void)? = nil
     var moveTargets: [MobileWorktreeMoveTarget] = []
@@ -83,7 +84,7 @@ struct WorktreeBlock: View {
                     }
                 }
                 MobileWorktreeRowMenu(context: context, onReport: onReport, onDismiss: onDismissRequest,
-                                      onSetPinned: onSetPinned, onRename: onRename, moveTargets: moveTargets)
+                                      onSetPinned: onSetPinned, onSetAutoTrack: onSetAutoTrack, onRename: onRename, moveTargets: moveTargets)
             }
         }
         .moveDisabled(editMode?.wrappedValue.isEditing != true)

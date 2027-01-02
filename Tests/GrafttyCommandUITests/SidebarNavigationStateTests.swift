@@ -35,6 +35,28 @@ struct SidebarNavigationStateTests {
         #expect(navigation.selectedAttentionID == nil)
     }
 
+    @Test func recentlyOpenedRowsAreNewestFirstAndSurviveRelaunch() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)
+        for id in ["a", "b", "a"] { navigation.recordOpened(id) }
+        #expect(navigation.recentlyOpenedRowIDs == ["a", "b"])
+        #expect(SidebarNavigationState(prefix: "test", defaults: defaults).recentlyOpenedRowIDs == ["a", "b"])
+        for index in 0..<300 { navigation.recordOpened("row-\(index)") }
+        #expect(navigation.recentlyOpenedRowIDs.count == SidebarNavigationState.recentlyOpenedLimit)
+        #expect(navigation.recentlyOpenedRowIDs.first == "row-299")
+    }
+
+    @Test func windowsShareTheRecentlyOpenedRows() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let first = SidebarNavigationState(prefix: "test", defaults: defaults)
+        let second = SidebarNavigationState(prefix: "test", defaults: defaults)
+        first.recordOpened("a")
+        second.recordOpened("b")
+        #expect(first.recentlyOpenedRowIDs == ["b", "a"])
+        first.recordOpened("a")
+        #expect(second.recentlyOpenedRowIDs == ["a", "b"])
+    }
+
     @Test func acknowledgedNoticeKeepsItsVisitWithoutReappearing() throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let navigation = SidebarNavigationState(prefix: "test", defaults: defaults)

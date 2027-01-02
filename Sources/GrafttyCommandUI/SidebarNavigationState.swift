@@ -14,6 +14,11 @@ public final class SidebarNavigationState {
     public var query = ""
     public var rememberedWorktrees: [String: String] = [:]
     public var scrollAnchors: [String: String] = [:]
+    /// `MergedWorktreeRow.id`s, newest first. Every window of the app shares them.
+    public var recentlyOpenedRowIDs: [String] {
+        defaults.stringArray(forKey: prefix + ".recentlyOpenedRows") ?? []
+    }
+    static let recentlyOpenedLimit = 200
     public var compactShowsProjects = true
     public var railCollapsed: Bool { didSet { defaults.set(railCollapsed, forKey: prefix + ".collapsed") } }
     public var railExpandedWidth: Double {
@@ -48,6 +53,12 @@ public final class SidebarNavigationState {
     }
     public func flushPersistence() {
         attention.flushPersistence()
+    }
+    public func recordOpened(_ rowID: String) {
+        let previous = recentlyOpenedRowIDs
+        guard previous.first != rowID else { return }
+        defaults.set(Array(([rowID] + previous.filter { $0 != rowID }).prefix(Self.recentlyOpenedLimit)),
+                     forKey: prefix + ".recentlyOpenedRows")
     }
     public func opened(_ item: SidebarActivityItem) {
         guard !attention.workspace.isDismissed(item) else { return }

@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 
 /// Serializes opt-in tracking per repository. Failed targets remain attempted
 /// until their upstream commit changes or the user re-enables tracking.
@@ -98,7 +99,7 @@ public final class GitAutoTracking {
     public nonisolated static func menuTitle(worktree: WorktreeEntry, repo: RepoEntry) -> String? {
         guard repo.isGitTracked, worktree.state.hasOnDiskWorktree,
               worktree.path == repo.path || worktree.isPinned else { return nil }
-        return worktree.path == repo.path ? "Auto-Track Remote" : "Auto-Track Default Branch"
+        return WorktreeAutoTrack.title(isMainCheckout: worktree.path == repo.path)
     }
 
     @discardableResult
