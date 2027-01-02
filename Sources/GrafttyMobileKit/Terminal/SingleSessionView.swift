@@ -390,6 +390,9 @@ struct SingleSessionView: View {
             updateTerminalVisibility()
             if isFullScreen { keepKeyboard(inChat: showsChat) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) {
+            window.editingEnded(in: $0.object)
+        }
         .onDisappear {
             agentLaunchSelection.invalidate()
             // Chat may not have had a message field to take the keyboard yet.
@@ -623,7 +626,7 @@ struct SingleSessionView: View {
         if showsChat {
             // A request left over from the hidden terminal would open the keyboard later.
             consumedFocusRequestCount = focusRequestCount
-        } else if isUp {
+        } else if isUp || (window.isActive && window.coverTookKeyboard) {
             keyboardAllowed = true
             focusRequestCount += 1
         }

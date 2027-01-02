@@ -1848,6 +1848,82 @@ struct RemoteBrowserButtonTests {
         #expect(client.isOwner == isOwner)
     }
 
+    enum PageCloses: CaseIterable { case afterTheSwitch, justBeforeIt }
+
+    @Test("@spec AGENT-6.546: If a terminal on iPhone or iPad is waiting for an open page to close before it takes the keyboard when the user switches to Chat, then the application shall drop that request, so that the terminal does not take the keyboard from Chat.", .timeLimit(.minutes(1)), arguments: [true, false], PageCloses.allCases)
+    func aTerminalBehindAPageDoesNotTakeChatsKeyboard(iPad: Bool, closes: PageCloses) async throws {
+        func check(_ page: some AgentTerminalPage, flip: () -> Void, request: () async throws -> Void) async throws {
+            try await waitUntil("the terminal") { !page.terminals.isEmpty }
+            let terminal = try #require(page.terminals.first)
+            let cover = try await coverPage(page)
+            try await request()
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(!terminal.terminalView.isFirstResponder)
+            if closes == .justBeforeIt { await uncover(cover) }
+            flip()
+            try await waitUntil("Chat") { page.terminals.isEmpty && !page.find(UITextView.self).isEmpty }
+            if closes == .afterTheSwitch { await uncover(cover) }
+            if iPad { try await waitUntil("Chat's message field has the keyboard") { page.focusedComposer != nil } }
+            let composer = try #require(page.find(UITextView.self).first)
+            try #require(composer.becomeFirstResponder())
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(page.focusedComposer != nil && !terminal.terminalView.isFirstResponder)
+        }
+        if iPad {
+            let page = try AgentPage(mode: .terminal)
+            defer { page.panes.close() }
+            try page.mount()
+            try await check(page, flip: page.state.flipAgentView) { page.state.requestActiveTerminal() }
+            #expect(page.state.pendingFocusRequests == 0)
+        } else {
+            let page = try PhonePage(reportsControl: true)
+            defer { page.panes.close() }
+            try await reportOwner(.nobody, in: page)
+            page.open("agent")
+            try page.mount()
+            try await check(page, flip: page.state.flipAgentView) { try await reportOwner(.thisDevice, in: page, epoch: 2) }
+        }
+    }
+
+    @Test("@spec AGENT-6.547: When the mode changes to Terminal on iPhone or iPad while a page covers an agent's Chat, and Chat had the keyboard when the page opened, the application shall give the keyboard to the agent's terminal once the page closes.", .timeLimit(.minutes(1)), arguments: [true, false])
+    func aTerminalTakesTheKeyboardOnceThePageCloses(iPad: Bool) async throws {
+        func check(_ page: some AgentTerminalPage, flip: () -> Void) async throws {
+            try await waitUntil("Chat") { !page.find(UITextView.self).isEmpty }
+            try #require(page.find(UITextView.self).first?.becomeFirstResponder() == true)
+            let cover = try await coverPage(page)
+            flip()
+            try await waitUntil("the terminal") { !page.terminals.isEmpty }
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(page.focusedTerminal == nil)
+            await uncover(cover)
+            try await waitUntil("the terminal has the keyboard") { page.focusedTerminal != nil }
+        }
+        if iPad {
+            let page = try AgentPage(mode: .chat)
+            defer { page.panes.close() }
+            try page.mount()
+            try await check(page, flip: page.state.flipAgentView)
+        } else {
+            let page = try PhonePage(mode: .chat)
+            defer { page.panes.close() }
+            page.open("agent")
+            try page.mount()
+            try await check(page, flip: page.state.flipAgentView)
+        }
+    }
+
+    /// A page with a field of its own, which takes the keyboard.
+    private func coverPage(_ page: some AgentPageViews) async throws -> UIViewController {
+        let cover = UIViewController(), field = UITextField(frame: CGRect(x: 20, y: 80, width: 200, height: 40))
+        cover.view.addSubview(field)
+        await withCheckedContinuation { done in page.panes.controller.present(cover, animated: false) { done.resume() } }
+        try #require(field.becomeFirstResponder())
+        return cover
+    }
+    private func uncover(_ cover: UIViewController) async {
+        await withCheckedContinuation { done in cover.dismiss(animated: false) { done.resume() } }
+    }
+
     @Test("@spec AGENT-6.513: While two iPad windows are side by side, when the mode changes, the application shall move the keyboard only in the active window.", .timeLimit(.minutes(1)))
     func onlyTheActiveWindowTakesTheKeyboard() async throws {
         let page = try AgentPage(mode: .terminal)

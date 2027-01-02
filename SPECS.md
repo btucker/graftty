@@ -8228,6 +8228,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.545** When the user returns from Terminal to Chat on iPhone while the keyboard is up, the application shall show Chat and the switch's new position without laying the page out again and again, even where Chat does not fit above the keyboard.
 
+**AGENT-6.546** If a terminal on iPhone or iPad is waiting for an open page to close before it takes the keyboard when the user switches to Chat, then the application shall drop that request, so that the terminal does not take the keyboard from Chat.
+
+**AGENT-6.547** When the mode changes to Terminal on iPhone or iPad while a page covers an agent's Chat, and Chat had the keyboard when the page opened, the application shall give the keyboard to the agent's terminal once the page closes.
+
 ## CLI — CLI
 
 ### CLI-1.x
