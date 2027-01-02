@@ -4932,6 +4932,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-9.34** If a paired device may not manage worktrees on the host, then the host shall ignore its declaration that it opens links, so that graftty open never stores an offer the device can't list.
 
+**REMOTE-9.35** When a direct Mac client disconnects from a headless host, the host shall keep one terminal running, replay intervening output to authorized direct clients and deliver each owner's input once while rejecting follower writes.
+
 ### REMOTE-10.x
 
 **REMOTE-10.1** When an engine's callback surface (`onPTYData`) is installed before `start()`, the application shall not yield PTY output chunks into `inboundBytes` — the unselected delivery surface must not retain bytes nobody will ever drain.
@@ -5169,6 +5171,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **REMOTE-13.102** When the user adds a worktree on Mac or mobile, the application shall use the destination's saved configuration unless the user explicitly selects a source to copy from.
 
 **REMOTE-13.103** When the user changes the destination host in mobile Add Worktree, the application shall discard the configuration source and skill overwrite choices made for the previous host.
+
+**REMOTE-13.104** When a Mac loses its upstream host snapshot, the application shall remove the relay-only worktree and invalidate its pane and worktree aliases.
 
 ### REMOTE-14.x — Shared project navigation
 
