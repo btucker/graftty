@@ -22,7 +22,11 @@ private final class ScriptedCodex: @unchecked Sendable {
         var serverIsRunning: Bool { codex.lock.withLock { codex.isRunning } }
         func messages() -> AsyncThrowingStream<String, Error> { stream }
         func close() async { continuation.finish() }
-        func send(_ text: String) async throws { codex.lock.withLock { codex.receive(ScriptedCodex.object(text), from: self) } }
+        func send(_ text: String) async throws {
+            let message = ScriptedCodex.object(text)
+            codex.lock.withLock { codex.receive(message, from: self) }
+            if message["result"] != nil, let wait = codex.lock.withLock({ codex.answersTake }) { try await Task.sleep(for: wait) }
+        }
     }
 
     let lock = NSRecursiveLock()
@@ -34,11 +38,14 @@ private final class ScriptedCodex: @unchecked Sendable {
     private var silent: Set<String> = []
     private var late: [String: [() -> Void]] = [:]
     private var beforeCall: [String: () -> Void] = [:]
+    private var afterCall: [String: () -> Void] = [:]
     private var queue: [JSON] = []
     private var steered: [JSON] = []
     private var turns: [JSON] = []
     private var count = 0
     private var open: [Int: JSON] = [:]
+    private var shortens = false
+    private var answersTake: Duration?
     private let version: String
 
     init(version: String = "0.180.0") { self.version = version }
@@ -60,7 +67,13 @@ private final class ScriptedCodex: @unchecked Sendable {
     /// Codex does these only after `release`.
     func hold(_ method: String) { lock.withLock { late[method] = [] } }
     func release(_ method: String) { lock.withLock { late.removeValue(forKey: method)?.forEach { $0() } } }
+    func after(_ method: String, _ work: @escaping () -> Void) { lock.withLock { afterCall[method] = work } }
+    func stopInTerminal() { lock.withLock { end("interrupted") } }
     func before(_ method: String, _ work: @escaping () -> Void) { lock.withLock { beforeCall[method] = work } }
+    /// From now on a turn shortens the conversation, and does not come to its message.
+    func shortenFirst() { lock.withLock { shortens = true } }
+    /// Codex reacts to an answer before the client knows that the answer went out.
+    func letAnswersTake(_ wait: Duration) { lock.withLock { answersTake = wait } }
     func sent(_ method: String) -> [JSON] { lock.withLock { calls.filter { $0["method"] as? String == method }.map { $0["params"] as? JSON ?? [:] } } }
     var results: [JSON] { lock.withLock { calls.filter { $0["result"] != nil } } }
     var queued: [String] { lock.withLock { queue.compactMap { $0["clientUserMessageId"] as? String } } }
@@ -132,6 +145,7 @@ private final class ScriptedCodex: @unchecked Sendable {
         turns.append(["id": "turn-\(count)", "status": "inProgress", "items": [JSON]()])
         push("thread/status/changed", ["status": ["type": "active"]])
         push("turn/started", ["turn": ["id": "turn-\(count)", "status": "inProgress", "items": [JSON]()] as JSON])
+        guard !shortens else { return push("item/started", ["turnId": turn ?? "", "item": ["type": "contextCompaction", "id": "shortened-\(count)"]]) }
         take(["clientUserMessageId": id ?? NSNull(), "input": input])
     }
 
@@ -173,6 +187,7 @@ private final class ScriptedCodex: @unchecked Sendable {
         case nil: return
         }
         after()
+        afterCall.removeValue(forKey: method)?()
     }
 
     private struct Refusal: Error {
@@ -246,6 +261,13 @@ private final class Watcher: @unchecked Sendable {
     private func finish() { lock.withLock { isOver = true } }
 
     var all: [ConversationEvent] { lock.withLock { events } }
+    /// As the devices see it.
+    func shown(_ id: String) -> ConversationMessage.Delivery? {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(all)
+        guard case .message(let message)? = deriver.record(id)?.body else { return nil }
+        return message.delivery
+    }
     var streamIsOver: Bool { lock.withLock { isOver } }
 
     func record(_ id: String) -> ConversationRecord? {
@@ -425,6 +447,21 @@ struct CodexConversationConnectionTests {
         }
     }
 
+    @Test("@spec CHAT-5.44: While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.")
+    func shorteningDoesNotStopWhatCodexDoes() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            guard case .refused = await chat.send("c", "/compact") else { return #expect(Bool(false)) }
+            #expect(codex.sent("thread/compact/start").isEmpty)
+            codex.finishTurn()
+            #expect(await eventually { chat.ends == 1 })
+            #expect(await chat.send("d", "/compact") == .accepted)
+            #expect(codex.sent("thread/compact/start").count == 1)
+        }
+    }
+
     // MARK: The queue
 
     @Test("@spec CHAT-5.31: When the user edits or takes back a message that waits in the queue of Codex, the application shall change it there.")
@@ -462,6 +499,26 @@ struct CodexConversationConnectionTests {
             #expect(await eventually { third.message("later")?.text == "Changed" })
             #expect(await other.connection.perform(.takeBack(id: "later")) == .accepted)
             #expect(await eventually { chat.record("later") == nil && third.record("later") == nil })
+        }
+    }
+
+    @Test func anEditKeepsWhatAnotherClientAttached() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            let input: [[String: Any]] = [
+                ["type": "text", "text": "Look at $gone and $kept"], ["type": "image", "url": "https://example.com/a.png"], ["type": "localAudio", "path": "/x/a.wav"],
+                ["type": "mention", "name": "gone", "path": "app://gone"], ["type": "mention", "name": "kept", "path": "app://kept"],
+            ]
+            let call: [String: Any] = ["id": 1, "method": "thread/queue/add", "params": ["clientUserMessageId": "theirs", "input": input] as [String: Any]]
+            try await codex.client().send(String(decoding: JSONSerialization.data(withJSONObject: call), as: UTF8.self))
+            #expect(await eventually { chat.delivery("theirs") == .queued })
+            #expect(await chat.connection.perform(.edit(id: "theirs", text: "Only $kept")) == .accepted)
+            let sent = try #require(codex.sent("thread/queue/update").last?["input"] as? [[String: Any]])
+            #expect(sent.map { $0["type"] as? String } == ["text", "image", "localAudio", "mention"])
+            #expect(sent.first?["text"] as? String == "Only $kept")
+            #expect(sent[1]["url"] as? String == "https://example.com/a.png")
+            #expect(sent.last?["name"] as? String == "kept")
         }
     }
 
@@ -592,6 +649,98 @@ struct CodexConversationConnectionTests {
         }
     }
 
+    @Test func aMessageThatCodexDidNotReadBeforeStopIsHeld() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.shortenFirst()
+            #expect(await chat.send("one") == .accepted)
+            #expect(chat.delivery("one") == .sending)
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(await eventually { chat.delivery("one") == .held(blocked: nil) })
+            #expect(savedFile?.contains("one") == true)
+            #expect(codex.read.isEmpty)
+        }
+    }
+
+    @Test func aMessageThatShowsAsSentCanBeSentAgainAfterStop() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            #expect(await chat.send("now") == .accepted)
+            #expect(chat.shown("now") == .sent)
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(await eventually { chat.shown("now") == .held(blocked: nil) })
+        }
+    }
+
+    @Test func aMessageThatCodexTookAndDidNotReadStaysAndIsHeldByStop() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            #expect(await chat.send("later", later: true) == .accepted)
+            codex.shortenFirst()
+            codex.finishTurn()
+            #expect(codex.queued.isEmpty)
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(chat.delivery("later") == .queued)
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(await eventually { chat.delivery("later") == .held(blocked: nil) })
+            #expect(savedFile?.contains("later") == true)
+        }
+    }
+
+    @Test func aMessageWhoseTurnEndsBeforeTheReplyStaysHeld() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            codex.after("turn/steer") { codex.stopInTerminal() }
+            #expect(await chat.send("now") == .accepted)
+            #expect(await eventually { chat.ends == 1 })
+            #expect(await eventually { chat.shown("now") == .held(blocked: nil) })
+            #expect(savedFile?.contains("now") == true)
+        }
+    }
+
+    @Test func stopHoldsWhatIsStillBeingSent() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            codex.hold("turn/steer")
+            async let one = chat.send("one")
+            #expect(await eventually { !codex.sent("turn/steer").isEmpty })
+            async let two = chat.send("two")
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            codex.release("turn/steer")
+            #expect(await one == .accepted)
+            #expect(await two == .accepted)
+            #expect(chat.delivery("one") == .held(blocked: nil))
+            #expect(chat.delivery("two") == .held(blocked: nil))
+            #expect(codex.sent("turn/start").isEmpty)
+            #expect(codex.read == ["first"])
+        }
+    }
+
+    @Test func heldMessagesKeepTheirOrder() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex), ids = (0..<6).map { "message-\($0)" }
+            codex.begin("first")
+            #expect(await eventually { chat.delivery("first") == .seen })
+            for id in ids { #expect(await chat.send(id) == .accepted) }
+            #expect(await chat.connection.perform(.stop) == .accepted)
+            #expect(await eventually { ids.allSatisfy { chat.delivery($0) == .held(blocked: nil) } })
+            let held = chat.all.compactMap { event -> String? in
+                guard case .record(let record) = event, case .message(let message) = record.body, message.delivery == .held(blocked: nil) else { return nil }
+                return record.id
+            }
+            #expect(held == ids)
+        }
+    }
+
     @Test func messagesFromTheTerminalStayInTheQueueAfterStop() async throws {
         try await withFolder {
             let codex = ScriptedCodex(), chat = try await join(codex), other = try await join(codex, in: folder.appendingPathComponent("other"))
@@ -642,6 +791,40 @@ struct CodexConversationConnectionTests {
         }
     }
 
+    @Test func anAnswerFromChatIsShownAsItsOwn() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            codex.ask(1, "item/commandExecution/requestApproval", ["itemId": "c", "command": "ls"])
+            #expect(await eventually { chat.ask("turn-1-ask-1") != nil })
+            codex.letAnswersTake(.milliseconds(100))
+            #expect(await chat.connection.perform(.answer(askID: "turn-1-ask-1", answerID: "x", decision: .accept, mode: nil, note: nil)) == .accepted)
+            codex.push("thread/status/changed", ["status": ["type": "active"]])
+            codex.item(["type": "agentMessage", "id": "a", "text": "Hi."])
+            #expect(await eventually { chat.message("a") != nil })
+            #expect(chat.ask("turn-1-ask-1")?.state == .answered(summary: "Allowed"))
+        }
+    }
+
+    @Test func aNoteThatCannotReachAnAgentIsNotLost() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            codex.begin("first")
+            codex.item(["type": "collabAgentToolCall", "id": "s", "tool": "spawnAgent", "status": "completed", "prompt": "Count", "receiverThreadIds": ["child"]])
+            #expect(await eventually { chat.record("child-task") != nil })
+            codex.ask(3, "item/commandExecution/requestApproval", ["threadId": "child", "turnId": "ct", "itemId": "c", "command": "ls"])
+            #expect(await eventually { chat.ask("ct-ask-3") != nil })
+            func decline(_ note: String?) async -> ConversationOutcome {
+                await chat.connection.perform(.answer(askID: "ct-ask-3", answerID: "x", decision: .decline, mode: nil, note: note))
+            }
+            let withNote = await decline("Use find")
+            #expect(withNote != .accepted)
+            #expect(codex.results.isEmpty)
+            #expect(await decline(nil) == .accepted)
+            #expect(codex.results.count == 1)
+        }
+    }
+
     // MARK: Settings, tasks and details
 
     @Test("@spec CHAT-5.39: When the user changes the model, the effort or the permission mode in Chat, the application shall change it in Codex, and refuse a mode that Chat does not offer.")
@@ -662,6 +845,34 @@ struct CodexConversationConnectionTests {
             #expect((sent[3]["collaborationMode"] as? [String: Any])?["mode"] as? String == "plan")
             guard case .refused = await chat.connection.perform(.setMode(CodexConversationProtocol.fullAccess)) else { return #expect(Bool(false)) }
             #expect(codex.sent("thread/settings/update").count == 4)
+        }
+    }
+
+    @Test("@spec CHAT-5.43: When the user picks a permission mode that needs approvals while Codex is set to never ask, the application shall also set Codex to ask, and otherwise leave unchanged when it asks.")
+    func aModeThatNeedsApprovalMakesCodexAsk() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex(), chat = try await join(codex)
+            for policy in ["untrusted", "never"] {
+                codex.push("thread/settings/updated", ["threadSettings": ["model": policy, "approvalPolicy": policy]])
+                #expect(await eventually { chat.settings?.model == policy })
+                for mode in [":read-only", "plan"] { #expect(await chat.connection.perform(.setMode(mode)) == .accepted) }
+            }
+            #expect(codex.sent("thread/settings/update").map { $0["approvalPolicy"] as? String } == [nil, nil, "on-request", nil])
+        }
+    }
+
+    @Test func aModelWithoutTheEffortGetsItsOwn() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex()
+            codex.reply(to: "model/list", ["data": [("large", ["low", "max"]), ("small", ["low", "medium"])].map { name, efforts in
+                ["model": name, "displayName": name, "defaultReasoningEffort": efforts[efforts.count - 1], "supportedReasoningEfforts": efforts.map { ["reasoningEffort": $0] }] as [String: Any]
+            }])
+            let chat = try await join(codex)
+            codex.push("thread/settings/updated", ["threadSettings": ["model": "large", "effort": "max"]])
+            #expect(await eventually { chat.settings?.effort == "max" && chat.settings?.models.count == 2 })
+            for model in ["small", "large"] { #expect(await chat.connection.perform(.setModel(model)) == .accepted) }
+            #expect(codex.sent("thread/settings/update").map { $0["model"] as? String } == ["small", "large"])
+            #expect(codex.sent("thread/settings/update").map { $0["effort"] as? String } == ["medium", nil])
         }
     }
 
@@ -707,6 +918,39 @@ struct CodexConversationConnectionTests {
             codex.ask(3, "item/commandExecution/requestApproval", ["threadId": "child", "turnId": "ct", "itemId": "c", "command": "ls"])
             #expect(await eventually { chat.ask("ct-ask-3") != nil })
             #expect(chat.record("ct-ask-3")?.actor == .subagent(id: "child", name: "Count"))
+        }
+    }
+
+    @Test func onlyAgentsThatCodexStillHasAreJoined() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex()
+            codex.begin("first")
+            codex.item(["type": "collabAgentToolCall", "id": "s", "tool": "spawnAgent", "status": "completed", "prompt": "Count", "receiverThreadIds": ["gone"],
+                        "agentsStates": ["gone": ["status": "running"]]])
+            codex.reply(to: "thread/loaded/list", ["data": [ScriptedCodex.thread]])
+            codex.hold("model/list")
+            let chat = try await join(codex)
+            codex.item(["type": "agentMessage", "id": "a", "text": "Hi."])
+            #expect(await eventually { chat.message("a") != nil })
+            codex.release("model/list")
+            #expect(await eventually { chat.record("gone-task")?.body == .task(.init(name: "Count", isRunning: false)) })
+            #expect(codex.sent("thread/resume").compactMap { $0["threadId"] as? String } == [ScriptedCodex.thread])
+        }
+    }
+
+    @Test func aCommandThatRanBeforeChatOpenedCanBeStopped() async throws {
+        try await withFolder {
+            let codex = ScriptedCodex()
+            codex.begin("first")
+            codex.finishTurn()
+            codex.reply(to: "thread/backgroundTerminals/list", ["data": [["itemId": "old", "processId": "9", "command": "/bin/zsh -lc 'npm run dev'"]]])
+            codex.reply(to: "thread/backgroundTerminals/terminate", ["terminated": true])
+            let chat = try await join(codex)
+            #expect(await eventually { chat.record("old-task")?.body == .task(.init(name: "npm run dev", isRunning: true, canStop: true)) })
+            #expect(await chat.connection.perform(.stopTask(id: "old-task")) == .accepted)
+            #expect(codex.sent("thread/backgroundTerminals/terminate").map { $0["processId"] as? String } == ["9"])
+            codex.push("item/completed", ["turnId": "turn-1", "item": ["type": "commandExecution", "id": "old", "command": "npm run dev", "status": "failed", "exitCode": 1] as [String: Any]])
+            #expect(await eventually { chat.record("old-task")?.body == .task(.init(name: "npm run dev", isRunning: false, exitStatus: 1)) })
         }
     }
 }

@@ -18,9 +18,24 @@ struct CodexConversationMessage: Codable, Equatable, Sendable {
     var attachments: [String] { files.map { URL(fileURLWithPath: $0).lastPathComponent } + images.map { _ in "Image" } }
 
     func input(skills: [CodexChatDecoder.Skill]) -> [JSON] {
+        words(skills: skills) + images.map { ["type": "localImage", "path": $0] }
+    }
+
+    /// With everything from `old` but its words.
+    func input(skills: [CodexChatDecoder.Skill], keeping old: [JSON]) -> [JSON] {
+        let words = words(skills: skills), named = Set(words.compactMap { $0["name"] as? String })
+        return words + old.filter { part in
+            switch part["type"] as? String {
+            case "text": false
+            case "skill", "mention": (part["name"] as? String).map { text.contains("$\($0)") && !named.contains($0) } ?? false
+            default: true
+            }
+        }
+    }
+
+    private func words(skills: [CodexChatDecoder.Skill]) -> [JSON] {
         let parts = [text, files.isEmpty ? "" : Self.filesHeading + files.joined(separator: "\n")].filter { !$0.isEmpty }
-        let words = parts.isEmpty ? [] : CodexChatDecoder.input(text: parts.joined(separator: "\n\n"), skills: skills)
-        return words + images.map { ["type": "localImage", "path": $0] }
+        return parts.isEmpty ? [] : CodexChatDecoder.input(text: parts.joined(separator: "\n\n"), skills: skills)
     }
 
     init(id: String, text: String, files: [String] = [], images: [String] = []) {

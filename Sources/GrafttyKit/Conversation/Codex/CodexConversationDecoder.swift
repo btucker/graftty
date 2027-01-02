@@ -45,6 +45,8 @@ struct CodexConversationDecoder {
         var record: ConversationRecord
         /// Codex ends it by itself after some time.
         let canExpire: Bool
+        /// What Chat answered, while the answer goes out.
+        var answer: String?
         var showsAsAnswered = false
     }
 
@@ -54,6 +56,7 @@ struct CodexConversationDecoder {
         let turnID: String?
         var record: ConversationRecord
         var turn: String?
+        var runs = 1
     }
 
     enum BackgroundWork: Equatable {
@@ -90,6 +93,8 @@ struct CodexConversationDecoder {
     private var itemPlaces: [String: (threadID: String, turnID: String)] = [:]
     private var texts: [String: String] = [:]
     private var noticeCount = 0
+    private var defaultEfforts: [String: String] = [:]
+    private(set) var neverAsks = false
 
     private static let compact = AgentChatCommand(name: CodexConversationProtocol.compactCommand, description: "Shorten the conversation to make room.")
 
@@ -98,6 +103,7 @@ struct CodexConversationDecoder {
     // MARK: What the connection asks
 
     var currentTurnID: String? { turn.id }
+    var turnWaitsForMessage: Bool { if case .announced = turn { true } else { false } }
     func hasRead(_ messageID: String) -> Bool { readMessages.contains(messageID) }
     func request(_ askID: String) -> CodexConversationAsk? { requests[askID]?.request }
     func place(ofItem id: String) -> (threadID: String, turnID: String)? { itemPlaces[id] }
@@ -145,8 +151,10 @@ struct CodexConversationDecoder {
         case "turn/completed": return end(params["turn"] as? JSON ?? [:], of: thread)
         case "item/started", "item/completed":
             guard let item = params["item"] as? JSON, let turnID = params["turnId"] as? String else { return [] }
+            // While another request waits, the status does not say that Codex goes on.
+            let answered = showAnsweredElsewhere(in: thread ?? threadID)
             if method == "item/started" { endedElsewhere.removeAll { $0.showsAsAnswered && $0.request.threadID == thread } }
-            return self.item(item, turnID: turnID, threadID: thread ?? threadID, isComplete: method == "item/completed")
+            return answered + self.item(item, turnID: turnID, threadID: thread ?? threadID, isComplete: method == "item/completed")
         case "item/agentMessage/delta":
             guard let id = params["itemId"] as? String, let delta = params["delta"] as? String else { return [] }
             return [.textDelta(id: id, delta: delta)]
@@ -210,7 +218,8 @@ struct CodexConversationDecoder {
             let items = turn["items"] as? [JSON] ?? []
             for (index, item) in items.enumerated() {
                 // Only the last item of a running turn can still change without a status that says so.
-                events += self.item(item, turnID: turnID, threadID: id, isComplete: !isRunning || index < items.count - 1)
+                let isComplete = !isRunning || index < items.count - 1 || Self.date(milliseconds: item["completedAtMs"]) != nil
+                events += self.item(item, turnID: turnID, threadID: id, isComplete: isComplete)
             }
             if !isRunning { events += end(turn, of: id) } else if !isActive { events += end(turn.merging(["status": "cutOff"]) { $1 }, of: id) }
         }
@@ -222,6 +231,16 @@ struct CodexConversationDecoder {
     /// Commands that an ended turn left open and that no longer run.
     mutating func endLostCommands(except running: Set<String>) -> [ConversationEvent] {
         background.keys.filter { !running.contains($0) }.sorted().flatMap { endTask($0, exitStatus: nil, at: nil) }
+    }
+
+    /// Codex saves a command only when it ends, so the history lacks those that still run.
+    mutating func addCommands(_ running: [String: String]) -> [ConversationEvent] {
+        running.filter { itemPlaces[$0.key] == nil }.sorted { $0.key < $1.key }.map { id, command in
+            let place = Place(threadID: threadID, turnID: "", recordTurnID: nil, causeID: nil, actor: .agent)
+            let task = place.record(id + "-task", .task(.init(name: CodexConversationAsk.withoutShell(command), isRunning: true, canStop: true)))
+            background[id] = (place, task)
+            return .record(task)
+        }
     }
 
     mutating func endSubagents(except running: Set<String>) -> [ConversationEvent] {
@@ -340,7 +359,7 @@ struct CodexConversationDecoder {
         let start = isMain && turn.id == turnID ? begin() : []
         switch Wire.items[type] {
         case .hidden: return start
-        case .notSupported, nil: return start + [.record(place.record(id, .unknown(kind: type), at: at))]
+        case .notSupported, nil: return start + [.record(place.record("\(turnID)-unknown-\(type)", .unknown(kind: type), at: at))]
         case .shown: return start + shown(raw, type: type, id: id, place: place, isComplete: isComplete, at: at)
         }
     }
@@ -551,10 +570,14 @@ struct CodexConversationDecoder {
     }
 
     private mutating func setSubagent(_ id: String, isRunning: Bool) -> [ConversationEvent] {
-        guard let subagent = subagents[id], subagent.isRunning != isRunning, case .task(let task) = subagent.record.body else { return [] }
-        subagents[id]?.record.body = .task(.init(name: task.name, isRunning: isRunning, canStop: isRunning))
-        if !isRunning { subagents[id]?.turn = nil }
-        return [.record(subagents[id]!.record)]
+        guard var subagent = subagents[id], subagent.isRunning != isRunning, case .task(let task) = subagent.record.body else { return [] }
+        let last = subagent.record
+        if isRunning { subagent.runs += 1 } else { subagent.turn = nil }
+        // A task that ended stays ended, so more work is a task of its own.
+        subagent.record = .init(id: isRunning ? "\(id)-task-\(subagent.runs)" : last.id, turnID: last.turnID, causeID: last.causeID, actor: last.actor, at: last.at,
+                                body: .task(.init(name: task.name, isRunning: isRunning, canStop: isRunning)))
+        subagents[id] = subagent
+        return [.record(subagent.record)]
     }
 
     // MARK: Requests
@@ -575,6 +598,9 @@ struct CodexConversationDecoder {
         return start + [.record(record)]
     }
 
+    /// Codex can end the request before Chat knows that its answer went out.
+    mutating func give(_ summary: String?, to askID: String) { requests[askID]?.answer = summary }
+
     /// Chat gave this answer.
     mutating func answered(_ askID: String, summary: String) -> [ConversationEvent] {
         requests.removeValue(forKey: askID).map { [settled($0, as: .answered(summary: summary))] } ?? []
@@ -584,6 +610,7 @@ struct CodexConversationDecoder {
         guard let number = CodexChatDecoder.requestID(id),
               let key = requests.first(where: { CodexChatDecoder.requestID($0.value.request.requestID) == number })?.key,
               let open = requests.removeValue(forKey: key) else { return [] }
+        if let answer = open.answer { return [settled(open, as: .answered(summary: answer))] }
         if open.canExpire { return [settled(open, as: .withdrawn)] }
         endedElsewhere.append(open)
         return []
@@ -628,6 +655,7 @@ struct CodexConversationDecoder {
 
     private mutating func learn(settings new: JSON) -> [ConversationEvent] {
         folder = new["cwd"] as? String ?? folder
+        if let policy = new["approvalPolicy"] { neverAsks = policy as? String == "never" }
         let sandbox = (new["sandboxPolicy"] as? JSON)?["type"] as? String
         let profile = (new["activePermissionProfile"] as? JSON)?["id"] as? String
             ?? ["readOnly": ":read-only", "workspaceWrite": ":workspace", "dangerFullAccess": Wire.fullAccess][sandbox ?? ""]
@@ -640,8 +668,15 @@ struct CodexConversationDecoder {
         }
     }
 
+    /// Codex keeps the effort when the model changes, also one that the new model doesn't have.
+    func effortToReplace(for model: String) -> String? {
+        guard let effort = settings.effort, let known = settings.models.first(where: { $0.id == model }), !known.efforts.contains(effort) else { return nil }
+        return defaultEfforts[model]
+    }
+
     mutating func learn(models: [JSON]) -> [ConversationEvent] {
-        change {
+        for model in models { if let id = model["model"] as? String { defaultEfforts[id] = model["defaultReasoningEffort"] as? String } }
+        return change {
             $0.models = models.filter { $0["hidden"] as? Bool != true }.compactMap { model in
                 guard let id = model["model"] as? String else { return nil }
                 let about = (model["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)

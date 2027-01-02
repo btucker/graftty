@@ -34,7 +34,7 @@ struct CodexFileChange: Equatable {
     /// The files of a diff that Git wrote.
     static func paths(in diff: String) -> [String] {
         var paths: [String] = [], isHeading = false
-        for line in diff.split(separator: "\n") {
+        for line in diff.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             if line.hasPrefix("diff --git ") {
                 isHeading = true
                 if let name = line.range(of: " b/", options: .backwards) { paths.append(String(line[name.upperBound...])) }

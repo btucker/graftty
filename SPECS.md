@@ -6922,6 +6922,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-5.42** When an agent that Codex started is found, the application shall join its conversation so that its requests reach Chat.
 
+**CHAT-5.43** When the user picks a permission mode that needs approvals while Codex is set to never ask, the application shall also set Codex to ask, and otherwise leave unchanged when it asks.
+
+**CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.

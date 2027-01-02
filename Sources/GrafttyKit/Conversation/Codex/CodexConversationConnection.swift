@@ -21,6 +21,13 @@ public actor CodexConversationConnection: ConversationConnection {
     private struct Queued {
         let entryID: String
         var message: CodexConversationMessage
+        /// As Codex has it. Another client can attach what Chat has no place for.
+        let input: [JSON]
+    }
+
+    private struct Terminal {
+        let process: String
+        let command: String
     }
 
     static let notResponding = "Codex is not responding. Try again."
@@ -39,6 +46,7 @@ public actor CodexConversationConnection: ConversationConnection {
     private var deadlines: [Int: Task<Void, Never>] = [:]
     private var nextRequestID = 1
     private var early: [JSON] = []
+    private var agentsInHistory: [String] = []
     private var skills: [CodexChatDecoder.Skill] = []
     private var lastDelivery: Task<Void, Never>?
 
@@ -49,8 +57,8 @@ public actor CodexConversationConnection: ConversationConnection {
     private var unremoved: Set<String> = []
     /// The user sent it, and the queue of Codex can have it before the disk says so.
     private var enqueuing: String?
-    /// Given to a turn that runs. Codex reads them later, and forgets them when the turn is stopped before that.
-    private var steered: [String: CodexConversationMessage] = [:]
+    /// Given to a turn, in order. Codex reads them later, and forgets them when the turn is stopped before that.
+    private var unread: [CodexConversationMessage] = []
     private var startingTurnID: String?
     private var stopCount = 0
     private var lastDetail: (id: String, content: Data)?
@@ -131,6 +139,7 @@ public actor CodexConversationConnection: ConversationConnection {
     /// Runs in the order that Codex sends, so nothing that follows the history is lost or comes before it.
     private func install(_ reply: JSON) -> Bool {
         guard let history = decoder.history(reply) else { return false }
+        agentsInHistory = decoder.takeSubagentsToFollow()
         phase = .live
         emit(history)
         let waiting = early
@@ -147,13 +156,11 @@ public actor CodexConversationConnection: ConversationConnection {
             emit(decoder.learn(limit: limits["rateLimits"] as? JSON))
         }
         let commands = decoder.backgroundCommands
-        if !commands.isEmpty, let running = try? await terminals(of: threadID) {
+        if let running = try? await terminals(of: threadID) {
             emit(decoder.endLostCommands(except: decoder.backgroundCommands.subtracting(commands).union(running.keys)))
+            emit(decoder.addCommands(running.mapValues(\.command)))
         }
-        let known = Set(decoder.takeSubagentsToFollow())
-        guard !known.isEmpty, let loaded = try? await call("thread/loaded/list", [:])["data"] as? [String] else { return }
-        emit(decoder.endSubagents(except: Set(loaded)))
-        known.intersection(loaded).forEach(follow)
+        await followLoaded(agentsInHistory)
     }
 
     private func loadSkills() async {
@@ -165,8 +172,18 @@ public actor CodexConversationConnection: ConversationConnection {
     /// Codex gives the requests of a subagent only to clients that joined its own conversation.
     private func follow(_ subagent: String) {
         request("thread/resume", ["threadId": subagent]) { reply in
-            if case .success(let reply) = reply, let history = self.decoder.history(reply) { self.emit(history) }
+            guard case .success(let reply) = reply, let history = self.decoder.history(reply) else { return }
+            self.emit(history)
+            let found = self.decoder.takeSubagentsToFollow()
+            Task { await self.followLoaded(found) }
         }
+    }
+
+    /// Joining an agent that Codex no longer has would load it again.
+    private func followLoaded(_ found: [String]) async {
+        guard !found.isEmpty, let loaded = try? await call("thread/loaded/list", [:])["data"] as? [String] else { return }
+        emit(decoder.endSubagents(except: decoder.runningSubagents.subtracting(found).union(loaded)))
+        found.filter(loaded.contains).forEach(follow)
     }
 
     private func finish(reason: String? = nil) {
@@ -182,7 +199,7 @@ public actor CodexConversationConnection: ConversationConnection {
     private func transportClosed() {
         guard !transport.serverIsRunning else { return finish() }
         // Nobody reads them any more.
-        try? held.hold(Array(steered.values))
+        try? held.hold(unread)
         finish(reason: AgentChatBackendReason.agentExited)
     }
 
@@ -230,18 +247,26 @@ public actor CodexConversationConnection: ConversationConnection {
     }
 
     private func wasRead(_ id: String) {
-        steered[id] = nil
+        forgetUnread(id)
         unremoved.remove(id)
         queue.removeAll { $0.message.id == id }
         try? held.forget(id)
     }
 
+    private func isUnread(_ id: String) -> Bool { unread.contains { $0.id == id } }
+    private func forgetUnread(_ id: String) { unread.removeAll { $0.id == id } }
+
     private func turnEnded() {
-        let unread = Array(steered.values)
-        steered = [:]
-        guard !unread.isEmpty else { return }
-        try? held.hold(unread)
-        emit(unread.map { .record($0.record(.held(blocked: nil))) })
+        let left = unread
+        unread = []
+        guard !left.isEmpty else { return }
+        try? held.hold(left)
+        showHeld(left)
+    }
+
+    /// Devices ignore a report that a message waits when they show it as sent, so it has to come as a new one.
+    private func showHeld(_ messages: [CodexConversationMessage]) {
+        for message in messages { emit([.removed(id: message.id), .record(message.record(.held(blocked: nil)))]) }
     }
 
     // MARK: Requests to Codex
@@ -295,17 +320,21 @@ public actor CodexConversationConnection: ConversationConnection {
         guard case .live = phase else { return .refused(Self.notConnected) }
         switch command {
         case .send(let id, let text, let files, let images, let afterThisTurn):
-            return await inOrder { await self.send(id, text, files: files, images: images, afterThisTurn: afterThisTurn) }
+            let stops = stopCount
+            return await inOrder { await self.send(id, text, files: files, images: images, afterThisTurn: afterThisTurn, stops: stops) }
         case .edit(let id, let text): return await inOrder { await self.edit(id, text) }
         case .takeBack(let id): return await inOrder { await self.takeBack(id) }
         case .answer(let askID, let answerID, let decision, _, let note): return await answer(askID, answerID, decision, note: note)
         case .stop: return await stopTurn()
         case .forceStop:
             let outcome = await stopTurn()
-            for process in ((try? await terminals(of: threadID)) ?? [:]).values { _ = try? await terminate(process, of: threadID) }
+            for terminal in ((try? await terminals(of: threadID)) ?? [:]).values { _ = try? await terminate(terminal.process, of: threadID) }
             return outcome
         case .stopTask(let id): return await stopTask(id)
-        case .setModel(let model): return await set(["model": model])
+        case .setModel(let model):
+            var settings = ["model": model]
+            settings["effort"] = decoder.effortToReplace(for: model)
+            return await set(settings)
         case .setEffort(let effort): return await set(["effort": effort])
         case .setMode(let mode): return await setMode(mode)
         case .continueAfterLimit, .read, .runInChat, .openInTerminal, .unknown: return .refused("Codex can't do this in Chat.")
@@ -325,9 +354,10 @@ public actor CodexConversationConnection: ConversationConnection {
 
     // MARK: Messages
 
-    private func send(_ id: String, _ text: String, files: [AgentChatDocument], images: [Data], afterThisTurn: Bool) async -> ConversationOutcome {
+    /// `stops` is how often the user had pressed Stop when they sent it.
+    private func send(_ id: String, _ text: String, files: [AgentChatDocument], images: [Data], afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
         // Codex doesn't check whether it has a message already.
-        if decoder.hasRead(id) || steered[id] != nil || queue.contains(where: { $0.message.id == id }) { return .accepted }
+        if decoder.hasRead(id) || isUnread(id) || queue.contains(where: { $0.message.id == id }) { return .accepted }
         var message = held[id] ?? .init(id: id, text: text)
         let isHeld = held[id] != nil
         message.text = text
@@ -344,61 +374,77 @@ public actor CodexConversationConnection: ConversationConnection {
         if text.trimmingCharacters(in: .whitespacesAndNewlines) == "/" + CodexConversationProtocol.compactCommand, message.attachments.isEmpty {
             return await compact(id)
         }
-        return await deliver(message, afterThisTurn: afterThisTurn)
+        return await deliver(message, afterThisTurn: afterThisTurn, stops: stops)
     }
 
+    /// Codex would stop its turn to do this.
     private func compact(_ id: String) async -> ConversationOutcome {
+        guard decoder.currentTurnID == nil, startingTurnID == nil else { return .refused("Codex can only shorten the conversation when it isn't working.") }
         do { _ = try await callThread("thread/compact/start") } catch { return Self.outcome(of: error) }
         emit([.record(.init(id: id, actor: .user, at: Date(), body: .notice(.init(text: "/" + CodexConversationProtocol.compactCommand))))])
         return .accepted
     }
 
-    private func deliver(_ message: CodexConversationMessage, afterThisTurn: Bool) async -> ConversationOutcome {
+    private func deliver(_ message: CodexConversationMessage, afterThisTurn: Bool, stops: Int) async -> ConversationOutcome {
+        guard stops == stopCount else { return await holdAfterStop(message) }
         guard let turnID = decoder.currentTurnID ?? startingTurnID else { return await startTurn(message) }
-        guard !afterThisTurn else { return await enqueue(message) }
-        steered[message.id] = message
+        guard !afterThisTurn else { return await enqueue(message, stops: stops) }
+        unread.append(message)
         do {
             _ = try await callThread("turn/steer", ["expectedTurnId": turnID, "clientUserMessageId": message.id, "input": message.input(skills: skills)])
             return given(message, as: .sent)
         } catch Failure.refused {
-            steered[message.id] = nil
+            forgetUnread(message.id)
+            guard stops == stopCount else { return await holdAfterStop(message) }
             // The turn ended, or it is one that takes no messages.
-            return decoder.currentTurnID == nil ? await startTurn(message) : await enqueue(message)
+            return decoder.currentTurnID == nil ? await startTurn(message) : await enqueue(message, stops: stops)
         } catch Failure.notSent {
-            steered[message.id] = nil
+            forgetUnread(message.id)
             return .refused(Self.notConnected)
         } catch { return given(message, as: .uncertain) }
     }
 
+    private func holdAfterStop(_ message: CodexConversationMessage) async -> ConversationOutcome {
+        await hold([message]) ? .accepted : .refused(Self.notSaved)
+    }
+
     private func startTurn(_ message: CodexConversationMessage) async -> ConversationOutcome {
+        unread.append(message)
         do {
             let reply = try await callThread("turn/start", ["clientUserMessageId": message.id, "input": message.input(skills: skills)])
             // A fast turn can be over before this reply is here.
-            if !decoder.hasRead(message.id), decoder.currentTurnID == nil { startingTurnID = (reply["turn"] as? JSON)?["id"] as? String }
+            if isUnread(message.id), decoder.currentTurnID == nil { startingTurnID = (reply["turn"] as? JSON)?["id"] as? String }
             return given(message, as: .sending)
-        } catch Failure.noAnswer { return given(message, as: .uncertain) } catch { return Self.outcome(of: error) }
+        } catch Failure.noAnswer { return given(message, as: .uncertain) } catch {
+            forgetUnread(message.id)
+            return Self.outcome(of: error)
+        }
     }
 
     /// Codex can have read it before it says that it took it.
     private func given(_ message: CodexConversationMessage, as delivery: ConversationMessage.Delivery) -> ConversationOutcome {
+        let isRead = decoder.hasRead(message.id)
+        // When its turn is over already, it is held.
+        guard isRead || isUnread(message.id) else { return .accepted }
         // An uncertain one stays on disk, so that it isn't lost when Graftty starts again.
         if delivery != .uncertain { try? held.forget(message.id) }
-        if !decoder.hasRead(message.id) { emit([.record(message.record(delivery, at: Date()))]) }
-        return delivery == .uncertain && !decoder.hasRead(message.id) ? .uncertain : .accepted
+        if !isRead { emit([.record(message.record(delivery, at: Date()))]) }
+        return delivery == .uncertain && !isRead ? .uncertain : .accepted
     }
 
-    private func enqueue(_ message: CodexConversationMessage) async -> ConversationOutcome {
-        let stops = stopCount
+    private func enqueue(_ message: CodexConversationMessage, stops: Int) async -> ConversationOutcome {
         enqueuing = message.id
         defer { enqueuing = nil }
         do {
             try held.willQueue(message.id)
-            let reply = try await callThread("thread/queue/add", ["clientUserMessageId": message.id, "input": message.input(skills: skills)])
+            let input = message.input(skills: skills)
+            let reply = try await callThread("thread/queue/add", ["clientUserMessageId": message.id, "input": input])
             guard !decoder.hasRead(message.id) else { return .accepted }
             let entryID = (reply["queuedSubmission"] as? JSON)?["id"] as? String ?? ""
-            if !queue.contains(where: { $0.message.id == message.id }) { queue.append(.init(entryID: entryID, message: message)) }
+            if !queue.contains(where: { $0.message.id == message.id }) { queue.append(.init(entryID: entryID, message: message, input: input)) }
             guard stops == stopCount else {
                 // The user pressed Stop in the meantime.
+                enqueuing = nil
                 _ = await hold([message])
                 return .accepted
             }
@@ -426,7 +472,7 @@ public actor CodexConversationConnection: ConversationConnection {
         entry.message.text = text
         guard !entry.message.isEmpty else { return .refused("There is nothing to send.") }
         do {
-            _ = try await callThread("thread/queue/update", ["queuedSubmissionId": entry.entryID, "input": entry.message.input(skills: skills)])
+            _ = try await callThread("thread/queue/update", ["queuedSubmissionId": entry.entryID, "input": entry.message.input(skills: skills, keeping: entry.input)])
         } catch Failure.refused { return .refused(Self.isReading) } catch { return Self.outcome(of: error) }
         if let index = queue.firstIndex(where: { $0.message.id == id }) {
             queue[index] = entry
@@ -447,7 +493,7 @@ public actor CodexConversationConnection: ConversationConnection {
     }
 
     private func refusalToChange(_ id: String) -> ConversationOutcome {
-        .refused(decoder.hasRead(id) || steered[id] != nil ? Self.isReading : "This message is no longer there.")
+        .refused(decoder.hasRead(id) || isUnread(id) ? Self.isReading : "This message is no longer there.")
     }
 
     // MARK: The queue of Codex
@@ -458,7 +504,8 @@ public actor CodexConversationConnection: ConversationConnection {
             let page = try await callThread("thread/queue/list", cursor.map { ["cursor": $0] } ?? [:])
             entries += (page["data"] as? [JSON] ?? []).compactMap { entry in
                 guard let entryID = entry["id"] as? String, let id = entry["clientUserMessageId"] as? String else { return nil }
-                return .init(entryID: entryID, message: .init(id: id, input: entry["input"] as? [JSON] ?? []))
+                let input = entry["input"] as? [JSON] ?? []
+                return .init(entryID: entryID, message: .init(id: id, input: input), input: input)
             }
             cursor = page["nextCursor"] as? String
         } while cursor != nil
@@ -499,13 +546,20 @@ public actor CodexConversationConnection: ConversationConnection {
         }
     }
 
-    /// Codex removes a message from its queue a moment before it returns it as read.
+    /// Codex removes a message from its queue before it returns it as read, and can shorten the conversation in between.
     private func forgetIfUnread(_ gone: Queued) async {
-        try? await Task.sleep(for: .seconds(1))
         let id = gone.message.id
-        guard case .live = phase, !decoder.hasRead(id), held[id] == nil, steered[id] == nil, !queue.contains(where: { $0.message.id == id }) else { return }
-        try? held.forget(id)
-        emit([.removed(id: id)])
+        var hasWaited = false
+        while case .live = phase, !decoder.hasRead(id), held[id] == nil, !isUnread(id), !queue.contains(where: { $0.message.id == id }) {
+            if decoder.turnWaitsForMessage {
+                if held.isQueuedByGraftty(id) { return unread.append(gone.message) }
+            } else if hasWaited {
+                try? held.forget(id)
+                return emit([.removed(id: id)])
+            }
+            try? await Task.sleep(for: .seconds(1))
+            hasWaited = true
+        }
     }
 
     /// What waited when Graftty last ran.
@@ -524,7 +578,7 @@ public actor CodexConversationConnection: ConversationConnection {
         // First on disk, then out of the queue, and only then the turn ends: an idle Codex takes the next message by itself.
         let entries = (try? await entriesInQueue()) ?? queue
         let waiting = entries.map(\.message).filter { held.isQueuedByGraftty($0.id) && !decoder.hasRead($0.id) }
-        let isSaved = await hold(waiting, unread: Array(steered.values))
+        let isSaved = await hold(waiting, unread: unread)
         guard let turnID = decoder.currentTurnID ?? startingTurnID else { return .accepted }
         do {
             _ = try await callThread("turn/interrupt", ["turnId": turnID])
@@ -544,7 +598,7 @@ public actor CodexConversationConnection: ConversationConnection {
         let ids = Set(messages.map(\.id))
         unremoved.formUnion(ids)
         queue.removeAll { ids.contains($0.message.id) }
-        emit(messages.map { .record($0.record(.held(blocked: nil))) })
+        showHeld(messages)
         _ = try? await removeFromQueue(ids)
         return true
     }
@@ -553,11 +607,11 @@ public actor CodexConversationConnection: ConversationConnection {
         switch decoder.work(id) {
         case .command(let itemID, let thread):
             do {
-                guard let process = try await terminals(of: thread)[itemID] else {
+                guard let terminal = try await terminals(of: thread)[itemID] else {
                     emit(decoder.endLostCommands(except: decoder.backgroundCommands.subtracting([itemID])))
                     return .accepted
                 }
-                return try await terminate(process, of: thread) ? .accepted : .refused("Codex couldn't stop this.")
+                return try await terminate(terminal.process, of: thread) ? .accepted : .refused("Codex couldn't stop this.")
             } catch { return .refused(Self.notResponding) }
         case .subagent(let thread, let turnID?):
             do { _ = try await call("turn/interrupt", ["threadId": thread, "turnId": turnID]) } catch { return Self.outcome(of: error) }
@@ -567,10 +621,13 @@ public actor CodexConversationConnection: ConversationConnection {
         }
     }
 
-    /// The process of each command that runs in the background, by item.
-    private func terminals(of thread: String) async throws -> [String: String] {
+    /// Each command that runs in the background, by item.
+    private func terminals(of thread: String) async throws -> [String: Terminal] {
         let list = try await call("thread/backgroundTerminals/list", ["threadId": thread])["data"] as? [JSON] ?? []
-        return list.reduce(into: [:]) { if let id = $1["itemId"] as? String { $0[id] = $1["processId"] as? String } }
+        return list.reduce(into: [:]) { terminals, entry in
+            guard let id = entry["itemId"] as? String, let process = entry["processId"] as? String else { return }
+            terminals[id] = .init(process: process, command: entry["command"] as? String ?? "Command")
+        }
     }
 
     private func terminate(_ process: String, of thread: String) async throws -> Bool {
@@ -582,14 +639,22 @@ public actor CodexConversationConnection: ConversationConnection {
     private func answer(_ askID: String, _ answerID: String, _ decision: AgentChatDecision, note: String?) async -> ConversationOutcome {
         guard let request = decoder.request(askID) else { return .refused("Codex no longer waits for this.") }
         let note = note.flatMap { $0.isEmpty ? nil : $0 }
+        if note != nil, decision == .decline || decision == .cancel, request.threadID != threadID {
+            return .refused("A note can't reach an agent that Codex started. Say no without it.")
+        }
+        let stops = stopCount
         do {
             let answer = try request.answer(decision, note: note)
-            do { try await transport.send(Self.encode(["id": request.requestID, "result": answer.result])) } catch { return .refused(Self.notConnected) }
+            decoder.give(answer.summary, to: askID)
+            do { try await transport.send(Self.encode(["id": request.requestID, "result": answer.result])) } catch {
+                decoder.give(nil, to: askID)
+                return .refused(Self.notConnected)
+            }
             emit(decoder.answered(askID, summary: answer.summary))
         } catch { return Self.outcome(of: error) }
         // Codex has no place for words in a no, so they follow as a message.
-        if let note, decision == .decline, request.ask.kind != .question, request.threadID == threadID {
-            return await inOrder { await self.deliver(.init(id: answerID, text: note), afterThisTurn: false) }
+        if let note, decision == .decline, request.ask.kind != .question {
+            return await inOrder { await self.deliver(.init(id: answerID, text: note), afterThisTurn: false, stops: stops) }
         }
         return .accepted
     }
@@ -604,7 +669,13 @@ public actor CodexConversationConnection: ConversationConnection {
         guard let model = decoder.settings.model else { return .refused(Self.notResponding) }
         let isPlan = mode == CodexConversationProtocol.planMode
         let details: JSON = ["model": model, "reasoning_effort": decoder.settings.effort ?? NSNull(), "developer_instructions": NSNull()]
-        return await set((isPlan ? [:] : ["permissions": mode]).merging(["collaborationMode": ["mode": isPlan ? "plan" : "default", "settings": details] as JSON]) { $1 })
+        // A Codex that never asks would refuse by itself what these modes need approval for. One that asks more often stays so.
+        var settings: JSON = ["collaborationMode": ["mode": isPlan ? "plan" : "default", "settings": details] as JSON]
+        if !isPlan {
+            settings["permissions"] = mode
+            if decoder.neverAsks { settings["approvalPolicy"] = "on-request" }
+        }
+        return await set(settings)
     }
 
     // MARK: Details

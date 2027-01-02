@@ -65,14 +65,15 @@ struct CodexConversationAsk {
             let meta = params["_meta"] as? JSON ?? [:], server = params["serverName"] as? String ?? "tool"
             let message = (params["message"] ?? params["title"]) as? String
             let fields = ((params["requestedSchema"] as? JSON)?["properties"] as? [String: JSON]) ?? [:]
+            let fieldsHaveWords = fields.count > 1 || fields.values.contains { $0["title"] is String || $0["description"] is String }
             if params["mode"] as? String == "form", meta["codex_approval_kind"] as? String == "mcp_tool_call" {
                 let tool = "\(server).\(meta["tool_name"] as? String ?? "tool")"
                 content = .toolApproval
                 ask = .init(kind: .approval, why: message, command: "\(tool) \(Self.text(of: meta["tool_params"] ?? JSON()))",
                             sessionRule: (meta["persist"] as? [String])?.contains("session") == true ? tool : nil)
-            } else if params["mode"] as? String == "form", !fields.isEmpty, let questions = Self.questions(fields, message: message) {
+            } else if params["mode"] as? String == "form", !fields.isEmpty, let questions = Self.questions(fields, message: fieldsHaveWords ? nil : message) {
                 content = .form(fields: fields)
-                ask = .init(kind: .question, why: "\(server) asks this.", questions: questions)
+                ask = .init(kind: .question, why: Self.joined(["\(server) asks this.", fieldsHaveWords ? message : nil]), questions: questions)
             } else {
                 content = .terminalOnly
                 ask = .init(kind: .question, why: Self.joined([message, params["url"] as? String]), answerableInChat: false)
@@ -88,10 +89,11 @@ struct CodexConversationAsk {
         switch (content, decision) {
         case (.terminalOnly, _): throw Refusal(reason: "This can only be answered in the agent's terminal.")
         case (.questions, .answers(let answers)):
-            guard AgentChatQuestion.accepts(answers, for: ask.questions) else { throw Refusal(reason: "Each question needs an answer.") }
-            var given = answers
+            let isOnlyNote = answers.isEmpty && note != nil
+            guard isOnlyNote || AgentChatQuestion.accepts(answers, for: ask.questions) else { throw Refusal(reason: "Each question needs an answer.") }
+            var given = isOnlyNote ? Dictionary(ask.questions.map { ($0.id, []) }, uniquingKeysWith: { old, _ in old }) : answers
             if let note, let first = ask.questions.first { given[first.id, default: []].append("user_note: \(note)") }
-            return (["answers": given.mapValues { ["answers": $0] }], summary(of: answers))
+            return (["answers": given.mapValues { ["answers": $0] }], isOnlyNote ? note ?? "" : summary(of: answers))
         case (.questions, _) where isNo: return (["answers": JSON()], "Not answered")
         case (.form(let fields), .answers(let answers)):
             guard AgentChatQuestion.accepts(answers, for: ask.questions) else { throw Refusal(reason: "Each question needs an answer.") }
@@ -134,8 +136,7 @@ struct CodexConversationAsk {
     /// Nil when one of the fields needs more than a choice or a text.
     private static func questions(_ fields: [String: JSON], message: String?) -> [AgentChatQuestion]? {
         let questions = fields.sorted { $0.key < $1.key }.compactMap { name, field -> AgentChatQuestion? in
-            let title = [field["title"] as? String ?? name, field["description"] as? String].compactMap { $0 }.joined(separator: ": ")
-            let text = fields.count == 1 ? message ?? title : title
+            let text = message ?? [field["title"] as? String ?? name, field["description"] as? String].compactMap { $0 }.joined(separator: ": ")
             var options: [String] = []
             switch field["type"] as? String {
             case "boolean": options = ["Yes", "No"]

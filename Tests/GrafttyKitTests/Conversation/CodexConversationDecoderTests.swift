@@ -108,6 +108,16 @@ struct CodexConversationDecoderTests {
         #expect(run.messages.map(\.text) == ["Still here."])
     }
 
+    @Test func unknownItemsShowOncePerTurn() {
+        var run = started()
+        for id in ["h", "i"] { run.send(item(#"{"type":"hologram","id":"\#(id)"}"#)) }
+        run.send(end())
+        run.send(#"{"method":"turn/started","params":{"threadId":"main","turn":{"id":"t2","status":"inProgress"}}}"#)
+        run.send(item(#"{"type":"hologram","id":"j"}"#, turn: "t2"))
+        let turns = run.latest.compactMap { if case .unknown = $0.body { $0.turnID } else { nil } }
+        #expect(turns == ["t1", "t2"])
+    }
+
     // MARK: Messages and turns
 
     @Test("@spec CHAT-5.3: When Codex marks a message as its final answer, the application shall report it as the final answer, and no other message.")
@@ -199,6 +209,16 @@ struct CodexConversationDecoderTests {
         }
     }
 
+    @Test(arguments: [("2000", true), ("null", false)]) func aFinishedMessageInARunningTurnIsComplete(completedAt: String, isComplete: Bool) throws {
+        var run = Run(thread: "main")
+        let item = #"{"type":"agentMessage","id":"a","text":"I will look.","startedAtMs":1000,"completedAtMs":\#(completedAt)}"#
+        let reply = #"{"thread":{"id":"main","status":{"type":"active"},"turns":[{"id":"t","status":"inProgress","items":[\#(item)]}]}}"#
+        let history = run.decoder.history(try #require(try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? JSON))
+        run.add(try #require(history))
+        let record = try #require(run.record("a"))
+        #expect(record.body == .message(.init(text: "I will look.", isComplete: isComplete)))
+    }
+
     // MARK: Steps and results
 
     @Test("@spec CHAT-5.10: When a command of Codex ends, the application shall report its exit status, its output and whether it failed or was refused.")
@@ -239,6 +259,11 @@ struct CodexConversationDecoderTests {
     @Test func pathsInDiffs() {
         let diff = "diff --git a/old b.txt b/new name.txt\nsimilarity index 100%\nrename from old b.txt\nrename to new name.txt\ndiff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n--- a/not a file\n"
         #expect(CodexFileChange.paths(in: diff) == ["new name.txt", "gone.txt"])
+    }
+
+    @Test func pathsInDiffsOfFilesWithWindowsLineEnds() {
+        let diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+one\r\n+two\r\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -0,0 +1 @@\n+x\n"
+        #expect(CodexFileChange.paths(in: diff) == ["a.txt", "b.txt"])
     }
 
     @Test("@spec CHAT-5.12: When Codex updates its checklist, the application shall show the newest list one time for each turn.")
@@ -336,6 +361,19 @@ struct CodexConversationDecoderTests {
         #expect(link.asks.first?.answerableInChat == false)
     }
 
+    @Test(arguments: [
+        (#"{"env":{"type":"string","title":"Target"},"name":{"type":"string","title":"Your name"}}"#, "s asks this.\nThis deletes 3 databases.", ["Target", "Your name"]),
+        (#"{"name":{"type":"string","title":"Your name","description":"As in the team list"}}"#, "s asks this.\nThis deletes 3 databases.", ["Your name: As in the team list"]),
+        (#"{"name":{"type":"string"}}"#, "s asks this.", ["This deletes 3 databases."]),
+    ])
+    func aFormShowsTheWordsOfItsTool(fields: String, why: String, questions: [String]) throws {
+        var run = started()
+        run.send(#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"main","turnId":"t1","serverName":"s","mode":"form","message":"This deletes 3 databases.","requestedSchema":{"type":"object","properties":\#(fields)}}}"#)
+        let ask = try #require(run.asks.first)
+        #expect(ask.why == why)
+        #expect(ask.questions.map(\.text) == questions)
+    }
+
     @Test func questionsGoBackWithTheirNote() throws {
         let run = try play("session", until: 7)
         let id = try #require(run.latest.last?.id), request = try #require(run.decoder.request(id))
@@ -343,6 +381,17 @@ struct CodexConversationDecoderTests {
         let answer = try request.answer(.answers(["colour": ["Red"]]), note: "Dark")
         #expect((answer.result["answers"] as? [String: [String: [String]]]) == ["colour": ["answers": ["Red", "user_note: Dark"]]])
         #expect(answer.summary == "Red")
+    }
+
+    @Test func aNoteCanBeTheWholeAnswer() throws {
+        var run = started()
+        run.send(#"{"method":"item/tool/requestUserInput","id":0,"params":{"threadId":"main","turnId":"t1","itemId":"q","questions":[{"id":"colour","header":"","question":"Which?","isOther":true,"isSecret":false,"options":[{"label":"Blue","description":""}]},{"id":"size","header":"","question":"How big?","isOther":true,"isSecret":false,"options":[{"label":"Small","description":""}]}]}}"#)
+        let request = try #require(run.decoder.request("t1-ask-0"))
+        let answer = try request.answer(.answers([:]), note: "Something green")
+        #expect((answer.result["answers"] as? [String: [String: [String]]]) == ["colour": ["answers": ["user_note: Something green"]], "size": ["answers": []]])
+        #expect(answer.summary == "Something green")
+        #expect(throws: CodexConversationAsk.Refusal.self) { try request.answer(.answers([:]), note: nil) }
+        #expect(throws: CodexConversationAsk.Refusal.self) { try request.answer(.answers(["colour": ["Blue"]]), note: "And this") }
     }
 
     @Test("@spec CHAT-5.19: When one step of Codex leads to two requests, the application shall keep them apart by the ID of each request.")
@@ -360,6 +409,17 @@ struct CodexConversationDecoderTests {
     func answeredElsewhere() throws {
         #expect(try play("session", until: 12).asks.first?.state == .answered(summary: "Answered outside Chat"))
         #expect(try play("limit-and-queue", until: 31).asks.first?.state == .interrupted)
+    }
+
+    @Test func aRequestAnsweredElsewhereClosesWhileAnotherWaits() {
+        var run = started()
+        for id in 0...1 {
+            run.send(item(#"{"type":"commandExecution","id":"c\#(id)","command":"ls","status":"inProgress"}"#, done: false))
+            run.send(#"{"method":"item/commandExecution/requestApproval","id":\#(id),"params":{"threadId":"main","turnId":"t1","itemId":"c\#(id)","command":"ls"}}"#)
+        }
+        run.send(#"{"method":"serverRequest/resolved","params":{"threadId":"main","requestId":0}}"#)
+        run.send(item(#"{"type":"commandExecution","id":"c0","command":"ls","status":"completed","exitCode":0}"#))
+        #expect(run.asks.map(\.state) == [.answered(summary: "Answered outside Chat"), .open])
     }
 
     @Test("@spec CHAT-5.21: When Codex proposes a plan, the application shall show it as a plan that can only be answered in the terminal, until the next turn starts.")
@@ -385,6 +445,21 @@ struct CodexConversationDecoderTests {
         let late = try play("late-client")
         #expect(late.asks.map(\.state) == [.answered(summary: "Answered outside Chat")])
         #expect(late.record(child + "-task")?.body == .task(.init(name: "CHILD: count to three", isRunning: false)))
+    }
+
+    @Test func anAgentThatWorksAgainShowsAsRunningAgain() {
+        var run = started()
+        run.send(item(#"{"type":"agentMessage","id":"a","text":"Starting."}"#))
+        run.send(item(#"{"type":"collabAgentToolCall","id":"s","tool":"spawnAgent","status":"completed","prompt":"Count","receiverThreadIds":["child"],"agentsStates":{"child":{"status":"running"}}}"#))
+        func running() -> [String] { run.deriver.view.requests.flatMap(\.tasks).map(\.id) }
+        #expect(running() == ["child-task"])
+        run.send(end("c1", thread: "child"))
+        #expect(running().isEmpty)
+        run.send(#"{"method":"turn/started","params":{"threadId":"child","turn":{"id":"c2","status":"inProgress"}}}"#)
+        #expect(running().count == 1)
+        #expect(running().first.flatMap { run.decoder.work($0) } == .subagent(threadID: "child", turnID: "c2"))
+        run.send(end("c2", thread: "child"))
+        #expect(running().isEmpty)
     }
 
     // MARK: Settings
