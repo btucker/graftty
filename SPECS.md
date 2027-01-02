@@ -6650,11 +6650,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.39** While a Claude that runs in Chat waits for an answer, the application shall refuse text for its pane and give none of it to Claude.
 
+**CHAT-2.40** While Claude runs in Chat, the permission hooks of the plugin shall return at once without asking or reporting anything.
+
 **CHAT-2.41** When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.
 
 **CHAT-2.42** When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
+
+**CHAT-2.44** When Graftty on a Mac starts Claude while the new Chat is on, the pane shall run the helper with the same agent, assignment and task, and shall run Claude in its terminal if the helper cannot start.
 
 **CHAT-2.50** When a Claude in Chat waits for an answer to a question, a plan or an approval, the application shall show the request once in Needs Attention until the request is no longer open.
 

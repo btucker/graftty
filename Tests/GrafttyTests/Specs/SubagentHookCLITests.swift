@@ -116,6 +116,18 @@ struct ChatDirectHookTests {
         #expect(process.terminationStatus == 0 && !host.wasContacted)
         #expect(try host.queued().isEmpty)
     }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func otherHooksStillReport() async throws {
+        let host = try HookHost()
+        let process = try host.run(["claude", "user-prompt-submit"], payload: [
+            "session_id": "session", "hook_event_name": "UserPromptSubmit", "prompt": "Hello",
+        ], environment: ["GRAFTTY_CHAT_DIRECT": "1"])
+        defer { process.terminate(); process.waitUntilExit() }
+        while process.isRunning, !host.wasContacted { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try !host.queued().isEmpty)
+    }
 }
 
 /// A host that accepts no connection, and a repository that it tracks.

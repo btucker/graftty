@@ -168,8 +168,12 @@ public enum WorktreeAgentLaunchCommand {
             promptFile = nil
             historyPrompt = nil
             let argument = shellLiteral(conversation)
+            let chatHelper = agent == .claude && UUID(uuidString: conversation) != nil ? chatHelper : nil
+            let chat = chatHelper.map {
+                "\(helperCommand($0, session: conversation)); _graftty_status=$?; [ \"$_graftty_status\" -eq \(chatCannotRun) ] || exit \"$_graftty_status\"; "
+            } ?? ""
             loader = switch agent {
-            case .claude: "claude --resume \(argument)"
+            case .claude: "\(chat)claude --resume \(argument)"
             case .codex: "codex resume \(argument)"
             case .antigravity: "agy --conversation=\(argument)"
             }
@@ -234,8 +238,17 @@ public enum WorktreeAgentLaunchCommand {
             let promptArgument = agent == .antigravity ? "--prompt-interactive=" : "-- "
             let invocation = (managedAgent?.paneSessionID == nil ? "exec " : "")
                 + "\(providerCommand)\(modelArgument)\(imageArguments) \(promptArgument)\"$_graftty_agent_prompt\""
+            let helper = agent == .claude ? chatHelper.map { tool in
+                let isFromUser = managedAgent?.parent == nil && prompt?.contains { !$0.isWhitespace } == true
+                return helperCommand(tool, session: UUID().uuidString.lowercased()) + modelArgument
+                    + " --prompt-file \"$_graftty_agent_prompt_file\"" + (isFromUser ? "" : " --prompt-is-not-from-user")
+            } : nil
+            let removal = "/bin/rm -f \"$_graftty_agent_prompt_file\""
+            let start = helper.map {
+                "{ \($0); _graftty_status=$?; \(removal); [ \"$_graftty_status\" -eq \(chatCannotRun) ] || exit \"$_graftty_status\"; }"
+            } ?? removal
             // The sentinel preserves trailing newlines stripped by command substitution.
-            loader = "_graftty_agent_prompt_file=\(shellLiteral(file.path)); _graftty_agent_prompt=\"$(/bin/cat \"$_graftty_agent_prompt_file\"; _graftty_status=$?; /usr/bin/printf x; exit \"$_graftty_status\")\" && /bin/rm -f \"$_graftty_agent_prompt_file\" && _graftty_agent_prompt=\"${_graftty_agent_prompt%x}\" && \(invocation)"
+            loader = "_graftty_agent_prompt_file=\(shellLiteral(file.path)); _graftty_agent_prompt=\"$(/bin/cat \"$_graftty_agent_prompt_file\"; _graftty_status=$?; /usr/bin/printf x; exit \"$_graftty_status\")\" && \(start) && _graftty_agent_prompt=\"${_graftty_agent_prompt%x}\" && \(invocation)"
         }
         // Keep a foreground observer even if the provider exits into a surviving interactive shell.
         let observer: String
@@ -259,6 +272,13 @@ public enum WorktreeAgentLaunchCommand {
         let check = "command -v \(agent.executable) >/dev/null 2>&1 || { echo 'Cannot find \(agent.executable) on PATH.' >&2; \(cleanup)exit 127; }; "
         let command = "/bin/sh -c \(shellLiteral(identity + observer + check + loader))"
         return PreparedWorktreeAgentLaunch(command: command, promptFile: promptFile, historyPrompt: historyPrompt)
+    }
+
+    /// The helper's exit status when Claude can still open in its terminal.
+    static let chatCannotRun: Int32 = 69
+
+    private static func helperCommand(_ tool: String, session: String) -> String {
+        "\(shellLiteral(tool)) internal chat-helper --session \(shellLiteral(session)) --claude \"$(command -v claude)\""
     }
 
     public static func shellLiteral(_ value: String) -> String {

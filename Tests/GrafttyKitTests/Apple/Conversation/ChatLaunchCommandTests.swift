@@ -63,11 +63,11 @@ final class ChatLaunchCommandTests {
         let launch = try prepare(agent: agent, chatHelper: helper), file = try #require(launch.promptFile)
         #expect(try run(launch, helperExit: 3) == 3)
         let ran = try #require(ran("graftty's tool"))
-        #expect(Array(ran.prefix(4)) == [agent.id, agent.assignmentID.uuidString, "chat-helper", "--session"])
-        #expect(UUID(uuidString: ran[4]) != nil)
-        #expect(Array(ran.dropFirst(5)) == ["--claude", root.appendingPathComponent("claude").path, "--model", "opus", "--effort", "high",
+        #expect(Array(ran.prefix(5)) == [agent.id, agent.assignmentID.uuidString, "internal", "chat-helper", "--session"])
+        #expect(UUID(uuidString: ran[5]) != nil)
+        #expect(Array(ran.dropFirst(6)) == ["--claude", root.appendingPathComponent("claude").path, "--model", "opus", "--effort", "high",
                                             "--prompt-file", file.path])
-        #expect(try String(contentsOf: root.appendingPathComponent("graftty's tool.task"), encoding: .utf8) == agent.launchPrompt(task) ?? task)
+        #expect(try String(contentsOf: root.appendingPathComponent("graftty's tool.task"), encoding: .utf8) == agent.launchPrompt(task))
         #expect(self.ran("claude") == nil)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         let event = try #require(AgentLifecycleHandoff(directory: root.appendingPathComponent("prompts/lifecycle")).pending().first?.1)
@@ -77,7 +77,7 @@ final class ChatLaunchCommandTests {
     @Test func aHelperThatCannotStartLeavesClaudeInItsTerminal() throws {
         let agent = managed(), launch = try prepare(agent: agent, chatHelper: helper)
         #expect(try run(launch, helperExit: ChatHelper.cannotRun) == 5)
-        #expect(ran("claude") == [agent.id, agent.assignmentID.uuidString, "--", agent.launchPrompt(task) ?? task])
+        #expect(ran("claude") == [agent.id, agent.assignmentID.uuidString, "--", agent.launchPrompt(task)])
     }
 
     @Test func onlyTheUsersOwnTaskIsTheirs() throws {
@@ -89,7 +89,7 @@ final class ChatLaunchCommandTests {
     }
 
     private func resumed(_ conversation: String) throws -> ManagedAgent {
-        var agent = managed()
+        var agent = ManagedAgent(name: "Chat", provider: .claude, parent: nil, launchOrigin: .cliAgentAdd, isPrimary: false)
         agent.providerSessionID = conversation
         let completion = try agent.finish(assignment: agent.assignmentID, result: "Done")
         try agent.beginClose(completion: completion.id)
@@ -104,13 +104,14 @@ final class ChatLaunchCommandTests {
         let launch = try prepare(agent: resumed(conversation), chatHelper: helper)
         #expect(launch.promptFile == nil)
         #expect(try run(launch, helperExit: helperExit) == (opensTerminal ? 5 : 0))
-        #expect(ran("graftty's tool")?.dropFirst(2) == ["chat-helper", "--session", conversation, "--claude", root.appendingPathComponent("claude").path])
+        #expect(ran("graftty's tool")?.dropFirst(2) == ["internal", "chat-helper", "--session", conversation, "--claude", root.appendingPathComponent("claude").path])
         #expect(ran("claude")?.dropFirst(2) == (opensTerminal ? ["--resume", conversation] : nil))
     }
 
     @Test func aConversationWithAnotherKindOfIDStaysInItsTerminal() throws {
         let agent = try resumed("exact conversation's ID")
-        #expect(try prepare(agent: agent, chatHelper: helper).command == prepare(agent: agent, chatHelper: nil).command)
+        #expect(try run(prepare(agent: agent, chatHelper: helper), helperExit: 0) == 5)
+        #expect(ran("graftty's tool") == nil && ran("claude")?.dropFirst(2) == ["--resume", "exact conversation's ID"])
     }
 
     @Test(arguments: [TeamHookRuntime.codex, .antigravity])

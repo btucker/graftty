@@ -23,6 +23,13 @@ struct ChatHelperCommandTests {
         #expect(throws: (any Error).self) { try GrafttyCLI.parseAsRoot(["internal", "chat-helper", "--session", "../x", "--claude", "/bin/claude"]) }
     }
 
+    @Test func itKnowsWhatALaunchPasses() throws {
+        let command = try #require(GrafttyCLI.parseAsRoot([
+            "internal", "chat-helper", "--session", UUID().uuidString.lowercased(), "--claude", "/bin/claude", "--model", "opus", "--effort", "high",
+            "--prompt-file", "/tmp/prompt", "--prompt-is-not-from-user"]) as? ChatHelperCommand)
+        #expect(command.model == "opus" && command.effort == "high" && command.promptIsNotFromUser)
+    }
+
     /// The pane then opens Claude in its terminal.
     @Test func withoutItsFirstMessageItSaysThatItCannotRun() throws {
         let command = try #require(GrafttyCLI.parseAsRoot([
