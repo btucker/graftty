@@ -42,6 +42,19 @@ struct ChatHelperQueueTests {
         #expect(try !String(contentsOf: file, encoding: .utf8).contains("First"))
     }
 
+    @Test func aMessageThatIsAddedAgainGoesLast() throws {
+        var queue = ChatHelperQueue(file: file)
+        for message in [ChatHelperQueue.Message(id: "a", text: "Old", state: .takenBack), .init(id: "b", text: "Second"), .init(id: "a", text: "New")] { try queue.add(message) }
+        #expect(queue.messages.map(\.text) == ["Second", "New"])
+        #expect(ChatHelperQueue(file: file).messages.map(\.id) == ["b", "a"])
+    }
+
+    @Test func aFileFromBeforeClaudeHadOtherIDsIsRead() throws {
+        try Data(#"[{"id":"a","text":"First","attachments":[],"startsNextTurn":false,"author":{"user":{}},"state":"held"}]"#.utf8).write(to: file)
+        let message = try #require(ChatHelperQueue(file: file)["a"])
+        #expect(message.text == "First" && message.state == .held && message.claudeID == nil)
+    }
+
     @Test(arguments: ["waiting", "held", "ready", ""])
     func whatAnotherProgramAddsToTheFileIsNeverReadyToSend(state: String) throws {
         _ = try restarted([.init(id: "a", text: "Mine")])

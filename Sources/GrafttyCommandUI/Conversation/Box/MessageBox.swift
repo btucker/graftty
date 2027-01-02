@@ -121,8 +121,7 @@ public struct MessageBox: View {
         }
         .task(id: limitResetsAt) {
             guard let limitResetsAt else { return }
-            // In steps, because a sleep until a far date overflows.
-            while limitResetsAt > Date(), !Task.isCancelled { try? await Task.sleep(for: .seconds(min(limitResetsAt.timeIntervalSinceNow, 3_600))) }
+            await ConversationTime.wait(until: limitResetsAt)
             clock = Date()
         }
         .sheet(isPresented: Binding(get: { style.isPhone && menu != nil }, set: { if !$0 { menu = nil } }), onDismiss: { afterSheet.take().map(perform) }) {

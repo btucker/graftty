@@ -1218,6 +1218,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.16** While remote-tracking refs are unchanged, the Linux worktree monitor shall inspect only their directories, and it shall detect any created, updated or deleted ref regardless of how many exist.
 
+**GIT-2.17** When the application contacts a remote for a repository whose Git configuration names a remote helper, upload-pack command, connection proxy, alternate reference command or URL rewrite that runs a command, the application shall not run that command.
+
+**GIT-2.18** When a local Git command finds an object missing, the application shall not run an upload-pack command that the repository's configuration names for the remote that should supply it.
+
+**GIT-2.19** When the application runs Git, it shall use the credential helpers, password prompts and signing programs from the user's own Git configuration and ignore those from the repository's.
+
+**GIT-2.20** When a Git command that the application runs would start Git's automatic maintenance, the application shall prevent it, because maintenance can run a command that the repository's configuration names.
+
+**GIT-2.21** While a project has been used with a Dev Container, when the application runs Git in it, the application shall not run a content filter, merge driver or hook that the project's Git configuration names, or follow a working directory that it names.
+
+**GIT-2.22** While a project has never been used with a Dev Container, when the application runs Git in it, the application shall apply the content filters that the project's Git configuration names.
+
+**GIT-2.23** When the application creates a worktree in a project that has been used with a Dev Container, the application shall save the new branch's upstream in the project's own Git configuration.
+
+**GIT-2.24** When the application accepts a request to open a project in a Dev Container, the application shall treat the project as used with a Dev Container from then on, including after the host restarts and after the worktree is deleted.
+
+**GIT-2.25** While a project has been used with a Dev Container, when the application reads the project's Git status or differences, the application shall not run a content filter that a submodule's Git configuration names.
+
+**GIT-2.26** While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.
+
+**GIT-2.27** When the application creates a worktree in a project that has been used with a Dev Container and has a sparse checkout, the application shall give the new worktree the same sparse checkout.
+
+**GIT-2.28** While a project has been used with a Dev Container, when the application checks a worktree for uncommitted work before deleting it, the application shall report each submodule that has uncommitted changes.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -6716,6 +6740,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
+**CHAT-2.57** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
+
+**CHAT-2.58** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
+
+**CHAT-2.59** When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.
+
+**CHAT-2.60** If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.
+
+**CHAT-2.61** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
@@ -6867,6 +6901,98 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
 
 **CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
+
+**CHAT-4.49** While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
+
+### CHAT-5.x
+
+**CHAT-5.1** The application shall decide for each notification, request and item type of Codex 0.180.0 whether Chat shows it, hides it for a stated reason, or reports it as not supported.
+
+**CHAT-5.2** When Codex sends a message of a kind this version does not know, the application shall show it one time for each turn and continue.
+
+**CHAT-5.3** When Codex marks a message as its final answer, the application shall report it as the final answer, and no other message.
+
+**CHAT-5.4** When a stop hook makes Codex continue, the application shall keep the answer before the hook, show what the hook said, and show the answer after it.
+
+**CHAT-5.5** When a Codex conversation is opened again, the application shall give its records the same IDs as when they arrived live.
+
+**CHAT-5.6** When Codex starts a turn for a message, the application shall report the message before the turn and name it as the cause.
+
+**CHAT-5.7** When a Codex turn ends, the application shall report whether it completed, was stopped or failed, with the words of Codex.
+
+**CHAT-5.8** When a Codex turn stops at a usage limit, the application shall report the limit, and its reset time only when Codex reported a limit that is used up.
+
+**CHAT-5.9** When a Codex turn fails because nobody is signed in, the application shall report that, and report no cause that Codex did not name.
+
+**CHAT-5.10** When a command of Codex ends, the application shall report its exit status, its output and whether it failed or was refused.
+
+**CHAT-5.11** When Codex reports the changes of a turn, the application shall report one result for the turn with the changed files and serve its whole diff.
+
+**CHAT-5.12** When Codex updates its checklist, the application shall show the newest list one time for each turn.
+
+**CHAT-5.13** When a turn of Codex ends while one of its commands still runs, the application shall show that command as a running task that can be stopped, until it ends.
+
+**CHAT-5.14** When the own reviewer of Codex approves a step, the application shall name that reviewer on the step.
+
+**CHAT-5.15** When Codex asks to run a command, the application shall show the command, its folder and the reason, and offer to allow it for the session only when Codex offers that.
+
+**CHAT-5.16** When Codex asks to change files, the application shall show the whole change.
+
+**CHAT-5.17** When Codex asks for more permissions, the application shall name each one, and shall not offer an answer when it cannot name one.
+
+**CHAT-5.18** When a tool server of Codex asks for approval or for an answer, the application shall show the tool with its input, or the question with its choices.
+
+**CHAT-5.19** When one step of Codex leads to two requests, the application shall keep them apart by the ID of each request.
+
+**CHAT-5.20** When a request of Codex ends without an answer from Chat, the application shall report it as answered outside Chat when Codex continues, and as interrupted when its turn ends.
+
+**CHAT-5.21** When Codex proposes a plan, the application shall show it as a plan that can only be answered in the terminal, until the next turn starts.
+
+**CHAT-5.22** When an agent that Codex started asks for approval, the application shall show the request with that agent as its author.
+
+**CHAT-5.23** The application shall report the model, effort, permission mode and context use of Codex, offer no mode with full access, and state that settings also apply in the terminal.
+
+**CHAT-5.24** While Codex has no working suggestions, the application shall not report a suggestion.
+
+**CHAT-5.25** If the Codex of a conversation is older than 0.180.0, then the application shall keep the earlier Chat for it.
+
+**CHAT-5.26** When Chat opens a Codex conversation, the application shall join it with its history and never start another conversation.
+
+**CHAT-5.27** When Codex ends, the application shall report that the agent is gone; when only the connection closes, it shall let the devices open the conversation again.
+
+**CHAT-5.28** When the user sends a message with an ID that Codex already has, the application shall not give it to Codex again.
+
+**CHAT-5.29** While Codex works, the application shall give it a message at once, or after this turn when the user chose that.
+
+**CHAT-5.30** If Codex does not respond to a message, then the application shall report that it may have arrived and not send it again.
+
+**CHAT-5.31** When the user edits or takes back a message that waits in the queue of Codex, the application shall change it there.
+
+**CHAT-5.32** The application shall show each message that waits in the queue of Codex on each device, also when it came from the terminal or another device.
+
+**CHAT-5.33** When the user stops Codex in Chat, the application shall hold each message from Graftty that Codex did not read, and send none of them until the user does.
+
+**CHAT-5.34** When Graftty starts again after the user stopped Codex, the application shall show the held messages and send each one only when the user does.
+
+**CHAT-5.35** If Graftty ends after it saved a held message and before Codex removed it from its queue, then the application shall remove it when it starts again and send it one time at most.
+
+**CHAT-5.36** If Codex did not confirm that it removed a held message, then the application shall not send that message until Codex responds.
+
+**CHAT-5.37** When another device opens a Codex conversation that waits for an answer, the application shall show the same request there, and accept the answer after the first device left.
+
+**CHAT-5.38** When the user declines a request of Codex with a note, the application shall give Codex the note as a message.
+
+**CHAT-5.39** When the user changes the model, the effort or the permission mode in Chat, the application shall change it in Codex, and refuse a mode that Chat does not offer.
+
+**CHAT-5.40** When the user stops a command of Codex that runs in the background, the application shall stop only that command.
+
+**CHAT-5.41** When a device asks for the whole output of a step, the application shall read it from Codex from the requested byte.
+
+**CHAT-5.42** When an agent that Codex started is found, the application shall join its conversation so that its requests reach Chat.
+
+**CHAT-5.43** When the user picks a permission mode that needs approvals while Codex is set to never ask, the application shall also set Codex to ask, and otherwise leave unchanged when it asks.
+
+**CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
 
 ### CHAT-6.x
 

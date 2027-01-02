@@ -98,8 +98,8 @@ struct ClaudeDirectConnectionTests {
 
     private func message(_ id: String) -> ConversationEvent { .record(.init(id: id, turnID: id, actor: .user, body: .message(.init(text: "Hi", delivery: .seen)))) }
 
-    private func reply(_ events: [ConversationEvent], _ links: Links) {
-        links.reply(.init(following: .init(log: "one", isResumed: false)))
+    private func reply(_ events: [ConversationEvent], names: [String: String]? = nil, _ links: Links) {
+        links.reply(.init(following: .init(log: "one", isResumed: false, names: names)))
         for (index, event) in events.enumerated() { links.reply(.init(event: .init(number: index + 1, event: event))) }
         links.reply(.init(isCaughtUp: true))
     }
@@ -124,6 +124,43 @@ struct ClaudeDirectConnectionTests {
         try await eventually { seen.isLoaded }
         #expect(seen.ids.filter { ["dropped", "m1:0", a].contains($0) } == ["dropped", "m1:0", a])
         #expect(seen.records.last { $0.id == "task-log" }?.body == task)
+        await connection.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func aMessageThatWasSentAgainShowsOnce(helperStartsAgain: Bool) async throws {
+        try claude.set("answer.cancel_async_message", #"{"cancelled":true}"#)
+        func send(_ text: String) -> ConversationCommand { .send(id: b, text: text, files: [], images: [], afterThisTurn: false) }
+        func check(_ links: Links) async throws {
+            let later = try await follow(connect(links))
+            try await eventually { later.isLoaded }
+            let shown = later.records.filter { if case .message(let message) = $0.body { message.text == "Also that" } else { false } }
+            #expect(Set(shown.map(\.id)) == [b])
+            #expect(later.ids.contains("old") && later.ids.last { ["old", b, "m1:0"].contains($0) } == "m1:0")
+        }
+        try await withHelper { _, links in
+            let first = connect(links), early = try await follow(first)
+            #expect(await first.perform(send("Also this")) == .accepted)
+            try await eventually { claude.messages() == [b] }
+            #expect(await first.perform(.takeBack(id: b)) == .accepted)
+            #expect(await first.perform(send("Also that")) == .accepted)
+            try await eventually { claude.messages().count == 2 }
+            let given = try #require(claude.messages().last)
+            try claude.take(given, "Also that")
+            try claude.write("m1", "One")
+            try await eventually { early.ids.contains("m1:0") }
+            try save([asked("old", "Before"), asked(given, "Also that", after: "old"), wrote("m1", ["type": "text", "text": "One"], after: given)])
+            if !helperStartsAgain { try await check(links) }
+        }
+        if helperStartsAgain { try await withHelper { _, links in try await check(links) } }
+    }
+
+    @Test func aLogThatBeginsWithAMessageSentAgainHasItOnce() async throws {
+        try save([asked("old", "Before"), asked("given", "Hi", after: "old"), wrote("m1", ["type": "text", "text": "One"], after: "given")])
+        let links = Links(nil), connection = connect(links), seen = try await follow(connection)
+        reply([message(b), .record(.init(id: "m1:0", turnID: b, actor: .agent, body: .message(.init(text: "One"))))], names: ["given": b], links)
+        try await eventually { seen.isLoaded }
+        #expect(seen.ids.filter { ["old", "given", b, "m1:0"].contains($0) } == ["old", b, "m1:0"])
         await connection.stop()
     }
 

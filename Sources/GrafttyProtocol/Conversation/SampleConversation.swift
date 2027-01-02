@@ -325,7 +325,11 @@ private actor SampleHost {
                 publish(record, .message(message))
             }
         case .continuation:
-            publish([.record(.init(id: "continued-\(history.count)", actor: .user, body: .message(.init(text: ConversationLimitWait.continuation, delivery: .seen))))])
+            let turn = "continued-\(history.count)"
+            publish([.record(.init(id: turn, actor: .graftty, body: .message(.init(text: ConversationLimitWait.continuation, delivery: .seen)))),
+                     .record(.init(id: turn + "-started", turnID: turn, actor: .agent, body: .turn(.started))),
+                     .record(.init(id: turn + "-answer", turnID: turn, actor: .agent, body: .message(.init(text: "The section on retries is ready.")))),
+                     .record(.init(id: turn + "-ended", turnID: turn, actor: .agent, body: .turn(.ended(.completed))))])
         case nil: break
         }
         waitChanged()

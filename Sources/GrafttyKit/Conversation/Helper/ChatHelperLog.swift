@@ -70,8 +70,20 @@ struct ChatHelperLog {
         return record
     }
 
+    var settings: ConversationSettings? {
+        guard let line = lines.last(where: { $0.key == Self.settingsKey }), case .settings(let settings) = Self.entry(line)?.event else { return nil }
+        return settings
+    }
+
+    var lastEndedTurn: ConversationRecord? {
+        lines.reversed().lazy.compactMap { line in
+            guard case .record(let record) = Self.entry(line)?.event, case .turn(.ended) = record.body else { return nil }
+            return record
+        }.first
+    }
+
     /// Ends what Claude was doing when it went away. Messages that wait stay.
-    func endingOpenWork(_ reason: ConversationTurn.Reason) -> [ConversationEvent] {
+    func endingOpenWork(_ reason: ConversationTurn.Reason, cause: ConversationFailureCause? = nil) -> [ConversationEvent] {
         var ended: [ConversationRecord] = [], turns: [ConversationRecord] = []
         for var record in open {
             switch record.body {
@@ -87,7 +99,7 @@ struct ChatHelperLog {
             case .task(let task): record.body = .task(.init(name: task.name, isRunning: false))
             case .turn:
                 guard let turn = record.turnID else { continue }
-                turns.append(.init(id: turn + "-ended", turnID: turn, actor: .agent, body: .turn(.ended(reason))))
+                turns.append(.init(id: turn + "-ended", turnID: turn, actor: .agent, failureCause: cause, body: .turn(.ended(reason))))
                 continue
             case .message, .result, .notice, .unknown: continue
             }

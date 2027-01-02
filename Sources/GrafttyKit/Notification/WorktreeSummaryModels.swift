@@ -191,6 +191,7 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
         timeout: Duration = .seconds(3)
     ) async -> String? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let deadline = GitCommandDeadline(timeout: timeout)
         do {
             let statusResult = try await GitRunner.capture(
                 args: porcelainStatusArgs,
@@ -198,10 +199,30 @@ public struct WorktreeGitStatus: Codable, Sendable, Equatable {
                 timeout: timeout
             )
             guard statusResult.exitCode == 0 else { return nil }
-            return statusResult.stdout
+            let listed = Set(statusResult.stdout.split(separator: "\0").map { $0.dropFirst(3) })
+            let edited = try await editedSubmodules(at: path, deadline: deadline).filter { !listed.contains($0[...]) }
+            return statusResult.stdout + edited.map { " M \($0)\0" }.joined()
         } catch {
             return nil
         }
+    }
+
+    /// In a Dev Container project, `git status` does not look for edits inside submodules, because it would run their filters.
+    private static func editedSubmodules(at path: String, deadline: GitCommandDeadline) async throws -> [String] {
+        func usesCleanSettings(_ directory: String) -> Bool { GitIsolation.containerCheckout(for: porcelainStatusArgs, at: directory) != nil }
+        guard usesCleanSettings(path) else { return [] }
+        let index = try await GitRunner.run(args: ["ls-files", "--stage", "-z"], at: path, timeout: try deadline.remaining())
+        var edited: [String] = []
+        for entry in index.split(separator: "\0") where entry.hasPrefix("160000 ") {
+            guard let name = entry.split(separator: "\t", maxSplits: 1).last.map(String.init) else { continue }
+            let submodule = path + "/" + name
+            guard FileManager.default.fileExists(atPath: submodule + "/.git") else { continue }
+            // A container can write the index, so this path can lead anywhere.
+            let isUnchanged = usesCleanSettings(submodule)
+                ? await capturePorcelainZ(at: submodule, timeout: try deadline.remaining())?.isEmpty == true : false
+            if !isUnchanged { edited.append(name) }
+        }
+        return edited
     }
 
     /// Runs bounded `git status` and optional `git rev-list` off the main actor.

@@ -63,18 +63,28 @@ func accessibilityFrame(_ identifier: String, in root: NSView) -> NSRect? {
 func accessibilityContainsText(_ text: String, in root: NSView) -> Bool {
     var found = false
     visitAccessibilityElements(in: root) { object in
-        for name in ["accessibilityLabel", "accessibilityValue"] {
-            let selector = NSSelectorFromString(name)
-            if object.responds(to: selector),
-               let value = object.perform(selector)?.takeUnretainedValue() as? String,
-               value.contains(text) {
-                found = true
-                return true
-            }
-        }
-        return false
+        found = hasAccessibilityText(object, text)
+        return found
     }
     return found
+}
+
+@MainActor
+func accessibilityFrame(ofText text: String, in root: NSView) -> NSRect? {
+    var frame: NSRect?
+    visitAccessibilityElements(in: root) { object in
+        guard hasAccessibilityText(object, text) else { return false }
+        frame = accessibilityFrame(of: object)
+        return frame != nil
+    }
+    return frame
+}
+
+@MainActor
+private func hasAccessibilityText(_ object: NSObject, _ text: String) -> Bool {
+    ["accessibilityLabel", "accessibilityValue"].map(NSSelectorFromString).contains { selector in
+        object.responds(to: selector) && (object.perform(selector)?.takeUnretainedValue() as? String)?.contains(text) == true
+    }
 }
 
 /// Activates the hosted SwiftUI control with `identifier` without synthesizing

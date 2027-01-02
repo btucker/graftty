@@ -27,6 +27,8 @@ struct ChatHelperReply: Codable, Sendable, Equatable {
         let log: String
         /// The app keeps what it has. Otherwise the whole history follows.
         let isResumed: Bool
+        /// The IDs of the messages that Claude saved under another, by that one.
+        var names: [String: String]?
     }
 
     struct Performed: Codable, Sendable, Equatable {
