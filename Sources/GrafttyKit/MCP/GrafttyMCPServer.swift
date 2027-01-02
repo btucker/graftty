@@ -248,9 +248,7 @@ public struct GrafttyMCPServer: Sendable {
             do {
                 return try AttentionFileHandoff().context(worktree: worktreePath)
             } catch {
-                throw GrafttyMCPError.message(
-                    "the owning host has not published context-update support; relaunch the updated Graftty app and start a turn, then retry"
-                )
+                throw GrafttyMCPError.message(AttentionFileHandoff.contextReadMessage(for: error))
             }
         }
 
