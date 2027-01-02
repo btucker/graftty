@@ -158,6 +158,14 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
             } else { lanDestination = nil }
             relayed = relayedLink != nil
             agentDestination = relayedLink.flatMap { BrowserDestination(url: $0.url) }
+            let server = relayedLink?.listener ?? BrowserDestination.server(ofPage: url, callbackHost: callbackHost)
+            let tunnel: HostBrowserNetwork.Connector = { [weak self] socket, host, port, reply in
+                do { try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply) }
+                catch let ended as PageAccess.Ended where BrowserDestination(host: host, port: port)?.isSameServer(as: server) == true {
+                    await self?.close(operation, reason: ended.message)
+                    throw ended
+                }
+            }
             let configuration: WKWebViewConfiguration
             if let relayedLink {
                 await connection.onClose { [weak self] in await self?.relayClosed(operation) }
@@ -168,7 +176,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                         guard BrowserDestination(host: name, port: port) == relayedLink.listener else {
                             throw HostBrowserError.unsupportedTunnelDestination
                         }
-                        try await connection.openBrowserTunnel(socket, host: name, port: port, handshakeReply: reply)
+                        try await tunnel(socket, name, port, reply)
                     }
                 } catch {
                     guard self.operation == operation, !Task.isCancelled else { return }
@@ -184,7 +192,7 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
                           destination.isLoopback || destination == lanDestination else {
                         throw HostBrowserError.unsupportedTunnelDestination
                     }
-                    try await connection.openBrowserTunnel(socket, host: host, port: port, handshakeReply: reply)
+                    try await tunnel(socket, host, port, reply)
                 }
             }
             guard self.operation == operation, !Task.isCancelled else { return }
@@ -200,14 +208,18 @@ private final class HostBrowserModel: NSObject, ObservableObject, WKNavigationDe
         }
     }
 
-    private func relayClosed(_ id: UUID) {
+    private func relayClosed(_ id: UUID) { close(id, reason: AgentLink.Failure.unavailable.message) }
+
+    private func close(_ id: UUID, reason: String) {
         guard operation == id else { return }
         stop()
-        error = AgentLink.Failure.unavailable.message
+        error = reason
     }
 
     func stop() {
         operation = nil
+        // Stopping a load reports a failure, which would replace the reason the page closed.
+        webView?.navigationDelegate = nil
         webView?.stopLoading()
         webView = nil
         network.stop()

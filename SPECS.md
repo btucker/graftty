@@ -9178,6 +9178,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PORTS-5.114** If this device can't forward every port that a page needs, then the application shall give the reason for the port that failed and name only that port.
 
+**PORTS-5.115** While a page keeps connecting to the worktree server that its device opened, the host shall keep the device's access, and shall end it 15 minutes after the last connection.
+
+**PORTS-5.116** When a page that stayed open without connecting needs its server again, the host shall restore access if the same server still listens.
+
+**PORTS-5.117** If another server took over an open page's port, or the host can't tell whether it is the same one, then the host shall refuse the page until the user opens the port again.
+
+**PORTS-5.118** When a worktree restarts its server with the same command in the same folder, the host shall keep the access of a page that uses it, and shall refuse connections while nothing listens.
+
+**PORTS-5.119** When a host refuses a connection from a page that is still open, the application shall ask the host to check the page's server and retry the connection; if the host ended the access, then the application shall close the page's local port.
+
+**PORTS-5.120** If a host refuses to open a worktree port, then the application shall show the host's reason.
+
+**PORTS-5.121** While a device uses a port that the user approved on the host for 15 minutes, the host shall end that access after 15 minutes even if the device keeps connecting.
+
+**PORTS-5.122** If a host ends access to the server of a page that is open on an iPhone or iPad, then the application shall close the page and show the host's reason.
+
 ## PROJECT — PROJECT
 
 ### PROJECT-1.x

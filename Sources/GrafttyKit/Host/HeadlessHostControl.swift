@@ -187,8 +187,9 @@ public extension HeadlessHostRuntime {
                 }
                 guard !Task.isCancelled, let listener = PortBinding.worktreePorts(from: bindings, requestedHost: host)
                         .first(where: { $0.port == port }),
-                      let url = listener.url, BrowserTunnelApprovalStore.shared.permits(listener) else {
-                    return .error(code: "port-unavailable", message: "No matching loopback listener is running in this worktree.", forceAllowed: false, shortStatus: nil)
+                      let url = listener.url else { return PageAccess.serverStopped(port) }
+                guard BrowserTunnelApprovalStore.shared.admits(listener, among: bindings) else {
+                    return PageAccess.needsHostApproval(port, hostHasSettings: false)
                 }
                 return .openResource(.url(url))
             case .open(let path): _ = try await openWorktree(path)

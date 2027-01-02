@@ -1013,6 +1013,90 @@ struct DirectSSHLoopbackTests {
         await client.close(); await server.close()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func localPortForwardDeliversAResponseThatCameBeforeTheRequest() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let peer = try f.peer(key: f.clientKey, tunnelAllowed: true)
+        try f.store.add(peer)
+        let server = f.server()
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let client = try f.client()
+        let payload = Data("too many connections".utf8)
+        let busy = try ForwardEchoServer(response: payload, waitsForRequest: false)
+        let busyPort = try await busy.start()
+        BrowserTunnelApprovalStore.shared.approve(deviceID: peer.id, host: "127.0.0.1", port: busyPort, until: .now.addingTimeInterval(60))
+        defer { busy.stop(); BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id) }
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+            let forward = try await client.forwardLocalPort(host: "127.0.0.1", port: Int(busyPort))
+            defer { forward.stop() }
+            // Busy tasks delay this device's side, so the server closes first.
+            let load = (0..<4 * ProcessInfo.processInfo.activeProcessorCount).map { _ in
+                Task.detached {
+                    while !Task.isCancelled {
+                        let end = ContinuousClock.now + .milliseconds(2)
+                        while ContinuousClock.now < end {}
+                        await Task.yield()
+                    }
+                }
+            }
+            defer { load.forEach { $0.cancel() } }
+            for attempt in 1...20 {
+                let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: forward.localPort)!, using: .tcp)
+                socket.start(queue: DispatchQueue(label: "forward-test-busy"))
+                defer { socket.cancel() }
+                let deadline = Task { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { socket.cancel() } }
+                defer { deadline.cancel() }
+                let received = try? await forwardReceive(socket, count: payload.count)
+                #expect(received == payload, "attempt \(attempt)")
+            }
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
+    @Test("@spec PORTS-5.119: When a host refuses a connection from a page that is still open, the application shall ask the host to check the page's server and retry the connection; if the host ended the access, then the application shall close the page's local port.", .timeLimit(.minutes(1)))
+    func openPageAsksForItsServerAgain() async throws {
+        let f = Fixture(); defer { f.cleanup() }
+        let peer = try f.peer(key: f.clientKey, tunnelAllowed: true)
+        try f.store.add(peer)
+        let server = f.server()
+        let port = try await server.start(host: "127.0.0.1", port: 0)
+        let client = try f.client()
+        let echo = try ForwardEchoServer()
+        let echoPort = try await echo.start()
+        let approvals = BrowserTunnelApprovalStore.shared
+        defer { echo.stop(); approvals.revoke(deviceID: peer.id) }
+        let listening = try #require(ListeningServerReader.live.read(
+            .init(port: echoPort, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")))
+        func letAccessRunOut() {
+            approvals.approve(deviceID: peer.id, host: "127.0.0.1", port: echoPort, until: .now.addingTimeInterval(-1),
+                              server: .init(listening: listening, request: .openResource(worktreeID: "/project", request: .port(echoPort))))
+        }
+        letAccessRunOut()
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+            let forward = try await client.forwardLocalPort(host: "127.0.0.1", port: Int(echoPort))
+            defer { forward.stop() }
+            func roundTrip() async -> Data? {
+                let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: forward.localPort)!, using: .tcp)
+                socket.start(queue: DispatchQueue(label: "open-page-test"))
+                defer { socket.cancel() }
+                let timeout = Task { try? await Task.sleep(for: .seconds(10)); if !Task.isCancelled { socket.cancel() } }
+                defer { timeout.cancel() }
+                try? await BrowserProxy.send(Data("page".utf8), to: socket)
+                return try? await forwardReceive(socket, count: 4)
+            }
+            letAccessRunOut()
+            #expect(await roundTrip() == Data("page".utf8))
+            approvals.revoke(deviceID: peer.id)
+            #expect(await roundTrip() != Data("page".utf8))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while forward.refreshIdleTimeout(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(!forward.refreshIdleTimeout())
+        } catch { await client.close(); await server.close(); throw error }
+        await client.close(); await server.close()
+    }
+
     @Test("@spec PORTS-5.47: When a local port forward has no active connections for its idle interval, the application shall close its listener without closing the SSH transport.", .timeLimit(.minutes(1)))
     func localForwardStopsWhenUnused() async throws {
         let listener = try LocalForwardListener(idleTimeout: .milliseconds(100)) { _ in
@@ -1476,8 +1560,10 @@ private final class ForwardEchoServer: @unchecked Sendable {
     let queue = DispatchQueue(label: "forward-test-echo")
     private var sockets: [NWConnection] = []
     private let response: Data?
-    init(response: Data? = nil) throws {
+    private let waitsForRequest: Bool
+    init(response: Data? = nil, waitsForRequest: Bool = true) throws {
         self.response = response
+        self.waitsForRequest = waitsForRequest
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -1496,6 +1582,11 @@ private final class ForwardEchoServer: @unchecked Sendable {
             listener.newConnectionHandler = { [self] socket in
                 sockets.append(socket)
                 socket.start(queue: queue)
+                if !waitsForRequest {
+                    socket.send(content: response, contentContext: .finalMessage, isComplete: true,
+                                completion: .contentProcessed { _ in socket.cancel() })
+                    return
+                }
                 socket.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                     guard let data, !data.isEmpty else { socket.cancel(); return }
                     if let response = self.response {
