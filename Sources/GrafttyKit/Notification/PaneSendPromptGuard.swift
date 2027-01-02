@@ -6,7 +6,8 @@ public enum PaneSendPromptGuard {
     private static let problem = "Could not check whether the agent in this pane is waiting for an answer"
 
     /// The response when the agent's provider could not be asked for its prompts.
-    public static let unreadProvider = ResponseMessage.error("\(problem). Try again.")
+    public static let unreadProvider = ResponseMessage.error(
+        "Codex did not respond, so Graftty could not check whether it is waiting for an answer. Nothing was typed. Try again.")
 
     /// The response when the waiting agent events could not be applied.
     public static func drainFailure(in handoff: AttentionFileHandoff) async -> ResponseMessage {

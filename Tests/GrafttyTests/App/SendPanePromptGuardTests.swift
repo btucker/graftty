@@ -102,7 +102,7 @@ struct SendPanePromptGuardTests {
         fixture.onRefresh = { _ in false }
 
         #expect(await fixture.send("1")
-            == .error("Could not check whether the agent in this pane is waiting for an answer. Try again."))
+            == .error("Codex did not respond, so Graftty could not check whether it is waiting for an answer. Nothing was typed. Try again."))
         #expect(fixture.zmxCalls == nil)
     }
 
