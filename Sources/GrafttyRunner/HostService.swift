@@ -143,6 +143,7 @@ final class HostService {
             projectSetupMutator: { await runtime.handleProjectSetup($0, sessions: $1) },
             authenticatedPlacementMutator: { await runtime.place($0, owner: $1) },
             authenticatedSkillMutator: { await runtime.receiveSkills($0, owner: $1) },
+            worktreeListeners: runtime.worktreeListeners,
             displayOwnershipStore: ownership, sshConnectionRegistry: sshConnections)
         let mcpBridge = self.mcpBridge
         runtime.mcpProfiles = MCPProfileService(

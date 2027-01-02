@@ -99,7 +99,7 @@ public actor SSHConnectionRegistry {
         if let previous {
             await previous.close()
         }
-        if replacedGrant { await TerminalWarmSessionStore.shared.evict(deviceID: deviceID) }
+        if replacedGrant { await endRetainedAccess(of: deviceID) }
         return token
     }
 
@@ -121,6 +121,12 @@ public actor SSHConnectionRegistry {
     public func revoke(deviceID: RemoteDeviceID) async {
         observedGrants[deviceID] = nil
         if let entry = entries.removeValue(forKey: deviceID) { await entry.close() }
+        await endRetainedAccess(of: deviceID)
+    }
+
+    /// Another process can change the trust store, so its changes can't end these in this process.
+    private func endRetainedAccess(of deviceID: RemoteDeviceID) async {
+        WorktreePageAccessStore.shared.revoke(deviceID)
         await TerminalWarmSessionStore.shared.evict(deviceID: deviceID)
     }
 

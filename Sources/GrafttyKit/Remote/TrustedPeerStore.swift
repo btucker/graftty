@@ -158,7 +158,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
         envelope.peers.append(peer)
         try _save(envelope)
         if let previous, previous.publicKey != peer.publicKey || previous.capabilities.portTunnel != peer.capabilities.portTunnel {
-            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+            Self.endPortAccess(of: peer.id)
         }
     }
 
@@ -191,6 +191,11 @@ public final class TrustedPeerStore: @unchecked Sendable {
         NotificationCenter.default.post(name: Self.didRemovePeer, object: self)
     }
 
+    private static func endPortAccess(of device: RemoteDeviceID) {
+        BrowserTunnelApprovalStore.shared.revoke(deviceID: device)
+        WorktreePageAccessStore.shared.revoke(device)
+    }
+
     private func removeStoredPeer(id: RemoteDeviceID) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -202,7 +207,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
         }
         envelope.peers.remove(at: idx)
         try _save(envelope)
-        BrowserTunnelApprovalStore.shared.revoke(deviceID: id)
+        Self.endPortAccess(of: id)
     }
 
     /// Replaces the stored peer with the updated value. Throws `.notFound` if
@@ -220,7 +225,7 @@ public final class TrustedPeerStore: @unchecked Sendable {
         envelope.peers[idx] = peer
         try _save(envelope)
         if previous.capabilities.portTunnel != peer.capabilities.portTunnel || previous.publicKey != peer.publicKey {
-            BrowserTunnelApprovalStore.shared.revoke(deviceID: peer.id)
+            Self.endPortAccess(of: peer.id)
         }
     }
 

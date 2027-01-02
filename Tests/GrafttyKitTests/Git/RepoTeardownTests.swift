@@ -1,4 +1,5 @@
 import Foundation
+import GrafttyProtocol
 import Testing
 @testable import GrafttyKit
 
@@ -51,6 +52,29 @@ struct RepoTeardownTests {
 
         #expect(statsStore.cachedDefaultBranchForTesting("/repo") == nil)
         #expect(!statsStore.isInFlightRepoForTesting("/repo"))
+    }
+
+    @MainActor
+    @Test func endsThePagesOfTheReposWorktrees() async throws {
+        let path = "/repo-\(UUID())/wt"
+        let peer = TrustedPeer(id: .generate(), kind: .iphone, publicKey: try RemoteIdentityPublicKey(rawRepresentation: Data(repeating: 1, count: 32)),
+                               displayName: "phone", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        let running = WorktreeListeners.Running(worktreeID: UUID(), bindings: [
+            PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1"),
+        ])
+        let listeners = WorktreeListeners(find: { _ in running })
+        let pages = WorktreePageAccessStore.shared
+        let page = try await pages.open(worktree: path, port: 3000, host: "localhost", reusing: nil, by: peer, listeners: listeners).get()
+
+        RepoTeardown.stopWatchersAndClearCaches(
+            repo: RepoEntry(path: "/repo", displayName: "repo", worktrees: [WorktreeEntry(path: path, branch: "feature")]),
+            worktreeMonitor: WorktreeMonitor(),
+            statsStore: WorktreeStatsStore(),
+            prStatusStore: PRStatusStore()
+        )
+
+        let result = await pages.connect(access: page.id, port: 3000, host: "localhost", by: peer, listeners: listeners)
+        #expect(throws: PageRefusal.ended) { try result.get() }
     }
 
     private func waitUntil(

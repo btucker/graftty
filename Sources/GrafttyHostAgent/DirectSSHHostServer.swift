@@ -62,6 +62,8 @@ public actor DirectSSHHostServer {
         agentChatOpener: AgentChatChannelHandler.Opener? = nil,
         agentLinkRows: AgentLinkRows? = nil,
         agentLinkRelay: AgentLinkRelay? = nil,
+        worktreeListeners: WorktreeListeners? = nil,
+        pageAccesses: WorktreePageAccessStore = .shared,
         displayOwnershipStore: SessionDisplayOwnershipStore,
         sshConnectionRegistry: SSHConnectionRegistry = SSHConnectionRegistry(),
         onTerminalActivity: (@Sendable (TerminalSessionActivity) -> Void)? = nil
@@ -85,6 +87,7 @@ public actor DirectSSHHostServer {
             chromeTabRegisterFrameSink: chromeTabRegisterFrameSink,
             agentChatOpener: agentChatOpener,
             agentLinkRows: agentLinkRows, agentLinkRelay: agentLinkRelay,
+            worktreeListeners: worktreeListeners, pageAccesses: pageAccesses,
             ownershipStore: displayOwnershipStore,
             ownershipBroadcaster: DisplayOwnershipBroadcaster(store: displayOwnershipStore),
             teamHandler: nil, teamOnConnect: { _, _ in }, teamOnDisconnect: { _, _ in },
