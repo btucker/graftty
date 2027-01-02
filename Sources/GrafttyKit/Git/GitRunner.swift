@@ -28,7 +28,8 @@ public enum GitRunner {
         if let executor, !(executor is CLIRunner) { return (executor, args, timeout) }
         let deadline = timeout.map(GitCommandDeadline.init(timeout:))
         let runner = try await isolatedRunner(executor as? CLIRunner ?? CLIRunner(), for: args, at: directory, timeout: timeout)
-        return (runner, GitIsolation.refusingRemoteGroups(args), try deadline?.remaining())
+        let args = GitIsolation.ignoringSubmoduleFiles(GitIsolation.refusingRemoteGroups(args), at: directory)
+        return (runner, args, try deadline?.remaining())
     }
 
     static func isolatedRunner(

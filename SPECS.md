@@ -1192,6 +1192,22 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.20** When a Git command that the application runs would start Git's automatic maintenance, the application shall prevent it, because maintenance can run a command that the repository's configuration names.
 
+**GIT-2.21** While a project has been used with a Dev Container, when the application runs Git in it, the application shall not run a content filter, merge driver or hook that the project's Git configuration names, or follow a working directory that it names.
+
+**GIT-2.22** While a project has never been used with a Dev Container, when the application runs Git in it, the application shall apply the content filters that the project's Git configuration names.
+
+**GIT-2.23** When the application creates a worktree in a project that has been used with a Dev Container, the application shall save the new branch's upstream in the project's own Git configuration.
+
+**GIT-2.24** When the application accepts a request to open a project in a Dev Container, the application shall treat the project as used with a Dev Container from then on, including after the host restarts and after the worktree is deleted.
+
+**GIT-2.25** While a project has been used with a Dev Container, when the application reads the project's Git status or differences, the application shall not run a content filter that a submodule's Git configuration names.
+
+**GIT-2.26** While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.
+
+**GIT-2.27** When the application creates a worktree in a project that has been used with a Dev Container and has a sparse checkout, the application shall give the new worktree the same sparse checkout.
+
+**GIT-2.28** While a project has been used with a Dev Container, when the application checks a worktree for uncommitted work before deleting it, the application shall report each submodule that has uncommitted changes.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
