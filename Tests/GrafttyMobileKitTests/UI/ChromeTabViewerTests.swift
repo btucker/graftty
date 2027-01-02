@@ -379,12 +379,13 @@ struct ChromeTabViewerRenderingTests {
                                                            width: rect.width * image.scale, height: rect.height * image.scale)) else { return 0 }
             source = cropped
         }
-        var bytes = [UInt8](repeating: 0, count: 64 * 64 * 4)
+        let width = source.width, height = source.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
         return bytes.withUnsafeMutableBytes { raw in
-            guard let context = CGContext(data: raw.baseAddress, width: 64, height: 64, bitsPerComponent: 8,
-                                          bytesPerRow: 64 * 4, space: CGColorSpaceCreateDeviceRGB(),
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
-            context.draw(source, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+            context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
             let pixels = raw.bindMemory(to: UInt8.self)
             return stride(from: 0, to: pixels.count, by: 4).filter { matching(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) }.count
         }
