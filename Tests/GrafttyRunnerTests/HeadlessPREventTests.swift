@@ -19,7 +19,7 @@ struct HeadlessPREventTests {
         }
     }
 
-    @Test("@spec PR-8.35: When a headless host observes a PR transition without viewers, the application shall deliver it once to the local inboxes selected by project routing preferences and suppress repeats on unchanged polls and viewer reconnection.", .timeLimit(.minutes(1)))
+    @Test("@spec PR-8.35: When a headless host observes a PR transition without viewers, the application shall attempt one write to each local inbox selected by routing preferences and suppress repeats on unchanged polls and viewer reconnection.", .timeLimit(.minutes(1)))
     func routesTransitionsWithoutViewers() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -78,10 +78,10 @@ struct HeadlessPREventTests {
                                     RoutableEvent.mergabilityChanged.wireType])
         #expect(rows.map(\.to.worktree) == ["/subject", path, path])
 
-        let feed = HeadlessPanesStateFeed(ticks: { AsyncStream { $0.finish() } }) {
-            .snapshot(runtime.snapshot())
-        }
         for supportsResources in [false, true] {
+            let feed = HeadlessPanesStateFeed(ticks: { AsyncStream { $0.finish() } }) {
+                .snapshot(runtime.snapshot())
+            }
             let viewer = await feed.subscribe(supportsResourceFrames: supportsResources) { publication in
                 guard case .snapshot(let panes, _, _) = publication.message else {
                     Issue.record("Expected a snapshot on reconnect")

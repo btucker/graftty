@@ -6,6 +6,31 @@ import GrafttyTestSupport
 
 @Suite("TeamEventDispatcher")
 struct TeamEventDispatcherTests {
+    @Test("@spec TEAM-5.15: If a PR event write fails for one recipient, then the application shall attempt the remaining recipients once and report the error without replaying successful writes.")
+    func failedPRRecipientDoesNotStopFanout() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = TeamTestFixtures.makeRepo(branches: ["main", "feature", "peer"])
+        let log = TeamInbox.messagesURLFor(rootDirectory: root, teamID: repo.path)
+        try FileManager.default.createDirectory(at: log, withIntermediateDirectories: true)
+        var attempts = 0
+        let inbox = TeamInbox(rootDirectory: root, idGenerator: {
+            attempts += 1
+            if attempts == 2 { try? FileManager.default.removeItem(at: log) }
+            return String(attempts)
+        })
+        var prefs = TeamEventRoutingPreferences()
+        prefs.prMerged = [.root, .worktree, .otherWorktrees]
+        let dispatcher = TeamEventDispatcher(inbox: inbox, preferencesProvider: { prefs }, templateProvider: { "" })
+        let event = ChannelServerMessage.event(type: RoutableEvent.prMerged.wireType,
+                                               attrs: ["to": "merged"], body: "Merged")
+        #expect(throws: (any Error).self) {
+            try dispatcher.dispatchRoutableEvent(event, subjectWorktreePath: repo.worktrees[1].path, repos: [repo])
+        }
+        #expect(attempts == 3)
+        #expect(try inbox.messages(teamID: repo.path).map(\.to.worktree) == repo.worktrees.dropFirst().map(\.path))
+    }
+
     @Test("@spec TEAM-5.1: When team_message is dispatched, the application shall append exactly one inbox row addressed to the named recipient.")
     func teamMessageWritesOneRowToRecipient() throws {
         let root = try makeTempDir()

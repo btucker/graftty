@@ -5,6 +5,30 @@ import GrafttyTestSupport
 
 @Suite("Team Inbox Request Handler")
 struct TeamInboxRequestHandlerTests {
+    @Test("@spec TEAM-5.14: When project paths share an inbox filename, the application shall restrict history to the selected project before filtering and pagination.")
+    func historyScopesCollidingPaths() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handler = Self.makeHandler(inbox: TeamInbox(rootDirectory: root))
+        let repos = ["/projects/a_b", "/projects/a/b"].map {
+            TeamTestFixtures.makeRepo(path: $0, branches: ["main", "feature"])
+        }
+        for repo in repos {
+            _ = try handler.send(callerWorktree: repo.path, recipient: "feature",
+                                 text: repo.path, priority: .normal, repos: repos)
+        }
+        for repo in repos {
+            for member in [nil, "feature"] {
+                let page = try handler.diagnosticPage(
+                    callerWorktree: repo.path, worktree: nil, repo: nil, member: member,
+                    unread: false, all: member == nil, beforeID: nil, limit: 1, repos: repos
+                )
+                #expect(page.messages.map(\.repoPath) == [repo.path])
+                #expect(page.nextBeforeID == nil)
+            }
+        }
+    }
+
     private static func makeHandler(
         inbox: TeamInbox,
         templateProvider: @escaping () -> String = { "" },

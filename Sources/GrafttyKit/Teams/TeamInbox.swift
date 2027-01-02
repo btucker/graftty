@@ -1089,11 +1089,15 @@ public final class TeamInbox {
     private func append(_ message: TeamInboxMessage, teamID: String) throws {
         let url = messagesURL(teamID: teamID)
         try ensureParentDirectory(for: url)
-        let data = try encoder.encode(message)
+        var data = try encoder.encode(message)
+        data.append(0x0A)
         let fd = try openForAppend(at: url.path)
         defer { _ = close(fd) }
+        // O_APPEND protects one write, but a short write can split a record.
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw currentPOSIXError() }
+        }
         try writeAll(data, to: fd)
-        try writeAll(Data([0x0A]), to: fd)
     }
 
     private func dataIfFileExists(at url: URL) throws -> Data? {
@@ -1208,6 +1212,7 @@ public final class TeamInbox {
                     if errno == EINTR { continue }
                     throw currentPOSIXError()
                 }
+                guard written > 0 else { throw POSIXError(.EIO) }
                 offset += written
             }
         }

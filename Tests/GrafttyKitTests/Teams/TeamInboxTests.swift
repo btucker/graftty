@@ -5,6 +5,33 @@ import GrafttyTestSupport
 
 @Suite("TeamInbox")
 struct TeamInboxTests {
+    @Test("@spec TEAM-5.13: When concurrent writers append to the same team inbox, the application shall store each successful append as a separate complete record.")
+    func concurrentAppendsKeepWholeRows() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writers = 8
+        let rows = 100
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for writer in 0..<writers {
+                group.addTask {
+                    let inbox = TeamInbox(rootDirectory: root)
+                    for index in 0..<rows {
+                        try inbox.appendMessage(
+                            teamID: "project", teamName: "project", repoPath: "/project",
+                            from: .system(repoPath: "/project"),
+                            to: TeamInboxEndpoint(member: "main", worktree: "/project", runtime: nil),
+                            priority: .normal, body: String(writer * rows + index)
+                        )
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        let messages = try TeamInbox(rootDirectory: root).messages(teamID: "project")
+        #expect(messages.count == writers * rows)
+        #expect(Set(messages.map(\.body)).count == writers * rows)
+    }
+
     @Test("Agent-targeted rows are deliverable only to the exact runtime agent.")
     func agentTargetedDeliveryIsExact() {
         let message = TeamInboxMessage(

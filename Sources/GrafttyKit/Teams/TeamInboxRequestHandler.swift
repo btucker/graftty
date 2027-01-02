@@ -460,11 +460,11 @@ public final class TeamInboxRequestHandler {
             )
         }
 
-        var messages = try inbox.messages(teamID: resolvedTeamID)
-        if let member {
-            messages = messages.filter { $0.to.member == member || $0.from.member == member }
-        } else if !all {
-            messages = messages.filter { $0.to.worktree == context.viewer.worktreePath }
+        // Different repo paths can share a sanitized log filename.
+        let messages = try inbox.messages(teamID: resolvedTeamID).filter { row in
+            guard row.repoPath == context.team.repoPath else { return false }
+            if let member { return row.to.member == member || row.from.member == member }
+            return all || row.to.worktree == context.viewer.worktreePath
         }
         let candidates: ArraySlice<TeamInboxMessage>
         if let beforeID {

@@ -3188,7 +3188,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PR-8.34** When GitLab still reports an earlier commit's pipeline as an open merge request's head pipeline, the application shall report no checks for the merge request. The application shall keep the status of merged-results and merge-train pipelines, whose commit never matches the merge request's head.
 
-**PR-8.35** When a headless host observes a PR transition without viewers, the application shall deliver it once to the local inboxes selected by project routing preferences and suppress repeats on unchanged polls and viewer reconnection.
+**PR-8.35** When a headless host observes a PR transition without viewers, the application shall attempt one write to each local inbox selected by routing preferences and suppress repeats on unchanged polls and viewer reconnection.
 
 ## IOS — iOS App
 
@@ -4345,6 +4345,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TEAM-5.11** When a team_broadcast is dispatched, the application shall write one authored team_message row per non-sender team member without applying the automated-event teamPrompt template.
 
 **TEAM-5.12** When a routable event is dispatched and the user's teamPrompt template is non-empty, the dispatcher shall write the inbox row with the original event body intact and the rendered per-recipient prompt stored separately as agentPrompt.
+
+**TEAM-5.13** When concurrent writers append to the same team inbox, the application shall store each successful append as a separate complete record.
+
+**TEAM-5.14** When project paths share an inbox filename, the application shall restrict history to the selected project before filtering and pagination.
+
+**TEAM-5.15** If a PR event write fails for one recipient, then the application shall attempt the remaining recipients once and report the error without replaying successful writes.
 
 ### TEAM-7.x — Team Activity Log Window
 

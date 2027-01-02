@@ -158,6 +158,7 @@ public final class TeamEventDispatcher: @unchecked Sendable {
         guard !recipients.isEmpty else { return }
 
         let deliveryMode = routable.deliveryMode(in: prefs)
+        var firstFailure: Error?
         for recipientPath in recipients {
             let rendered = renderBody(
                 event: event,
@@ -166,24 +167,34 @@ public final class TeamEventDispatcher: @unchecked Sendable {
                 repos: repos
             )
             let recipientBranch = repo.worktrees.first(where: { $0.path == recipientPath })?.branch ?? ""
-            try inbox.appendMessage(
-                teamID: TeamLookup.id(forRepoPath: repo.path),
-                teamName: repo.displayName,
-                repoPath: repo.path,
-                from: .system(repoPath: repo.path),
-                to: TeamInboxEndpoint(
-                    member: WorktreeNameSanitizer.sanitize(recipientBranch),
-                    worktree: recipientPath,
-                    runtime: nil
-                ),
-                priority: .normal,
-                kind: type,
-                body: rendered.body,
-                agentPrompt: rendered.agentPrompt,
-                source: attrs["provider"],
-                deliveryMode: deliveryMode
-            )
+            do {
+                try inbox.appendMessage(
+                    teamID: TeamLookup.id(forRepoPath: repo.path),
+                    teamName: repo.displayName,
+                    repoPath: repo.path,
+                    from: .system(repoPath: repo.path),
+                    to: TeamInboxEndpoint(
+                        member: WorktreeNameSanitizer.sanitize(recipientBranch),
+                        worktree: recipientPath,
+                        runtime: nil
+                    ),
+                    priority: .normal,
+                    kind: type,
+                    body: rendered.body,
+                    agentPrompt: rendered.agentPrompt,
+                    source: attrs["provider"],
+                    deliveryMode: deliveryMode
+                )
+            } catch {
+                switch routable {
+                case .prStateChanged, .prMerged, .ciConclusionChanged, .mergabilityChanged:
+                    if firstFailure == nil { firstFailure = error }
+                default:
+                    throw error
+                }
+            }
         }
+        if let firstFailure { throw firstFailure }
     }
 
     // MARK: - Membership events (TEAM-5.7, TEAM-5.8)
