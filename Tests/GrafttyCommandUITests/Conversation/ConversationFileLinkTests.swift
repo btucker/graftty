@@ -26,6 +26,12 @@ struct ConversationFileLinkTests {
                       "//example.com/a", "file://server/share/a", "#section", "#v1.2", "#/route", "", "a%00b"])
     func otherTargetsAreNoFiles(target: String) { #expect(ConversationFileLink(target: target) == nil) }
 
+    @Test(arguments: [("setup.md", "docs", "docs/setup.md"), ("../README.md", "docs/guide", "docs/README.md"), ("./a.md", "/w/docs", "/w/docs/a.md"),
+                      ("../../a.md", "docs", "../a.md"), ("/w/a.md", "docs", "/w/a.md"), ("./a.md", "", "a.md")])
+    func aLinkInAFileStartsFromItsFolder(target: String, folder: String, path: String) throws {
+        #expect(try #require(ConversationFileLink(target: target)).from(folder).path == path)
+    }
+
     @Test func todaysChatStillShowsPlainText() {
         let blocks = AgentChatMarkdown.blocks("See [the importer](Sources/Importer.swift:12), [a site](https://example.com) and [code](javascript:1).")
         let text = blocks[0].text

@@ -57,12 +57,22 @@ public final class ConversationModel {
     /// Loads the requests before the first one. Nil at the start of the conversation.
     public private(set) var earlier: String?
     public var draft = ConversationDraft()
-    public var panel: ConversationPanelItem?
+    public var panel: ConversationPanelItem? {
+        didSet {
+            offeredPanel = nil
+            if panel != nil { panelOpenings += 1 }
+        }
+    }
+    /// Also counts when what already shows is opened again.
+    public private(set) var panelOpenings = 0
+    /// What shows because the agent offered it, and not because the user opened it.
+    public private(set) var offeredPanel: ConversationPanelItem?
     public var choice: ConversationPick?
     public var follow = Follow.latest
     /// The user chose to write a message while a question waits.
     public var isQuestionFolded = false
 
+    @ObservationIgnored private var offers: Set<ConversationPanelItem> = []
     @ObservationIgnored private let client: ConversationClient
     @ObservationIgnored private var cursor: ConversationCursor?
     @ObservationIgnored private var following: Task<Void, Never>?
@@ -93,6 +103,20 @@ public final class ConversationModel {
             }
         }
         return nil
+    }
+
+    /// Shows something of the agent's once, unless the user has something else open.
+    public func offer(_ item: ConversationPanelItem) {
+        guard offers.insert(item).inserted, panel == nil || panel == offeredPanel else { return }
+        panel = item
+        offeredPanel = item
+    }
+
+    /// Puts away what shows, so that it can be offered again where there is room.
+    public func withdraw(_ item: ConversationPanelItem) {
+        guard panel == item else { return }
+        panel = nil
+        offers.remove(item)
     }
 
     /// Attaches, or attaches again from the last update this device holds.

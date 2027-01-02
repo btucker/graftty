@@ -10,6 +10,8 @@ import SwiftUI
     let palette: ConversationPalette
     let openTerminal: @MainActor () -> Void
     var place: ConversationPlace?
+    /// Where the text's relative links start, when it is a file's.
+    var folder: String?
     #if os(macOS)
     let metrics = ConversationMetrics.mac
     #else

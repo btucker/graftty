@@ -27,7 +27,7 @@ struct AskSheet: View {
     var body: some View {
         GeometryReader { geometry in
             let stops = AskSheetStops(space: geometry.size.height, head: AskMetrics.sheetHead, title: titleHeight, asked: askedHeight,
-                                      field: fieldHeight, hasPlan: content.plan != nil)
+                                      field: fieldHeight, hasPlan: liftName != nil)
             let shown = stops.shown(at: stop, dragged: drag)
             sheet(stops, shown)
                 .offset(y: shown.sunk)
@@ -63,8 +63,8 @@ struct AskSheet: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: metrics.shared.questionRadius, topTrailingRadius: metrics.shared.questionRadius)
         return VStack(spacing: 0) {
             head.gesture(dragging(stops))
-            if let plan = content.plan {
-                ScrollView { AskPlan(text: plan, style: style) }
+            if liftName != nil {
+                ScrollView { unfolded }
                     .background(style.palette.sunk).frame(height: shown.plan).opacity(shown.planOpacity).accessibilityHidden(shown.plan < 1)
             }
             ScrollView { asked(stops, shown) }
@@ -116,8 +116,18 @@ struct AskSheet: View {
     private var lift: (name: String, to: AskSheetStop)? {
         switch stop {
         case .title: ("Answer", .low)
-        case .full: content.plan == nil ? nil : ("Hide", .low)
-        case .low, .typing: content.plan == nil ? nil : ("Plan", .full)
+        case .full: liftName == nil ? nil : ("Hide", .low)
+        case .low, .typing: liftName.map { ($0, .full) }
+        }
+    }
+
+    private var liftName: String? { content.plan != nil ? "Plan" : content.hasPicture ? "Picture" : nil }
+
+    @ViewBuilder private var unfolded: some View {
+        if let plan = content.plan {
+            AskPlan(text: plan, style: style)
+        } else if let state = actions.model.pictureState(of: answer.askID) {
+            AskPicture(state: state, limits: actions.model.pictureLimits(of: answer.askID), agentName: actions.host.agentName, style: style)
         }
     }
 
@@ -289,6 +299,27 @@ private struct AskChip: View {
     private nonisolated static func offset(from name: CGPoint?, to chip: CGPoint) -> CGSize {
         guard let name else { return .zero }
         return CGSize(width: name.x - chip.x - AskMetrics.chipInsets.leading, height: name.y - chip.y - AskMetrics.chipInsets.top)
+    }
+}
+
+/// The picture of the picked choice, above the choices.
+private struct AskPicture: View {
+    let state: ConversationPicture.State
+    let limits: [String]
+    let agentName: String
+    let style: AskStyle
+
+    var body: some View {
+        let shared = style.metrics.shared
+        VStack(alignment: .leading, spacing: 0) {
+            Text(state.title).askText(shared.panelTitle, ConversationMetrics.strong).foregroundStyle(style.palette.text).accessibilityAddTraits(.isHeader)
+            if let status = state.status {
+                Text(status).askText(shared.small).foregroundStyle(state.isPlanned == true ? style.palette.yours : style.palette.quiet)
+            }
+            PanelPicture(state: state, limits: limits, agentName: agentName, metrics: .sheet, style: .init(theme: style.theme)).padding(.top, style.metrics.gap)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(AskMetrics.sheetHeadInset)
     }
 }
 

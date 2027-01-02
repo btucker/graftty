@@ -62,17 +62,18 @@ struct ConversationMarkdownView: View {
             })
         case .divider: context.palette.hairline.frame(height: ConversationMetrics.hairline)
         case .code(let language): ConversationCodeBlock(code: String(block.text.characters), language: language, index: index, part: part, context: context)
-        case .table: ConversationTable(rows: block.tableRows, alignments: block.tableAlignments, part: part, context: context) { styled($0) }
+        case .table: ConversationTable(rows: block.tableRows, alignments: block.tableAlignments, part: part, context: context) { styled(placed($0)) }
         case .image, .document:
             if let url = block.resource { ConversationResourceLink(title: String(block.text.characters), url: url, isImage: block.kind == .image, context: context) }
         }
     }
 
     private func words(_ block: Block, _ index: Int, weight: Font.Weight = .regular) -> some View {
-        ConversationLongText(styled(block.text), id: "\(part.id)-\(index)", partID: part.id, context: context)
+        let text = placed(block.text)
+        return ConversationLongText(styled(text), id: "\(part.id)-\(index)", partID: part.id, context: context)
             .conversationText(context.metrics.body, weight: weight)
             .leading()
-            .modifier(ConversationFileTargets(text: block.text))
+            .modifier(ConversationFileTargets(text: text))
     }
 
     private func item(_ block: Block, _ index: Int, @ViewBuilder marker: () -> some View) -> some View {
@@ -89,6 +90,15 @@ struct ConversationMarkdownView: View {
     private func quoted(_ content: some View) -> some View {
         content.leading().padding(.leading, ConversationMetrics.stepIndent)
             .overlay(alignment: .leading) { context.palette.hairline.frame(width: 2) }
+    }
+
+    private func placed(_ text: AttributedString) -> AttributedString {
+        guard let folder = context.folder else { return text }
+        var placed = text
+        for (file, range) in text.runs[ConversationFileLinkAttribute.self] {
+            if let file { placed[range][ConversationFileLinkAttribute.self] = file.from(folder) }
+        }
+        return placed
     }
 
     /// The parser gives code and links the colors of today's Chat.

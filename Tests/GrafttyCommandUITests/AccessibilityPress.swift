@@ -57,6 +57,18 @@ func accessibilityContainsText(_ text: String, in root: NSView) -> Bool {
     return found
 }
 
+/// Finds what an element says when someone asks for help with it.
+@MainActor
+func accessibilityContainsHelp(_ text: String, in root: NSView) -> Bool {
+    let selector = NSSelectorFromString("accessibilityHelp")
+    var found = false
+    visitAccessibilityElements(in: root) { object in
+        found = object.responds(to: selector) && (object.perform(selector)?.takeUnretainedValue() as? String)?.contains(text) == true
+        return found
+    }
+    return found
+}
+
 @MainActor
 func accessibilityFrame(ofText text: String, in root: NSView) -> NSRect? {
     var frame: NSRect?

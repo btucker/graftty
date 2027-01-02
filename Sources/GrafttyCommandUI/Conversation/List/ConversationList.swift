@@ -119,6 +119,8 @@ struct ConversationListLook: Equatable {
         loading[id] = nil
     }
 
+    func hold(_ row: ConversationRow) { rows[row.id] = row }
+
     func wholeText(of rowID: String) -> String? {
         guard case .message(let record)? = rows[rowID]?.content, case .message(let message) = record.body else { return nil }
         return message.text

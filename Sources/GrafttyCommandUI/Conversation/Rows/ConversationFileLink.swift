@@ -30,6 +30,18 @@ struct ConversationFileLink: Hashable, Sendable {
         path = rest
     }
 
+    private init(path: String) { self.path = path }
+
+    /// The same link when it stands in a file of this folder.
+    func from(_ folder: String) -> Self {
+        guard !path.hasPrefix("/"), !path.hasPrefix("~") else { return self }
+        var parts: [Substring] = []
+        for part in "\(folder)/\(path)".split(separator: "/") where part != "." {
+            if part == "..", let last = parts.last, last != ".." { parts.removeLast() } else { parts.append(part) }
+        }
+        return Self(path: (folder.hasPrefix("/") ? "/" : "") + parts.joined(separator: "/"))
+    }
+
     /// Only a conversation's own rows can open this.
     var url: URL? {
         var components = URLComponents()

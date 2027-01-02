@@ -17,10 +17,18 @@ struct AskRow: View {
                 ConversationBubble(context: context) {
                     Text(verbatim: outcome).conversationText(context.metrics.body).textSelection(.enabled)
                 }
+                opening
             case .withdrawn, .interrupted, .unknown:
                 question
                 quiet(outcome)
             }
+        }
+    }
+
+    /// The open question's card has its own way to these.
+    @ViewBuilder private var opening: some View {
+        if case .ask(let record) = part.row.content, let link = ask.panelLink(record.id) {
+            Button(link.title) { context.model.panel = link.item }.buttonStyle(ConversationLinkStyle(context: context))
         }
     }
 
@@ -68,5 +76,13 @@ enum ConversationAskText {
             else { [] }
         case .unknown: []
         }
+    }
+}
+
+private extension ConversationAsk {
+    func panelLink(_ id: String) -> (title: String, item: ConversationPanelItem)? {
+        if plan != nil { return ("Open the plan", .plan(id)) }
+        if diff != nil { return ("Open the change", .diff(id)) }
+        return picture != nil ? ("Open the picture", .ask(id)) : nil
     }
 }

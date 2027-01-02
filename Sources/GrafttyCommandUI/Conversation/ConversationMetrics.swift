@@ -56,7 +56,7 @@ public struct ConversationMetrics: Sendable, Equatable {
     public static let maximumBoxWidth: CGFloat = 764
     public static let minimumConversationWidth: CGFloat = 380
     public static let maximumConversationWidth: CGFloat = 540
-    public static let conversationFraction: CGFloat = 0.3
+    public static let conversationFraction: CGFloat = 0.303
     public static let minimumPanelWidth: CGFloat = 480
     /// How much of the column stays conversation on the Mac while a question is open.
     public static let minimumConversationHeightFraction: CGFloat = 1 / 3
@@ -65,8 +65,10 @@ public struct ConversationMetrics: Sendable, Equatable {
         width >= minimumConversationWidth + minimumPanelWidth ? .sideBySide : .stacked
     }
 
-    /// The conversation's width beside an open panel.
-    public static func conversationWidth(window: CGFloat) -> CGFloat {
-        min(max(window * conversationFraction, minimumConversationWidth), maximumConversationWidth)
+    /// The conversation's width beside an open panel. Its share counts from the whole window with its sidebar,
+    /// and the panel keeps its minimum of the screen's own width.
+    public static func conversationWidth(screen: CGFloat, window: CGFloat? = nil) -> CGFloat {
+        let share = min(max((window ?? screen) * conversationFraction, minimumConversationWidth), maximumConversationWidth)
+        return min(share, screen - minimumPanelWidth)
     }
 }

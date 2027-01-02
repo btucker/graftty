@@ -52,10 +52,17 @@ struct ConversationMetricsTests {
         #expect(ConversationMetrics.arrangement(width: 860) == .sideBySide)
     }
 
-    @Test(arguments: [(860, 380), (1266, 380), (1500, 450), (1920, 540)] as [(CGFloat, CGFloat)])
-    func theConversationTakesThirtyPercentWithinItsLimits(window: CGFloat, conversation: CGFloat) {
-        #expect(abs(ConversationMetrics.conversationWidth(window: window) - conversation) < 0.5)
-        #expect(window - ConversationMetrics.conversationWidth(window: window) >= 480)
+    @Test("""
+    @spec CHAT-8.1: While a panel is open beside the conversation, the application shall give the conversation 30.3 percent of the whole window, \
+    from 380 to 540 points, and shall keep 480 points of its own width for the panel.
+    """, arguments: [
+        (860, nil, 380), (1240, nil, 380), (1500, nil, 454.5), (1920, nil, 540),
+        (1208, 1440, 436), (900, 1800, 420), (860, 3000, 380),
+    ] as [(CGFloat, CGFloat?, CGFloat)])
+    func theConversationTakesItsShareOfTheWindow(screen: CGFloat, window: CGFloat?, conversation: CGFloat) {
+        let width = ConversationMetrics.conversationWidth(screen: screen, window: window)
+        #expect(abs(width - conversation) < 0.5)
+        #expect(screen - width >= 480)
     }
 
     @Test func reduceMotionRemovesMovement() {

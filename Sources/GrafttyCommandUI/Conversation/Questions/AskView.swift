@@ -39,7 +39,10 @@ struct AskActions {
     var offersTerminal: Bool { host.openTerminal != nil && answer.offersTerminal(content) }
     var canSend: Bool { answer.canEdit && answer.submission(content) != nil }
     var notePrompt: String { answer.notePrompt(content) ?? "Add a note" }
-    var panel: ConversationPanelItem { .plan(answer.askID) }
+    /// What belongs beside the question.
+    var panel: ConversationPanelItem? {
+        content.plan != nil ? .plan(answer.askID) : content.hasPicture ? .ask(answer.askID) : nil
+    }
 
     var sendTitle: String {
         switch answer.phase.open {
@@ -120,11 +123,11 @@ private struct AskPresenter: View {
         .onDisappear { if !model.view.isOpen(answer.askID) { answer.hasClosed = true } }
         .onChange(of: model.isQuestionFolded) { answer.fold(model.isQuestionFolded) }
         .onChange(of: answer.picks, initial: true) { model.choice = .init(askID: answer.askID, answers: answer.picks) }
-        .onChange(of: arrangement, placePlan)
+        .onChange(of: arrangement, placePanel)
     }
 
     private func appear() {
-        placePlan()
+        placePanel()
         answer.reopen(actions.content)
         guard answer.isNew else {
             model.isQuestionFolded = answer.phase.isFolded
@@ -135,17 +138,10 @@ private struct AskPresenter: View {
         AccessibilityNotification.Announcement("\(actions.host.agentName) needs you. \(actions.content.title)").post()
     }
 
-    /// The sheet shows the plan itself.
-    private func placePlan() {
-        if arrangement == .stacked, model.panel == actions.panel {
-            model.panel = nil
-            answer.hasOpenedPlan = false
-        }
-        guard actions.content.plan != nil, arrangement == .sideBySide, !answer.hasOpenedPlan else { return }
-        answer.hasOpenedPlan = true
-        guard model.panel == nil || model.panel == actions.asks.panelOpenedByApp else { return }
-        model.panel = actions.panel
-        actions.asks.panelOpenedByApp = actions.panel
+    /// Without room for the panel, the question's own sheet is the place.
+    private func placePanel() {
+        guard let panel = actions.panel else { return }
+        if arrangement == .sideBySide { model.offer(panel) } else { model.withdraw(panel) }
     }
 }
 
