@@ -1307,6 +1307,10 @@ struct GrafttyApp: App {
 
         let codexPromptRouter = SocketRequestRouter(appState: binding, terminalManager: tm, services: services)
         services.codexPrompts.onSweep = { ControlRequestCore.applyCodexPrompts($0, platform: codexPromptRouter) }
+        services.claudeChatPrompts.onSweep = { ControlRequestCore.applyChatPrompts($0, platform: codexPromptRouter) }
+        let claudeChatPromptTicker = PollingTicker(interval: .seconds(1), pauseWhenInactive: { false })
+        services.claudeChatPromptTicker = claudeChatPromptTicker
+        claudeChatPromptTicker.start { [monitor = services.claudeChatPrompts] in await monitor.poll() }
         // Keep provider activity current for Mobile while the Mac is inactive.
         // The registry retains this ticker for AppServices' lifetime.
         let claudeAgentsTicker = PollingTicker.agentLiveness()

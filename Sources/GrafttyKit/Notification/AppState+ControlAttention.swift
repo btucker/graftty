@@ -260,12 +260,17 @@ public extension AppState {
         let attention = Attention(
             text: AgentStopNotification.attentionText(runtime: runtime, reason: reason, action: action),
             timestamp: now, source: .agentStop, providerSessionKey: providerSessionKey,
-            toolCall: subagentID == nil ? toolCall : nil, promptID: promptID, reason: reason
+            toolCall: subagentID == nil || Attention.isChatCall(toolCall) ? toolCall : nil, promptID: promptID, reason: reason
         )
         let pane: PaneSlotID?
         switch AgentStopAttentionTarget.resolve(worktree: worktree, paneSessionName: paneSessionName) {
         case .pane(let slot): pane = slot
         case .worktree: pane = nil
+        }
+        if let subagentID, !Attention.isChatCall(toolCall), let pane {
+            let reported = AgentHookAttentionIdentity.subagentKey(
+                parent: sessionKey, subagentID: subagentID, toolCall: Attention.chatCall(""))
+            guard worktree.openPrompts(in: pane, where: { $0.hasPrefix(reported) }).isEmpty else { return nil }
         }
         var updated = worktree
         let isNew = updated.setAgentStopAttentionIfAbsent(attention, pane: pane)
@@ -362,7 +367,8 @@ public extension AppState {
         if event == .stop,
            !AgentHookAttentionTransition.stopEndsOwnPrompts(runtime: runtime, subagentsRunning: subagentsRunning) { return true }
         worktree.endPrompts(AgentHookAttentionTransition.endedPrompts(event: event, toolCall: toolCall), ownedBy: key, at: date)
-        return worktree.hasOpenPrompt(in: slot, ownedBy: key)
+        // A busy pane still shows a request in Chat, which only the helper can end.
+        return worktree.openPrompts(in: slot, ownedBy: key).contains(where: \.waitsOutsideChat)
     }
 
     /// Applies a hook that only raises or ends prompts.
@@ -440,7 +446,7 @@ public extension AppState {
     /// EnterWorktree change. Its subagents' prompts stay in the worktree where
     /// the session started, so only the session or pane finds them.
     @discardableResult
-    private mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
+    mutating func updateEveryWorktree(_ body: (inout WorktreeEntry) -> Bool) -> Bool {
         var changed = false
         for repo in repos.indices {
             for index in repos[repo].worktrees.indices {
