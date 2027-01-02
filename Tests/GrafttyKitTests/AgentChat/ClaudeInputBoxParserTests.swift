@@ -68,6 +68,26 @@ struct ClaudeInputBoxParserTests {
         #expect(ClaudeInputBoxParser.suggestion(vt: box) == "run the tests")
     }
 
+    /// As zmx dumps them: a letter with marks, or an emoji and the blank beside it, is several characters in one place.
+    @Test(arguments: [
+        ("\u{0E17}\u{0E35}\u{0E48}", "\u{0E40}\u{0E2B}\u{0E25}\u{0E37}\u{0E2D}"),
+        ("\u{0939}\u{093E}\u{0901}", ", commit"),
+        ("e\u{0301}", "tudie les tests"),
+        ("\u{2764}\u{FE0F} ", " ship it"),
+    ])
+    func aPlaceholderWhoseFirstLetterHasSeveralCharactersIsEmpty(first: String, rest: String) {
+        let box = screen("\u{1B}[0m\u{1B}[7m\(first)\u{1B}[0m\u{1B}[2m\(rest)\u{1B}[0m")
+        #expect(ClaudeInputBoxParser.parse(vt: box) == .empty)
+        #expect(ClaudeInputBoxParser.suggestion(vt: box) == first + rest)
+    }
+
+    /// Claude Code 2.1.358 in a pane of 34 columns.
+    @Test(arguments: ["\u{1B}[7mc\u{1B}[0m\u{1B}[2mommit src and test, then open …\u{1B}[0m", "\u{1B}[2mcommit src and test, then open …\u{1B}[0m"])
+    func aSuggestionCutToFitTheBoxIsNotOffered(text: String) {
+        #expect(ClaudeInputBoxParser.parse(vt: screen(text)) == .empty)
+        #expect(ClaudeInputBoxParser.suggestion(vt: screen(text)) == nil)
+    }
+
     @Test(arguments: [
         ("one letter", "r\u{1B}[7m \u{1B}[0m", "r"),
         ("one letter, cursor on it", "\u{1B}[7mr\u{1B}[0m", "r"),
