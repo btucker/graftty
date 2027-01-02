@@ -8272,6 +8272,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.465** The installed Graftty team skill shall tell agents to act on a teammate message that concerns their current task, and never to treat one as the user's approval, as permission for a denied action, or as a reason to start unrelated work.
 
+**AGENT-6.549** When Graftty launches an Antigravity agent, if the installed agy can run without its shared server, then the application shall start it without that server, and otherwise start it as before. While the shared server may run, a resumed conversation starts as before.
+
 ## CLI — CLI
 
 ### CLI-1.x

@@ -170,7 +170,7 @@ public enum WorktreeAgentLaunchCommand {
             loader = switch agent {
             case .claude: "claude --resume \(argument)"
             case .codex: "codex resume \(argument)"
-            case .antigravity: "agy --conversation=\(argument)"
+            case .antigravity: "agy \"$@\" --conversation=\(argument)"
             }
         } else {
             if let error = modelError(managedAgent?.launchModel) {
@@ -187,9 +187,9 @@ public enum WorktreeAgentLaunchCommand {
                 let settings = try JSONEncoder().encode(["trustedWorkspaces": [newWorktreePath]])
                 let workingDirectory = shellArgumentForTerminalInput("PWD=" + newWorktreePath)
                 let override = shellArgumentForTerminalInput("--settings=" + String(decoding: settings, as: UTF8.self))
-                providerCommand = "/usr/bin/env \(workingDirectory) \(agent.executable) \(override)"
+                providerCommand = "/usr/bin/env \(workingDirectory) \(agent.executable) \"$@\" \(override)"
             } else {
-                providerCommand = agent.executable
+                providerCommand = agent.executable + (agent == .antigravity ? " \"$@\"" : "")
             }
             let file = promptDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("prompt")
             let imageFiles = managedAgent?.promptImageSet?.files(in: promptDirectory) ?? []
@@ -256,8 +256,23 @@ public enum WorktreeAgentLaunchCommand {
         // observer armed even when the provider cannot start.
         let cleanup = promptFile.map { "/bin/rm -f \(shellLiteral($0.path)); " } ?? ""
         let check = "command -v \(agent.executable) >/dev/null 2>&1 || { echo 'Cannot find \(agent.executable) on PATH.' >&2; \(cleanup)exit 127; }; "
-        let command = "/bin/sh -c \(shellLiteral(identity + observer + check + loader))"
+        let server = agent == .antigravity ? antigravityOwnServer(
+            resuming: managedAgent?.resumingSessionID != nil, answer: promptDirectory.appendingPathComponent(UUID().uuidString + ".agy")) : ""
+        let command = "/bin/sh -c \(shellLiteral(identity + observer + check + server + loader))"
         return PreparedWorktreeAgentLaunch(command: command, promptFile: promptFile, historyPrompt: historyPrompt)
+    }
+
+    /// Chat can't see a session in the shared server of agy. A version without that server refuses the flag, and a
+    /// conversation that may still run in that server must not run a second time.
+    private static func antigravityOwnServer(resuming: Bool, answer: URL) -> String {
+        let file = shellLiteral(answer.path)
+        // A file, because a process that agy leaves behind would keep a pipe open.
+        let ask = "_graftty_agy_says() { _graftty_words=$1; shift; ( agy \"$@\" </dev/null >\(file) 2>&1 & _graftty_asked=$!; "
+            + "{ /bin/sleep 2; kill -9 $_graftty_asked; } >/dev/null 2>&1 & _graftty_limit=$!; "
+            + "wait $_graftty_asked; _graftty_status=$?; kill $_graftty_limit; exit $_graftty_status ) 2>/dev/null "
+            + "&& case \"$(/bin/cat \(file))\" in *\"$_graftty_words\"*) ;; *) false ;; esac; }; "
+        let isFree = resuming ? " && _graftty_agy_says 'Status: inactive' server status" : ""
+        return ask + "set --; if _graftty_agy_says --no-server --help\(isFree); then set -- --no-server; fi; /bin/rm -f \(file); "
     }
 
     public static func shellLiteral(_ value: String) -> String {
