@@ -29,12 +29,20 @@ public final class SentState {
         case forcing(at: Date, requestID: String?)
     }
 
+    private struct FailedPlan {
+        let requestID: String?
+        let isPlanned: Bool
+        let reason: String
+    }
+
     private(set) var unsettled: [Message] = []
     private(set) var refusal: String?
     /// What the user picked, until the agent reports its settings again.
     private(set) var choices: [Setting: String] = [:]
     var preparation = WorktreePromptPreparation()
     private var stop = Stop.none
+    private var failedPlan: FailedPlan?
+    @ObservationIgnored private var planning: UUID?
     @ObservationIgnored private var choosing: [Setting: UUID] = [:]
     @ObservationIgnored private var lastDelivery: Task<Void, Never>?
     /// What refusals have put at the beginning of the draft, so that the next one goes after it.
@@ -170,14 +178,14 @@ public final class SentState {
     /// Nil when that was another request.
     func stopRequestedAt(in view: ConversationView) -> Date? {
         switch stop {
-        case .asked(let at, let requestID), .forcing(let at, let requestID): requestID == view.startedRequestID ? at : nil
+        case .asked(let at, let requestID), .forcing(let at, let requestID): requestID == view.runningRequestID ? at : nil
         case .none: nil
         }
     }
 
     func stop(_ model: ConversationModel, at date: Date = Date()) {
         guard stopRequestedAt(in: model.view) == nil else { return }
-        let requestID = model.view.startedRequestID
+        let requestID = model.view.runningRequestID
         stop = .asked(at: date, requestID: requestID)
         refusal = nil
         Task { if let reason = Self.refusal(await model.perform(.stop)) { stopFailed(reason, of: requestID, in: model.view) } }
@@ -199,7 +207,7 @@ public final class SentState {
 
     /// A refusal that comes after its request has ended is no error.
     private func stopFailed(_ reason: String, of requestID: String?, in view: ConversationView) {
-        guard stopRequestedAt(in: view) != nil, requestID == view.startedRequestID else { return }
+        guard stopRequestedAt(in: view) != nil, requestID == view.runningRequestID else { return }
         stop = .none
         refusal = reason
     }
@@ -222,15 +230,38 @@ public final class SentState {
             let outcome = await model.perform(command)
             guard choosing[setting] == attempt else { return }
             choosing[setting] = nil
-            switch outcome {
-            case .accepted: if model.view.settings.value(of: setting) == value { choices[setting] = nil }
-            case .refused(let reason):
+            if let trouble = Self.trouble(outcome) {
                 choices[setting] = nil
-                refusal = reason
-            case .uncertain, .alreadyAnswered, .unknown:
+                refusal = trouble
+            } else if model.view.settings.value(of: setting) == value {
                 choices[setting] = nil
-                refusal = "It’s not known whether that worked."
             }
+        }
+    }
+
+    func continueAfterLimit(_ isPlanned: Bool, in model: ConversationModel) {
+        let attempt = UUID(), requestID = model.view.requests.last?.id
+        planning = attempt
+        failedPlan = nil
+        refusal = nil
+        Task {
+            let outcome = await model.perform(.continueAfterLimit(isPlanned))
+            guard planning == attempt, let reason = Self.trouble(outcome) else { return }
+            failedPlan = .init(requestID: requestID, isPlanned: isPlanned, reason: reason)
+        }
+    }
+
+    /// Nil when the agent reports what was asked for, or when that was about another request.
+    func planRefusal(in view: ConversationView) -> String? {
+        guard let failedPlan, failedPlan.requestID == view.requests.last?.id, failedPlan.isPlanned != (view.settings.continuesAt != nil) else { return nil }
+        return failedPlan.reason
+    }
+
+    private static func trouble(_ outcome: ConversationOutcome) -> String? {
+        switch outcome {
+        case .accepted: nil
+        case .refused(let reason): reason
+        case .uncertain, .alreadyAnswered, .unknown: "It’s not known whether that worked."
         }
     }
 
@@ -248,8 +279,8 @@ extension ConversationSettings {
 }
 
 private extension ConversationView {
-    /// A message sent after Stop waits behind the request that is stopping.
-    var startedRequestID: String? { requests.last { $0.state != .waitingToStart }?.id }
+    /// Nil when no request shows the running turn.
+    var runningRequestID: String? { requests.last { $0.state == .working || $0.state == .needsYou }?.id }
 
     func shows(_ messageID: String) -> Bool {
         requests.reversed().contains { request in

@@ -52,7 +52,7 @@ struct PendingMessages: View {
     private func link(_ title: String, _ message: SentState.Message, _ action: @escaping (String) -> Void) -> some View {
         Button(title) { action(message.id) }
             .buttonStyle(MessageBoxPressStyle(style: style))
-            .foregroundStyle(style.palette.yours)
+            .foregroundStyle(style.palette.link)
             .contentShape(Rectangle().inset(by: -ConversationMetrics.touchMargin))
     }
 

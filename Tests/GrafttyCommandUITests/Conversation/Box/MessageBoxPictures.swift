@@ -13,9 +13,8 @@ import Testing
     @MainActor private struct Picture {
         let name: String
         var draft = ConversationDraft()
-        var isWorking = false
         var menu: MessageBoxMenu.Kind?
-        var failure: MessageBoxFailure?
+        var cause: ConversationFailureCause?
         var state = ConversationRequestState.done
         var connection: ConversationFeed?
         var outcome = ConversationOutcome.accepted
@@ -23,18 +22,23 @@ import Testing
         var act: (ConversationModel, SentState) -> Void = { _, _ in }
     }
 
+    private static let limitResetsAt = Calendar.current.nextDate(after: Date(), matching: .init(hour: 14), matchingPolicy: .nextTime)!
+
     private static let pictures: [Picture] = [
         .init(name: "empty"),
         .init(name: "draft", draft: .init(text: "Run the tests again")),
         .init(name: "long", draft: .init(text: (1 ... 16).map { "Line \($0) of a long message" }.joined(separator: "\n"))),
         .init(name: "suggestion", settings: { $0.suggestion = .init(text: "Also add the release notes", turnID: "t") }),
-        .init(name: "working", isWorking: true, state: .working),
-        .init(name: "working-draft", draft: .init(text: "Then update the docs"), isWorking: true, state: .working),
-        .init(name: "stopping", isWorking: true, state: .working, act: { $1.stop($0) }),
-        .init(name: "force-stop", draft: .init(text: "Wait"), isWorking: true, state: .working, act: { $1.stop($0, at: .distantPast) }),
-        .init(name: "limit", failure: .usageLimit(resetsAt: Date()), state: .failed("")),
-        .init(name: "signed-out", failure: .signedOut, state: .failed("")),
-        .init(name: "not-responding", failure: .notResponding, state: .failed("")),
+        .init(name: "working", state: .working),
+        .init(name: "working-draft", draft: .init(text: "Then update the docs"), state: .working),
+        .init(name: "stopping", state: .working, act: { $1.stop($0) }),
+        .init(name: "force-stop", draft: .init(text: "Wait"), state: .working, act: { $1.stop($0, at: .distantPast) }),
+        .init(name: "limit", cause: .usageLimit(resetsAt: limitResetsAt), state: .failed("")),
+        .init(name: "limit-known", cause: .usageLimit(resetsAt: limitResetsAt), state: .failed(""), settings: { $0.capabilities.insert(ConversationSettings.continueAfterLimit) }),
+        .init(name: "limit-planned", cause: .usageLimit(resetsAt: limitResetsAt), state: .failed(""), settings: { $0.continuesAt = limitResetsAt }),
+        .init(name: "limit-over", cause: .usageLimit(resetsAt: .distantPast), state: .failed("")),
+        .init(name: "signed-out", cause: .signedOut, state: .failed("")),
+        .init(name: "not-responding", cause: .notResponding, state: .failed("")),
         .init(name: "failed", state: .failed("The disk is full")),
         .init(name: "stopped", state: .stopped),
         .init(name: "offline", draft: .init(text: "First this"), connection: .unavailable("The Mac is asleep."), act: { $1.send(in: $0); $0.draft.text = "And then" }),
@@ -61,14 +65,14 @@ import Testing
         let directory = URL(filePath: try #require(Self.directory))
         for picture in Self.pictures {
             var settings = ConversationSettings(model: "l", effort: "high", mode: "ask",
-                                                models: [.init(id: "l", label: "Large", efforts: ["low", "medium", "high"]), .init(id: "s", label: "Small")],
-                                                modes: [.init(id: "ask", label: "Ask first"), .init(id: "edits", label: "Accept edits"), .init(id: "plan", label: "Plan first")],
+                                                models: [.init(id: "l", label: "Large", about: "For complex work", efforts: ["low", "medium", "high"]), .init(id: "s", label: "Small", about: "Fast, for simple tasks")],
+                                                modes: [.init(id: "ask", label: "Ask first", about: "Asks before each edit"), .init(id: "edits", label: "Accept edits"), .init(id: "plan", label: "Plan first")],
                                                 contextUsed: 0.62,
                                                 commands: [.init(name: "compact", description: "Shorten the conversation"), .init(name: "review", description: "Review the changes")],
                                                 terminalOnlyCommands: [.init(name: "login", description: "Sign in")],
                                                 capabilities: ["setModel", "setEffort", "setMode"])
             picture.settings(&settings)
-            let view = ConversationView(requests: [.init(id: "q", state: picture.state, origin: .user, rows: [])], settings: settings)
+            let view = ConversationView(requests: [.init(id: "q", state: picture.state, failureCause: picture.cause, origin: .user, rows: [])], settings: settings, isTurnRunning: picture.state == .working)
             let page = ConversationPage(view: view, cursor: .init(binding: .init(agentID: "a", assignmentID: "b", conversationID: "c"), sequence: 0, token: "t"))
             let updates = AsyncStream<ConversationUpdate>.makeStream(), feed = picture.connection ?? .attached(page, updates.stream), outcome = picture.outcome
             let model = ConversationModel(client: .init(open: { _ in feed }, perform: { _ in outcome })), sent = SentState()
@@ -76,7 +80,7 @@ import Testing
             model.draft = picture.draft
             picture.act(model, sent)
             let style = MessageBoxStyle(theme: .fallback, isPhone: isPhone)
-            let box = MessageBox(model: model, sent: sent, style: style, agentName: "Claude", isWorking: picture.isWorking, failure: picture.failure,
+            let box = MessageBox(model: model, sent: sent, style: style, agentName: "Claude",
                                  menu: isPhone ? nil : picture.menu, openTerminal: {}, restart: {})
             let sheet = isPhone ? picture.menu.map { MessageBoxMenuSheet(menu: box.content($0), style: style, pick: { _ in }, close: {}).background(style.palette.raised) } : nil
             let size = NSSize(width: isPhone ? 393 : 860, height: 560)
