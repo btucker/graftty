@@ -156,39 +156,7 @@ struct ProjectSetupTransferTests {
             let srcTree = WorktreeEntry(path: linked.path, branch: "wt-branch", state: .running)
             let srcRepo = RepoEntry(path: shallow.path, displayName: "Shallow", worktrees: [srcTree])
             let dstRepo = RepoEntry(path: destURL.path, displayName: "Dest", worktrees: [WorktreeEntry(path: destURL.path, branch: "main", state: .running)])
-            let out = ProjectSetupSessions()
-            let inc = ProjectSetupSessions()
-            let dummySetup = PairedProjectSetup(root: root)
-            let from: ProjectSetupSend = { req in
-                guard case .projectSetup(let action) = req else { throw CancellationError() }
-                return await out.handle(action, setup: dummySetup, repositories: [srcRepo]) { _ in throw CancellationError() }
-            }
-            let to: ProjectSetupSend = { req in
-                guard case .projectSetup(let action) = req else { throw CancellationError() }
-                return await inc.handle(action, setup: dummySetup, repositories: [dstRepo]) { _ in throw CancellationError() }
-            }
-            _ = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.inventory(path: linked.path)))))
-            let exported = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.exportBranch(path: linked.path)))))
-            guard case .projectSetup(.exported(let exportID, let info)) = exported else {
-                Issue.record("Unexpected exportBranch reply: \(exported)")
-                return
-            }
-            let began = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.receiveBranch(repository: destURL.path, info: info)))))
-            guard case .projectSetup(.started(let receiveID)) = began else {
-                Issue.record("Unexpected receiveBranch reply: \(began)")
-                return
-            }
-            var offset = 0
-            while offset < info.size {
-                let chunkReply = try await WorktreeConversationMigration.check(from(.projectSetup(.read(exportID, offset: offset))))
-                guard case .projectSetup(.bytes(let bytes)) = chunkReply, !bytes.isEmpty else {
-                    Issue.record("Unexpected chunk reply: \(chunkReply)")
-                    return
-                }
-                _ = try await WorktreeConversationMigration.check(to(.projectSetup(.append(receiveID, offset: offset, bytes: bytes))))
-                offset += bytes.count
-            }
-            _ = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.finishBranch(receiveID)))))
+            try await moveBranch(at: linked.path, from: srcRepo, to: dstRepo)
             #expect(try await git(["rev-parse", "refs/heads/wt-branch"], at: destURL) == wtHead)
             #expect(try await git(["rev-parse", "--is-shallow-repository"], at: destURL) == expectShallow)
             if destURL == fullDest {
@@ -196,6 +164,82 @@ struct ProjectSetupTransferTests {
             }
             _ = try await git(["fsck", "--full"], at: destURL)
         }
+    }
+
+    private func moveBranch(at path: String, from source: RepoEntry, to destination: RepoEntry) async throws {
+        let out = ProjectSetupSessions()
+        let inc = ProjectSetupSessions()
+        let dummySetup = PairedProjectSetup(root: FileManager.default.temporaryDirectory)
+        let from: ProjectSetupSend = { req in
+            guard case .projectSetup(let action) = req else { throw CancellationError() }
+            return await out.handle(action, setup: dummySetup, repositories: [source]) { _ in throw CancellationError() }
+        }
+        let to: ProjectSetupSend = { req in
+            guard case .projectSetup(let action) = req else { throw CancellationError() }
+            return await inc.handle(action, setup: dummySetup, repositories: [destination]) { _ in throw CancellationError() }
+        }
+        _ = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.inventory(path: path)))))
+        let exported = try await WorktreeConversationMigration.check(from(.projectSetup(.conversations(.exportBranch(path: path)))))
+        guard case .projectSetup(.exported(let exportID, let info)) = exported else {
+            Issue.record("Unexpected exportBranch reply: \(exported)")
+            return
+        }
+        let began = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.receiveBranch(repository: destination.path, info: info)))))
+        guard case .projectSetup(.started(let receiveID)) = began else {
+            Issue.record("Unexpected receiveBranch reply: \(began)")
+            return
+        }
+        var offset = 0
+        while offset < info.size {
+            let chunkReply = try await WorktreeConversationMigration.check(from(.projectSetup(.read(exportID, offset: offset))))
+            guard case .projectSetup(.bytes(let bytes)) = chunkReply, !bytes.isEmpty else {
+                Issue.record("Unexpected chunk reply: \(chunkReply)")
+                return
+            }
+            _ = try await WorktreeConversationMigration.check(to(.projectSetup(.append(receiveID, offset: offset, bytes: bytes))))
+            offset += bytes.count
+        }
+        _ = try await WorktreeConversationMigration.check(to(.projectSetup(.conversations(.finishBranch(receiveID)))))
+    }
+
+    @Test
+    func movingBranchRunsNoProgramFromDestinationConfiguration() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        let destination = root.appendingPathComponent("destination")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        @discardableResult func git(_ args: [String], at path: URL) async throws -> String {
+            try await GitRunner.run(args: ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                           "-c", "commit.gpgsign=false"] + args, at: path.path)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        try await git(["init", "-b", "main"], at: source)
+        try await git(["commit", "--allow-empty", "-m", "initial"], at: source)
+        try await git(["clone", source.path, destination.path], at: root)
+        // Git runs its signing program only for a commit that carries a signature.
+        try await git(["commit", "--allow-empty", "-m", "signed"], at: source)
+        let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned"
+        let signed = root.appendingPathComponent("signed")
+        try Data((try await git(["cat-file", "commit", "HEAD"], at: source))
+            .replacingOccurrences(of: "\n\nsigned", with: "\n" + signature + "\n").utf8).write(to: signed)
+        try await git(["reset", "--hard", git(["hash-object", "-t", "commit", "-w", signed.path], at: source)], at: source)
+
+        let marker = root.appendingPathComponent("ran")
+        let program = root.appendingPathComponent("gpg")
+        try Data("#!/bin/sh\ntouch '\(marker.path)'\nexit 1\n".utf8).write(to: program)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        try await git(["config", "gpg.program", program.path], at: destination)
+        try await git(["config", "merge.verifySignatures", "true"], at: destination)
+        func entry(_ url: URL) -> RepoEntry {
+            RepoEntry(path: url.path, displayName: "Fixture", worktrees: [WorktreeEntry(path: url.path, branch: "main", state: .running)])
+        }
+        let error = await #expect(throws: (any Error).self) {
+            try await moveBranch(at: source.path, from: entry(source), to: entry(destination))
+        }
+        #expect(String(describing: error).contains("signature"), "\(String(describing: error))")
+        #expect(!fm.fileExists(atPath: marker.path))
     }
 
     @Test

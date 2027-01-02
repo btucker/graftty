@@ -5,7 +5,7 @@ import Foundation
 /// options can stub the full argv to require those options explicitly.
 func gitCommandArguments(_ args: [String]) -> [String] {
     for options in [GitRunner.arguments([]), GitRunner.arguments([], allowSSH: true)] {
-        if args.starts(with: options) { return Array(args.dropFirst(options.count)) }
+        if args.starts(with: options) { return args.dropFirst(options.count).filter { !GitIsolation.transferOptions.contains($0) } }
     }
     return args
 }
