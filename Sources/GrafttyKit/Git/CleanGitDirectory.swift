@@ -122,8 +122,8 @@ struct CleanGitDirectory: Sendable {
         "core.longpaths", "core.precomposeunicode", "core.protecthfs", "core.protectntfs", "core.quotepath",
         "core.repositoryformatversion", "core.safecrlf", "core.sharedrepository", "core.sparsecheckout", "core.sparsecheckoutcone",
         "core.symlinks", "diff.algorithm", "diff.renames", "fetch.prune", "gpg.format", "http.extraheader", "http.followredirects",
-        "http.postbuffer", "http.proxy", "http.sslcainfo", "http.sslcapath", "http.sslcert", "http.sslkey", "http.sslverify",
-        "http.version", "index.sparse", "index.version", "merge.conflictstyle", "merge.ff", "merge.renames", "pull.ff", "pull.rebase",
+        "http.postbuffer", "http.sslcert", "http.sslkey", "http.version",
+        "index.sparse", "index.version", "merge.conflictstyle", "merge.ff", "merge.renames", "pull.ff", "pull.rebase",
         "push.autosetupremote", "push.default", "status.showuntrackedfiles", "user.email", "user.name", "user.signingkey",
     ]).union(lfsKeys)
     /// The settings that Git LFS accepts from a repository's `.lfsconfig` file.
@@ -134,7 +134,8 @@ struct CleanGitDirectory: Sendable {
     private static let allowedNamedKeys: [String: Set<String>] = [
         "branch": ["description", "merge", "pushremote", "rebase", "remote"],
         "credential": ["usehttppath", "username"],
-        "http": ["extraheader", "followredirects", "postbuffer", "proxy", "sslcainfo", "sslcapath", "sslcert", "sslkey", "sslverify", "version"],
+        // A proxy or a trusted authority of its own choosing would let a container read the sign-in that Git sends.
+        "http": ["extraheader", "followredirects", "postbuffer", "sslcert", "sslkey", "version"],
         "lfs": ["access"],
         // `GIT_ALLOW_PROTOCOL` limits `vcs`. The relay helper reads the names that start with `graftty`.
         "remote": ["fetch", "grafttyorigin", "grafttyparent", "lfspushurl", "lfsurl", "partialclonefilter", "promisor", "prune", "push",

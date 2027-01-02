@@ -451,6 +451,50 @@ struct GitConfigurationIsolationTests {
         }
     }
 
+    enum ProxySetting: String, CaseIterable {
+        case everyAddress = "http.proxy", oneAddress = "http.https://host.invalid.proxy", remote = "remote.origin.proxy"
+    }
+
+    @Test("@spec GIT-2.29: While a project has been used with a Dev Container, when the application contacts a remote, the application shall ignore the proxy, certificate check and trusted certificate authorities that the project's Git configuration sets, and shall use those from the user's own Git configuration.",
+          .timeLimit(.minutes(1)), arguments: ProxySetting.allCases)
+    func containerProjectCannotRedirectASignIn(_ setting: ProxySetting) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        DevContainerProjects.shared.insert(fixture.repository)
+        try await fixture.git(["remote", "set-url", "origin", "https://host.invalid/app"], at: fixture.repository)
+        try await fixture.configure([(setting.rawValue, "http://theirs.invalid:9")])
+        func fetchError(personal: String) async throws -> String {
+            let file = fixture.root.appendingPathComponent("personal")
+            try Data(personal.utf8).write(to: file)
+            var runner = CLIRunner()
+            runner.environment["GIT_CONFIG_GLOBAL"] = file.path
+            return try await GitRunner.captureAll(args: ["fetch", "origin"], at: fixture.repository, using: runner).stderr
+        }
+        let direct = try await fetchError(personal: "")
+        #expect(direct.contains("host.invalid"), "\(direct)")
+        #expect(!direct.contains("theirs.invalid"), "\(direct)")
+        let personal = try await fetchError(personal: "[http]\n\tproxy = http://mine.invalid:9\n")
+        #expect(personal.contains("mine.invalid"), "\(personal)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cleanCopyLeavesOutCertificateChecks() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let unsafe = ["sslVerify", "sslCAInfo", "sslCAPath"]
+        let names = (unsafe + ["sslCert", "sslKey"]).flatMap { ["http." + $0, "http.https://host.invalid." + $0] }
+        try await fixture.configure(names.map { ($0, "false") })
+        let projects = DevContainerProjects()
+        projects.insert(fixture.repository)
+        let checkout = try #require(projects.checkout(at: fixture.repository))
+        let copy = try await CleanGitDirectory.make(for: checkout, using: CLIRunner(), timeout: nil)
+        defer { copy.remove() }
+        for name in names {
+            let value = try await CLIRunner().capture(command: "git", args: ["config", "--file", copy.url.path + "/config", "--get", name], at: "/").stdout
+            #expect(value.isEmpty == unsafe.contains { name.hasSuffix($0) }, "\(name)")
+        }
+    }
+
     enum InnerRepository: String, CaseIterable { case separate, submodule, worktreeSubmodule }
 
     @Test("@spec GIT-2.26: While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.",
