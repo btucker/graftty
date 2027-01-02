@@ -136,6 +136,7 @@ public enum WorktreeAgentLaunchCommand {
         exactCommand: String?,
         managedAgent: ManagedAgent? = nil,
         newWorktreePath: String? = nil,
+        chatHelper: String? = nil,
         promptDirectory: URL = AppState.defaultDirectory
             .appendingPathComponent("agent-launch-prompts", isDirectory: true),
         fileManager: FileManager = .default
