@@ -54,7 +54,7 @@ struct OfferArrivalWatcherTests {
             case .read(_, let offset): onRead(); return .openResource(.chunk(Data([UInt8(offset)])))
             case .authenticate(let url): return .openResource(.authentication(url: url, callbackHost: "127.0.0.1"))
             case .openOnHost: events.append("host"); return hostReply
-            case .port: return .ok
+            case .port, .keepPort: return .ok
             }
         }
         private func effect(_ event: String) throws {

@@ -75,6 +75,7 @@ final class LocalBrowserController {
                     }
                     try self.checkCurrent(attempt)
                     let listener = listener
+                    let server = listener ?? BrowserDestination.server(ofPage: approved, callbackHost: callbackHost)
                     do {
                         try await self.network.startLocalPage(url: approved, hostID: hostID, callbackHost: callbackHost,
                                                               checkedHost: listener?.host) { [weak self] socket, host, port, reply in
@@ -94,6 +95,10 @@ final class LocalBrowserController {
                             } catch DirectSSHHostConnection.ConnectionError.notConnected {
                                 await self.hostConnectionLost(attempt)
                                 throw DirectSSHHostConnection.ConnectionError.notConnected
+                            } catch let ended as PageAccess.Ended
+                                where BrowserDestination(host: host, port: port)?.isSameServer(as: server) == true {
+                                await self.stop(attempt, reason: ended.message)
+                                throw ended
                             } catch {
                                 // A server can refuse one connection while the host stays connected.
                                 if await currentTunnel?.isConnected() == false { await self.hostConnectionLost(attempt) }

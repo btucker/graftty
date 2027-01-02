@@ -1203,6 +1203,42 @@ struct HostBrowserProxyTests {
         #expect(local.session.url == url)
     }
 
+    @Test("@spec PORTS-5.122: If a host ends access to the server of a page that is open on an iPhone or iPad, then the application shall close the page and show the host's reason.", .timeLimit(.minutes(1)))
+    func endedAccessClosesThePageWithTheReason() async throws {
+        let local = LocalBrowserController(place: .init(device: "iPhone", host: "mini"))
+        local.allowed = true
+        defer { local.stop() }
+        let reason = "A different server now uses port 32194. Open the page again to use it."
+        let tunnel = LocalBrowserTunnel(isConnected: { true }, connect: { _, _, _, _ in throw PageAccess.Ended(message: reason) })
+        local.open(url: URL(string: "http://127.0.0.1:32194/")!, hostID: UUID(), makeTunnel: { tunnel },
+                   authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+        try await waitForBrowserState("The page must open", timeout: .seconds(15)) { local.session.url != nil }
+        let socket = NWConnection(host: "127.0.0.1", port: 32194, using: .tcp)
+        socket.start(queue: DispatchQueue(label: "graftty.ended-access.test"))
+        defer { socket.cancel() }
+        try await waitForBrowserState("The page must close", timeout: .seconds(15)) { local.session.url == nil }
+        #expect(local.session.error == reason)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func endedAccessToAnotherPortKeepsThePageOpen() async throws {
+        let local = LocalBrowserController(place: .init(device: "iPhone", host: "mini"))
+        local.allowed = true
+        defer { local.stop() }
+        let port = try await unusedLoopbackPort(), other = try await unusedLoopbackPort()
+        let tunnel = LocalBrowserTunnel(isConnected: { true }, connect: { _, _, _, _ in throw PageAccess.Ended(message: "ended") })
+        local.open(url: URL(string: "http://127.0.0.1:\(port)/?redirect_uri=http%3A%2F%2F127.0.0.1%3A\(other)%2Fcallback")!, hostID: UUID(),
+                   makeTunnel: { tunnel }, authenticate: { .init(url: $0, callbackHost: "localhost") }, isPaneOwner: { true })
+        try await waitForBrowserState("The page must open", timeout: .seconds(15)) { local.session.url != nil }
+        let socket = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: other)!, using: .tcp)
+        socket.start(queue: DispatchQueue(label: "graftty.other-port.test"))
+        defer { socket.cancel() }
+        await withCheckedContinuation { continuation in
+            socket.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in continuation.resume() }
+        }
+        #expect(local.session.url != nil && local.session.error == nil)
+    }
+
     @Test func busyDevicePortIsNamed() async throws {
         let place = BrowserPlace(device: "iPhone", host: "mini")
         let first = LocalBrowserController(place: place), second = LocalBrowserController(place: place)

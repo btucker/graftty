@@ -358,14 +358,16 @@ extension GrafttyApp {
                             guard !paneIDs.isEmpty, livePanes() == paneIDs,
                                   let listener = listeners.first(where: { $0.port == port }),
                                   let url = listener.url else {
-                                return .error(code: "port-unavailable", message: "This port is no longer listening in this worktree.", forceAllowed: false, shortStatus: nil)
+                                return PageAccess.serverStopped(port)
                             }
                             // A wildcard/LAN bind can still advertise a loopback URL.
-                            guard BrowserTunnelApprovalStore.shared.permits(listener) else {
-                                return .error(code: "port-tunnel-loopback-only", message: "This network listener requires approval on the host.", forceAllowed: false, shortStatus: nil)
+                            guard BrowserTunnelApprovalStore.shared.admits(listener, among: bindings) else {
+                                return PageAccess.needsHostApproval(port, hostHasSettings: true)
                             }
                             return .openResource(.url(url))
                         }
+                    case .keepPort(let port, _):
+                        return PageAccess.accessEnded(port)
                     case .openOnHost(let id):
                         guard let deviceID = PairedHostRequest.identity?.deviceID else { throw RemoteOpenStore.Failure.expired }
                         let router = await MainActor.run { SocketRequestRouter(appState: appStateBinding, terminalManager: terminalManager, services: services) }
@@ -907,6 +909,10 @@ extension GrafttyApp {
                 guard let peer = try? trustedPeerStore.get(id: deviceID), peer.capabilities.portTunnel == .askEachTime else {
                     return false
                 }
+            }
+            if destination.isLoopback, let peer = try? trustedPeerStore.get(id: deviceID) {
+                return await BrowserTunnelApprovalStore.shared.access(by: peer, host: destination.host,
+                    port: Int(destination.port), pageIsOpen: true, resolve: worktreeManagementMutator) == .ok
             }
             return BrowserTunnelApprovalStore.shared.isApproved(deviceID: deviceID, host: destination.host,
                 port: Int(destination.port), requiresHostConfirmation: !destination.isLoopback)

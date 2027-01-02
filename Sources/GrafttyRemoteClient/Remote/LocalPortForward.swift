@@ -1,6 +1,8 @@
 #if canImport(Network)
 import Foundation
 import Network
+import GrafttyProtocol
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 import GrafttyTunnel
@@ -21,7 +23,7 @@ public final class LocalPortForward: Sendable {
     static func start(transport: SSHSocketTransport, host: String, port: Int) async throws -> LocalPortForward {
         try Task.checkCancellation()
         // Verify host policy and target reachability before the caller opens a browser.
-        let probe = try await transport.openChannel(host: host, port: port) { child in
+        let probe = try await transport.openPageChannel(host: host, port: port) { child in
             child.setOption(ChannelOptions.autoRead, value: false)
         }
         try? await probe.close().get()
@@ -43,6 +45,23 @@ public final class LocalPortForward: Sendable {
 struct SSHSocketTransport: @unchecked Sendable {
     let parent: Channel
     let handler: NIOSSHHandler
+    let askAgain: @Sendable (String, Int) async -> PageAccess
+
+    /// A page can stay open longer than the host allows connections without hearing from it.
+    func openPageChannel(host: String, port: Int,
+                         initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws -> Channel {
+        do { return try await openChannel(host: host, port: port, initializer: initializer) }
+        // A channel that timed out can still open, and would then close the socket that a retry uses.
+        catch let error where !(error is SSHChildChannelOpenError) {
+            try Task.checkCancellation()
+            guard parent.isActive else { throw error }
+            switch await askAgain(host, port) {
+            case .restored: return try await openChannel(host: host, port: port, initializer: initializer)
+            case .ended(let ended): throw ended
+            case .unchanged: throw error
+            }
+        }
+    }
 
     func openChannel(host: String, port: Int,
                      initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws -> Channel {
@@ -56,16 +75,19 @@ struct SSHSocketTransport: @unchecked Sendable {
     }
 
     func bridge(_ socket: NWConnection, host: String, port: Int, handshakeReply: Data) async throws -> Channel {
-        let bridge = SSHTCPBridge(connection: socket, startsConnection: false)
-        let child = try await openChannel(host: host, port: port) { channel in
-            channel.setOption(ChannelOptions.autoRead, value: false).flatMap { channel.pipeline.addHandler(bridge) }
+        let latest = NIOLockedValueBox<SSHTCPBridge?>(nil)
+        // The server can answer and close before this task resumes, so each channel gets its bridge before it opens.
+        let child = try await openPageChannel(host: host, port: port) { channel in
+            let bridge = SSHTCPBridge(connection: socket, startsConnection: false)
+            latest.withLockedValue { $0 = bridge }
+            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap { channel.pipeline.addHandler(bridge) }
         }
         do {
             try Task.checkCancellation()
             if !handshakeReply.isEmpty {
                 try await BrowserProxy.send(handshakeReply, to: socket)
             }
-            try await child.eventLoop.submit { bridge.activate() }.get()
+            try await child.eventLoop.submit { latest.withLockedValue { $0 }?.activate() }.get()
             try Task.checkCancellation()
             return child
         } catch { child.close(promise: nil); socket.cancel(); throw error }
@@ -85,6 +107,9 @@ final class LocalForwardListener: @unchecked Sendable {
     private let idleTimeout: DispatchTimeInterval
     private var idleTimer: DispatchSourceTimer?
 
+    /// The default browser doesn't say when a tab closes.
+    static let openPageTimeout = DispatchTimeInterval.seconds(8 * 60 * 60)
+
     var isActive: Bool { queue.sync { !stopped } }
 
     func refreshIdleTimeout() -> Bool {
@@ -95,7 +120,7 @@ final class LocalForwardListener: @unchecked Sendable {
         }
     }
 
-    init(idleTimeout: DispatchTimeInterval = .seconds(600), connect: @escaping @Sendable (NWConnection) async throws -> Channel) throws {
+    init(idleTimeout: DispatchTimeInterval = openPageTimeout, connect: @escaping @Sendable (NWConnection) async throws -> Channel) throws {
         self.connect = connect
         self.idleTimeout = idleTimeout
         let parameters = NWParameters.tcp
@@ -212,7 +237,9 @@ final class LocalForwardListener: @unchecked Sendable {
             } catch {
                 socket.cancel()
                 guard let self else { return }
-                self.queue.async { self.remove(id) }
+                self.queue.async {
+                    if error is PageAccess.Ended { self.stopOnQueue() } else { self.remove(id) }
+                }
             }
         }
     }

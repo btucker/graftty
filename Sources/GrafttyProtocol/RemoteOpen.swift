@@ -59,6 +59,9 @@ public enum RemoteOpenRequest: Codable, Sendable, Equatable {
     case read(id: UUID, offset: Int)
     case port(UInt16, host: String? = nil, session: String? = nil)
     case authenticate(URL)
+    /// Sent while a page is still open, after the host refused one of its connections.
+    /// Older hosts answer `malformed-request`.
+    case keepPort(UInt16, host: String)
     /// The device couldn't open an offered link, so the host opens it itself.
     case openOnHost(id: UUID)
 }

@@ -10,7 +10,7 @@ struct RemoteWorktreePortTarget {
             switch self {
             case .unavailable: "This port is no longer available on the connected host."
             case .relayed: "Connect directly to the owning host to forward this port."
-            case .notLoopback: "This server has no localhost listener. Configure it to listen on localhost or all interfaces."
+            case .notLoopback: "This server listens only on a network address. Restart it on localhost, then try again."
             }
         }
     }
@@ -24,5 +24,20 @@ struct RemoteWorktreePortTarget {
               host == "::1" || IPv4Address(host)?.rawValue.first == 127 else { throw Failure.notLoopback }
         self.host = host
         self.port = Int(binding.port)
+    }
+
+    func destination(approvedBy response: WorktreeManagementResponse) throws -> BrowserDestination {
+        switch response {
+        case .openResource(.url(let url)):
+            guard let endpoint = BrowserDestination(url: url), endpoint.isLoopback,
+                  endpoint.numericHost == host, Int(endpoint.port) == port else { throw Failure.unavailable }
+            return endpoint
+        // Older runners authorize the direct channel without the port request.
+        case .error(code: "unsupported", _, _, _):
+            guard let advertised = BrowserDestination(host: host, port: port) else { throw Failure.unavailable }
+            return advertised
+        case .error(_, let message, _, _): throw WorktreePortClient.Failure(message: OfferFailure.hostText(message))
+        default: throw Failure.unavailable
+        }
     }
 }
