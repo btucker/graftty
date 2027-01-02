@@ -6818,7 +6818,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
 
-**CHAT-4.49** While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it. Once that time has passed, it shall say that the message is not sent yet.
+**CHAT-4.49** While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
 
 ### CHAT-6.x
 

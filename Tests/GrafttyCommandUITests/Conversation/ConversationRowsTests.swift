@@ -296,7 +296,7 @@ struct ConversationRowsTests {
     }
 
     @Test("""
-    @spec CHAT-4.49: While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it. Once that time has passed, it shall say that the message is not sent yet.
+    @spec CHAT-4.49: While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
     """)
     func saysUntilWhenAMessageWaits() {
         let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600), soon = now.addingTimeInterval(3_600), later = now.addingTimeInterval(3 * 86_400)
@@ -311,7 +311,12 @@ struct ConversationRowsTests {
         #expect(words(later, at: now)?.text == "Waits until \(later.formatted(.dateTime.month().day())) at \(later.formatted(date: .omitted, time: .shortened))")
         #expect(words(soon, at: soon)?.text == "Not sent yet")
         #expect(words(soon, at: later)?.text == "Not sent yet")
-        #expect(words(soon, blocked: "It had a screenshot.", at: now)?.text == "Not sent. It had a screenshot.")
+        let blocked = "This came from another agent."
+        for own in [true, false] {
+            #expect(words(soon, own: own, blocked: blocked, at: now)?.text == "Waits until \(time)", "It goes out at the reset, also when the user can't send it")
+            #expect(words(soon, own: own, blocked: blocked, at: now)?.actions == [.takeBack])
+            #expect(words(soon, own: own, blocked: blocked, at: soon)?.text == "Not sent. \(blocked)")
+        }
     }
 
     private func waiting(until date: Date) -> ConversationPart {

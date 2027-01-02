@@ -155,10 +155,9 @@ enum ConversationDeliveryText {
     static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool, now: Date = Date()) -> (text: String, actions: [Action])? {
         guard let delivery = message.delivery else { return nil }
         switch delivery {
-        case .held(nil):
+        case .held(let reason):
             let wait = message.waitsUntil.flatMap { $0 > now ? "Waits until \(ConversationTime.name($0, now: now))" : nil }
-            return (wait ?? "Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
-        case .held(let reason?): return ("Not sent. \(reason)", [.takeBack])
+            return (wait ?? reason.map { "Not sent. \($0)" } ?? "Not sent yet", isOwn && reason == nil ? [.send, .takeBack] : [.takeBack])
         case .uncertain where !isOwn: return ("It’s not known whether this message arrived.", [])
         case .failed where !isOwn: return ("Not sent.", [])
         default: return isOwn ? ownWords(message, delivery, isWorking: isWorking) : nil
