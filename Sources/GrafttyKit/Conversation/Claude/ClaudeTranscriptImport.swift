@@ -7,11 +7,11 @@ enum ClaudeTranscriptImport {
     /// Stands for the end of a turn that the transcript doesn't have.
     static let cutOff = "graftty_cut_off"
 
-    static func events(at url: URL) throws -> [ConversationEvent] { try session(at: url).events }
+    static func events(at url: URL, names: [String: String] = [:]) throws -> [ConversationEvent] { try session(at: url, names: names).events }
 
-    /// Also every permission mode that Claude saved, oldest first.
-    static func session(at url: URL) throws -> (events: [ConversationEvent], modes: [String]) {
-        let reader = try read(url, Reader())
+    /// Also every permission mode that Claude saved, oldest first. `names` has the IDs of messages that Claude knows by another.
+    static func session(at url: URL, names: [String: String] = [:]) throws -> (events: [ConversationEvent], modes: [String]) {
+        let reader = try read(url, Reader(names: names))
         return (reader.events, reader.modes)
     }
 
@@ -73,13 +73,15 @@ enum ClaudeTranscriptImport {
         private(set) var events: [ConversationEvent] = []
         private(set) var modes: [String] = []
         private let isSubagent: Bool
+        private let names: [String: String]
         private var decoder = ClaudeStreamDecoder()
         private var ending: JSON = ["terminal_reason": cutOff]
         private var folder: String?
         private var lastTimestamp: String?
 
-        init(detailedRecordID: String? = nil, isSubagent: Bool = false) {
+        init(detailedRecordID: String? = nil, isSubagent: Bool = false, names: [String: String] = [:]) {
             self.isSubagent = isSubagent
+            self.names = names
             decoder.detailedRecordID = detailedRecordID
         }
 
@@ -160,7 +162,7 @@ enum ClaudeTranscriptImport {
         private mutating func take(_ row: JSON, id: Any?, _ text: String, content: Any?, origin: JSON?) {
             if origin?["kind"] as? String == "task-notification" { taskEnded(row, text, run: origin?["runId"]) }
             var message: JSON = ["type": "user", "isReplay": true, "message": ["content": content ?? text]]
-            message["uuid"] = id
+            message["uuid"] = (id as? String).map { names[$0] ?? $0 }
             message["timestamp"] = row["timestamp"]
             message["origin"] = origin
             feed(message)
