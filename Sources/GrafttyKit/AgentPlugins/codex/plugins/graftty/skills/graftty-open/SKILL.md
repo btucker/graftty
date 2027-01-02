@@ -19,7 +19,7 @@ Links and files open on the device controlling the pane: a phone, a tablet, or a
 - **Mac:** opens links and files on arrival, with the default browser or app. A localhost page from another Mac opens in Chrome. That Mac asks its user first if an item may have waited over a minute.
 - **Phone or tablet:** opens a link by itself while its pane is in front and unlocked. Links that couldn't open yet, and all files, wait under **Browser** for that pane. Files open in Quick Look or the share sheet.
 
-`localhost` always means your host, whichever device opens the link. To reach another device, the port must belong to a program that runs in your worktree, so start the server there first. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials.
+`localhost` always means your host, whichever device opens the link. To reach another device, the port must belong to a program that runs in your worktree, so start the server there first. Keep it running under your pane, for example as a background task of your own shell tool. Graftty can't find a server that was detached with `nohup` or whose shell has exited, and the command then says that the port isn't part of this worktree. Other devices can't open addresses such as `0.0.0.0`; use `localhost`. URLs must not contain embedded credentials.
 
 If the user reaches this worktree through another Mac, `graftty open` opens links and files on your host, not on their device. Links they tap in the terminal or Chat still open for them.
 

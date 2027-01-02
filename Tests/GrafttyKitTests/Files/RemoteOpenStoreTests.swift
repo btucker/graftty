@@ -73,6 +73,57 @@ struct RemoteOpenStoreTests {
         }
     }
 
+    /// Only the host can give longer access to a server that accepts network connections.
+    @Test(arguments: [(true, .askEachTime, false), (true, .allowedLoopback, true), (false, .askEachTime, true)]
+          as [(Bool, PairedDeviceCapabilities.PortTunnel, Bool)])
+    func openPageRenewsALinkUnlessTheHostMustAgree(onNetwork: Bool, permission: PairedDeviceCapabilities.PortTunnel, renews: Bool) async throws {
+        var capabilities = PairedDeviceCapabilities.defaultsAfterPairing
+        capabilities.portTunnel = permission
+        let peer = TrustedPeer(id: .generate(), kind: .iphone, publicKey: try .init(rawRepresentation: Data(repeating: 1, count: 32)),
+                               displayName: "phone", capabilities: capabilities, pairedAt: .now, lastSeenAt: nil)
+        let server = ListeningServer(binding: .init(port: 3000, scope: onNetwork ? .lan : .loopback, processName: "node", pid: 10, host: "127.0.0.1"),
+                                     startTime: 10, arguments: ["node"], folder: "/repo")
+        let approvals = BrowserTunnelApprovalStore(servers: .init(read: { _ in server }, isListening: { _ in true }))
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        approvals.approve(deviceID: peer.id, port: 3000, until: start.addingTimeInterval(900),
+                          server: .init(link: try #require(BrowserDestination(host: "localhost", port: 3000)), worktree: "/repo", listening: server))
+        func access(after seconds: TimeInterval) async -> WorktreeManagementResponse {
+            await approvals.access(by: peer, host: "localhost", port: 3000, pageIsOpen: true, now: start.addingTimeInterval(seconds)) { _ in
+                PageAccess.serverStopped(3000)
+            }
+        }
+        #expect(await access(after: 800) == .ok)
+        #expect(await access(after: 901) == (renews ? .ok : PageAccess.accessEnded(3000)))
+    }
+
+    /// A server on every address often starts again when a file changes.
+    @Test(arguments: [("localhost", "127.0.0.1"), ("localhost", "::1"), ("127.0.0.1", "::1")])
+    func accessFromALinkSurvivesARestartOfANetworkServer(linkHost: String, listeningHost: String) async throws {
+        let peer = TrustedPeer(id: .generate(), kind: .iphone, publicKey: try .init(rawRepresentation: Data(repeating: 1, count: 32)),
+                               displayName: "phone", capabilities: .defaultsAfterPairing, pairedAt: .now, lastSeenAt: nil)
+        let link = try #require(BrowserDestination(host: linkHost, port: 3000))
+        func server(pid: Int32, command: String = "board.js") -> ListeningServer {
+            .init(binding: .init(port: 3000, scope: .lan, processName: "node", pid: pid, host: listeningHost),
+                  startTime: Int64(pid), arguments: ["node", command], folder: "/repo")
+        }
+        for (next, expected) in [(server(pid: 11), .ok), (server(pid: 12, command: "other.js"), PageAccess.serverChanged(3000))] {
+            let approvals = BrowserTunnelApprovalStore(servers: .init(read: { _ in next }, isListening: { $0.isSameProcess(as: next) }))
+            approvals.approve(deviceID: peer.id, host: linkHost, port: 3000, until: .now.addingTimeInterval(900),
+                              server: .init(link: link, worktree: "/repo", listening: server(pid: 10)))
+            let answer = await approvals.access(by: peer, host: linkHost, port: 3000, pageIsOpen: true) { request in
+                guard case .openResource("/repo", .port(3000, let host, nil)) = request,
+                      let listener = PortBinding.worktreePorts(from: [next.binding], requestedHost: host).first else {
+                    return PageAccess.serverStopped(3000)
+                }
+                guard approvals.admits(listener, among: [next.binding]) else {
+                    return PageAccess.needsHostApproval(3000, hostHasSettings: true)
+                }
+                return .openResource(.url(listener.url!))
+            }
+            #expect(answer == expected)
+        }
+    }
+
     @Test("@spec REMOTE-13.83: When a preview names a recipient, the host shall disclose its offer and bytes only to that authenticated device or a local viewer.")
     func recipientLimitsListAndRead() async throws {
         let store = RemoteOpenStore()

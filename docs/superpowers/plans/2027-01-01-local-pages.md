@@ -212,7 +212,7 @@ func openNeedsTheWorktreesServer() async   // no offer, no approval, message == 
 
 **Files:** Modify `Sources/GrafttyKit/Host/HeadlessHostControl.swift` (control message and `.openOnHost`), `Sources/GrafttyKit/Host/HeadlessHostPreview.swift`. Test: `Tests/GrafttyKitTests/Host/HeadlessOpenTests.swift`.
 
-- [ ] **Step 1: Failing test:** `@spec PORTS-5.131: When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, the command shall fail and say so.` Message: "No device controls this pane. Open it in Graftty on your Mac, iPhone or iPad, then try again."
+- [ ] **Step 1: Failing test:** `@spec PORTS-5.131: When an agent on a runner runs graftty open, the runner shall offer the link or file to the device that controls the pane, and if no device controls it, or the Mac that controls it can't open offers, the command shall fail and say which.` Message: "No device controls this pane. Open it in Graftty on your Mac, iPhone or iPad, then try again."
 - [ ] **Step 2:** Run `--filter HeadlessOpenTests`. Expected: FAIL with "operation is unavailable on this host".
 - [ ] **Step 3:** Route with `OpenResourceRouting.destination`, and use the same `RemoteOpenStore` that previews use. `.host` is the failure above, because a runner has no browser.
 - [ ] **Step 4:** Run again, on Linux too with `graftty remote run --system linux` if it is offered. Expected: PASS. Commit.

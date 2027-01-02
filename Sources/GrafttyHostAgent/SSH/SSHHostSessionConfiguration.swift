@@ -109,7 +109,8 @@ struct SSHHostSessionConfiguration: Sendable {
                               SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore) else {
                             throw SSHHostSessionError.unsupportedChannelType
                         }
-                    }.flatMap { SSHTCPBridge.connect(host: host, port: port, channel: child) }
+                        return BrowserTunnelApprovalStore.shared.listeningHost(deviceID: peer.id, host: host, port: port) ?? host
+                    }.flatMap { SSHTCPBridge.connect(host: $0, port: port, channel: child) }
                 }
                 guard case .session = type, let peer = peerBox.peer,
                       SSHUserAuthDelegate.hasCurrentAuthorization(peer, in: trustedPeerStore, allowReplicationOnly: gitControl != nil) else {

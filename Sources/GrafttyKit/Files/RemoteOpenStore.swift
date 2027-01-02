@@ -136,6 +136,7 @@ public actor RemoteOpenStore {
         /// The device can't open this link's address.
         case unopenableAddress(URL)
         case outsideWorktree(UInt16)
+        case controlChanged
         public var errorDescription: String? {
             switch self {
             case .invalidFile: "Choose a readable regular file."
@@ -148,6 +149,7 @@ public actor RemoteOpenStore {
             case .unopenableAddress(let url): BrowserPlace.cannotOpen(url, on: "The device that controls this pane")
             case .outsideWorktree(let port):
                 "Port \(port) isn’t part of this worktree. Start the server in this worktree, then try again."
+            case .controlChanged: "Another device took control of this pane. Try again."
             }
         }
     }
@@ -191,7 +193,8 @@ public actor RemoteOpenStore {
                                  paneSessionName: paneSessionName, now: now)
     }
 
-    /// Offers what `graftty open` was given to the device that controls the pane.
+    /// Offers what `graftty open` was given to the device that controls the pane, which can change while this looks
+    /// for the link's server or reads the file.
     @discardableResult
     public nonisolated func offer(
         _ target: OpenResourceTarget,
@@ -200,7 +203,8 @@ public actor RemoteOpenStore {
         worktree: String,
         paneSessionName: String?,
         controlEpoch: UInt64? = nil,
-        listeners: WorktreeListeners
+        listeners: WorktreeListeners,
+        stillControls: @Sendable () -> Bool = { true }
     ) async throws -> RemoteOpenOffer {
         switch target {
         case .web(let url):
@@ -211,10 +215,12 @@ public actor RemoteOpenStore {
                 }
                 server = .init(link: link, worktree: worktree, listening: listening)
             }
+            guard stillControls() else { throw Failure.controlChanged }
             return try await offer(file: url, worktree: worktree, browserOwnerClientID: client,
                                    paneSessionName: paneSessionName, controlEpoch: controlEpoch, server: server)
         case .document(let document):
             let snapshot = try await OffMainIO.run { try document.snapshot() }
+            guard stillControls() else { throw Failure.controlChanged }
             return try await offerSnapshot(bytes: snapshot.bytes, filename: snapshot.filename, worktree: worktree,
                                            paneSessionName: paneSessionName, browserOwnerDeviceID: fileRecipient,
                                            controlEpoch: controlEpoch)
@@ -368,6 +374,8 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
     public struct PortRequestContext: Sendable {
         public let deviceID: RemoteDeviceID
         public let capability: PairedDeviceCapabilities.PortTunnel
+        /// The device already reached a server that accepts network connections, and may reach its restart.
+        var hasNetworkServer = false
         let found = NIOLockedValueBox<PortBinding?>(nil)
 
         public init(deviceID: RemoteDeviceID, capability: PairedDeviceCapabilities.PortTunnel) {
@@ -414,7 +422,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         guard let url = listener.url, let destination = BrowserDestination(url: url), !destination.isBlocked else { return false }
         if listener.scope == .loopback { return destination.isLoopback }
         guard let request else { return false }
-        if request.capability == .allowedLoopback { return destination.isLoopback }
+        if request.capability == .allowedLoopback || request.hasNetworkServer { return destination.isLoopback }
         return request.capability == .askEachTime && isApproved(deviceID: request.deviceID, host: destination.host,
             port: Int(destination.port), requiresHostConfirmation: true)
     }
@@ -423,7 +431,8 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
     /// The host's own confirmation is for a set time, so that access isn't tied to a process that could renew it.
     public func admits(_ listener: WorktreePort, among bindings: [PortBinding]) -> Bool {
         guard permits(listener) else { return false }
-        if let request = Self.portRequest, listener.scope == .loopback || request.capability == .allowedLoopback {
+        if let request = Self.portRequest,
+           listener.scope == .loopback || request.capability == .allowedLoopback || request.hasNetworkServer {
             let server = bindings.filter { $0.port == listener.port && $0.host == listener.host }.min { $0.pid < $1.pid }
             request.found.withLockedValue { $0 = server }
         }
@@ -441,8 +450,12 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         }
 
         init(link: BrowserDestination, worktree: String, listening: ListeningServer) {
+            // A server on every IPv6 address answers at 127.0.0.1 too, but a scan shows only the IPv6 address.
+            let isAtLink = BrowserDestination(host: listening.binding.host, port: Int(link.port))
+                .map { AgentLink.accepts($0, for: link.host) } ?? false
+            let host = isAtLink ? link.host : listening.binding.host
             self.init(listening: listening, request: .openResource(worktreeID: worktree,
-                                                                   request: .port(link.port, host: link.host, session: nil)))
+                                                                   request: .port(link.port, host: host, session: nil)))
         }
     }
 
@@ -465,7 +478,7 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         var answer = ended
         if let opened = approval.opened {
             if opened.wasReplaced { answer = PageAccess.serverChanged(destination.port) }
-            else if pageIsOpen || opened.expires > now {
+            else if opened.expires > now || pageIsOpen && Self.renews(opened.known.listening, for: context.capability) {
                 let identity = RemoteMacConnectionSummary.ID(deviceID: peer.id, fingerprint: peer.fingerprint)
                 guard let checked = await PairedHostRequest.$identity.withValue(identity, operation: {
                     await check(opened.known, at: destination, context: context, revision: revision, now: now, resolve: resolve)
@@ -481,10 +494,17 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
         }
     }
 
+    /// With "ask each time", only the host can give longer access to a server that accepts network connections.
+    private static func renews(_ server: ListeningServer, for capability: PairedDeviceCapabilities.PortTunnel) -> Bool {
+        server.binding.scope == .loopback || capability == .allowedLoopback
+    }
+
     /// `nil` if the device opened the port again during the check.
     private func check(_ known: KnownServer, at destination: BrowserDestination, context: PortRequestContext, revision: UInt64, now: Date,
                        resolve: @Sendable (WorktreeManagementRequest) async -> WorktreeManagementResponse) async -> WorktreeManagementResponse? {
         var current = known.listening
+        var context = context
+        context.hasNetworkServer = current.binding.scope == .lan
         var isSameServer = await servers.isListening(current)
         if !isSameServer {
             let response = await Self.$portRequest.withValue(context) { await resolve(known.request) }
@@ -494,7 +514,8 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             }
             // A link to localhost can lead to a server on a numeric address.
             guard let answered = BrowserDestination(url: url), answered.port == destination.port,
-                  Self.shared(answered) == destination || AgentLink.accepts(answered, for: destination.host) else {
+                  Self.shared(answered) == destination || AgentLink.accepts(answered, for: destination.host)
+                    || answered.host == current.binding.host else {
                 return PageAccess.serverStopped(destination.port)
             }
             if let found = serverFound(by: context, for: known.request)?.listening {
@@ -514,7 +535,9 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             guard latest.isSameProcess(as: known.listening) || latest.isSameProcess(as: current) else { return nil }
             if isSameServer {
                 opened.known.listening = current
-                opened.expires = max(opened.expires, now.addingTimeInterval(Self.accessDuration))
+                if Self.renews(current, for: context.capability) {
+                    opened.expires = max(opened.expires, now.addingTimeInterval(Self.accessDuration))
+                }
             } else { opened.wasReplaced = true }
             approvals[context.deviceID]?[destination]?.opened = opened
             return isSameServer ? .ok : PageAccess.serverChanged(destination.port)
@@ -557,6 +580,17 @@ public final class BrowserTunnelApprovalStore: @unchecked Sendable {
             approvals[deviceID] = kept.isEmpty ? nil : kept
             guard let approval = kept[Self.shared(destination)], approval.isActive(at: now) else { return false }
             return !requiresHostConfirmation || approval.confirmedUntil > now
+        }
+    }
+
+    /// The address to dial for a server that the device opened. `localhost` can also lead to another program,
+    /// which uses the same port at the other localhost address.
+    public func listeningHost(deviceID: RemoteDeviceID, host: String, port: Int, now: Date = Date()) -> String? {
+        guard let destination = BrowserDestination(host: host, port: port) else { return nil }
+        return lock.withLock {
+            guard let opened = approvals[deviceID]?[Self.shared(destination)]?.opened,
+                  !opened.wasReplaced, opened.expires > now else { return nil }
+            return opened.known.listening.binding.host
         }
     }
 

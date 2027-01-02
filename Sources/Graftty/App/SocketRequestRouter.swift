@@ -735,22 +735,20 @@ extension SocketRequestRouter {
             }
             do {
                 let resource = try await OffMainIO.run { try OpenResourceTarget.prepare(target) }
-                let destination: OpenResourceRouting.Destination
-                if let ownershipStore = terminalManager.displayOwnershipStore {
-                    destination = OpenResourceRouting.destination(
-                        paneSessionName: paneSessionName,
-                        belongsToWorktree: paneSessionName.flatMap { worktree.paneSlot(forSessionName: $0) } != nil,
-                        ownershipStore: ownershipStore
-                    )
-                } else {
-                    destination = .host
+                let belongsToWorktree = paneSessionName.flatMap { worktree.paneSlot(forSessionName: $0) } != nil
+                let currentDestination = { @Sendable [ownershipStore = terminalManager.displayOwnershipStore] in
+                    ownershipStore.map {
+                        OpenResourceRouting.destination(paneSessionName: paneSessionName, belongsToWorktree: belongsToWorktree,
+                                                        ownershipStore: $0)
+                    } ?? .host
                 }
+                let destination = currentDestination()
                 switch destination {
                 case let .device(client, fileRecipient, controlEpoch):
                     try await openStore.offer(
                         resource, to: client, fileRecipient: fileRecipient,
                         worktree: worktree.path, paneSessionName: paneSessionName, controlEpoch: controlEpoch,
-                        listeners: worktreeListeners
+                        listeners: worktreeListeners, stillControls: { currentDestination() == destination }
                     )
                 case .host:
                     try await resourceOpener.open(resource)

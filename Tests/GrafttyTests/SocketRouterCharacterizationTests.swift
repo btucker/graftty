@@ -1248,6 +1248,27 @@ struct SocketRouterCharacterizationTests {
         #expect(recorder.urls.map(\.port) == [5432])
     }
 
+    @Test func openSendsNothingIfAnotherDeviceTakesThePaneMeanwhile() async throws {
+        let fixture = try RequestRouter()
+        let (box, _, sessions) = Self.fixture()
+        let router = fixture.router(for: box)
+        let ownership = SessionDisplayOwnershipStore(), offers = RemoteOpenStore()
+        fixture.terminalManager.displayOwnershipStore = ownership
+        router.openStore = offers
+        let laptop = RemoteDeviceID(value: "laptop-\(UUID().uuidString)"), desktop = RemoteDeviceID(value: "desktop-\(UUID().uuidString)")
+        defer { BrowserTunnelApprovalStore.shared.revoke(deviceID: laptop) }
+        let binding = PortBinding(port: 3000, scope: .loopback, processName: "test", pid: getpid(), host: "127.0.0.1")
+        router.worktreeListeners = WorktreeListeners(find: { _ in
+            await MainActor.run { _ = try? Self.lead(sessions[0], in: ownership, as: desktop) }
+            return .init(worktreeID: UUID(), bindings: [binding])
+        })
+        _ = try Self.lead(sessions[0], in: ownership, as: laptop)
+        #expect(await router.handlePaneRequest(.offerResource(path: "", target: "http://localhost:3000/", paneSessionName: sessions[0]))
+            == .error("Another device took control of this pane. Try again."))
+        #expect(await offers.list(worktree: Self.worktreePath).isEmpty)
+        #expect(!BrowserTunnelApprovalStore.shared.isApproved(deviceID: laptop, host: "localhost", port: 3000))
+    }
+
     @Test("@spec PORTS-5.75: If graftty open names an address that the device controlling the pane can't open, then the host shall refuse it without opening it and explain the address, asking for localhost in place of 0.0.0.0 or [::].", arguments: [
         ("http://0.0.0.0:3000/docs", "http://localhost:3000/docs"), ("http://[::]:3000", "http://localhost:3000"), ("http://169.254.10.1/", nil),
         ("http://0:3000/docs", "http://localhost:3000/docs"), ("http://[::ffff:0:0]:3000", "http://localhost:3000"), ("http://2852039166/", nil)
