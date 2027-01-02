@@ -95,6 +95,93 @@ struct SubagentHookCLITests {
     }
 }
 
+@Suite("@spec CHAT-2.40: While Claude runs in Chat, the permission hooks of the plugin shall return at once without asking or reporting anything.")
+struct ChatDirectHookTests {
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("chat-permission", "PermissionRequest", "Bash"), ("permission-request", "PermissionRequest", "Bash"),
+        ("pre-tool-use", "PreToolUse", "AskUserQuestion"), ("pre-tool-use", "PreToolUse", "ExitPlanMode"),
+    ], [nil, "sub-a"])
+    func standsAside(hook: (event: String, name: String, tool: String), subagent: String?) async throws {
+        let host = try HookHost()
+        var payload: [String: Any] = ["session_id": "session", "hook_event_name": hook.name, "tool_name": hook.tool,
+                                      "tool_input": ["command": "touch a", "questions": [[String: Any]]()]]
+        payload["agent_id"] = subagent
+        let process = try host.run(["claude", hook.event], payload: payload, environment: ["GRAFTTY_CHAT_DIRECT": "1"])
+        while process.isRunning {
+            #expect(!host.wasContacted)
+            if host.wasContacted { process.terminate() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(process.terminationStatus == 0 && !host.wasContacted)
+        #expect(try host.queued().isEmpty)
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func otherHooksStillReport() async throws {
+        let host = try HookHost()
+        let process = try host.run(["claude", "user-prompt-submit"], payload: [
+            "session_id": "session", "hook_event_name": "UserPromptSubmit", "prompt": "Hello",
+        ], environment: ["GRAFTTY_CHAT_DIRECT": "1"])
+        defer { process.terminate(); process.waitUntilExit() }
+        while process.isRunning, !host.wasContacted { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try !host.queued().isEmpty)
+    }
+}
+
+/// A host that accepts no connection, and a repository that it tracks.
+@MainActor
+private final class HookHost {
+    private let root = URL(fileURLWithPath: "/private/tmp/graftty-hook-\(UUID().uuidString.prefix(8))")
+    private let listener: Int32
+
+    init() throws {
+        let repo = root.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try AppState(repos: [RepoEntry(path: repo.path, displayName: "Repo", worktrees: [
+            WorktreeEntry(path: repo.path, branch: "main", state: .running)])]).save(to: root.appendingPathComponent("Library/Application Support/Graftty"))
+        listener = try LocalIPC.makeUnixListener(path: root.appendingPathComponent("s").path, backlog: 8)
+    }
+
+    deinit {
+        close(listener)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    var wasContacted: Bool {
+        var pending = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        return poll(&pending, 1, 0) != 0
+    }
+
+    func run(_ hook: [String], payload: [String: Any], environment: [String: String] = [:]) throws -> Process {
+        let process = Process(), input = Pipe()
+        process.executableURL = try OpenCLITests().openExecutable()
+        process.arguments = ["team", "hook"] + hook
+        process.currentDirectoryURL = root.appendingPathComponent("repo")
+        process.environment = [
+            "PATH": "/usr/bin:/bin", "HOME": root.path, "CFFIXED_USER_HOME": root.path, "GRAFTTY_SOCK": root.appendingPathComponent("s").path,
+            "GRAFTTY_ATTENTION_DIR": root.appendingPathComponent("attention").path, "ZMX_SESSION": "pane",
+        ].merging(environment) { $1 }
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+        try input.fileHandleForWriting.close()
+        return process
+    }
+
+    /// The events that wait for the host.
+    func queued() throws -> [AttentionFileActivityEvent] {
+        var queued: [AttentionFileActivityEvent] = []
+        try AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+            .consumeActivities(acceptingWorktree: { _ in true }) { queued.append($0) }
+        return queued
+    }
+}
+
 /// A provider can end a hook while it waits for a host that accepts no connection.
 @Suite("Prompt hooks queue their events before they contact the host")
 struct PromptHookQueueTests {
@@ -120,39 +207,13 @@ struct PromptHookQueueTests {
     /// The events that wait in the queue when the hook first connects to the host.
     @MainActor
     private func queuedAtFirstConnection(_ hook: [String], payload: [String: Any]) async throws -> [AttentionFileActivityEvent] {
-        let root = URL(fileURLWithPath: "/private/tmp/graftty-hook-\(UUID().uuidString.prefix(8))")
-        let repo = root.appendingPathComponent("repo")
-        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: root) }
-        try AppState(repos: [RepoEntry(path: repo.path, displayName: "Repo", worktrees: [
-            WorktreeEntry(path: repo.path, branch: "main", state: .running)])]).save(to: root.appendingPathComponent("Library/Application Support/Graftty"))
-        let socket = root.appendingPathComponent("s").path
-        let listener = try LocalIPC.makeUnixListener(path: socket, backlog: 8)
-        defer { close(listener) }
-
-        let process = Process(), input = Pipe()
-        process.executableURL = try OpenCLITests().openExecutable()
-        process.arguments = ["team", "hook"] + hook
-        process.currentDirectoryURL = repo
-        process.environment = ["PATH": "/usr/bin:/bin", "HOME": root.path, "CFFIXED_USER_HOME": root.path, "GRAFTTY_SOCK": socket,
-                               "GRAFTTY_ATTENTION_DIR": root.appendingPathComponent("attention").path, "ZMX_SESSION": "pane"]
-        process.standardInput = input
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
+        let host = try HookHost()
+        let process = try host.run(hook, payload: payload)
         defer { process.terminate(); process.waitUntilExit() }
-        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
-        try input.fileHandleForWriting.close()
-
-        var pending = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-        while poll(&pending, 1, 0) == 0 {
+        while !host.wasContacted {
             try #require(process.isRunning, "The hook ended without contacting its host")
             try await Task.sleep(for: .milliseconds(5))
         }
-        var queued: [AttentionFileActivityEvent] = []
-        try AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
-            .consumeActivities(acceptingWorktree: { _ in true }) { queued.append($0) }
-        return queued
+        return try host.queued()
     }
 }

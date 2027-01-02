@@ -144,6 +144,7 @@ struct ControlRequestCoreTests {
         var worktreeCreation: any CLIWorktreeCreationPlatform { self }
         var worktreeRemoval: any CLIWorktreeRemovalPlatform { self }
         var agentPromptDirectory: URL { root }
+        var chatHelper: String?
         var saveStateNowCalls = 0
         var saveStateNowError: (any Error)?
         func saveStateNow() throws {

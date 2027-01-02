@@ -31,14 +31,17 @@ struct ChatHelperCommand: AsyncParsableCommand {
         configuration.model = model
         configuration.effort = effort
         configuration.mode = mode
-        configuration.prompt = try prompt()
+        configuration.prompt = try takePrompt()
         configuration.promptIsFromUser = !promptIsNotFromUser
         throw ExitCode(await ChatHelper(configuration: configuration).run())
     }
 
-    func prompt() throws -> String? {
+    func takePrompt() throws -> String? {
+        guard let promptFile else { return nil }
         do {
-            return try promptFile.map { try String(contentsOfFile: $0, encoding: .utf8) }
+            let prompt = try String(contentsOfFile: promptFile, encoding: .utf8)
+            try? FileManager.default.removeItem(atPath: promptFile)
+            return prompt
         } catch {
             throw Self.cannotRun("Claude can't run in Chat without its first message: \(error.localizedDescription)")
         }

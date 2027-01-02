@@ -279,6 +279,8 @@ final class WorktreeManagement: CLIWorktreeCreationPlatform, CLIWorktreeRemovalP
         promptDirectory ?? AppState.defaultDirectory.appendingPathComponent("agent-launch-prompts", isDirectory: true)
     }
 
+    var chatHelper: String? { NewChat.helper() }
+
     func stateDidChange() { GrafttyApp.persistAppState(appState.wrappedValue) }
 
     func saveStateNow() throws { try GrafttyApp.persistAppStateSynchronously(appState.wrappedValue) }

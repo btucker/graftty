@@ -210,8 +210,9 @@ struct TeamHook: ParsableCommand {
         // `session_id`, which we prefer over the env-var fallback.
         let stdinData = FileHandle.standardInput.readDataToEndOfFile()
         let stdinPayload = (try? JSONSerialization.jsonObject(with: stdinData) as? [String: Any]) ?? [:]
+        let helperAsks = runtime == TeamHookRuntime.claude.rawValue && ProcessInfo.processInfo.environment["GRAFTTY_CHAT_DIRECT"] == "1"
         if event == Self.chatPermissionEvent {
-            if runtime == TeamHookRuntime.claude.rawValue { Self.runChatPermission(payload: stdinPayload) }
+            if runtime == TeamHookRuntime.claude.rawValue, !helperAsks { Self.runChatPermission(payload: stdinPayload) }
             return
         }
         let stdinSessionID = stdinPayload["session_id"] as? String
@@ -240,6 +241,7 @@ struct TeamHook: ParsableCommand {
             event: event,
             stdinJSON: stdinPayload
         )
+        if helperAsks, attentionReason != nil { return }
         // AGENT-6.168: allow AGY Stop to complete without asking for another turn.
         let stopHookActive = antigravity != nil || stdinPayload["stop_hook_active"] as? Bool == true
 

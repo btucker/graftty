@@ -6676,11 +6676,15 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.39** While a Claude that runs in Chat waits for an answer, the application shall refuse text for its pane and give none of it to Claude.
 
+**CHAT-2.40** While Claude runs in Chat, the permission hooks of the plugin shall return at once without asking or reporting anything.
+
 **CHAT-2.41** When the user opens Claude's terminal for when Claude is idle, the helper shall wait until Claude and its background commands finish, and then resume the same session in the pane.
 
 **CHAT-2.42** When the user opens Claude's terminal at once while Claude works, the helper shall stop Claude first and never run two of them.
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
+
+**CHAT-2.44** When Graftty on a Mac starts Claude while the new Chat is on, the pane shall run the helper with the same agent, assignment and task, and shall run Claude in its terminal if the helper cannot start.
 
 **CHAT-2.50** When a Claude in Chat waits for an answer to a question, a plan or an approval, the application shall show the request once in Needs Attention until the request is no longer open.
 
@@ -6705,6 +6709,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-2.60** If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.
 
 **CHAT-2.61** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
+
+**CHAT-2.62** While the new Chat is on, when Graftty creates a worktree with Claude, its pane shall start Claude in Chat, and other agents shall start as before.
+
+**CHAT-2.63** The application shall start a new Claude in Chat only after the user turns the new Chat on, and only if the app contains its command line tool.
+
+**CHAT-2.64** When the helper has read the task that Claude starts with, it shall delete the file that held it.
 
 ### CHAT-3.x
 

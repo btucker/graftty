@@ -53,7 +53,7 @@ public actor ChatHelper {
     private typealias Reply = (ConversationOutcome) -> Void
 
     /// Nothing was started, so Claude can still open in its terminal.
-    public static let cannotRun: Int32 = 69
+    public static let cannotRun = WorktreeAgentLaunchCommand.chatCannotRun
 
     private enum Ending {
         case byUser, silent

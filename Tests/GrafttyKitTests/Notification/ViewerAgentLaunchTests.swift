@@ -571,6 +571,18 @@ struct ViewerAgentLaunchTests {
         #expect(settings == ["trustedWorkspaces": [path]])
     }
 
+    @Test("@spec CHAT-2.62: While the new Chat is on, when Graftty creates a worktree with Claude, its pane shall start Claude in Chat, and other agents shall start as before.",
+          arguments: [(TeamHookRuntime.claude, true, true), (.claude, false, false), (.codex, true, false)])
+    func aNewWorktreeStartsClaudeInChat(provider: TeamHookRuntime, isOn: Bool, usesChat: Bool) async throws {
+        let platform = try ControlRequestCoreTests.RecordingPlatform()
+        platform.chatHelper = isOn ? "/Applications/Graftty.app/Contents/Helpers/graftty" : nil
+        var plan: CLIWorktreeCreationPlan?
+        platform.finishCreation = { plan = $0; return nil }
+        _ = await ViewerAgentLaunch.create(repository: "/repo", name: "chat", branch: "chat", existingSource: nil,
+            agent: .init(taskDescription: "Hello"), platform: platform, configuredProvider: { provider })
+        #expect(try #require(plan?.initialCommand).contains("internal chat-helper") == usesChat)
+    }
+
     @Test(arguments: [TeamHookRuntime.codex, .claude])
     func pastedImageReachesProviderLaunch(provider: TeamHookRuntime) async throws {
         let platform = try ControlRequestCoreTests.RecordingPlatform()

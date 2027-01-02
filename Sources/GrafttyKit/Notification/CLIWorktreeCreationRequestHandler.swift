@@ -26,6 +26,8 @@ public protocol CLIWorktreeCreationPlatform: AnyObject {
     var worktreeCreations: CLIWorktreeCreationStore { get }
     /// Where staged agent prompts wait for their launch command.
     var agentPromptDirectory: URL { get }
+    /// The `graftty` tool that starts a new Claude in Chat. Nil starts Claude in its terminal.
+    var chatHelper: String? { get }
     var defaultAgentProvider: TeamHookRuntime? { get async }
     /// Records a change; no window may be observing state.
     func stateDidChange() throws
@@ -43,6 +45,8 @@ public protocol CLIWorktreeCreationPlatform: AnyObject {
 }
 
 public extension CLIWorktreeCreationPlatform {
+    var chatHelper: String? { nil }
+
     var defaultAgentProvider: TeamHookRuntime? {
         get async { await AgentPreference.hostDefault() }
     }
@@ -167,7 +171,7 @@ public enum CLIWorktreeCreationRequestHandler {
             do {
                 launch = try WorktreeAgentLaunchCommand.prepare(
                     agent: agentRuntime, prompt: agentPrompt, exactCommand: nil, managedAgent: request.managedAgent,
-                    newWorktreePath: destination, promptDirectory: promptDirectory
+                    newWorktreePath: destination, chatHelper: platform.chatHelper, promptDirectory: promptDirectory
                 )
             } catch {
                 return .error("could not stage agent prompt: \(error.localizedDescription)")
