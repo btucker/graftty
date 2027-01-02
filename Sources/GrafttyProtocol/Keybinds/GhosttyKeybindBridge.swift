@@ -27,6 +27,12 @@ public struct GhosttyKeybindBridge: Sendable {
             .merging(historyChords) { _, history in history }
     }
 
+    /// The chord that switches Chat and Terminal, or nil when Ghostty binds it, which keeps it (TERM-8.22).
+    public var switchAgentViewChord: ShortcutChord? {
+        let chord = GrafttyNavigationShortcuts.switchAgentView
+        return allBindings.values.contains(chord) ? nil : chord
+    }
+
     /// The shortcuts that load older history when pressed.
     public var watchedHistoryChords: [ShortcutChord] { Self.watchedHistoryChords(in: historyChords) }
 

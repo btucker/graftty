@@ -14,7 +14,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-1.3** While a worktree is selected, the application shall show its repository and worktree as a breadcrumb above the agent tabs, keeping the full branch name and filesystem path in hover help instead of the navigation label.
 
-**LAYOUT-1.4** While the sidebar is hidden (`NavigationSplitViewVisibility.detailOnly`), the breadcrumb bar shall apply a leading inset wide enough to clear the window's traffic-light buttons and the sidebar-toggle button so its text remains legible at the window's left edge. While the sidebar is visible, the breadcrumb shall use its standard 12pt leading padding because the sidebar column already offsets the detail content past the traffic lights.
+**LAYOUT-1.4** While the Mac window header is shown, the application shall start its controls 12 points after the sidebar's edge, or 156 points from the window's left edge where that is farther right, so that they stay clear of the window buttons and the sidebar button wherever the sidebar's edge is.
 
 **LAYOUT-1.5** When the user drags to select text in a terminal pane beneath the titlebar, the application shall deliver the drag to the terminal instead of moving the window.
 
@@ -45,6 +45,26 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-1.18** While multiple macOS windows are open, the application shall share sidebar attention history and dismissals while keeping each window's navigation independent.
 
 **LAYOUT-1.19** When the Mac breadcrumb renders an unchanged local selection and recent history, the application shall reuse their repository labels and update them when the worktrees or default branch change.
+
+**LAYOUT-1.20** The application shall draw the Agent view switch as one target holding a speech bubble and a terminal with a lit knob on the current mode, name it Agent view with the value Chat or Terminal, and call for one change of mode for each press anywhere in it.
+
+**LAYOUT-1.21** While the Mac window header is shown, the application shall keep the whole Agent view switch in it, 60 by 28 points and before the sidebar button, however narrow the header is and whether an agent, a shell or a cloud agent is on stage.
+
+**LAYOUT-1.22** While the Mac window header is narrower than 560 points or has no room for the whole project and worktree names beside its other controls, the application shall leave out the project name, shorten only the worktree's name and any host name beside it, and change between the two forms once as the header grows or shrinks.
+
+**LAYOUT-1.23** When a change of mode publishes a notice, the application shall show it under the header until it is dismissed, and let clicks through to what is below it.
+
+**LAYOUT-1.24** When the user changes the mode on Mac, the application shall take whether the focused agent has Chat from the front window's focused pane, counting a shell as having none, and treat a page with no agent or terminal in focus as if it had.
+
+**LAYOUT-1.25** While several Mac windows are open, the application shall show the notice about a change of mode only in the active one.
+
+**LAYOUT-1.26** The application shall light the speech bubble's half of the Agent view switch while the mode is Chat, and the terminal's half while it is Terminal.
+
+**LAYOUT-1.27** While connected browsers show as Web activity in the Mac window header, the application shall keep the Web activity button whole, before the Agent view switch and clear of the names and chips, and shall show its words only where the names and chips are whole.
+
+**LAYOUT-1.28** While the user resizes the Mac window, the application shall lay out its header again without building any of its names and chips again, shall build only the newly shown ones when the header changes form, and shall show the form for the new width in the same pass.
+
+**LAYOUT-1.29** While the Mac sidebar slides open or closed, the application shall place the window header's controls and names by where the sidebar's edge is, in the same layout pass and without an animation of their own, and shall change the header's form at most once.
 
 ### LAYOUT-2.x — Sidebar — Repository List
 
@@ -462,7 +482,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.256** When the user clicks an agent's logo in a Mac worktree row, the application shall deliver the click to that logo, so the agent goes on stage, rather than to the row, which only selects the worktree.
 
-**LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row, and shall offer that pane's Chat / Terminal switch on its agent's card.
+**LAYOUT-2.257** While the stage shows one pane on Mac, the application shall show no pane header, so the terminal keeps the row.
 
 **LAYOUT-2.258** When a gallery tile is shown before its agent's terminal surface exists, such as while the application restores terminals at launch, the application shall reach that terminal from the agent's card once the surface exists.
 
@@ -488,7 +508,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.272** While a worktree has a purpose, the sidebar shall show its title and next step in full in a panel of their own above the agent cards, with the branch diff and pull request status when present and the current status in full when no active agent card carries it, and shall keep why it matters, the settled decisions and each purpose title with its date oldest first, folding all but the newest three behind a count, behind one row that names what it holds.
 
-**LAYOUT-2.273** While an agent card offers a Chat / Terminal switch, the application shall reserve the switch's whole width beside the card's first line, which names the agent's runner with its logo above the agent's name and says the agent's state in words only while it asks, sleeps or has finished, so nothing is drawn under the switch.
+**LAYOUT-2.273** While an agent is shown as a card, the application shall name the agent's runner with its logo on the card's first line, above the agent's name, and say the agent's state at the end of that line only while it asks, sleeps or has finished.
 
 **LAYOUT-2.275** When a new agent starts in a worktree that still shows a finished agent, the application shall keep the finished agent among the agents and move none of them to the terminal drawer.
 
@@ -496,7 +516,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.277** When a host publishes a worktree whose agent has finished, the application shall send the time that agent finished.
 
-**LAYOUT-2.278** When a user picks Chat or Terminal on the card of an agent that is off stage, the application shall put that agent on stage in the focused pane and show the chosen view, keeping the stage's other panes.
+**LAYOUT-2.278** When a user picks the card of an agent that is off stage, the application shall put that agent on stage in the focused pane, in the current Chat or Terminal mode, and keep the stage's other panes and the mode.
 
 **LAYOUT-2.279** While a remote workspace drawer is being dragged, the application shall preview the height and save it to the workspace when the drag ends.
 
@@ -630,6 +650,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **LAYOUT-2.379** While a pinned pile is fanned out, when the user clicks, touches, or on Mac types outside the sidebar, the application shall collapse the pile; clicks and touches inside the sidebar and Command shortcuts shall leave it open.
 
+**LAYOUT-2.380** The application shall draw the terminal drawer's button as a bottom panel, filled while the drawer is open where the button shows that, so that it does not look like the terminal side of the Agent view switch.
+
+**LAYOUT-2.381** While the Mac window header is at least 480 points wide, the application shall end the header's watermark before the Agent view switch, with or without the Preview button and with or without an open right-hand column.
+
+**LAYOUT-2.382** When the application loads a workspace layout saved while each agent had its own Chat choice, it shall keep the layout's panes, tabs and selection, and drop the choices the next time it saves.
+
 ### LAYOUT-3.x — Adding Repositories
 
 **LAYOUT-3.1** When the user clicks "Add Project", the application shall present a standard macOS open panel for selecting a directory.
@@ -675,6 +701,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **LAYOUT-4.15** While repository relocation is in progress, concurrent worktree creation shall defer sibling adoption until relocation finishes and discovery is current, preserving original worktree identities and pane edits while retaining genuinely new siblings.
 
 **LAYOUT-4.16** If relocation fails, is cancelled, or its repository is removed, then the application shall fail waiting worktree creation without adopting stale siblings; cancelling one waiting creation shall leave relocation and other waiting creations active.
+
+**LAYOUT-4.17** When a repository relocates while its panes are open, the application shall record each open pane under its worktree's new path, so that typing there still counts for that pane's tab.
 
 ### LAYOUT-5.x — Window Lifecycle
 
@@ -893,6 +921,12 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **TERM-8.18** The View menu shall offer to show or hide the sidebar, the terminal drawer, and the agents column, name each item by what it will do, and disable an item while the window has nothing for it to show.
 
 **TERM-8.19** The application shall reserve Cmd+Comma for its own Settings, and shall list Open Ghostty Settings with a shortcut only when Ghostty's configuration gives `open_config` another chord.
+
+**TERM-8.20** The View menu shall list Show Agents as Chat and Show Agents as Terminal with a check on the current mode; choosing the other mode shall set it, and choosing the current mode shall keep it and end every terminal visit.
+
+**TERM-8.21** When the user presses Control-Command-T on Mac or chooses Switch Chat and Terminal in the View menu, the application shall change between Chat and Terminal mode, once for each press however quickly the presses follow each other.
+
+**TERM-8.22** If Ghostty's configuration gives Control-Command-T to an action the application knows, then that action shall keep the chord and Switch Chat and Terminal shall have no shortcut.
 
 ### TERM-9.x
 
@@ -1843,6 +1877,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PWD-2.3** When a reassignment completes, the application shall set the destination worktree as the selected worktree and focus the moved pane — but only when the reassigned pane was the focused pane of the currently-selected worktree at the moment of the move. For any reassignment of a non-focused pane (a background shell's `cd`, e.g. an autonomous claude-code session in a worktree the user isn't looking at), the sidebar shall reflect the move via `PWD-2.1` / `PWD-2.2` but the user's current selection shall not change. This guards against multiple concurrent agent sessions autonomously yanking the user's view around; without the gate a single background `cd` hijacks the UI mid-typing.
 
 **PWD-2.4** When the destination worktree was previously in the closed state, the application shall transition it to the running state as part of the reassignment.
+
+**PWD-2.5** When the selection follows a reassigned pane to a worktree that shows a finished page or Chat in that pane, the application shall clear terminal focus rather than focus the hidden terminal.
 
 ### PWD-3.x — Position Memory
 
@@ -3286,7 +3322,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.23** When an ownership snapshot arrives whose epoch is older than the most recently applied snapshot, the application shall ignore it, so a reordered broadcast cannot revert the owner or grid the client already advanced past. Owner resizes keep the same epoch; an equal-epoch snapshot is applied only when its revision is not lower than the last applied (see IOS-4.27).
 
-**IOS-4.24** When an ownership snapshot promotes this client from non-owner to display owner, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
+**IOS-4.24** When an ownership snapshot promotes this client from non-owner to display owner while the terminal is visible, the application shall send an `ownerResize` carrying its current iOS viewport before queued input, waiting for the physical viewport after releasing a follower canvas.
 
 **IOS-4.25** When a visible interactive iOS client opens a worktree with no explicit controller, the application shall make it the display owner without requiring a Take Control action.
 
@@ -3316,7 +3352,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.41** When owner promotion's confirmed physical viewport is followed within the quiet window by further viewport changes (the software keyboard sliding in), the application shall send one ownerResize carrying the latest grid and then the queued input, preserving the IOS-4.24 ordering without an intermediate resize.
 
-**IOS-4.42** While the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.
+**IOS-4.42** While the terminal is visible and the owner-transition resize is parked behind the quiet window, the application shall queue input typed by the new owner behind it, so the trailing ownerResize still precedes every byte and bytes queued before promotion stay ahead of bytes typed after it.
 
 **IOS-4.43** When GrafttyMobile sends an owner resize, the application shall include the terminal's pixel width and height derived from its cell pixel size so the host PTY reports the phone's real pixel geometry.
 
@@ -3344,7 +3380,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-4.57** While an iPhone agent terminal is visible, the application shall blend the screen's top edge into the shared worktree identity smear, fade that overlay into the terminal below, and preserve the terminal's touch handling.
 
-**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show Preview and Agents and context in one capsule with at least 44-point targets, include Browser only when active browser offers exist, never reserve a blank Browser slot when absent, and keep the group stable when no latest pane preview exists.
+**IOS-4.58** While an iPhone agent workspace shows top-right resource controls, the application shall show the Agent view switch and Agents and context in one capsule with at least 44-point targets, include Preview between them only when the worktree has previews and Browser only when active browser offers exist, and never reserve a blank slot for either.
 
 **IOS-4.59** When a mobile terminal displays a Back badge, the application shall count pending requests only in the worktree list that Back opens, respecting its project scope and search query.
 
@@ -3393,6 +3429,18 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IOS-4.81** While a stopped-turn question is presented on iPhone, the application shall keep the terminal from taking keyboard focus or resizing for the reply field.
 
 **IOS-4.82** When the device takes control of a terminal that a page or sheet covers, the application shall wait until the terminal is uncovered before it shows the terminal's keyboard.
+
+**IOS-4.83** When the user leaves an agent's page on iPhone and opens it again, the application shall show the agent's terminal again, ready for the keyboard.
+
+**IOS-4.84** When the terminal shows again after the host got a size from this device, and its layout changes within about a second, the application shall send the new size only once the layout has stayed unchanged for half a second, so that the keyboard that comes back with the terminal does not resize it on the way.
+
+**IOS-4.85** When a mobile terminal is hidden, as it is behind Chat, the application shall drop every typed or pasted byte that it has not yet sent to the host, so that it cannot answer a later prompt, and shall keep a request for control that has not been sent until the terminal shows, unless control changes hands or the connection is replaced first.
+
+**IOS-4.86** When the terminal shows after this device gained control of it while it was hidden, the application shall send the terminal's size before any input typed since. When the host already has the size, input shall leave at once and no resize shall follow.
+
+**IOS-4.87** While an agent is open on iPhone, the application shall keep its header just below the status bar and the message field above the keyboard, however little height the keyboard, a waiting question and the text size leave.
+
+**IOS-4.88** While the terminal is hidden, as it is behind Chat, the application shall send no resize, even for a layout from before it was hidden. When the terminal is visible again and this device still controls it, the application shall send one resize with the latest grid, unless the host already got that size over the same connection.
 
 ### IOS-5.x — Multi-pane layout
 
@@ -3494,7 +3542,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-6.38** When the user toggles Auto-correct in the iOS keyboard accessory tray, the application shall enable or disable native terminal autocorrection without changing existing text or sending terminal input, default to off, and remember the preference across panes and app launches.
 
-**IOS-6.39** When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced or its ownership tenure changes.
+**IOS-6.39** When mobile terminal writes suspend, the application shall preserve input order through subsequent typing, control keys, owner-transition resizes, and image paste, and discard unsent input when its transport is replaced, its ownership tenure changes or its terminal is hidden.
 
 **IOS-6.40** When the user drags to scroll a mouse-capturing application in a mobile follower pane, the application shall request control and forward the drag after the owner viewport is ready, keep keyboard input disabled until Show keyboard is chosen, and preserve ownership during passive attachment and local scrolling in other panes.
 
@@ -3688,7 +3736,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.21** When the user sends Ctrl+V with an image on the mobile clipboard, the application shall upload that image; if the clipboard has no image, then Ctrl+V shall retain its terminal control-byte behavior.
 
-**IOS-11.22** While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure.
+**IOS-11.22** While an image paste awaits host confirmation, the mobile application shall queue subsequent terminal input in order and send it only after a successful confirmation; if image paste fails or the input queue exceeds its limit, then the application shall discard queued input and explain the failure. When the terminal is hidden before that confirmation, the application shall discard queued input.
 
 **IOS-11.23** When a native terminal long-press or Cmd-click targets a plain or OSC8 link in an unselected terminal without mouse capture after Unicode output and soft wraps, the application shall recognize and route the exact hyperlink target without installing another gesture.
 
@@ -3712,7 +3760,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-11.33** If a pane's shell cannot read the host's files, such as a pane relayed from another machine or one running in a dev container, then the host shall not advertise file uploads and shall reject one without writing a file or typing a path.
 
-**IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path.
+**IOS-11.34** When the user pastes or drops files on mobile, the application shall upload each file in turn to the pane's host under its own name and remove the copy saved on the device, holding later typing until the host has typed every file's path. If the terminal is hidden first, then the application shall stop uploading, remove the remaining copies and say what was not pasted.
 
 **IOS-11.35** If the pane's host does not accept file uploads or a pasted or dropped file is larger than 10 MB, then the mobile application shall explain why, remove the device copies, and type nothing.
 
@@ -3802,7 +3850,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IOS-13.25** While the iPhone picker displays pinned agents, the application shall use wider tiles with four across at typical phone widths and at most five across on wider layouts.
 
-**IOS-13.26** When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control when the terminal connects.
+**IOS-13.26** When the user swipes an iPhone question card to open an identified agent pane, the application shall open that pane and request control once its terminal is shown and connected.
 
 **IOS-13.27** When a question-card drag ends with more vertical than horizontal displacement or its projected endpoint crosses the origin, the application shall leave the card in place and preserve terminal control.
 
@@ -3910,7 +3958,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.17** When an authenticated panes-state snapshot still contains the selected worktree but its layout no longer includes `MobileAppModel.focusedPaneId`'s session name, the application shall reset `focusedPaneId` to the first leaf of the worktree's current layout (or nil if the worktree has no panes).
 
-**IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column.
+**IPAD-1.18** While an iPad detail `SingleSessionView` renders with `isFullScreen == false` to preserve the split-view sidebar toggle, ownership controls shall remain independent of that visual mode. A fullscreen-role mobile client that is currently a follower or ownerless shall still expose Take Control in the detail column while it shows the terminal.
 
 **IPAD-1.19** While the iPad sidebar shows worktree rows, the application shall align both edges of the Needs you and Blocked cards with the pinned tray, leaving six points on each side.
 
@@ -3936,7 +3984,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-1.30** When MobileAppModel is constructed with an injected UserDefaults suite, the application shall read and write the nested sidebar navigation state through that same suite rather than the standard defaults.
 
-**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, gather the sidebar toggle, previews, the focused pane's browser, the terminal drawer toggle, and split actions in one toolbar group, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
+**IPAD-1.31** While an iPad workspace is visible, the application shall title the navigation bar inline with the worktree's name and, on iPadOS 26, its PR and Git divergence as the subtitle, on its emoji wash, offer its agents from the title menu, keep the agent gallery directly under the navigation bar, put the Agent view switch in a toolbar group of its own, gather the sidebar toggle, the worktree's previews when it has any, the focused pane's browser, the terminal drawer toggle, and split actions in the toolbar group after it and its More menu, show no drawer bar while the drawer is closed, and show Back to worktrees only while the sidebar is hidden.
 
 **IPAD-1.32** While an iPad workspace is visible, the application shall show worktree history Back and Forward buttons to the left of the worktree name, enabled only when a visited worktree is available in that direction.
 
@@ -3963,6 +4011,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **IPAD-1.45** When the regular-width mobile split layout mounts cold, the application shall settle its committed split geometry within a bounded layout pass budget without detaching the root controller.
 
 **IPAD-1.46** While the iPad sidebar displays unselected Recent rows, the application shall show the host's sidebar background through each row and its insets.
+
+**IPAD-1.47** While a worktree is open on iPad, the application shall show the whole Agent view switch in the toolbar, 72 by 44 points, before the sidebar button and apart from its group, whether an agent, a shell or a finished agent has focus and however narrow the toolbar is.
+
+**IPAD-1.48** While the iPad's workspace is narrower than 600 points, the application shall offer Preview, Browser and the terminal drawer in one More menu instead of the toolbar, even when the panes cannot be split, and each shall open what its toolbar button opens. While the workspace is wider, the application shall keep those three in the toolbar with a single More menu beside them.
+
+**IPAD-1.49** While a worktree is open on iPad, the application shall show in the toolbar's terminal drawer button whether the drawer is open.
+
+**IPAD-1.50** While an iPad worktree with an emoji or drawing shows a row with Back to Chat or a waiting question above an agent, the application shall keep the header's watermark off that row, so that its words stay readable at every width, and shall still draw the watermark over the terminal below.
 
 ### IPAD-2.x — Multi-Pane Detail View
 
@@ -4024,13 +4080,21 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-2.29** While the compact Terminal sheet has a mounted shell, the application shall show its display name beside the switcher icon, expose the full name to accessibility, and mark only that session as selected in the picker, including after switching shells or reconciling a removed shell. Long names shall leave the new-shell and close controls usable.
 
-**IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
+**IPAD-2.30** When a user picks an agent that is off stage from the iPad title menu or the Context drawer, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.
 
 **IPAD-2.31** When the user picks a completed agent from the title menu, the application shall focus its retained conversation without requesting terminal input.
 
 **IPAD-2.32** When the user cycles focus between iPad panes, the application shall follow the visible device-local pane order, including completed agents on stage.
 
 **IPAD-2.33** When iPad switches hosts, the application shall discard the previous host's pending pane commands and optimistic close projections.
+
+**IPAD-2.34** When an iPad window changes between regular and compact width while its agent shows the terminal, the application shall show the same terminal in the new layout, where it can take the keyboard.
+
+**IPAD-2.35** When an iPad window becomes compact before its terminal has taken the keyboard that the user asked for, the application shall give the terminal the keyboard once the window is wide again.
+
+**IPAD-2.36** While two iPad windows show the same agent, when one of them changes width, the application shall keep a terminal in each window.
+
+**IPAD-2.37** When a page that shows a terminal comes back to its window, the application shall return the terminal and its controls to that page, even if another page took them meanwhile.
 
 ### IPAD-3.x — Focused-Pane Toolbar
 
@@ -4114,7 +4178,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **IPAD-9.9** The `TerminalInputContainerView` in the active iPad terminal responder chain shall publish app-level Ghostty shortcuts as priority `UIKeyCommand`s for system arbitration and discoverability, and shall install itself as `UITerminalView`'s hardware-input delegate so the actual first responder dispatches the same enabled command candidates before Ghostty consumes raw presses. It shall publish priority correction commands only for Return, quote, Escape, and Tab, handle Ctrl-letter corrections through the delegate without adding 26 discoverability commands, synchronously request a UIKit menu-system rebuild whenever effective command metadata changes, and prefer an app-level shortcut on an exact chord collision. Every other unmatched terminal hardware key shall remain owned by `UITerminalView`.
 
-**IPAD-9.10** Fixed Graftty pane and worktree chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
+**IPAD-9.10** Fixed Graftty pane, worktree and mode chords shall be provenance-independent, host tab-action chords shall be additional when noncolliding, and both SwiftUI and responder projections shall use the same normalized input-and-modifier collision winners with precedence fixed worktree over fixed pane over host.
 
 **IPAD-9.11** The iPad command list shall name each command once, and iPad shall still perform every additional shortcut the paired Mac assigns to a listed command.
 
@@ -6552,6 +6616,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **PREVIEW-4.1** While several controls show one worktree's open resources, such as a preview button and a preview window, or each mobile pane's browser button and the worktree preview menu, the application shall poll the host for that worktree's resources once per interval, listing at once when another control appears, and shall stop polling when the last control goes away.
 
+**PREVIEW-4.2** While a worktree on iPad has no previews, the application shall leave the Preview button out of the toolbar, keep listing the worktree's previews, and show the button when one arrives.
+
+**PREVIEW-4.3** While an iPhone session's worktree has no previews, the application shall leave the Preview button out of the session's header, keep listing the worktree's previews, and show the button when one arrives.
+
 ## CHAT — Chat
 
 ### CHAT-1.x — Conversation Model
@@ -7702,7 +7770,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.182** When the user sends a slash command from an agent tab's Chat view on Mac or GrafttyMobile, the application shall deliver the draft's exact command text and arguments to that tab's bound session.
 
-**AGENT-6.183** When a user switches a supported running agent tab between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.
+**AGENT-6.183** When a supported running agent tab changes between Chat and Terminal on Mac or GrafttyMobile, the application shall keep the same tab, terminal session, provider process, assignment, and conversation in both directions.
 
 **AGENT-6.184** When a user switches views during a turn, the application shall continue displaying that turn in the selected view and show each submitted message exactly once.
 
@@ -7710,7 +7778,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.186** When a user switches views with unsent input, the application shall preserve each view's draft in its original input field without submitting it.
 
-**AGENT-6.187** When a paired viewer selects Chat or Terminal, the application shall change only that viewer's presentation and preserve the terminal's display ownership.
+**AGENT-6.187** When viewers open the Chat of one agent, the application shall share one provider session between them and start no turn.
 
 **AGENT-6.188** When the user chooses a command from the command list of an agent tab's Chat view, the application shall insert its invocation into the editable draft, close the list, and wait for the user to send it.
 
@@ -7746,7 +7814,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.204** While team inbox I/O is blocked, the host shall be able to read and retire provider exit files.
 
-**AGENT-6.205** When an authenticated viewer submits a message or answers an approval in agent Chat, the application shall admit the action without requiring or altering terminal display ownership.
+**AGENT-6.205** When an authenticated viewer sends a message or a file, steers, stops or answers in the Chat of a Codex, Claude or Antigravity agent, the application shall admit the action without requiring or altering terminal display ownership or the terminal's size.
 
 **AGENT-6.206** When agent Chat summarizes a collapsed work group, the application shall describe the actual files edited, commands run, or tools invoked without inventing counts or status.
 
@@ -8072,7 +8140,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.374** When the Codex Chat socket drops while the agent is still running, the host shall let viewers reconnect to that conversation without reporting an agent exit or interrupting other tabs.
 
-**AGENT-6.375** When the user shows Chat for an agent in an iPad pane, the application shall show that agent's conversation in the pane.
+**AGENT-6.375** While the application is in Chat mode, an iPad pane shall show the conversation of an agent that offers Chat.
 
 **AGENT-6.376** When a user resumes an agent whose worktree was stopped, the application shall reopen the agent in the pane slot that the stopped layout kept for it, without adding a second pane.
 
@@ -8129,6 +8197,168 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **AGENT-6.464** When a Codex conversation contains a Graftty team message delivered as tool output, the application shall show it in Chat and in the saved conversation with its sender, and shall keep other injected tool output out of both.
 
 **AGENT-6.465** The installed Graftty team skill shall tell agents to act on a teammate message that concerns their current task, and never to treat one as the user's approval, as permission for a denied action, or as a reason to start unrelated work.
+
+**AGENT-6.466** When the mode is set, including to the current mode, the application shall end every terminal visit.
+
+**AGENT-6.467** When a person types in an agent's terminal while the mode is Chat and the agent is on no visit, the application shall start a typing visit, so that Chat becoming available leaves the terminal on screen.
+
+**AGENT-6.468** When the agent on a prompt visit has stopped needing input for two seconds, the application shall end the visit, unless it needs input again first.
+
+**AGENT-6.469** If a person types in the terminal after a prompt visit's prompt has cleared, then the application shall keep the visit until it is ended by hand.
+
+**AGENT-6.470** If a visit was not started by a prompt, or its agent has not yet needed input, then the application shall not end it because no input is needed.
+
+**AGENT-6.471** When no window shows an agent, the application shall end that agent's terminal visit and keep the visits of agents still on stage.
+
+**AGENT-6.472** The application shall save the Chat or Terminal mode on the device, and use Terminal while no mode it recognizes is saved.
+
+**AGENT-6.473** When the mode changes, for the first three changes on a device, the application shall show a notice reading All agents now open in Chat, or All agents now open in Terminal.
+
+**AGENT-6.474** If the focused agent has no Chat when the mode changes to Chat, then the notice shall read This agent has no Chat. Others now open in Chat.
+
+**AGENT-6.475** While any window shows an agent the application shall keep its terminal visit, and when the last such window stops showing it or closes the application shall end the visit.
+
+**AGENT-6.476** When a prompt visit's prompt clears, the application shall end the visit two seconds later without waiting for another event.
+
+**AGENT-6.477** If typing or an input report changes no terminal visit, then the application shall not notify views observing the view state.
+
+**AGENT-6.478** While the application is in Chat mode, the Mac application shall show Chat for every running agent that offers it in every worktree, a terminal for every shell and for an agent running in the terminal drawer, and the finished page for a finished agent.
+
+**AGENT-6.479** While the application is in Chat mode, the Mac application shall draw a terminal on screen only for a shell, an agent without Chat, or an agent whose terminal the user is visiting.
+
+**AGENT-6.480** When the user opens a paired Mac's worktree, the Mac application shall attach the terminal of an agent that offers Chat only while the application is in Terminal mode, even if the mode changed while that worktree was not selected.
+
+**AGENT-6.481** While an agent that offers Chat shows its terminal in Chat mode, the application shall show a strip above the terminal that reads Answering in Terminal. Other agents stay in Chat. for a terminal the user opened, or Chat is ready. Other agents are in Chat. for one the user was typing in, with a Back to Chat button.
+
+**AGENT-6.482** When the mode changes or a terminal visit starts or ends, the Mac application shall move the keyboard to the new view of the focused agent on stage, clearing terminal focus when that view is Chat, and shall leave the keyboard alone while the terminal drawer has it.
+
+**AGENT-6.483** When the user types, pastes, dictates or drops into a terminal on Mac, the application shall record typing in that terminal's tab whether or not its agent offers Chat yet, and shall record none for text the application sends, a Command shortcut, or a key release.
+
+**AGENT-6.484** While a workspace window is open on Mac, the application shall count as on stage only the tabs in the visible stage panes of that window's selected worktree, and shall count none while other content covers them or after the window closes.
+
+**AGENT-6.485** When the user opens a terminal from a Chat prompt on Mac, the application shall report at once whether that agent waits for input, and report again whenever that changes.
+
+**AGENT-6.486** When the user opens the terminal from Chat, the application shall pass on whether a prompt that Chat could not answer sent them there or they chose the terminal themselves.
+
+**AGENT-6.487** While the application is in Chat mode, when the user types in a terminal on Mac, the application shall record the typing against that pane's own tab, on this Mac or on the paired Mac that runs it.
+
+**AGENT-6.488** When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall draw only the focused agent's new view and move the keyboard to it, and shall send that Mac no request.
+
+**AGENT-6.489** When Chat becomes available for an agent whose terminal the user has been typing in, the Mac application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.490** When the mode changes or a terminal visit starts or ends, the Mac application shall move only the keyboard and leave the pane's notifications, which a click on that agent clears.
+
+**AGENT-6.491** When the mode changes or a terminal visit starts or ends while a paired Mac's worktree is selected, the Mac application shall move only the keyboard: it shall acknowledge none of that Mac's notifications and keep a pane selection that is still connecting, which a click on a pane acknowledges and ends.
+
+**AGENT-6.492** When Chat becomes available for the focused agent of a paired Mac without a change of mode, the Mac application shall clear terminal focus, so that the terminal it hides takes no keystrokes.
+
+**AGENT-6.493** While the application is in Chat mode, if a worktree's folder is deleted, then the application shall still show Chat for an agent that has one.
+
+**AGENT-6.494** When the application publishes a notice about a change of mode, it shall announce it to VoiceOver once and dismiss it two and a half seconds later, whichever windows are open or active.
+
+**AGENT-6.495** When the user changes the mode on iPad, the application shall change every agent that offers Chat on every paired host, and select no pane.
+
+**AGENT-6.496** When the user selects an agent on iPad, the application shall ask for its terminal's keyboard only while that agent shows its terminal, because its mode is Terminal or the user is visiting it.
+
+**AGENT-6.497** When the user changes the mode on iPad while a shell or a finished agent has focus, the notice shall say that this agent has no Chat, and shall not say so on a page with nothing in focus.
+
+**AGENT-6.498** While two iPad windows are open, the application shall share one mode between them and show the notice about a change only in the window where the user made it.
+
+**AGENT-6.499** The application shall offer Control-Command-T on iPad as one command named Switch Chat and Terminal that stays the same in both modes, and shall leave the chord to Ghostty's configuration when that uses it.
+
+**AGENT-6.500** When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone, a terminal that takes no keys, or a paste or drop that is empty, refused or lands in a terminal another device controls.
+
+**AGENT-6.501** When the mode changes on iPad, the application shall move the keyboard to the focused agent's new view, keep an unsent message, take the hidden terminal off screen so that it takes no keys, and select no pane.
+
+**AGENT-6.502** While the application is in Chat mode, the iPad application shall show a terminal for every shell and for an agent running in the terminal drawer.
+
+**AGENT-6.503** While an agent that offers Chat shows its terminal in Chat mode on iPad, the application shall show the strip with Back to Chat above that terminal, and return to Chat when the user presses it.
+
+**AGENT-6.504** When the user presses Answer in Terminal in Chat on iPad, the application shall show that agent's terminal, report at once whether that agent waits for input, and report again whenever that changes, so that the visit ends two seconds after the prompt clears.
+
+**AGENT-6.505** When Chat becomes available on iPad for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.506** While an iPad window is open, the application shall count as on stage only the tabs in the visible stage panes of its selected worktree, keep counting them in the background, and count none after the window closes.
+
+**AGENT-6.507** When the mode changes on iPad, the application shall acknowledge none of the host's notifications, which opening an agent's request does.
+
+**AGENT-6.508** When the user presses Control-Command-T on iPad, the application shall change the mode once for each press, however quickly the presses follow each other, whether a terminal, Chat's message field or nothing has the keyboard.
+
+**AGENT-6.509** When a terminal visit starts, the application shall record at once whether its agent waits for input, so that the visit ends even if the prompt is answered before anything else reports it.
+
+**AGENT-6.510** When the user presses Show Terminal in Chat on iPad, the application shall show that agent's terminal until the user goes back to Chat, whether or not the agent waits for input.
+
+**AGENT-6.511** If an agent on iPad returns to its terminal or loses focus before its Chat could take the keyboard, then the application shall drop that request, so that Chat does not open the keyboard later.
+
+**AGENT-6.512** When the mode changes on iPad, the application shall leave control of the agent's terminal with the device that has it, and send the terminal no input, no resize and no request for control, only whether it is visible.
+
+**AGENT-6.513** While two iPad windows are side by side, when the mode changes, the application shall move the keyboard only in the active window.
+
+**AGENT-6.514** When the user presses Command-V in a terminal on iPad while the clipboard holds text, the application shall report that the user typed there.
+
+**AGENT-6.515** When the user leaves Graftty on iPad and comes back, the application shall keep a visit to an agent's terminal open.
+
+**AGENT-6.516** When the user opens an agent on iPhone, the application shall show it in the current Chat or Terminal mode and start no terminal visit, and when the user presses the Agent view switch, every agent that offers Chat shall follow.
+
+**AGENT-6.517** While a session is open on iPhone without the shell sheet over it, the application shall show the whole Agent view switch, 72 by 44 points, in the header, whether an agent with or without Chat, a finished agent or a shell is open, and shall keep it before the sidebar button and shorten the agent's name rather than either control.
+
+**AGENT-6.518** When the mode changes on iPhone, the application shall leave the on-screen keyboard down if it was down, and if it was up shall keep it up for the agent's new view.
+
+**AGENT-6.519** When the user presses Answer in Terminal in Chat on iPhone, the application shall show that agent's terminal below a strip with Back to Chat, and end the visit when the user presses it, or two seconds after the prompt clears.
+
+**AGENT-6.520** When the user leaves an agent on iPhone for another agent or another screen, the application shall end the visit to its terminal, and when the application goes to the background or locks, it shall keep the visit.
+
+**AGENT-6.521** When Chat becomes available on iPhone for an agent whose terminal the user has been typing in, the application shall keep that terminal in place, with the strip that offers Chat above it.
+
+**AGENT-6.522** When the mode changes on iPhone, the application shall acknowledge nothing, leave control of the agent's terminal with the device that has it, send the terminal no input, no resize and no request for control, only whether it is visible, and keep an unsent message.
+
+**AGENT-6.523** When the user changes the mode on iPhone, the application shall show the notice under the session's header without moving the page, and shall say when the open agent has no Chat.
+
+**AGENT-6.524** When the user presses Control-Command-T while an agent is open on iPhone, the application shall change the mode once for each press, whether the terminal, Chat's message field or nothing has the keyboard.
+
+**AGENT-6.525** When an iPad window changes between regular and compact width, the application shall keep the visit to the agent's terminal and the notice about a change of mode.
+
+**AGENT-6.526** When the user asks for the terminal of an agent that is not on the window's stage yet, the application shall keep the visit until the window shows that agent, whatever other windows open, and end it if the window shows another agent first, closes, asks for another agent or has not shown the agent within five seconds.
+
+**AGENT-6.527** While the application is in Chat mode, when the user presses Open terminal on iPhone Home, the application shall open the agent in its terminal as a visit, which ends with the prompt if the agent needs input and stays until the user ends it otherwise, and keep the mode.
+
+**AGENT-6.528** When the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone while its agent shows Chat, the application shall open that agent's terminal as a visit, close the report and scroll the terminal to the message once it is there, and keep the mode.
+
+**AGENT-6.529** When the user closes the shell sheet over an agent's Chat on iPhone and then changes the mode, the application shall leave the on-screen keyboard down.
+
+**AGENT-6.530** While a window shows its notice about a change of mode on iPhone, when the user opens another agent in that window, the application shall keep showing the notice.
+
+**AGENT-6.532** The application shall describe opening an agent from its card and closing a decision without naming a terminal, because what they show follows the mode.
+
+**AGENT-6.533** While an agent shows Chat on iPhone or iPad, the application shall show neither Take Control nor the progress of a paste into its terminal nor an error from one, and when the terminal shows, the application shall show that progress or error, and Take Control if this device does not control the terminal.
+
+**AGENT-6.534** When an agent opens on iPhone with a request to control its terminal while the application is in Chat mode, the application shall not ask for control while Chat shows, and when the user goes to the agent's terminal, the application shall report the terminal visible and then ask for control once. If another device gains control first, or controls the terminal after this device connects again, then the application shall drop the request.
+
+**AGENT-6.535** When an agent opens in Chat on iPhone or iPad, the application shall leave its terminal with the device that controls it, or with none, by reporting the terminal hidden from its first message to the host and sending no input, no resize and no request for control.
+
+**AGENT-6.536** While an agent shows Chat on iPhone or iPad, when control of its terminal changes, the application shall keep the unsent message, the keyboard, the focus and the scroll position of Chat.
+
+**AGENT-6.537** While an agent shows Chat on Mac and another device controls its terminal, the application shall not show Take Control, and when the user sends a message, the application shall deliver it and leave control and the terminal's size as they were.
+
+**AGENT-6.538** When the user flips to Chat as soon as an agent's terminal opens on iPhone or iPad, the application shall send the terminal no resize while Chat shows, and when the terminal shows again and this device still controls it, shall give it the size it has on screen.
+
+**AGENT-6.539** While the application is in Terminal mode, when the user chooses Show in terminal, or a message you sent, in a worktree's report on iPad or iPhone, the application shall open that agent's terminal and close the report unless the terminal is already on screen, scroll it to the message, start no visit and leave control of the terminal where it is.
+
+**AGENT-6.540** While the mode is Terminal the application shall show no agent in Chat, and while the mode is Chat it shall show Chat for each agent whose Chat is available and that is not on a terminal visit.
+
+**AGENT-6.541** While two iPad windows show the same agent's terminal, when the user chooses Show in terminal, or a message you sent, in the report of one window, the application shall scroll the terminal only in that window.
+
+**AGENT-6.543** While the application is in Chat mode, when a notification or the list of worktrees opens an agent on iPhone before its host is selected or has reported its worktrees, the application shall show the agent's Chat without showing its terminal first, and shall not take control of the terminal or resize it.
+
+**AGENT-6.544** While the application is in Chat mode, when a person starts an agent in a shell of a worktree that iPhone has already opened, the iPhone application shall keep showing its terminal, as the terminal drawer does on Mac and iPad. When Graftty launched the agent itself, the application shall show its Chat.
+
+**AGENT-6.545** When the user returns from Terminal to Chat on iPhone while the keyboard is up, the application shall show Chat and the switch's new position without laying the page out again and again, even where Chat does not fit above the keyboard.
+
+**AGENT-6.546** If a terminal on iPhone or iPad is waiting for an open page to close before it takes the keyboard when the user switches to Chat, then the application shall drop that request, so that the terminal does not take the keyboard from Chat.
+
+**AGENT-6.547** When the mode changes to Terminal on iPhone or iPad while a page covers an agent's Chat, and Chat had the keyboard when the page opened, the application shall give the keyboard to the agent's terminal once the page closes.
+
+**AGENT-6.548** While Chat shows one question and has room for some of the conversation but not for both in full, the application shall give the question all but the last lines of the conversation.
 
 ## CLI — CLI
 
@@ -9046,7 +9276,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 ### PORTS-3.x
 
-**PORTS-3.1** While the selected worktree's panes listen on ports, the application shall show one chip per port in the header, covering every pane, and collapse extras into a menu.
+**PORTS-3.1** While the selected worktree's panes listen on ports and the header has room, the application shall show one chip per port in the header, covering every pane, and collapse extras into a menu where each port opens as its chip would.
 
 **PORTS-3.2** PortChip icon name is `personalhotspot` for .loopback, `globe` for .lan
 
@@ -9055,6 +9285,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **PORTS-3.6** When a local `PortChip` is hovered, the application shall display a tooltip reading `Open http://localhost:<port>/`.
 
 **PORTS-3.7** When a `PortChip` renders a port number, the application shall display the digits without locale grouping separators (e.g., `:8080`, not `:8,080`).
+
+**PORTS-3.8** While the Mac window header is narrower than 560 points and the selected worktree's panes listen on two or more ports, the application shall replace the port chips with one chip showing the link icon and the number of ports, which opens a menu of them.
+
+**PORTS-3.9** If the Mac window header has no room for all of the pull request and port chips, then the application shall fold the ports into one chip, move the pull request into that chip when it still does not fit, and never draw part of a chip or let one that is not shown take a click.
+
+**PORTS-3.10** While the pull request is inside the Mac window header's folded chip, the application shall offer to open it, refresh it and copy its URL in that chip's menu, above the ports, or from a chip with only an icon when there are no ports.
+
+**PORTS-3.11** While the Mac window header is at least 480 points wide, or 520 points while it also shows Web activity, the application shall always show the worktree's pull request and ports as chips or in the folded chip's menu, leaving out the worktree's icon and then shortening its name and host as far as needed first, and shall keep Back, Forward, the Agent view switch and the sidebar button whole.
 
 ### PORTS-4.x
 

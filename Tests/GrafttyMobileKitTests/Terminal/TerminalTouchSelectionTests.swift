@@ -574,7 +574,7 @@ struct TerminalTouchSelectionTests {
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
         try #require(container.focusKeyboardInput())
         var pasteRequests = 0
-        container.onPasteRequested = { pasteRequests += 1 }
+        container.onPasteRequested = { pasteRequests += 1; return true }
         let point = try harness.point(column: 7, row: 0)
         try #require(view.beginHostTouchSelection(at: point))
         let paste = try #require(container.selectionMenuElements(

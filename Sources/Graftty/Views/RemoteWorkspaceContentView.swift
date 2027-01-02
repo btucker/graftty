@@ -9,11 +9,16 @@ struct RemoteWorkspaceContentView: View {
     @ObservedObject var terminalManager: TerminalManager
     let worktree: WorktreePanes
     let identity: RemoteMacIdentity
+    var agentViews = AgentViewStore.shared
     let focused: PaneSlotID?
     let onFocus: (PaneSlotID?) -> Void
     let onPaneCommandTargetChange: (PaneSlotID?) -> Void
     /// Reports how to close the tab in front, or nil while no tab is shown.
     var onTabCloseChange: ((@MainActor () -> Void)?) -> Void = { _ in }
+    /// Reports the tabs on stage, so the window can end visits to the others.
+    var onStageChange: (Set<AgentTabKey>) -> Void = { _ in }
+    /// Reports whether the tab in front offers Chat, or true while no tab is shown.
+    var onFocusedChatChange: (Bool) -> Void = { _ in }
     var agentScrollbackMaps: [PaneSlotID: AgentScrollbackMap] = [:]
     var attentionContext: SidebarWorktreeContext?
     /// A card's request answers and dismisses through these.
@@ -85,14 +90,32 @@ struct RemoteWorkspaceContentView: View {
     private func chatAgent(_ session: String) -> AgentSessionInfo? {
         worktree.chatAgent(session: session)
     }
-    private func showsChat(_ session: String) -> Bool { chatAgent(session) != nil && layout.showsChat(session) }
-    private func showsNonTerminalContent(_ session: String) -> Bool {
-        showsChat(session) || worktree.agents?.contains(where: { $0.presentationSessionName == session && $0.isCompleted }) == true
+    private func agentTab(_ session: String) -> AgentTabKey {
+        identity.agentTab(worktreePath: worktree.path, session: session)
     }
-    /// AGENT-6.187: only this viewer's saved layout changes. Nothing is sent to the host.
-    private func setView(_ session: String, chat: Bool) {
-        workspace?.setShowsChat(chat, for: session)
-        stage(session)  // LAYOUT-2.278
+    private func offersChat(_ session: String) -> Bool { worktree.offersChat(session, in: layout) }
+    private func showsChat(_ session: String) -> Bool {
+        worktree.showsChat(agentTab(session), views: agentViews.state, in: layout)
+    }
+    private func isCompleted(_ session: String) -> Bool {
+        worktree.agents?.contains(where: { $0.presentationSessionName == session && $0.isCompleted }) == true
+    }
+    private func showsNonTerminalContent(_ session: String) -> Bool { showsChat(session) || isCompleted(session) }
+    private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
+        agentViews.visit(agentTab(session), reason: reason, needsInput: context.needsInput(session: session))
+        stage(session, clicked: false)
+    }
+    private var tabsOnStage: Set<AgentTabKey> { Set(canvasSessions.filter(layout.isOnStage).map(agentTab)) }
+    /// The keyboard follows the focused agent into its new view. It stays put
+    /// for a change elsewhere, and while the drawer has it.
+    private func moveFocus(from old: AgentViewState, to new: AgentViewState) {
+        publishVisibility()
+        guard viewer.isSelected(worktreeKey), let session = layout.focusedSession, layout.isOnStage(session),
+              !isCompleted(session) else { return }
+        let tab = agentTab(session)
+        if worktree.showsChat(tab, views: old, in: layout) != worktree.showsChat(tab, views: new, in: layout) {
+            focusContent(session, clicked: false)
+        }
     }
     private func chatContent(_ session: String) -> AnyView? {
         guard showsChat(session), let agent = chatAgent(session), let connection = chatConnection(agent.id) else { return nil }
@@ -100,18 +123,27 @@ struct RemoteWorkspaceContentView: View {
                                      connection: connection, theme: terminalManager.theme.core,
                                      worktreePath: worktree.path, isPaneFocused: layout.focusedSession == session,
                                      attentionContext: attentionContext, session: session,
-                                     showTerminal: { setView(session, chat: false) })
+                                     showTerminal: { showTerminal(session, reason: $0) })
             .agentLinks { openAgentLink($0, session) })
     }
-    private func select(_ session: String) {
+    /// `clicked` is false when only the agent's view changed: that moves the
+    /// keyboard, but does not count as looking at the pane.
+    private func select(_ session: String, clicked: Bool = true) {
         guard viewer.isSelected(worktreeKey) else { return }
         zoomed = nil
         workspace?.select(session)
         publishVisibility()
+        focusContent(session, clicked: clicked)
+    }
+    private func focusContent(_ session: String, clicked: Bool) {
         if showsNonTerminalContent(session) {
-            viewer.focusWorkspaceContent(session, for: worktreeKey)
+            if clicked { viewer.focusWorkspaceContent(session, for: worktreeKey) }
+            else { viewer.moveKeyboard(to: session, for: worktreeKey, terminal: nil) }
             onFocus(nil)
-        } else if let id = slot(session) { onFocus(id) }
+        } else if let id = slot(session) {
+            if clicked { onFocus(id) }
+            else { viewer.moveKeyboard(to: session, for: worktreeKey, terminal: id) }
+        }
     }
 
     var body: some View {
@@ -163,15 +195,16 @@ struct RemoteWorkspaceContentView: View {
             if let value { viewer.saveWorkspaceLayout(value, identity: identity, worktreePath: worktree.path) }
         }
         .onChange(of: zoomed) { _, _ in publishVisibility() }
+        .onChange(of: agentViews.state, moveFocus)
+        .reportsVisitPrompts(to: agentViews, among: layout.groups.map(\.selected), key: agentTab) { context.needsInput(session: $0) }
+        .onChange(of: tabsOnStage, initial: true) { _, tabs in onStageChange(tabs) }
+        .onChange(of: shownTab.map { offersChat($0.session) } ?? true, initial: true) { _, offers in onFocusedChatChange(offers) }
+        // Chat can become available, or stop being, without a change of mode.
+        .onChange(of: visibleTerminalSessions) { _, _ in publishVisibility() }
     }
 
     private var context: SidebarWorktreeContext { attentionContext ?? SidebarWorktreeContext(worktree: worktree) }
     private func isAgentSession(_ session: String) -> Bool { agent(session) != nil }
-    private func chatSwitch(_ session: String) -> AnyView? {
-        guard chatAgent(session) != nil else { return nil }
-        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) }, set: { setView(session, chat: $0) }),
-                                           foreground: terminalManager.theme.foreground))
-    }
     private func agent(_ session: String) -> AgentSessionInfo? {
         worktree.agents?.first { $0.presentationSessionName == session }
     }
@@ -238,7 +271,6 @@ struct RemoteWorkspaceContentView: View {
         model.requestedModel = info?.requestedModel
         model.startedBy = info?.startedBy
         model.parentID = parent.flatMap { galleryAgents.contains($0) ? $0 : nil }
-        model.chatSwitch = chatSwitch(session)
         model.request = AgentCardRequest(context: attentionContext, session: session, foreground: terminalManager.theme.foreground).map { AnyView($0) }
         model.session = session
         model.openAgentLink = { openAgentLink($0, session) }
@@ -247,10 +279,11 @@ struct RemoteWorkspaceContentView: View {
         return model
     }
 
-    private func stage(_ session: String) {
+    private func stage(_ session: String) { stage(session, clicked: true) }
+    private func stage(_ session: String, clicked: Bool) {
         workspace?.stage(session)
         returnHiddenShells()
-        select(session)
+        select(session, clicked: clicked)
     }
 
     /// A shell has no tile, so one a stage change hides goes back to the drawer (LAYOUT-2.255).
@@ -304,7 +337,7 @@ struct RemoteWorkspaceContentView: View {
                     })
                 }
                 HStack {
-                    Button(action: toggleDrawer) { Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly) }
+                    Button(action: toggleDrawer) { Label("Terminal", systemImage: TerminalDrawerIcon.symbol).labelStyle(.iconOnly) }
                         .help(layout.drawerVisible ? "Hide terminal" : "Show terminal")
                     if layout.drawerVisible {
                         WorkspaceTabStrip(selected: layout.selectedDrawerTab.map(layout.activeTerminal(in:))) {
@@ -395,10 +428,14 @@ struct RemoteWorkspaceContentView: View {
         return Set(canvasZoom.flatMap { id in canvas.first { slot($0) == id } }.map { [$0] } ?? canvas)
     }
 
-    private func publishVisibility() {
+    private var visibleTerminalSessions: Set<String> {
         var sessions = canvasSessions
         if layout.drawerVisible, let tab = layout.selectedDrawerTab { sessions.formUnion(tab.sessions) }
-        viewer.setWorkspaceVisibleSessions(sessions.filter { !showsNonTerminalContent($0) }, identity: identity, worktreePath: worktree.path)
+        return sessions.filter { !showsNonTerminalContent($0) }
+    }
+
+    private func publishVisibility() {
+        viewer.setWorkspaceVisibleSessions(visibleTerminalSessions, identity: identity, worktreePath: worktree.path)
     }
 
     private func availableNode(_ node: PaneLayoutNode) -> SplitTree.Node? {
@@ -422,7 +459,7 @@ struct RemoteWorkspaceContentView: View {
             onFocusTerminal: { id in
                 if let session = layout.sessions.first(where: { slot($0) == id }) { select(session) }
             }, agentScrollbackMaps: agentScrollbackMaps,
-            paneHeader: headers ? { id in AnyView(header(id)) } : nil,
+            paneHeader: headers ? { id in AnyView(VStack(spacing: 0) { header(id); terminalVisitStrip(id) }) } : nil,
             paneBanner: headers ? { id in
                 guard let group = layout.groups.first(where: { slot($0.selected) == id }) else { return nil }
                 let asks = attentionContext?.question != nil && group.id == layout.focusedGroupID
@@ -527,8 +564,18 @@ struct RemoteWorkspaceContentView: View {
         })
     }
 
-    /// A split stage's slim pane header: names the pane, holds its Chat /
-    /// Terminal switch, and removes it from the stage. A lone pane has none (LAYOUT-2.257).
+    @ViewBuilder private func terminalVisitStrip(_ id: PaneSlotID) -> some View {
+        if let session = layout.groups.first(where: { slot($0.selected) == id })?.selected,
+           let visit = agentViews.state.shownVisit(agentTab(session), chatAvailable: offersChat(session)) {
+            AgentTerminalVisitStrip(visit: visit, theme: terminalManager.theme.core) {
+                agentViews.endVisit(agentTab(session))
+                select(session, clicked: false)
+            }
+        }
+    }
+
+    /// A split stage's slim pane header: names the pane, and removes it from
+    /// the stage. A lone pane has none (LAYOUT-2.257).
     @ViewBuilder private func header(_ id: PaneSlotID) -> some View {
         if let group = layout.groups.first(where: { slot($0.selected) == id }), StagePaneChrome.showsHeader(paneCount: layout.groups.count) {
             HStack(spacing: 6) {

@@ -29,107 +29,35 @@ struct MobilePreviewSource {
     }
 }
 
-/// Manual worktree library. Browsing a snapshot never takes terminal ownership.
-struct WorktreePreviewMenu: View {
-    let host: Host
-    let worktree: String
-    let theme: GhosttyThemeColors
-    var usesFloatingStyle = false
-    var openLatest: (() -> Void)? = nil
-    var latestFilename: String? = nil
-    var isLatestBusy = false
-    /// List and read through the same transport as the enclosing browser button.
-    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
-    @Environment(\.remoteConnectionCoordinator) private var coordinator
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.biometricGate) private var gate
-    @State private var offers: [RemoteOpenOffer] = []
-    @State private var presented: DownloadedPreview?
-    @State private var loading = false
-    @State private var download: Task<Void, Never>?
-    @State private var downloadID: UUID?
-    @State private var error: String?
-    @State private var refresh: Task<Void, Never>?
+/// One worktree's previews: what the host offers, the one being downloaded and
+/// the one on screen. It outlives the button, which can hide between offers.
+@MainActor @Observable
+final class WorktreePreviewLibrary {
+    /// The offers with the poll they came from, so they never pass for another worktree's.
+    private var listed: (pollKey: String, offers: [RemoteOpenOffer])?
+    fileprivate(set) var isReady = false
+    fileprivate(set) var loading = false
+    fileprivate var presented: DownloadedPreview?
+    fileprivate var error: String?
+    @ObservationIgnored private var download: Task<Void, Never>?
+    @ObservationIgnored private var downloadID: UUID?
+    @ObservationIgnored fileprivate var refresh: Task<Void, Never>?
 
-    private var collections: [WorktreePreviewCollection] { RemoteOpenOffer.previewCollections(in: offers) }
-    private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
-    private var scope: String { "\(host.id):\(worktree):\(ready)" }
-    private var source: MobilePreviewSource? {
-        coordinator.map { MobilePreviewSource(host: host, worktree: worktree, coordinator: $0, managementTransport: managementTransport) }
-    }
-    private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
-
-    var body: some View {
-        Group {
-            if let openLatest {
-                TerminalFloatingGlyphButton(systemName: "doc.richtext", accessibilityLabel: "Preview",
-                    isBusy: isLatestBusy || loading, action: openLatest)
-                    .accessibilityValue(latestFilename ?? "")
-                    .accessibilityHint("Preview the latest files; hold to browse worktree previews")
-                    .contextMenu { library }
-                    .overlay(alignment: .topTrailing) {
-                        Circle().fill(.tint).frame(width: 8, height: 8)
-                            .accessibilityHidden(true).allowsHitTesting(false)
-                    }
-            } else if usesFloatingStyle { libraryMenu.buttonStyle(.plain) }
-            else { libraryMenu }
-        }
-        .disabled(loading || isLatestBusy || !ready)
-        .overlay { if loading && !usesFloatingStyle { ProgressView().controlSize(.mini) } }
-        .task(id: scope) {
-            offers = []
-            guard ready else { return }
-            await source?.watch()
-        }
-        .onChange(of: coordinator?.resourceOfferPolls.snapshot(for: pollKey), initial: true) { _, snapshot in
-            guard ready, let snapshot else { return }
-            offers = snapshot.offers
-            refreshPresented()
-        }
-        .sheet(item: $presented, onDismiss: { refresh?.cancel() }) { item in
-            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { presented = nil })
-                .mobileAgentLinks(host: host, worktreePath: worktree)
-        }
-        .onChange(of: scope) { _, _ in
-            cancelDownload()
-            if UIDevice.current.userInterfaceIdiom != .pad { presented = nil }
-        }
-        .onChange(of: pollKey) { _, _ in presented = nil }
-        .onChange(of: gate.isUnlocked) { _, unlocked in
-            if !unlocked { presented = nil }
-        }
-        .onDisappear { cancelDownload() }
-        .alert("Could not open preview", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
+    func collections(for host: Host, worktree: String) -> [WorktreePreviewCollection] {
+        guard let listed, listed.pollKey == ResourceOfferPolls.key(hostID: host.id, worktree: worktree) else { return [] }
+        return RemoteOpenOffer.previewCollections(in: listed.offers)
     }
 
-    private var libraryMenu: some View {
-        Menu { library } label: {
-            if usesFloatingStyle {
-                TerminalFloatingGlyph(systemName: "doc.richtext", isBusy: loading)
-            } else {
-                Label("Worktree previews", systemImage: "doc.richtext").labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-        }
-        .accessibilityLabel(usesFloatingStyle ? "Preview" : "Worktree previews")
-        .accessibilityHint("Browse worktree previews")
-    }
-
-    private var library: some View {
-        Group {
-            if collections.isEmpty { Text("No previews in this worktree") }
-            ForEach(collections) { collection in
-                Button(collection.menuTitle) { open(collection.offers) }
-            }
-        }
+    fileprivate func list(_ offers: [RemoteOpenOffer], from source: MobilePreviewSource) {
+        // Each poll reports, and an unchanged write would still redraw the buttons.
+        if listed?.pollKey != source.pollKey || listed?.offers != offers { listed = (source.pollKey, offers) }
+        refreshPresented(from: source)
     }
 
     /// Keeps an open library preview current. Reusing its identity updates the sheet
     /// in place; a failed attempt leaves its content showing until the next poll.
-    private func refreshPresented() {
-        guard refresh == nil, let item = presented, let source,
+    private func refreshPresented(from source: MobilePreviewSource) {
+        guard refresh == nil, let item = presented, let offers = listed?.offers,
               let collection = RemoteImageOffers.revisedCollection(of: item.offer, in: offers),
               let offer = collection.first(where: { $0.id == item.offer.id }) else { return }
         refresh = Task { @MainActor in
@@ -140,8 +68,8 @@ struct WorktreePreviewMenu: View {
         }
     }
 
-    private func open(_ collection: [RemoteOpenOffer]) {
-        guard !loading, ready, let source else { return }
+    fileprivate func open(_ collection: [RemoteOpenOffer], from source: MobilePreviewSource?) {
+        guard !loading, isReady, let source else { return }
         loading = true
         let id = UUID()
         downloadID = id
@@ -149,15 +77,142 @@ struct WorktreePreviewMenu: View {
             defer { if downloadID == id { loading = false; download = nil; downloadID = nil } }
             do {
                 let files = try await source.download(collection)
-                guard ready, !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
+                guard isReady, !Task.isCancelled else { files.forEach(FilePreviewDownload.remove); return }
                 presented = DownloadedPreview(files: files, offer: collection[0])
             } catch is CancellationError {} catch { if downloadID == id { self.error = error.localizedDescription } }
         }
     }
 
-    private func cancelDownload() {
+    fileprivate func cancelDownload() {
         download?.cancel(); download = nil; downloadID = nil; loading = false; error = nil
         refresh?.cancel()
+    }
+}
+
+/// Polls the host for a worktree's previews and presents the chosen one. It
+/// goes on a view that stays mounted while the library's button is hidden.
+struct WorktreePreviewPresenter: ViewModifier {
+    let library: WorktreePreviewLibrary
+    let host: Host
+    let worktree: String
+    let theme: GhosttyThemeColors
+    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.biometricGate) private var gate
+
+    private var ready: Bool { LiveSessionReadiness.isActive(scene: scenePhase, gateUnlocked: gate.isUnlocked) }
+    private var scope: String { "\(host.id):\(worktree):\(ready)" }
+    private var pollKey: String { ResourceOfferPolls.key(hostID: host.id, worktree: worktree) }
+    private var source: MobilePreviewSource? {
+        coordinator.map { MobilePreviewSource(host: host, worktree: worktree, coordinator: $0, managementTransport: managementTransport) }
+    }
+
+    func body(content: Content) -> some View {
+        @Bindable var library = library
+        content
+        .task(id: scope) {
+            guard ready else { return }
+            await source?.watch()
+        }
+        .onChange(of: ready, initial: true) { _, ready in library.isReady = ready }
+        .onChange(of: coordinator?.resourceOfferPolls.snapshot(for: pollKey), initial: true) { _, snapshot in
+            guard ready, let snapshot, let source else { return }
+            library.list(snapshot.offers, from: source)
+        }
+        .sheet(item: $library.presented, onDismiss: { library.refresh?.cancel() }) { item in
+            MobilePreviewCollection(urls: item.files, snapshot: item, theme: theme, dismiss: { library.presented = nil })
+                .mobileAgentLinks(host: host, worktreePath: worktree)
+        }
+        .onChange(of: scope) { _, _ in
+            library.cancelDownload()
+            if UIDevice.current.userInterfaceIdiom != .pad { library.presented = nil }
+        }
+        .onChange(of: pollKey) { _, _ in library.presented = nil }
+        .onChange(of: gate.isUnlocked) { _, unlocked in
+            if !unlocked { library.presented = nil }
+        }
+        .onDisappear { library.cancelDownload() }
+        .alert("Could not open preview", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
+            Button("OK") { library.error = nil }
+        } message: { Text(library.error ?? "") }
+    }
+}
+
+/// Manual worktree library. Browsing a snapshot never takes terminal ownership.
+struct WorktreePreviewMenu: View {
+    let host: Host
+    let worktree: String
+    let theme: GhosttyThemeColors
+    @State private var library = WorktreePreviewLibrary()
+
+    var body: some View {
+        WorktreePreviewButton(library: library, host: host, worktree: worktree)
+            .modifier(WorktreePreviewPresenter(library: library, host: host, worktree: worktree, theme: theme))
+    }
+}
+
+/// Opens a library that a `WorktreePreviewPresenter` keeps current.
+struct WorktreePreviewButton: View {
+    let library: WorktreePreviewLibrary
+    let host: Host
+    let worktree: String
+    var usesFloatingStyle = false
+    /// Whether it sits in another menu, which shows its title.
+    var isMenuItem = false
+    var openLatest: (() -> Void)? = nil
+    var latestFilename: String? = nil
+    var isLatestBusy = false
+    var managementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+    @Environment(\.remoteConnectionCoordinator) private var coordinator
+
+    private var collections: [WorktreePreviewCollection] { library.collections(for: host, worktree: worktree) }
+
+    var body: some View {
+        Group {
+            if let openLatest {
+                TerminalFloatingGlyphButton(systemName: "doc.richtext", accessibilityLabel: "Preview",
+                    isBusy: isLatestBusy || library.loading, action: openLatest)
+                    .accessibilityValue(latestFilename ?? "")
+                    .accessibilityHint("Preview the latest files; hold to browse worktree previews")
+                    .contextMenu { choices }
+                    .overlay(alignment: .topTrailing) {
+                        Circle().fill(.tint).frame(width: 8, height: 8)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
+            } else if usesFloatingStyle { menu.buttonStyle(.plain) }
+            else { menu }
+        }
+        .disabled(library.loading || isLatestBusy || !library.isReady)
+        .overlay { if library.loading && !usesFloatingStyle && !isMenuItem { ProgressView().controlSize(.mini) } }
+    }
+
+    private var menu: some View {
+        Menu { choices } label: {
+            if usesFloatingStyle {
+                TerminalFloatingGlyph(systemName: "doc.richtext", isBusy: library.loading)
+            } else if isMenuItem {
+                Label("Worktree previews", systemImage: "doc.richtext")
+            } else {
+                Label("Worktree previews", systemImage: "doc.richtext").labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .accessibilityLabel(usesFloatingStyle ? "Preview" : "Worktree previews")
+        .accessibilityHint("Browse worktree previews")
+    }
+
+    private var choices: some View {
+        Group {
+            if collections.isEmpty { Text("No previews in this worktree") }
+            ForEach(collections) { collection in
+                Button(collection.menuTitle) {
+                    library.open(collection.offers, from: coordinator.map {
+                        MobilePreviewSource(host: host, worktree: worktree, coordinator: $0, managementTransport: managementTransport)
+                    })
+                }
+            }
+        }
     }
 }
 

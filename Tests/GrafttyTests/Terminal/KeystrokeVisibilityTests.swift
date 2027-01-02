@@ -198,6 +198,33 @@ struct KeystrokeVisibilityTests {
         }
     }
 
+    @Test("@spec AGENT-6.479: While the application is in Chat mode, the Mac application shall draw a terminal on screen only for a shell, an agent without Chat, or an agent whose terminal the user is visiting.")
+    func chatModeDrawsOnlyShellsAndVisitedAgents() {
+        let agents = [PaneSlotID(), PaneSlotID()], shell = PaneSlotID()
+        var layout = WorkspaceLayout<PaneSlotID>()
+        for slot in agents { layout.addAgent(slot) }
+        if let group = layout.groups.first?.id { layout.split(agents[1], beside: group, edge: .right) }
+        layout.addTerminal(shell)
+        var worktree = WorktreeEntry(path: "/repo/visit", branch: "visit", state: .running,
+            splitTree: SplitTree(root: .leaf(agents[0])).inserting(agents[1], at: agents[0], direction: .horizontal)
+                .inserting(shell, at: agents[0], direction: .vertical))
+        worktree.workspaceLayout = layout
+        worktree.agents = agents.map { slot in
+            var agent = ManagedAgent(name: "Agent", provider: .codex, parent: nil)
+            agent.paneSlotID = slot
+            agent.providerSessionID = "thread-\(slot.id)"
+            return agent
+        }
+
+        var views = AgentViewState(mode: .chat)
+        #expect(worktree.visibleTerminalSlots(views: views) == [shell])
+        views.visit(worktree.agentTab(agents[1]), reason: .prompt)
+        #expect(worktree.visibleTerminalSlots(views: views) == [agents[1], shell])
+        #expect(worktree.chatSlotsOnStage(views: views) == [agents[0]])
+        worktree.agents[0].providerSessionID = nil
+        #expect(worktree.visibleTerminalSlots(views: views) == [agents[0], agents[1], shell])
+    }
+
     @Test("@spec PERF-1.96: When Mac worktrees present hidden tabs, zoomed-out splits, Chat tabs, or minimized or occluded windows, the application shall exclude hidden and non-terminal slots from visible terminal rendering and suppress minimized or occluded window renderers while keeping unfocused visible splits rendering.")
     func hiddenTabsChatZoomedSplitsAndMinimizedWindowsSuppressRendering() throws {
         // 1. visibleTerminalSlots includes unfocused visible splits, but excludes
@@ -232,16 +259,16 @@ struct KeystrokeVisibilityTests {
         worktree.focusedPaneSlotID = leftFocused
 
         // Both focused and unfocused visible splits are included; hidden tab and closed drawer excluded.
-        #expect(worktree.visibleTerminalSlots == [leftFocused, rightUnfocused])
+        let terminals = AgentViewState(mode: .terminal), chats = AgentViewState(mode: .chat)
+        #expect(worktree.visibleTerminalSlots(views: terminals) == [leftFocused, rightUnfocused])
 
         // Zooming leftFocused hides the unfocused sibling split.
         worktree.splitTree = worktree.splitTree.withZoom(leftFocused)
-        #expect(worktree.visibleTerminalSlots == [leftFocused])
+        #expect(worktree.visibleTerminalSlots(views: terminals) == [leftFocused])
         worktree.splitTree = worktree.splitTree.withZoom(nil)
 
-        // Switching leftFocused to Chat excludes leftFocused while keeping the unfocused terminal split visible.
-        WorkspaceChatSwitch.setView(chat: true, slot: leftFocused, in: &worktree)
-        #expect(worktree.visibleTerminalSlots == [rightUnfocused])
+        // Chat mode excludes leftFocused's agent while keeping the unfocused shell split visible.
+        #expect(worktree.visibleTerminalSlots(views: chats) == [rightUnfocused])
 
         // 2. Minimized and occluded NSWindows suppress SurfaceNSView visibility;
         //    deminiaturize/expose restores it, and display ID syncs on window attach.

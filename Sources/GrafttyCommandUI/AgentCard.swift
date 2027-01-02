@@ -24,7 +24,6 @@ public struct AgentCard: View {
     let milestones: [AgentMilestone]
     let onSelectMilestone: ((AgentMilestone) -> Void)?
     let onHoverMilestone: ((AgentMilestone?) -> Void)?
-    let accessory: AnyView?
     let footer: AnyView?
     /// The agent's id, under which a generated name is remembered.
     let nameKey: String?
@@ -39,8 +38,8 @@ public struct AgentCard: View {
     @Environment(\.colorScheme) private var colorScheme
     private func ink(_ opacity: Double) -> Double { AgentSidebarInk.opacity(opacity, isDark: colorScheme == .dark) }
 
-    /// `decorateBody` wraps the header and body, not the accessory or footer, so
-    /// their controls never compete with the card's click and drag.
+    /// `decorateBody` wraps the header and body, not the footer, so its
+    /// controls never compete with the card's click and drag.
     public init(title: String, agentName: String? = nil, provider: String?, isPrimary: Bool = false,
                 status: AgentTileStatus, role: String?, requestedModel: String? = nil, startedBy: String? = nil,
                 isOnStage: Bool, depth: Int = 0, foreground: Color, background: Color,
@@ -48,7 +47,7 @@ public struct AgentCard: View {
                 milestones: [AgentMilestone] = [],
                 onSelectMilestone: ((AgentMilestone) -> Void)? = nil,
                 onHoverMilestone: ((AgentMilestone?) -> Void)? = nil,
-                accessory: AnyView? = nil, footer: AnyView? = nil,
+                footer: AnyView? = nil,
                 nameKey: String? = nil, hostName: String? = nil, onSuggestName: ((String) -> Void)? = nil,
                 showsOutline: Bool = true) {
         self.showsOutline = showsOutline
@@ -59,7 +58,7 @@ public struct AgentCard: View {
         self.isOnStage = isOnStage; self.depth = depth; self.foreground = foreground; self.background = background
         self.decorateBody = decorateBody
         self.milestones = milestones; self.onSelectMilestone = onSelectMilestone; self.onHoverMilestone = onHoverMilestone
-        self.accessory = accessory; self.footer = footer
+        self.footer = footer
     }
 
     /// The second line under the name: the role, else what a finished agent left.
@@ -103,24 +102,6 @@ public struct AgentCard: View {
         isOnStage && !status.isFinished && milestones.count > 1
     }
 
-    /// The Chat / Terminal switch's size: larger where it is touched.
-    public static var accessoryWidth: CGFloat {
-        #if os(iOS)
-        68
-        #else
-        52
-        #endif
-    }
-    public static var accessoryHeight: CGFloat {
-        #if os(iOS)
-        28
-        #else
-        20
-        #endif
-    }
-    /// The room the name and state leave for the switch (LAYOUT-2.273).
-    static func headerTrailingInset(hasAccessory: Bool) -> CGFloat { hasAccessory ? accessoryWidth + 6 : 0 }
-
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous) }
     /// The runner's name as the card's first line: "Claude", or "Claude · lead" for the worktree's primary agent.
     public static func runnerLabel(provider: String?, isPrimary: Bool) -> String? {
@@ -139,7 +120,6 @@ public struct AgentCard: View {
     public var body: some View {
         VStack(spacing: 0) {
             decorateBody(AnyView(cardHeader))
-                .overlay(alignment: .topTrailing) { if let accessory { accessory.padding(.top, 6).padding(.trailing, 7) } }
             if showsEarlierSteps {
                 AgentMilestoneStepper(milestones: milestones, foreground: foreground, background: background,
                                       onSelect: onSelectMilestone, onHover: onHoverMilestone)
@@ -194,7 +174,7 @@ public struct AgentCard: View {
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         return VStack(alignment: .leading, spacing: 5) {
-            // The runner sits above the name it runs, beside the state and the switch (LAYOUT-2.273).
+            // The runner sits above the name it runs, beside the state (LAYOUT-2.273).
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: 5) {
                     if let runner {
@@ -206,7 +186,6 @@ public struct AgentCard: View {
                     Spacer(minLength: 4)
                     if Self.showsStateWord(status) { state }
                 }
-                .padding(.trailing, Self.headerTrailingInset(hasAccessory: accessory != nil))
                 if runner != nil { name }
             }
             // Keyed by the agent, so a new terminal title does not rename it.
@@ -278,47 +257,6 @@ public extension AgentTileStatus {
         case .working: return "working"
         case nil: return isDimmed ? "asleep" : "idle"
         }
-    }
-}
-
-/// An agent's Chat / Terminal switch on its card: two icons, as wide as the
-/// room the card's name leaves for it (LAYOUT-2.273).
-public struct AgentCardChatSwitch: View {
-    @Binding private var showsChat: Bool
-    private let foreground: Color
-
-    public init(showsChat: Binding<Bool>, foreground: Color) { _showsChat = showsChat; self.foreground = foreground }
-
-    private static var terminalSymbol: String {
-        #if os(iOS)
-        "apple.terminal"
-        #else
-        "terminal"
-        #endif
-    }
-
-    public var body: some View {
-        HStack(spacing: 0) {
-            segment("Chat", symbol: "bubble.left", chat: true)
-            segment("Terminal", symbol: Self.terminalSymbol, chat: false)
-        }
-        .frame(width: AgentCard.accessoryWidth, height: AgentCard.accessoryHeight)
-        .background(foreground.opacity(0.1), in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workspace.chat.switch")
-    }
-
-    private func segment(_ label: String, symbol: String, chat: Bool) -> some View {
-        Button { showsChat = chat } label: {
-            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
-                .foregroundStyle(foreground.opacity(showsChat == chat ? 1 : 0.6))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(foreground.opacity(showsChat == chat ? 0.2 : 0), in: Capsule())
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(showsChat == chat ? .isSelected : [])
     }
 }
 

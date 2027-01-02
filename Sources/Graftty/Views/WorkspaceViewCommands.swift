@@ -1,3 +1,5 @@
+import GrafttyCommandUI
+import GrafttyProtocol
 import SwiftUI
 
 /// One part of the workspace window that the View menu can show or hide.
@@ -32,6 +34,9 @@ extension FocusedValues {
 }
 
 struct WorkspaceViewCommands: View {
+    var views = AgentViewStore.shared
+    let agentViewShortcut: KeyboardShortcut?
+    let focusedAgentHasChat: () -> Bool
     @FocusedValue(\.sidebarToggle) private var sidebar
     @FocusedValue(\.terminalDrawerToggle) private var terminal
     @FocusedValue(\.agentsColumnToggle) private var agents
@@ -48,7 +53,34 @@ struct WorkspaceViewCommands: View {
         }
     }
 
+    struct AgentViewItem: Identifiable {
+        let id: AgentViewMode
+        let title: String
+        let isCurrent: Bool
+        let choose: () -> Void
+    }
+
+    /// Each item sets its mode, so neither can hold the shortcut: a closed menu
+    /// is not updated between presses, and one item cannot go both ways.
+    static func agentViewItems(_ views: AgentViewStore, focusedAgentHasChat: @escaping () -> Bool) -> [AgentViewItem] {
+        [(AgentViewMode.chat, "Show Agents as Chat"), (.terminal, "Show Agents as Terminal")].map { mode, title in
+            AgentViewItem(id: mode, title: title, isCurrent: views.state.mode == mode) {
+                views.setMode(mode, focusedAgentHasChat: focusedAgentHasChat())
+            }
+        }
+    }
+
+    static func agentViewShortcut(besides bridge: GhosttyKeybindBridge) -> KeyboardShortcut? {
+        bridge.switchAgentViewChord.flatMap(KeyboardShortcutFromChord.shortcut(from:))
+    }
+
     var body: some View {
+        ForEach(Self.agentViewItems(views, focusedAgentHasChat: focusedAgentHasChat)) { item in
+            Toggle(item.title, isOn: Binding(get: { item.isCurrent }, set: { _ in item.choose() }))
+        }
+        Button("Switch Chat and Terminal") { views.flip(focusedAgentHasChat: focusedAgentHasChat()) }
+            .keyboardShortcut(agentViewShortcut)
+        Divider()
         ForEach(Self.items(sidebar: sidebar, terminal: terminal, agents: agents)) { item in
             Button(item.title) { item.perform?() }.disabled(item.perform == nil)
         }

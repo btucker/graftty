@@ -49,7 +49,9 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
     let confirmedPreviewFilename: (Host, SidebarWorktreeContext) -> String?
     let reportPopover: (WorktreePanes, SidebarWorktreeContext) -> ReportPopover
     let onOpenAsk: (MobileHomeDecisionItem) -> Void
-    let onOpenTerminalOnly: (MobileHomeDecisionItem) -> Void
+    let onOpenTerminal: (MobileHomeDecisionItem) -> Void
+    /// Opens the agent of the closed sheet, in its terminal or following the mode.
+    let onOpenFromSheet: (MobileHomeDecisionItem, _ inTerminal: Bool) -> Void
     let onExplainAsk: (MobileHomeDecisionItem) -> Void
     let onDismissWorktree: (WorktreePanes) -> Void
     let onOpenWorktree: (WorktreePanes) -> Void
@@ -65,7 +67,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
     @State private var expandedDecision: ExpandedDecision?
     @State private var expandedNoiseProjects: Set<String> = []
     @State private var activeSheet: DecisionSheetTarget?
-    @State private var pendingTerminalOpen: MobileHomeDecisionItem?
+    /// What the sheet opens once it has closed.
+    @State private var pendingOpen: (item: MobileHomeDecisionItem, inTerminal: Bool)?
     @State private var sentOccurrenceKeys: Set<String> = []
     @State private var clockNow: Date = .now
     @State private var heldHub: MobileHomeHub?
@@ -89,7 +92,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         confirmedPreviewFilename: @escaping (Host, SidebarWorktreeContext) -> String?,
         reportPopover: @escaping (WorktreePanes, SidebarWorktreeContext) -> ReportPopover,
         onOpenAsk: @escaping (MobileHomeDecisionItem) -> Void,
-        onOpenTerminalOnly: @escaping (MobileHomeDecisionItem) -> Void,
+        onOpenTerminal: @escaping (MobileHomeDecisionItem) -> Void,
+        onOpenFromSheet: @escaping (MobileHomeDecisionItem, _ inTerminal: Bool) -> Void,
         onExplainAsk: @escaping (MobileHomeDecisionItem) -> Void,
         onDismissWorktree: @escaping (WorktreePanes) -> Void,
         onOpenWorktree: @escaping (WorktreePanes) -> Void,
@@ -113,7 +117,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         self.confirmedPreviewFilename = confirmedPreviewFilename
         self.reportPopover = reportPopover
         self.onOpenAsk = onOpenAsk
-        self.onOpenTerminalOnly = onOpenTerminalOnly
+        self.onOpenTerminal = onOpenTerminal
+        self.onOpenFromSheet = onOpenFromSheet
         self.onExplainAsk = onExplainAsk
         self.onDismissWorktree = onDismissWorktree
         self.onOpenWorktree = onOpenWorktree
@@ -189,9 +194,9 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
             }
         }
         .sheet(item: $activeSheet, onDismiss: {
-            if let pending = pendingTerminalOpen {
-                pendingTerminalOpen = nil
-                onOpenTerminalOnly(pending)
+            if let pending = pendingOpen {
+                pendingOpen = nil
+                onOpenFromSheet(pending.item, pending.inTerminal)
             }
         }) { target in
             if let item = sheetItem, let preview = target.preview {
@@ -214,8 +219,8 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
                         activeSheet = nil
                         showBanner("Snoozed \(item.row.row.displayName)")
                     },
-                    onOpenTerminal: {
-                        pendingTerminalOpen = item
+                    onOpen: { inTerminal in
+                        pendingOpen = (item, inTerminal)
                         activeSheet = nil
                     }
                 )
@@ -629,7 +634,7 @@ struct MobileHomeHubView<PendingCreationContent: View>: View {
         return VStack(alignment: .leading, spacing: 5) {
             rowHeader(item, report: report)
             Button {
-                onOpenAsk(item)
+                onOpenTerminal(item)
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.card.question)
@@ -1309,7 +1314,7 @@ private struct MobileHomeDecisionSheet: View {
     let onClose: () -> Void
     let onAnswered: (String) -> Void
     let onSnooze: (MobileDecisionSnoozeStore.Duration) -> Void
-    let onOpenTerminal: () -> Void
+    let onOpen: (_ inTerminal: Bool) -> Void
 
     var body: some View {
         NavigationStack {
@@ -1330,7 +1335,7 @@ private struct MobileHomeDecisionSheet: View {
                         alreadySent: alreadySent,
                         onAnswered: onAnswered,
                         onSnooze: onSnooze,
-                        onOpen: onOpenTerminal
+                        onOpen: { onOpen(false) }
                     )
                 }
                 .padding(18)
@@ -1343,7 +1348,7 @@ private struct MobileHomeDecisionSheet: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     WorktreePreviewMenu(host: host, worktree: item.row.row.path, theme: .fallback)
-                    Button(action: onOpenTerminal) {
+                    Button { onOpen(true) } label: {
                         Label("Open terminal", systemImage: "terminal")
                     }
                 }

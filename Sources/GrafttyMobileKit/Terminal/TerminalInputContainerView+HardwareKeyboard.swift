@@ -106,6 +106,7 @@ extension TerminalInputContainerView {
                 modifierFlags: command.modifierFlags,
                 perform: { [weak self] in
                     guard let self, self.isCommittedSoftwareInputEligible else { return }
+                    self.onUserInput?()
                     if command.modifierFlags.isEmpty,
                        self.terminalView.handleAgentCompletionText(command.text) { return }
                     self.terminalView.commitAndResetTextContext()
@@ -138,12 +139,15 @@ extension TerminalInputContainerView {
             command.perform()
             return true
         }
-        if terminalView.markedTextRange == nil, historyScrollChords.contains(where: { chord in
+        let scrollsHistory = historyScrollChords.contains { chord in
             UIKeyModifierFlags(chord.modifiers).appCommandModifiers == normalizedModifiers
                 && (historyFunctionKey(usage: event.usage) == chord.key
                     || UIKeyCommandInputFromChord.input(from: chord).map { inputs.contains(canonicalHardwareCommandInput($0)) } == true)
-        }) {
-            onHistoryViewportChange?(true)
+        }
+        if terminalView.markedTextRange == nil, scrollsHistory { onHistoryViewportChange?(true) }
+        let isModifierPress = UIKeyboardHIDUsage(rawValue: Int(event.usage)).map(MobileTerminalInputView.modifierKeys.contains) == true
+        if isCommittedSoftwareInputEligible, !scrollsHistory, !isModifierPress, !normalizedModifiers.contains(.command) {
+            onUserInput?()
         }
         let isShiftModifierPress = event.usage == UInt16(UIKeyboardHIDUsage.keyboardLeftShift.rawValue)
             || event.usage == UInt16(UIKeyboardHIDUsage.keyboardRightShift.rawValue)

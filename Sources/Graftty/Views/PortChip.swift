@@ -24,23 +24,7 @@ struct PortChip: View {
                 NSWorkspace.shared.open(url)
             }
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: Self.iconName(for: binding))
-                    .font(.system(size: 9))
-                    .foregroundColor(theme.foreground.opacity(0.85))
-                Text(Self.label(for: binding))
-                    .font(.system(size: 10.5, weight: .medium, design: .default))
-                    .monospacedDigit()
-                    .foregroundColor(theme.foreground)
-            }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 0)
-            .background(
-                Capsule().fill(theme.foreground.opacity(0.08))
-            )
-            .overlay(
-                Capsule().strokeBorder(theme.foreground.opacity(0.2), lineWidth: 0.5)
-            )
+            PortChipLabel(iconName: Self.iconName(for: binding), text: Self.label(for: binding), theme: theme)
         }
         .buttonStyle(.plain)
         .help(onOpen == nil ? Self.tooltip(for: binding) : "Forward and open remote port \(binding.port)")
@@ -73,5 +57,34 @@ struct PortChip: View {
         case .loopback: return "personalhotspot"
         case .lan:      return "globe"
         }
+    }
+}
+
+/// The capsule a port chip draws, also used for the header's folded chip.
+struct PortChipLabel: View {
+    let iconName: String
+    let text: String?
+    let theme: GhosttyTheme
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: iconName)
+                .font(.system(size: 9))
+                .foregroundColor(theme.foreground.opacity(0.85))
+            if let text {
+                Text(text)
+                    .font(.system(size: 10.5, weight: .medium, design: .default))
+                    .monospacedDigit()
+                    .foregroundColor(theme.foreground)
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 0)
+        .background(
+            Capsule().fill(theme.foreground.opacity(0.08))
+        )
+        .overlay(
+            Capsule().strokeBorder(theme.foreground.opacity(0.2), lineWidth: 0.5)
+        )
     }
 }

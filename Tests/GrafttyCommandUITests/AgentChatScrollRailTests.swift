@@ -333,7 +333,7 @@ struct AgentChatMacScrollRailTests {
         )
         let view = AgentChatView(
             model: model, tabID: "rail-long", agentName: "Codex",
-            connection: connection, theme: .fallback, showTerminal: {}
+            connection: connection, theme: .fallback, showTerminal: { _ in }
         )
         .environment(\.accessibilityEnabled, true)
         .frame(width: 640, height: 520)
@@ -508,7 +508,7 @@ struct AgentChatMacScrollRailTests {
         )
         let view = AgentChatView(
             model: model, tabID: "rail-short", agentName: "Codex",
-            connection: connection, theme: .fallback, showTerminal: {}
+            connection: connection, theme: .fallback, showTerminal: { _ in }
         )
         .frame(width: 600, height: 520)
 
@@ -577,7 +577,7 @@ struct AgentChatMacScrollRailTests {
         )
         let view = AgentChatView(
             model: model, tabID: "rail-empty", agentName: "Codex",
-            connection: connection, theme: .fallback, showTerminal: {}
+            connection: connection, theme: .fallback, showTerminal: { _ in }
         )
         .frame(width: 500, height: 420)
         let host = NSHostingView(rootView: view)
@@ -663,7 +663,7 @@ struct AgentChatMobileScrollRailUITests {
         )
         let root = AgentChatView(
             model: model, tabID: "ios-rail", agentName: "Codex",
-            connection: connection, theme: .fallback, showTerminal: {}
+            connection: connection, theme: .fallback, showTerminal: { _ in }
         )
         .frame(width: 390, height: 620)
         .environment(\.scenePhase, .active)

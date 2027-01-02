@@ -200,6 +200,7 @@ struct GrafttyApp: App {
 
     @MainActor private final class MenuShortcuts: ObservableObject {
         @Published var byAction: [GhosttyAction: KeyboardShortcut] = [:]
+        @Published var agentView: KeyboardShortcut?
         private var refresh: AnyCancellable?
 
         init(_ manager: TerminalManager) {
@@ -207,8 +208,12 @@ struct GrafttyApp: App {
                 .map { NavigationCommandShortcutPolicy.hostShortcutWinners(commands: GrafttyApp.macHostShortcutCommands, bridge: $0) }
                 .removeDuplicates()
                 .assign(to: &$byAction)
+            manager.$keybindBridge
+                .map(WorkspaceViewCommands.agentViewShortcut(besides:))
+                .removeDuplicates()
+                .assign(to: &$agentView)
             // TERM-8.16: SwiftUI must see the new value before its menus update.
-            refresh = $byAction.dropFirst().sink { _ in
+            refresh = $byAction.dropFirst().map { _ in }.merge(with: $agentView.dropFirst().map { _ in }).sink {
                 DispatchQueue.main.async { MenuShortcutRefresh.apply(to: NSApp?.mainMenu) }
             }
         }
@@ -507,7 +512,9 @@ struct GrafttyApp: App {
             }
 
             CommandGroup(after: .toolbar) {
-                WorkspaceViewCommands()
+                WorkspaceViewCommands(agentViewShortcut: menuShortcuts.agentView) {
+                    workspaceWindows.front?.focusedAgentHasChat(in: appState) ?? true
+                }
 
                 Divider()
 
@@ -684,7 +691,7 @@ struct GrafttyApp: App {
             prepareRunningWorktree: { worktree in
                 terminalManager.createSurfaces(
                     for: worktree.splitTree,
-                    slots: worktree.visibleTerminalSlots,
+                    slots: worktree.visibleTerminalSlots(views: AgentViewStore.shared.state),
                     paneSessions: worktree.paneSessions,
                     worktreePath: worktree.path
                 )
@@ -709,11 +716,11 @@ struct GrafttyApp: App {
         // Window activation mirrors that window's selection into AppState.
         appState.selectedWorktreePath = worktree.path
         if worktree.state == .running, let pane = worktree.focusedPaneSlotID,
-           !worktree.showsNonTerminalContent(in: pane) {
+           !worktree.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state) {
             terminalManager.promoteToFirstResponder(pane, when: {
                 guard let current = appState.worktree(forPath: worktree.path) else { return false }
                 return appState.selectedWorktreePath == worktree.path
-                    && current.focusedPaneSlotID == pane && !current.showsNonTerminalContent(in: pane)
+                    && current.focusedPaneSlotID == pane && !current.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state)
             }, onFocused: { terminalManager.setFocus(pane) })
         }
     }
@@ -1202,7 +1209,8 @@ struct GrafttyApp: App {
             appState: $appState,
             statsStore: services.statsStore,
             prStatusStore: services.prStatusStore,
-            remoteBranchStore: services.remoteBranchStore
+            remoteBranchStore: services.remoteBranchStore,
+            terminalManager: tm
         )
         services.worktreeMonitorBridge = bridge
         services.worktreeMonitor.delegate = bridge

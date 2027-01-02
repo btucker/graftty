@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Making room for the Chat and Terminal switch</title>
+<style>
+:root{--page:#eceae5;--ink:#22242a;--soft:#5d606a;--rule:#cfccc4;--bg:#282c34;--fg:#e9ebef;--dim:#a9aeb9;--line:rgba(255,255,255,.14);--mono:"SF Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid #6ea2ff;outline-offset:2px}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 64px}
+h1{font-size:28px;line-height:1.2;letter-spacing:-.015em;margin:0 0 10px;text-wrap:balance}
+h2{font-size:20px;margin:40px 0 4px}p{margin:0 0 10px;max-width:72ch}.soft{color:var(--soft);font-size:15px}
+.pick{position:sticky;top:0;z-index:5;background:var(--page);padding:10px 0;border-bottom:1px solid var(--rule);margin-top:16px}
+.opts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.opts button,.seg button{border:1px solid var(--rule);background:#f7f6f3;border-radius:10px;padding:8px 13px;line-height:1.3;min-height:44px}
+.opts b,.opts small{display:block}.opts small{opacity:.75}
+[aria-pressed=true].o,.seg [aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.seg{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:15px}.seg button{min-height:36px;padding:5px 12px;border-radius:8px}
+.seg span{margin-right:4px}
+#say{margin:18px 0 0;min-height:3em}
+.shelf{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start;margin-top:12px}
+figure{margin:0;max-width:100%;overflow-x:auto}figcaption{font-size:14px;color:var(--soft);margin-bottom:6px;position:sticky;left:0}figcaption b{color:var(--ink)}
+.room{font-variant-numeric:tabular-nums}.bad{color:#a63a1e;font-weight:600}
+.scr{background:var(--bg);color:var(--fg);overflow:hidden;position:relative;border:1px solid #111}
+.scr.p{border-radius:34px 34px 0 0;padding-top:46px}.scr.p::before{content:"9:41";position:absolute;left:32px;top:14px;font-weight:600;font-size:15px}
+.scr.i{border-radius:16px 16px 0 0}.scr.m{border-radius:10px 10px 0 0}
+.hd{display:flex;align-items:center}
+.p .hd{gap:8px;padding:8px 12px 0}.i .hd{gap:8px;padding:8px 16px}.m .hd{gap:8px;padding:6px 12px;font-size:12px}
+.i .hd,.m .hd{background:linear-gradient(90deg,#33404f,#3b3a4d 60%,#4b3b47)}
+.g{display:flex;align-items:center;background:rgba(255,255,255,.11);box-shadow:inset 0 0 0 1px var(--line);border-radius:99px;flex:none}
+.b{width:44px;height:44px;display:grid;place-items:center;flex:none;position:relative}
+.m .g{padding:2px}.m .b{width:30px;height:28px}
+.b svg,.k svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}.m svg{width:15px;height:15px}
+.dot::after{content:"";position:absolute;right:8px;top:8px;width:8px;height:8px;border-radius:50%;background:#5b9bff}
+.m .dot::after{right:2px;top:2px;width:6px;height:6px}
+/* the switch: one target, two icons, the knob marks the mode */
+.k{position:relative;width:72px;height:44px;display:flex;align-items:center;justify-content:space-around;padding:0 4px;flex:none;color:var(--dim)}
+.k i{width:32px;height:34px;display:grid;place-items:center;z-index:1}
+.k::before{content:"";position:absolute;left:4px;top:5px;width:32px;height:34px;border-radius:17px;background:rgba(255,255,255,.27);transition:transform .16s ease-out}
+.k[aria-checked=true]::before{transform:translateX(32px)}
+.k i.on{color:#fff}
+.m .k{width:60px;height:28px;padding:0 2px}.m .k i{width:28px;height:24px}.m .k::before{left:2px;top:2px;width:28px;height:24px}.m .k[aria-checked=true]::before{transform:translateX(28px)}
+.p .nm{flex:1;min-width:0;display:flex;justify-content:center}.p .nm>div{min-width:0;padding:4px 12px;border-radius:99px;background:rgba(255,255,255,.11);box-shadow:inset 0 0 0 1px var(--line);height:44px;text-align:center}
+.t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p .t{font-weight:600;font-size:15px;line-height:20px}.p .t+span{display:block;font-size:11px;line-height:14px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i .nm{flex:1;min-width:0}.i .t{font-weight:600;font-size:17px;line-height:21px}.i .t+span{display:block;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m .nm{flex:0 1 auto;min-width:0;display:flex;gap:4px;color:var(--dim)}.m .t{color:var(--fg)}
+.chip{white-space:nowrap;flex:none}.chip.o{border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:10.5px}
+.sp{flex:1}.pv{display:flex;align-items:center;gap:5px;padding:0 8px;height:28px;white-space:nowrap}
+.bd{padding:16px 16px 18px;height:112px;font-size:14px;display:flex;flex-direction:column;justify-content:flex-end}
+.tm{font:12px/1.55 var(--mono);white-space:pre-wrap}.tm b{color:#7fb1f2;font-weight:400}
+.me,.it{padding:8px 12px;border-radius:14px;max-width:80%}.me{background:#3b6fd1;color:#fff;align-self:flex-end}.it{background:#363a43;align-self:flex-start;margin-top:8px}
+table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--rule)}.wide{overflow-x:auto}
+.gl{display:inline-grid;place-items:center;width:30px;height:26px;background:var(--bg);color:#fff;border-radius:6px;vertical-align:middle}.gl svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:760px){main{padding:20px 12px 48px}.opts{grid-template-columns:1fr 1fr}.pick{position:static}h1{font-size:24px}}
+@media(prefers-reduced-motion:reduce){.k::before{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Making room for the Chat and Terminal switch</h1>
+<p>Headers at true size, with icons only. Tap any switch to flip it. The numbers show how much width is left for the name, measured from the drawing.</p>
+<div class="pick">
+<div class="opts" id="opts" role="group" aria-label="Header layout"></div>
+<div class="seg" role="group" aria-label="What this worktree has open"><span>This worktree has</span><button data-f="0">Nothing to open</button><button data-f="1">A file preview</button><button data-f="2">A preview and a web page</button></div>
+</div>
+<p id="say" aria-live="polite"></p>
+<h2>iPhone</h2>
+<div class="shelf" id="phone"></div>
+<h2>iPad</h2>
+<p class="soft">The narrow one is an iPad mini held upright with the worktree list open.</p>
+<div class="shelf" id="ipad"></div>
+<h2>Mac</h2>
+<div class="shelf" id="mac"></div>
+<h2>What gives way as the header narrows</h2>
+<div class="wide"><table><thead><tr><th></th><th>First</th><th>Then</th><th>Last</th><th>Never hidden</th></tr></thead><tbody>
+<tr><th>iPhone</th><td>Empty Files slot</td><td>Host name</td><td>Agent name shortens</td><td>Back, switch, sidebar</td></tr>
+<tr><th>iPad</th><td>Empty Files slot</td><td>Shell drawer moves into the … menu</td><td>Worktree name shortens</td><td>Switch, sidebar</td></tr>
+<tr><th>Mac</th><td>Preview’s file name</td><td>Project name, then ports fold into one</td><td>Worktree name shortens</td><td>Switch, sidebar</td></tr>
+</tbody></table></div>
+<h2>Two terminal icons on iPad</h2>
+<p>The shell drawer’s button already uses <span class="gl" id="g1"></span>. With icons only, the switch would put the same picture beside it with a different meaning. Layouts 2 and 3 draw the drawer as a bottom panel instead: <span class="gl" id="g2"></span>. The Mac’s drawer bar would match.</p>
+</main>
+<script>
+const P={bubble:'<path d="M2.5 3h11v8H7l-3 2.5V11H2.5z"/>',term:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/>',side:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M10 3v10"/>',drawer:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M2 9.6h12M4.5 11.4h7"/>',doc:'<path d="M4 1.8h5.5L12.5 5v9.2H4zM6 8h4.5M6 11h4.5"/>',globe:'<circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c4 4 4 8.4 0 12.4M8 1.8c-4 4-4 8.4 0 12.4"/>',back:'<path d="M10 3L5 8l5 5"/>',fwd:'<path d="M6 3l5 5-5 5"/>',more:'<path d="M3.5 8h.1M8 8h.1M12.5 8h.1" stroke-width="2.2"/>'};
+const S=n=>`<svg viewBox="0 0 16 16" aria-hidden="true">${P[n]}</svg>`,B=(n,c='')=>`<span class="b ${c}">${S(n)}</span>`,G=x=>`<div class="g">${x}</div>`;
+const O=[
+{n:'Today',s:'One agent at a time',t:'For comparison. The button switches only the agent you’re looking at. Preview keeps its slot on iPhone even with nothing to preview.'},
+{n:'1. One button',s:'Smallest',t:'The same 44 pt button as today, now for every agent. It shows the mode you’d switch to, so it never says which mode you’re in, and nothing suggests it is a lasting setting. The rest of the header stays as it is.'},
+{n:'2. Switch + Files',s:'Suggested',t:'Both icons, with a lit knob on the current mode. The whole thing is one tap target, so it needs 72 pt and not 88. Preview and Browser share one Files button that appears only when there is something to open. Tap for the newest, hold for the rest.'},
+{n:'3. Switch only',s:'Most room for the name',t:'The same switch, and Files moves into the agents sidebar. A blue dot on the sidebar button marks something to open. The header never changes width, but opening a preview again takes one more tap.'}];
+let o=2,f=1,mode='chat';
+function sw(){const c=mode==='chat';if(o<2)return `<button class="b" data-flip aria-label="${o?'Show all agents as':'Show this agent as'} ${c?'Terminal':'Chat'}">${S(c?'term':'bubble')}</button>`;
+ return `<button class="k" data-flip role="switch" aria-checked="${!c}" aria-label="Show all agents in Terminal"><i class="${c?'on':''}">${S('bubble')}</i><i class="${c?'':'on'}">${S('term')}</i></button>`}
+const body=()=>`<div class="bd">${mode==='chat'?'<div class="me">Fuzz the new lexer too.</div><div class="it">Found one crash. Fixing it now.</div>':'<div class="tm">› Fuzz the new lexer too.\n\n● <b>swift run fuzz</b>\n● Found one crash. Fixing it now.</div>'}</div>`;
+const NAME='Tokenizer split',WT='parser-error-messages';
+function files(alwaysPreview){if(o===2)return f?B('doc'):'';if(o===3)return '';return (alwaysPreview||f?B('doc'):'')+(f>1?B('globe'):'')}
+const side=()=>B('side',o===3&&f?'dot':'');
+function phone(w){return `<div class="scr p" style="width:${w}px"><div class="hd">${G(B('back'))}<div class="nm"><div><span class="t">${NAME}</span><span>${WT} · Studio Mac</span></div></div>${G(sw()+files(true)+side())}</div>${body()}</div>`}
+function ipad(w){const nar=w<600;return `<div class="scr i" style="width:${w}px"><div class="hd">${G(B('back')+B('fwd'))}<div class="nm"><span class="t">${WT}</span><span>#1250 · ↑3 ↓1</span></div>${o?G(sw()):''}${G(side()+files(true)+(o>1?(nar?'':B('drawer')):B('term'))+B('more'))}</div>${body()}</div>`}
+function mac(w){const nar=w<560,mid=w<800;const pv=f&&o!==3?(mid||o===2?B('doc'):`<span class="pv">${S('doc')}migration-plan.html</span>`):'';
+ return `<div class="scr m" style="width:${w}px"><div class="hd">${G(B('back')+B('fwd'))}<div class="nm">${nar&&o>1?'':'<span class="chip">graftty /</span>'}<span class="t">${WT}</span></div><span class="chip">● #1250</span>${nar&&o>1?'<span class="chip o">2 ports</span>':'<span class="chip o">:5173</span><span class="chip o">:8080</span>'}<span class="sp"></span>${o?G(sw()):''}${G(pv+side())}</div>${body()}</div>`}
+const fig=(name,h)=>`<figure><figcaption><b>${name}</b> <span class="room"></span></figcaption>${h}</figure>`;
+function draw(){
+ opts.innerHTML=O.map((x,i)=>`<button class="o" data-o="${i}" aria-pressed="${o===i}"><b>${x.n}</b><small>${x.s}</small></button>`).join('');
+ document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.f===f));
+ say.textContent=O[o].t;
+ document.getElementById('phone').innerHTML=fig('375 pt, the smallest',phone(375))+fig('402 pt, most iPhones',phone(402));
+ document.getElementById('ipad').innerHTML=fig('464 pt',ipad(464))+fig('744 pt, list hidden',ipad(744));
+ document.getElementById('mac').innerHTML=fig('480 pt, a small window',mac(480))+fig('640 pt',mac(640))+fig('1000 pt',mac(1000));
+ document.querySelectorAll('figure').forEach(g=>{const t=g.querySelector('.t'),r=g.querySelector('.room'),need=t.scrollWidth,has=Math.round(t.getBoundingClientRect().width);const cut=need>has+1;r.textContent=cut?`Name cut to ${has} of ${need} pt`:'Name fits';r.classList.toggle('bad',cut)});
+}
+const opts=document.getElementById('opts'),say=document.getElementById('say');
+document.getElementById('g1').innerHTML=S('term');document.getElementById('g2').innerHTML=S('drawer');
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.o)o=+b.dataset.o;else if(b.dataset.f)f=+b.dataset.f;else if('flip' in b.dataset){mode=mode==='chat'?'terminal':'chat'}else return;draw()});
+draw();
+</script>
+</body>
+</html>

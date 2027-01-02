@@ -67,6 +67,9 @@ final class TerminalManager: ObservableObject {
     private var remoteViewerPaneSlots: Set<PaneSlotID> = []
     private var hostManagedPaneCommandHandlers:
         [PaneSlotID: (HostManagedPaneCommand) -> Void] = [:]
+    /// The tabs of paired Macs' panes. A local pane's tab comes from its worktree.
+    private var remoteAgentTabs: [PaneSlotID: AgentTabKey] = [:]
+    var agentViews = AgentViewStore.shared
     private(set) var focusedTerminalID: PaneSlotID?
     let worktreeSleepState = WorktreeSleepState()
     var sleepingWorktreePaths: Set<String> { worktreeSleepState.paths }
@@ -1434,8 +1437,24 @@ final class TerminalManager: ObservableObject {
         killZmxSession(for: terminalID, endingProcesses: endingProcesses)
         forgetTrackingState(for: terminalID)
         hostManagedPaneCommandHandlers[terminalID] = nil
+        remoteAgentTabs[terminalID] = nil
         if focusedTerminalID == terminalID {
             focusedTerminalID = nil
+        }
+    }
+
+    func registerAgentTab(_ tab: AgentTabKey, for terminalID: PaneSlotID) {
+        remoteAgentTabs[terminalID] = tab
+    }
+
+    /// The user typed, pasted, dictated or dropped into this pane's terminal.
+    func noteUserInput(in terminalID: PaneSlotID) {
+        // Typing matters only to a visit, and those exist only in Chat mode.
+        guard agentViews.state.mode == .chat else { return }
+        if let tab = remoteAgentTabs[terminalID] {
+            agentViews.typed(in: tab)
+        } else if let path = paneWorktreePaths[terminalID], !remoteViewerPaneSlots.contains(terminalID) {
+            agentViews.typed(in: AgentTabKey(worktreePath: path, slot: terminalID))
         }
     }
 
@@ -1743,6 +1762,21 @@ final class TerminalManager: ObservableObject {
                 for: terminalID,
                 worktreePath: worktreePath
             )
+        }
+    }
+
+    /// Records open panes under their worktree's new path. A pane still waiting
+    /// for its daemon check would start in the old folder, so it starts over.
+    func relocatePanes(of worktree: WorktreeEntry) {
+        let slots = Set(worktree.splitTree.allLeaves)
+        let restoring = surfaceRestores.filter { slots.contains($0.key) }
+        recordPaneSessions(for: worktree.splitTree, paneSessions: worktree.paneSessions, worktreePath: worktree.path)
+        guard !restoring.isEmpty else { return }
+        createSurfaces(for: worktree.splitTree, slots: Set(restoring.keys), paneSessions: worktree.paneSessions,
+                       worktreePath: worktree.path)
+        for (slot, restore) in restoring {
+            surfaceRestores[slot]?.visible = restore.visible
+            surfaceRestores[slot]?.startInBackground = restore.startInBackground
         }
     }
 

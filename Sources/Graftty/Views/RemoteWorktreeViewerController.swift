@@ -71,6 +71,8 @@ protocol RemoteWorktreeViewerSurfaces: AnyObject {
         for terminalID: PaneSlotID,
         handler: @escaping (HostManagedPaneCommand) -> Void
     )
+    /// Names the tab that typing in this terminal belongs to.
+    func registerAgentTab(_ tab: AgentTabKey, for terminalID: PaneSlotID)
     func promoteToFirstResponder(
         _ terminalID: PaneSlotID,
         when shouldFocus: (() -> Bool)?,
@@ -102,6 +104,7 @@ extension RemoteWorktreeViewerModel {
 
 extension RemoteWorktreeViewerSurfaces {
     func terminalStartupGrid() -> DisplayGrid? { nil }
+    func registerAgentTab(_ tab: AgentTabKey, for terminalID: PaneSlotID) {}
 
     func createRemoteSurface(
         terminalID: PaneSlotID,
@@ -163,10 +166,11 @@ final class RemoteWorktreeViewerController: ObservableObject {
     }
 
     private let workspaceDefaults: UserDefaults
+    private let agentViews: AgentViewStore
     private var workspaceLayouts: [WorktreeKey: WorkspaceLayout<String>] = [:]
 
     private func workspaceKey(identity: RemoteMacIdentity, path: String) -> String {
-        "remote.workspace.\(identity.id.value).\(identity.fingerprint.rawBytes.base64EncodedString()).\(path)"
+        "remote.workspace.\(identity.storageKey).\(path)"
     }
 
     func workspaceLayout(identity: RemoteMacIdentity, worktree: WorktreePanes) -> WorkspaceLayout<String> {
@@ -300,7 +304,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         var layout = storedWorkspaceLayout(key) ?? .initial(for: worktree)
         layout.reconcile(with: worktree, preservingSelection: true)
         func showsChat(_ session: String) -> Bool {
-            worktree.chatAgent(session: session) != nil && layout.showsChat(session)
+            worktree.showsChat(identity.agentTab(worktreePath: worktree.path, session: session), views: agentViews.state, in: layout)
         }
         let rootGroupIDs = Set(layout.root?.groupIDs ?? [])
         var visible = Set<String>()
@@ -399,6 +403,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         model: RemoteWorktreeViewerModel,
         surfaces: RemoteWorktreeViewerSurfaces,
         workspaceDefaults: UserDefaults = .standard,
+        agentViews: AgentViewStore? = nil,
         presentError: @escaping @MainActor (String) -> Void = RemoteWorktreeViewerController.presentAlert,
         allowsAppFocus: @escaping @MainActor () -> Bool = { true },
         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
@@ -409,6 +414,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         self.model = model
         self.surfaces = surfaces
         self.workspaceDefaults = workspaceDefaults
+        self.agentViews = agentViews ?? .shared
         self.presentError = presentError
         self.allowsAppFocus = allowsAppFocus
         self.paneMutations = RemotePaneMutationQueue(sleep: sleep)
@@ -705,6 +711,16 @@ final class RemoteWorktreeViewerController: ObservableObject {
             }
         }
         focusRemotePane(terminalID, target: target)
+    }
+
+    /// Follows a pane whose view changed between Chat and its terminal, which
+    /// is nil while Chat shows. The user has not clicked it, so the host hears
+    /// nothing and a pane selection that is still connecting goes on.
+    func moveKeyboard(to session: String, for key: WorktreeKey, terminal: PaneSlotID?) {
+        guard isSelected(key) else { return }
+        selectedRemotePaneSessionName = session
+        pendingRemoteFocusTarget = terminal == nil ? nil : key
+        if let terminal { focusRemotePane(terminal, target: key) }
     }
 
     /// Records app hide/unhide. Returns true when a remote worktree is
@@ -1083,6 +1099,7 @@ final class RemoteWorktreeViewerController: ObservableObject {
         }
         let terminalID = PaneSlotID()
         remoteTerminalSlots[key] = terminalID
+        surfaces.registerAgentTab(identity.agentTab(worktreePath: worktreePath, session: sessionName), for: terminalID)
         surfaces.registerHostManagedPaneCommandHandler(
             for: terminalID
         ) { [weak self] in

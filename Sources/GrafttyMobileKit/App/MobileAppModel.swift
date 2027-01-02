@@ -45,6 +45,16 @@ public final class MobileAppModel {
     public var sidebarNavigation: SidebarNavigationState
     let recentPanes: MobileRecentPanes
     let workspaceStore: MobileWorkspaceStore
+    /// The Chat or Terminal mode and its terminal visits, shared by every window.
+    let agentViews: AgentViewStore
+    /// Names this window in `AgentViewStore.setStage`.
+    private let agentStageOwner = UUID()
+    /// The screen whose agents are on this window's stage.
+    @ObservationIgnored private var stageScreen: UUID?
+    /// The width whose layout the window shows, or nil without a root view.
+    @ObservationIgnored var sizeClass: UserInterfaceSizeClass?
+    /// The notice this window's own change of mode published. Other windows leave it out.
+    private(set) var agentViewNoticeID: UUID?
     public var navigationWindowWidth: Double = 1100
     public var selectedWorktreePath: String?
     public var focusedPaneId: String?
@@ -91,8 +101,9 @@ public final class MobileAppModel {
 
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, agentViews: AgentViewStore? = nil) {
         self.defaults = defaults
+        self.agentViews = agentViews ?? .shared
         recentPanes = MobileRecentPanes(defaults: defaults)
         workspaceStore = MobileWorkspaceStore(defaults: defaults)
         sidebarNavigation = SidebarNavigationState(prefix: "sidebar.mobile", defaults: defaults, collapsed: true)
@@ -111,6 +122,78 @@ public final class MobileAppModel {
         self.sidebarWidth = savedWidth > 0 ? savedWidth : 320
 
         self.theme = .fallback
+    }
+
+    /// The selected worktree while its stage is on screen, rather than its
+    /// creation progress or the notice that its folder is gone.
+    private var stagedWorktree: (hostID: UUID, worktree: WorktreePanes)? {
+        guard let hostID = selectedHostId, let path = selectedWorktreePath,
+              let worktree = latestWorktrees.first(where: { $0.path == path }), worktree.showsStage else { return nil }
+        return (hostID, worktree)
+    }
+
+    /// The agents and shells this window's stage shows.
+    var tabsOnStage: Set<AgentTabKey> {
+        guard let (hostID, worktree) = stagedWorktree else { return [] }
+        let layout = workspaceStore.layout(hostID: hostID, worktree: worktree)
+        return Set(layout.sessions.filter(layout.isOnStage).map {
+            AgentTabKey(hostID: hostID, worktreePath: worktree.path, session: $0)
+        })
+    }
+
+    func putOnStage(_ tabs: Set<AgentTabKey>, by screen: UUID) {
+        stageScreen = screen
+        agentViews.setStage(tabs, owner: agentStageOwner)
+    }
+
+    /// Does nothing once another screen has put its agents on stage, or while the
+    /// layout for the window's new width has yet to: a screen's removal can be
+    /// reported before or after the next one appears.
+    func leaveStage(_ screen: UUID, of layout: UserInterfaceSizeClass) {
+        if stageScreen == screen, sizeClass == nil || sizeClass == layout { clearStage() }
+    }
+
+    func clearStage() {
+        stageScreen = nil
+        agentViews.setStage([], owner: agentStageOwner)
+    }
+
+    func closeStage() {
+        stageScreen = nil
+        agentViews.setStage(nil, owner: agentStageOwner)
+    }
+
+    /// Starts a visit to the terminal of an agent this window is about to open,
+    /// so that the agent never shows its Chat first.
+    func visitTerminal(_ session: String, hostID: UUID, worktree: WorktreePanes, reason: AgentTerminalVisit.Reason) {
+        agentViews.visit(.init(hostID: hostID, worktreePath: worktree.path, session: session),
+                         reason: reason, needsInput: reason == .prompt, opening: agentStageOwner)
+    }
+
+    /// Changes the mode for every agent. Selecting a pane would also clear its
+    /// notifications, so this selects nothing.
+    func flipAgentView() {
+        agentViews.flip(focusedAgentHasChat: focusedAgentHasChat)
+        agentViewNoticeID = agentViews.notice?.id
+    }
+
+    /// A page with nothing in focus counts as having Chat, so the notice does
+    /// not speak of an agent that is not there.
+    private var focusedAgentHasChat: Bool {
+        guard let (hostID, worktree) = stagedWorktree, let session = focusedPaneId else { return true }
+        return worktree.offersChat(session, in: workspaceStore.layout(hostID: hostID, worktree: worktree))
+    }
+
+    /// Every window shares the mode, but only the one that changed it says so.
+    /// True with no notice, so the next one can fade in.
+    var showsAgentViewNotice: Bool { agentViews.notice.map { $0.id == agentViewNoticeID } ?? true }
+
+    /// Whether choosing the pane should give its terminal the keyboard. An
+    /// agent showing Chat has no terminal on screen.
+    func showsTerminal(_ session: String?, hostID: UUID?, worktree: WorktreePanes) -> Bool {
+        guard let session, let hostID else { return true }
+        return !worktree.showsChat(.init(hostID: hostID, worktreePath: worktree.path, session: session),
+                                   views: agentViews.state, in: workspaceStore.layout(hostID: hostID, worktree: worktree))
     }
 
     public func requestActiveTerminal() {

@@ -8,11 +8,15 @@ enum MobileGhosttyCommandSemantic: Sendable, Hashable {
     case ghostty(GhosttyAction)
     /// Moves between worktrees that need attention.
     case navigateWorktree(forward: Bool)
+    case switchAgentView
     case worktreeArrow(WorktreeArrowCommand)
 }
 
 struct MobileGhosttyCommandContext {
     let keybindingSet: MobileGhosttyKeybindingSet
+    /// An iPhone session has no panes or worktree list beside it, so it offers
+    /// only the change of Chat and Terminal, and no menu lists that.
+    var isPhoneSession = false
     let perform: (MobileGhosttyCommandSemantic) -> Void
     let isEnabled: (GhosttyAction) -> Bool
 }
@@ -45,6 +49,8 @@ private extension MobileGhosttyCommandSemantic {
             return action.rawValue
         case let .navigateWorktree(forward):
             return forward ? "next_worktree" : "previous_worktree"
+        case .switchAgentView:
+            return "switch_agent_view"
         case let .worktreeArrow(command):
             return "worktree_" + command.rawValue
         }
@@ -91,7 +97,7 @@ struct MobileGhosttyCommandButtons: View {
     }
 
     static func unlistedCommands(for context: MobileGhosttyCommandContext) -> [MobileGhosttyCommandDescriptor] {
-        let listed = Set(listedCommands(for: context).map(\.id))
+        let listed = context.isPhoneSession ? [] : Set(listedCommands(for: context).map(\.id))
         return renderableCommands(for: context).filter { !listed.contains($0.id) }
     }
 
@@ -127,6 +133,12 @@ struct MobileGhosttyCommandButtons: View {
     private static func commandCandidates(
         for context: MobileGhosttyCommandContext
     ) -> [MobileGhosttyCommandCandidate] {
+        // One command whatever the mode is, so a second quick press still
+        // finds it.
+        let switchAgentView = context.keybindingSet.bridge.switchAgentViewChord.flatMap {
+            commandCandidate(semantic: .switchAgentView, label: "Switch Chat and Terminal", chord: $0, source: .fixedPane)
+        }
+        if context.isPhoneSession { return switchAgentView.map { [$0.value] } ?? [] }
         let arrowCandidates = WorktreeArrowCommand.allCases.map {
             commandCandidate(semantic: .worktreeArrow($0), label: $0.label, chord: $0.chord, source: .fixedWorktree)
         }
@@ -155,6 +167,7 @@ struct MobileGhosttyCommandButtons: View {
                 chord: GrafttyNavigationShortcuts.previousPane,
                 source: .fixedPane
             ),
+            switchAgentView,
         ]).compactMap { $0 }
 
         let hostCandidates: [GrafttyNavigationShortcuts.SourcedCandidate<MobileGhosttyCommandCandidate>]

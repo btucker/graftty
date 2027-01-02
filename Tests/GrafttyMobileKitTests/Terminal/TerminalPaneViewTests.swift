@@ -294,6 +294,92 @@ struct TerminalPaneViewTests {
         #expect(view.offset(from: view.beginningOfDocument, to: view.endOfDocument) == 0)
     }
 
+    #if !targetEnvironment(macCatalyst)
+    /// Text dragged from another app and dropped on the terminal.
+    private final class TextDrop: NSObject, UIDropSession {
+        let items: [UIDragItem]
+        let progress = Progress()
+        var progressIndicatorStyle = UIDropSessionProgressIndicatorStyle.none
+        let localDragSession: (any UIDragSession)? = nil
+        let allowsMoveOperation = false
+        let isRestrictedToDraggingApplication = false
+        private let text: String
+        init(_ text: String) {
+            self.text = text
+            items = [UIDragItem(itemProvider: NSItemProvider(object: text as NSString))]
+        }
+        func location(in view: UIView) -> CGPoint { .zero }
+        func hasItemsConforming(toTypeIdentifiers identifiers: [String]) -> Bool {
+            items.contains { item in identifiers.contains { item.itemProvider.hasItemConformingToTypeIdentifier($0) } }
+        }
+        func canLoadObjects(ofClass type: any NSItemProviderReading.Type) -> Bool { type == NSString.self }
+        func loadObjects(ofClass _: any NSItemProviderReading.Type, completion: @escaping ([any NSItemProviderReading]) -> Void) -> Progress {
+            completion([text as NSString])
+            return progress
+        }
+    }
+
+    @Test("@spec AGENT-6.500: When the user types, dictates, pastes or drops into a terminal on iPad, the application shall report that the user typed there, and shall report nothing for text the application inserts, a Command shortcut, scrolling, a modifier alone, a terminal that takes no keys, or a paste or drop that is empty, refused or lands in a terminal another device controls.")
+    func reportsWhatTheUserPutsIn() async throws {
+        let harness = try await TouchSelectionHarness()
+        defer { harness.tearDown() }
+        let container = harness.container
+        let view = container.terminalView
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+        container.isTerminalOwner = true
+        let completion = AgentCompletionModel()
+        container.agentCompletion = completion
+        var typed = 0
+        container.onUserInput = { typed += 1 }
+        func reports(_ name: String, _ expected: Bool, _ action: () -> Void) {
+            typed = 0
+            action()
+            #expect((typed > 0) == expected, "\(name)")
+        }
+        func press(_ usage: UIKeyboardHIDUsage, _ characters: String = "", _ modifiers: UIKeyModifierFlags = []) {
+            _ = container.terminalView(view, handleHardwareKey: .init(usage: UInt16(usage.rawValue), characters: characters,
+                                                                      charactersIgnoringModifiers: characters, modifierFlags: modifiers))
+        }
+        reports("on-screen keyboard", true) { view.insertText("a") }
+        reports("dictation in progress", true) { view.setMarkedText("hello", selectedRange: .init(location: 5, length: 0)) }
+        reports("the input system clearing its mark", false) { view.setMarkedText("", selectedRange: .init()) }
+        reports("delete", true) { view.deleteBackward() }
+        reports("autocorrection", true) {
+            view.insertText("teh")
+            typed = 0
+            if let range = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) { view.replace(range, withText: "the") }
+        }
+        reports("hardware letter", true) { press(.keyboardA, "a") }
+        reports("hardware arrow", true) { press(.keyboardUpArrow) }
+        reports("modifier alone", false) { press(.keyboardLeftShift, "", .shift) }
+        reports("Command shortcut", false) { press(.keyboardC, "c", .command) }
+        reports("hardware Return command", true) { container.performHardwareKeyboardCommandForTesting(input: "\r", modifierFlags: []) }
+        func drop(_ text: String) { view.dropInteraction(UIDropInteraction(delegate: view), performDrop: TextDrop(text)) }
+        for sent in [true, false] {
+            container.onPasteRequested = { sent }
+            container.onFilesPasted = { _ in sent }
+            reports("menu paste, sent \(sent)", sent) { container.performPasteForTesting() }
+            reports("files, sent \(sent)", sent) { view.onStagedFiles?([URL(fileURLWithPath: "/tmp/report.pdf")]) }
+            view.pasteboardHasImages = { true }
+            reports("pasted image, sent \(sent)", sent) { view.paste(nil) }
+            view.pasteboardHasImages = { false }
+        }
+        reports("dropped text", true) { drop("dropped") }
+        // Paste protection holds back several lines, which would run as commands.
+        reports("a drop that is held back", false) { drop("one\ntwo") }
+        container.isTerminalOwner = false
+        reports("drop into another device's terminal", false) { drop("dropped") }
+        container.isTerminalOwner = true
+        reports("an empty drop", false) { drop("") }
+        reports("completion the app inserts", false) { completion.onInsertText?("@agent") }
+        container.committedSoftwareInput = nil
+        reports("a terminal that takes no keys", false) {
+            view.insertText("a")
+            press(.keyboardA, "a")
+        }
+    }
+    #endif
+
     @Test("Menu paste clears dictation context before inserting remote text")
     func menuPasteEndsDictationContext() {
         let container = TerminalInputContainerView(frame: .zero)
@@ -303,6 +389,7 @@ struct TerminalPaneViewTests {
         var contextLengthAtPaste: Int?
         container.onPasteRequested = {
             contextLengthAtPaste = view.offset(from: view.beginningOfDocument, to: view.endOfDocument)
+            return true
         }
         container.performPasteForTesting()
         #expect(contextLengthAtPaste == 0)
@@ -317,6 +404,7 @@ struct TerminalPaneViewTests {
         var contextLengthAtPaste: [Int] = []
         container.onPasteRequested = {
             contextLengthAtPaste.append(view.offset(from: view.beginningOfDocument, to: view.endOfDocument))
+            return true
         }
         view.pasteboardHasImages = { true }
         view.paste(nil)
@@ -332,7 +420,7 @@ struct TerminalPaneViewTests {
         let container = TerminalInputContainerView(frame: .zero)
         let handler = try #require(container.terminalView.onStagedFiles)
         var received: [[URL]] = []
-        container.onFilesPasted = { received.append($0) }
+        container.onFilesPasted = { received.append($0); return true }
         let url = URL(fileURLWithPath: "/tmp/report.pdf")
         handler([url])
         #expect(received == [[url]])
@@ -1758,6 +1846,35 @@ struct TerminalPaneViewTests {
         #expect(!container.terminalView.isFirstResponder)
     }
 
+    @Test("@spec IPAD-2.37: When a page that shows a terminal comes back to its window, the application shall return the terminal and its controls to that page, even if another page took them meanwhile.")
+    func aReturningPageTakesItsTerminalBack() async throws {
+        let container = TerminalInputContainerView()
+        func page(_ session: InMemoryTerminalSession) -> UIViewController {
+            UIHostingController(rootView: TerminalPaneView(session: session, controller: TerminalController(), retainedContainer: container))
+        }
+        let sessions = (0..<2).map { _ in InMemoryTerminalSession(write: { _ in }, resize: { _ in }) }
+        let pages = sessions.map(page)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        var claims: [UUID?] = []
+        for index in [0, 1, 0] {
+            window.rootViewController = pages[index]
+            window.layoutIfNeeded()
+            #expect(container.isDescendant(of: pages[index].view) && container.bounds.width == 320)
+            #expect(Bool(container.scrollbackSession === sessions[index]))
+            claims.append(container.controlAttachmentID)
+        }
+        #expect(claims[0] != nil && claims[0] != claims[1] && claims[0] == claims[2])
+
+        // A page that keeps its terminal off screen can still lose the controls.
+        window.rootViewController = nil
+        container.controlAttachmentID = nil
+        window.rootViewController = pages[0]
+        window.layoutIfNeeded()
+        #expect(container.controlAttachmentID == claims[0])
+    }
+
     @Test("""
 @spec IPAD-8.9: When a terminal pane remounts with zero pending focus requests (all prior requests already honored and consumed), the application shall not call becomeFirstResponder, so a keyboard the user dismissed is not re-summoned by idle-snapshot swaps or other view recreations.
 """)
@@ -1796,7 +1913,7 @@ struct TerminalPaneViewTests {
         window.makeKeyAndVisible()
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
         var didRequestPaste = false
-        container.onPasteRequested = { didRequestPaste = true }
+        container.onPasteRequested = { didRequestPaste = true; return true }
 
         let animator = DeferredEditMenuAnimator()
         container.dismissLongPressMenuForTesting(animator: animator)
@@ -1826,7 +1943,7 @@ struct TerminalPaneViewTests {
         window.makeKeyAndVisible()
         container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
         var didRequestPaste = false
-        container.onPasteRequested = { didRequestPaste = true }
+        container.onPasteRequested = { didRequestPaste = true; return true }
 
         let animator = DeferredEditMenuAnimator()
         container.dismissLongPressMenuForTesting(animator: animator)

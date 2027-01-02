@@ -352,10 +352,14 @@ public final class MultiHostFeed {
             ?? hosts.first { $0.remoteDeviceID == project.owner?.deviceID }
     }
 
+    /// Records or replaces the requests sent through `provider(for:)`.
+    @ObservationIgnored var providerForTesting: (@MainActor (Host) -> RemoteConnectionProvider)?
+
     /// Requests through this need the host, so by default they wake it. That
     /// has to skip the cooldown: this feed's quiet dials fail while a host sleeps.
     /// Background reads of a host that's already live pass `.never`.
     public func provider(for host: Host, wake: RemoteConnectionCoordinator.WakePolicy = .now) -> RemoteConnectionProvider {
+        if let providerForTesting { return providerForTesting(host) }
         if let coordinator { return makeRemoteConnectionProvider(coordinator: coordinator, host: host, sessionName: "worktree-management", wake: wake) }
         return { nil }
     }

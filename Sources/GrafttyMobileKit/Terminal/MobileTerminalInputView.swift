@@ -12,6 +12,8 @@ import UIKit
 /// previously committed hypotheses. Ghostty still renders and sends input.
 final class MobileTerminalInputView: UITerminalView {
     var onHistoryScroll: (() -> Void)?
+    /// The user typed, dictated or pasted here. Text the app inserts does not count.
+    var onUserInput: (() -> Void)?
     /// Builds the edit menu shown while text is selected. Nil keeps the
     /// terminal library's default Copy, Paste and Select All.
     var selectionMenuItems: ((TerminalTouchSelectionMenuContext) -> [UIMenuElement])?
@@ -140,6 +142,7 @@ final class MobileTerminalInputView: UITerminalView {
 
     override func insertText(_ text: String) {
         guard isKeyboardInputEnabled else { return }
+        onUserInput?()
         if suppressCompletionSoftwareCallback {
             suppressCompletionSoftwareCallback = false
             // Let Ghostty clear its own hardwareKeyHandled suppression too.
@@ -159,6 +162,8 @@ final class MobileTerminalInputView: UITerminalView {
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         guard isKeyboardInputEnabled else { return }
+        // The input system also clears an empty mark, with no one typing.
+        if markedText?.isEmpty == false { onUserInput?() }
         agentCompletion?.invalidateBoundary()
         #if !targetEnvironment(macCatalyst)
         if hasActiveStickyModifiers {
@@ -176,6 +181,7 @@ final class MobileTerminalInputView: UITerminalView {
 
     override func deleteBackward() {
         guard isKeyboardInputEnabled else { return }
+        onUserInput?()
         if suppressCompletionSoftwareCallback {
             suppressCompletionSoftwareCallback = false
             withSystemEdit { super.deleteBackward() }
@@ -210,6 +216,7 @@ final class MobileTerminalInputView: UITerminalView {
     override func replace(_ range: UITextRange, withText text: String) {
         guard isKeyboardInputEnabled, let range = range as? MobileTerminalTextRange,
               textContext.contains(range.range) else { return }
+        onUserInput?()
         agentCompletion?.invalidateBoundary()
         #if !targetEnvironment(macCatalyst)
         if hasActiveStickyModifiers {
@@ -389,7 +396,7 @@ final class MobileTerminalInputView: UITerminalView {
         }
     }
 
-    private static let modifierKeys: Set<UIKeyboardHIDUsage> = [
+    static let modifierKeys: Set<UIKeyboardHIDUsage> = [
         .keyboardLeftShift, .keyboardRightShift, .keyboardLeftControl, .keyboardRightControl,
         .keyboardLeftAlt, .keyboardRightAlt, .keyboardLeftGUI, .keyboardRightGUI, .keyboardCapsLock,
     ]

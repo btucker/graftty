@@ -256,6 +256,7 @@ enum PaneCommands {
     static func reassignPaneByPWD(
         appState: Binding<AppState>,
         terminalManager: TerminalManager,
+        views: AgentViewState,
         terminalID: PaneSlotID,
         newPWD: String
     ) {
@@ -407,8 +408,16 @@ enum PaneCommands {
         )
         if follow {
             appState.wrappedValue.selectedWorktreePath = targetPath
-            terminalManager.setFocus(terminalID)
+            focusTerminal(terminalID, in: appState.wrappedValue.repos[targetRepoIdx].worktrees[targetWorktreeIdx],
+                          views: views, terminalManager: terminalManager)
         }
+    }
+
+    /// Gives the pane's terminal the focus, or no terminal when the pane shows Chat or a finished page over it.
+    private static func focusTerminal(_ slot: PaneSlotID, in worktree: WorktreeEntry, views: AgentViewState,
+                                      terminalManager: TerminalManager) {
+        if worktree.showsNonTerminalContent(in: slot, views: views) { terminalManager.clearFocus() }
+        else { terminalManager.setFocus(slot) }
     }
 
     /// Static navigate used by the `onGotoSplit` callback (triggered from
@@ -446,8 +455,7 @@ enum PaneCommands {
                 }
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID = nextID
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].workspaceLayout?.select(nextID)
-                if wt.showsNonTerminalContent(in: nextID) { terminalManager.clearFocus() }
-                else { terminalManager.setFocus(nextID) }
+                focusTerminal(nextID, in: wt, views: AgentViewStore.shared.state, terminalManager: terminalManager)
                 return
             }
         }
@@ -484,8 +492,7 @@ enum PaneCommands {
                 }
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].focusedPaneSlotID = nextID
                 appState.wrappedValue.repos[repoIdx].worktrees[wtIdx].workspaceLayout?.select(nextID)
-                if wt.showsNonTerminalContent(in: nextID) { terminalManager.clearFocus() }
-                else { terminalManager.setFocus(nextID) }
+                focusTerminal(nextID, in: wt, views: AgentViewStore.shared.state, terminalManager: terminalManager)
                 return
             }
         }
@@ -597,7 +604,7 @@ enum PaneCommands {
             for wi in appState.wrappedValue.repos[ri].worktrees.indices {
                 guard appState.wrappedValue.repos[ri].worktrees[wi].dismissCompletedTab(targetID) else { continue }
                 let worktree = appState.wrappedValue.repos[ri].worktrees[wi]
-                if let next = worktree.presentationPane, !worktree.showsNonTerminalContent(in: next), worktree.splitTree.containsLeaf(next) {
+                if let next = worktree.presentationPane, !worktree.showsNonTerminalContent(in: next, views: AgentViewStore.shared.state), worktree.splitTree.containsLeaf(next) {
                     appState.wrappedValue.repos[ri].worktrees[wi].focusedPaneSlotID = next
                     terminalManager.setFocus(next)
                 } else { terminalManager.clearFocus() }
@@ -720,7 +727,8 @@ enum PaneCommands {
                     if activateReplacement,
                        let newFocus,
                        newFocus != previousFocus {
-                        terminalManager.setFocus(newFocus)
+                        focusTerminal(newFocus, in: appState.wrappedValue.repos[repoIdx].worktrees[wtIdx],
+                                      views: AgentViewStore.shared.state, terminalManager: terminalManager)
                     }
                 }
                 // Closing a non-primary pane preserves startup ownership.

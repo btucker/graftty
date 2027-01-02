@@ -48,6 +48,7 @@ extension SurfaceNSView: NSTextInputClient {
         // execute a shell command; control bytes must not act as terminal keys.
         let text = Self.singleLineNativeText(committed)
         guard !text.isEmpty, let surface else { return }
+        userInputNotifier?()
         if agentCompletion.handleText(text) { return }
         if deferUserInputUntilOwned?(true, { [weak self] owned in
             guard owned, let self, self.canReceiveNativeText, let surface = self.surface else { return }

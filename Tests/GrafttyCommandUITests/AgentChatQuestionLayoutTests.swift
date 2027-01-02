@@ -111,7 +111,7 @@ struct AgentChatQuestionLayoutTests {
     }
 
     private func withChat(
-        _ snapshot: AgentChatSnapshot, size: CGSize, showTerminal: (() -> Void)? = {},
+        _ snapshot: AgentChatSnapshot, size: CGSize, showTerminal: ((AgentTerminalVisit.Reason) -> Void)? = { _ in },
         onAnswer: @escaping @MainActor (AgentChatDecision) -> Void = { _ in },
         _ body: @MainActor (Chat) async throws -> Void
     ) async throws {
@@ -239,7 +239,7 @@ struct AgentChatQuestionLayoutTests {
         @State private var bannerHeight: CGFloat = 0
         var body: some View {
             AnyView(VStack(spacing: 0) {
-                AnyView(AgentChatView(model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: {}))
+                AnyView(AgentChatView(model: model, tabID: "question", agentName: "Claude", connection: connection, theme: .fallback, showTerminal: { _ in }))
                     .padding(.top, bannerHeight)
                     .overlay(alignment: .top) {
                         if pane.banner {
@@ -330,6 +330,25 @@ struct AgentChatQuestionLayoutTests {
             let composer = try #require(chat.views(AgentChatPasteTextView.Editor.self).first)
             #expect(send.minY >= composer.convert(composer.bounds, to: nil).maxY)
             #expect(composer.convert(composer.bounds, to: nil).minY >= 0)
+        }
+    }
+
+    @Test("@spec AGENT-6.548: While Chat shows one question and has room for some of the conversation but not for both in full, the application shall give the question all but the last lines of the conversation.")
+    func aQuestionTakesAllButTheLastLines() async throws {
+        // What a large iPhone leaves above its keyboard.
+        try await withChat(Self.conversation(), size: CGSize(width: 420, height: 470)) { chat in
+            chat.updates.yield(.init(sequence: 1, event: .requestOpened(Self.request)))
+            chat.updates.yield(.init(sequence: 2, event: .turnState(.waitingOnRequest)))
+            await chat.wait { chat.showsQuestion }
+            try await chat.settle(for: .milliseconds(700))
+            let fields = chat.views(NSTextField.self).filter(\.isEditable)
+            let field: NSView = try #require(fields.first)
+            let scrollViews = sequence(first: field, next: \.superview).compactMap { $0 as? NSScrollView }
+            let choices = try #require(scrollViews.last)
+            #expect(choices.documentVisibleRect.height >= 190, "The choices have \(choices.documentVisibleRect.height) points")
+            let conversation = try #require(chat.transcript).documentVisibleRect.height
+            #expect(conversation >= 80, "The conversation has \(conversation) points")
+            #expect(chat.distanceFromLatest < 60)
         }
     }
 

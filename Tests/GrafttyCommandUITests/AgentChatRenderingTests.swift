@@ -114,7 +114,7 @@ struct AgentChatRenderingTests {
                 let connection = AgentChatConnection(open: { .attached(snapshot, updates) },
                     submit: { _ in .accepted }, answer: { _, _, _ in true })
                 let view = AgentChatView(model: model, tabID: "preview", agentName: "Codex",
-                    connection: connection, theme: theme, showTerminal: {})
+                    connection: connection, theme: theme, showTerminal: { _ in })
                     .environment(\.accessibilityEnabled, true)
                     .frame(width: width, height: 850)
                 let host = NSHostingView(rootView: view)

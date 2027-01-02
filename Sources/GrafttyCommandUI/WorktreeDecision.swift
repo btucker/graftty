@@ -253,7 +253,7 @@ package struct WorktreeDecisionView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close decision")
-                .help("Close and show terminal")
+                .help("Close")
                 .accessibilityIdentifier("worktree.decision.hide")
             }
             .padding(.horizontal, 20).padding(.vertical, 12)

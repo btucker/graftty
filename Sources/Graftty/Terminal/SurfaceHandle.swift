@@ -348,6 +348,9 @@ final class SurfaceHandle {
         self.view = surfaceView
         surfaceView.terminalID = terminalID
         surfaceView.terminalManager = terminalManager
+        surfaceView.userInputNotifier = { [weak terminalManager] in
+            MainActor.assumeIsolated { terminalManager?.noteUserInput(in: terminalID) }
+        }
         surfaceView.historyScrollChords = { [weak terminalManager] in
             MainActor.assumeIsolated { terminalManager?.cachedHistoryScrollChords ?? [] }
         }
@@ -1268,6 +1271,10 @@ final class SurfaceNSView: NSView {
     var windowVisibilityChanged: ((Bool) -> Void)?
     var visibleForInputNotifier: (() -> Void)?
     var userInteractionNotifier: (() -> Void)?
+    /// Fired for text and keys the user sends to this terminal, and never for
+    /// text the application sends, so an agent's terminal stays in place only
+    /// for someone typing in it (AGENT-6.483).
+    var userInputNotifier: (() -> Void)?
     var historyScrollChords: () -> [ShortcutChord] = { [] }
     var historyScrollNotifier: (() -> Void)?
     var takeDisplayControlNotifier: (() -> Bool)?
@@ -1726,6 +1733,7 @@ final class SurfaceNSView: NSView {
             surfaceOperations.interpretComposition(self, event)
             return
         }
+        noteUserInput(for: event)
         if handleAgentCompletionKey(event) { return }
         if let remoteImagePaste, !isReadonly, !event.isARepeat, event.modifierFlags.contains(.control),
            GhosttyTriggerAdapter.chord(from: event) == ShortcutChord(key: "v", modifiers: .control),
@@ -1740,6 +1748,13 @@ final class SurfaceNSView: NSView {
            }) == true { return }
         reclaimDisplayControlForUserInputIfNeeded(event)
         dispatchTerminalKeyDown(event)
+    }
+
+    /// A shortcut, or a chord that only scrolls the history, types nothing.
+    private func noteUserInput(for event: NSEvent) {
+        guard !isReadonly, !event.modifierFlags.contains(.command),
+              GhosttyTriggerAdapter.chord(from: event).map(historyScrollChords().contains) != true else { return }
+        userInputNotifier?()
     }
 
     private func dispatchTerminalKeyDown(_ event: NSEvent, deferred: Bool = false) {
@@ -2117,6 +2132,7 @@ final class SurfaceNSView: NSView {
         else { return false }
         agentCompletion.invalidateBoundary()
         markVisibleForLayout()
+        userInputNotifier?()
         handle.typeText(FileDropFormatter.format(paths: urls.map(\.path)))
         return true
     }

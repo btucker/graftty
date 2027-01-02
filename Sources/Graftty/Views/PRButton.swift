@@ -59,6 +59,7 @@ struct PRButton: View {
                 .stroke(theme.foreground.opacity(0.12), lineWidth: compact ? 0 : 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 4))
+        .accessibilityElement(children: .ignore)
         .help(Text(verbatim: "#\(info.number) · \(info.title)\n\(accessibilityChecks)\(terminalSuffix)\(conflictDescription)"))
         .accessibilityLabel(
             Text(verbatim: "Pull request \(info.number), \(accessibilityChecks)\(terminalSuffix)\(conflictDescription), \(info.title). Click to open in browser.")
@@ -66,8 +67,7 @@ struct PRButton: View {
         .contentShape(Rectangle())
         .onTapGesture { NSWorkspace.shared.open(info.url) }
         .contextMenu {
-            Button("Refresh now") { onRefresh() }
-            Button("Copy URL") { Pasteboard.copy(info.url.absoluteString) }
+            PRMenuItems(info: info, onRefresh: onRefresh)
         }
     }
 
@@ -103,5 +103,17 @@ struct PRButton: View {
         case .pending: return "CI running"
         case .none:    return "no CI checks"
         }
+    }
+}
+
+/// What a pull request offers in a menu, on its button and in the header's folded chip.
+struct PRMenuItems: View {
+    let info: PRInfo
+    let onRefresh: () -> Void
+    var copy: (String) -> Void = Pasteboard.copy
+
+    var body: some View {
+        Button("Refresh now") { onRefresh() }
+        Button("Copy URL") { copy(info.url.absoluteString) }
     }
 }

@@ -106,6 +106,14 @@ public struct IPadRootLayout: View {
                             },
                             navigation: appState.sidebarNavigation,
                             navigationWindowWidth: appState.navigationWindowWidth,
+                            onShowTerminal: { host, worktree, leaf, reason in
+                                adoptHost(host)
+                                appState.visitTerminal(leaf.sessionName, hostID: host.id, worktree: worktree, reason: reason)
+                                // The stage must hold the agent from its first report.
+                                appState.workspaceStore.stage(leaf.sessionName, hostID: host.id, worktree: worktree)
+                                selectWorktree(worktree)
+                                selectPane(leaf)
+                            },
                             onShowHosts: { showsHosts = true },
                             session: appState.worktreeList,
                             stepController: stepController
@@ -187,6 +195,7 @@ public struct IPadRootLayout: View {
         ), when: !hostStore.hosts.isEmpty && appState.columnVisibility == .all)
         .focusedSceneValue(\.mobileGhosttyCommandContext, ghosttyCommandContext)
         .background { MobileUnlistedCommandShortcuts(context: ghosttyCommandContext) }
+        .modifier(AgentStage(window: appState, tabs: { appState.tabsOnStage }, sizeClass: .regular))
         .task(id: HostPresentationRefreshKey(
             hostID: selectedHost?.id,
             isReady: LiveSessionReadiness.isActive(
@@ -278,8 +287,8 @@ public struct IPadRootLayout: View {
            let current = list.first(where: { $0.path == appState.selectedWorktreePath }),
            !current.showsCreationProgress, current.state == .running,
            let pane = current.layout?.leaves.first?.sessionName {
-            appState.select(hostID: appState.selectedHostId, worktreePath: current.path,
-                            paneID: pane, requestsTerminalFocus: true)
+            appState.select(hostID: appState.selectedHostId, worktreePath: current.path, paneID: pane,
+                            requestsTerminalFocus: appState.showsTerminal(pane, hostID: appState.selectedHostId, worktree: current))
         }
 
         // Clear a stale selection whose path vanished server-side.
@@ -322,9 +331,10 @@ public struct IPadRootLayout: View {
         let focused = current ?? presentable(appState.selectedHostId.flatMap {
             appState.workspaceStore.layout(hostID: $0, worktree: worktree).focusedSession
         })
-        appState.select(hostID: appState.selectedHostId, worktreePath: worktree.path,
-                        paneID: focused ?? leaves.first?.sessionName,
-                        requestsTerminalFocus: !worktree.showsCreationProgress)
+        let session = focused ?? leaves.first?.sessionName
+        appState.select(hostID: appState.selectedHostId, worktreePath: worktree.path, paneID: session,
+                        requestsTerminalFocus: !worktree.showsCreationProgress
+                            && appState.showsTerminal(session, hostID: appState.selectedHostId, worktree: worktree))
     }
 
     static func applyPaneSelection(appState: MobileAppModel, leaf: PaneLayoutNode.Leaf) {
@@ -333,7 +343,9 @@ public struct IPadRootLayout: View {
         }
         appState.select(hostID: appState.selectedHostId,
                         worktreePath: worktree?.path ?? appState.selectedWorktreePath,
-                        paneID: leaf.sessionName, requestsTerminalFocus: true)
+                        paneID: leaf.sessionName, requestsTerminalFocus: worktree.map {
+                            appState.showsTerminal(leaf.sessionName, hostID: appState.selectedHostId, worktree: $0)
+                        } ?? true)
     }
 
     /// The collapsed-sidebar dot (IPAD-1.11): shown while the sidebar is
@@ -422,7 +434,8 @@ public struct IPadRootLayout: View {
 
     @discardableResult
     static func applyWorkspaceSelection(_ session: String, hostID: UUID, worktree: WorktreePanes, appState: MobileAppModel) -> Bool {
-        guard let needsTerminal = appState.workspaceStore.select(session, hostID: hostID, worktree: worktree) else { return false }
+        guard let needsTerminal = appState.workspaceStore.select(session, hostID: hostID, worktree: worktree,
+                                                                    views: appState.agentViews) else { return false }
         appState.select(hostID: hostID, worktreePath: worktree.path, paneID: session, requestsTerminalFocus: needsTerminal)
         return true
     }
@@ -516,6 +529,8 @@ public struct IPadRootLayout: View {
             performGhosttyCommand(action)
         case let .navigateWorktree(forward):
             navigateWorktree(forward: forward)
+        case .switchAgentView:
+            appState.flipAgentView()
         case let .worktreeArrow(command):
             performArrowCommand(command)
         }
@@ -857,6 +872,11 @@ struct IPadDetailColumn: View {
     var onNavigateHistory: (Bool) -> Void = { _ in }
     var onOpenNextPending: () -> Void = {}
     var canSelectPane: (String) -> Bool = { _ in true }
+    /// How tests list the worktree's previews.
+    var previewManagementTransport: ((WorktreeManagementRequest, Host) async throws -> WorktreeManagementResponse)? = nil
+    /// Narrower than this, Preview, Browser and the drawer move into the More menu.
+    static let resourceButtonsMinimumWidth: CGFloat = 600
+    @State private var previews = WorktreePreviewLibrary()
     @State private var identityHeight: CGFloat = 0
     /// Mirrors the feed, so only a flip re-evaluates this column.
     @State private var shouldShowAttentionDot = false
@@ -865,6 +885,8 @@ struct IPadDetailColumn: View {
     @State private var sidebarToggleRequests = 0
     /// Browser and preview actions reported by each embedded pane.
     @State private var paneControls: [String: PaneResourceControls] = [:]
+    /// Whether those buttons are in More. The width is zero until the first layout.
+    private var isNarrow: Bool { detailWidth > 0 && detailWidth < Self.resourceButtonsMinimumWidth }
     private var focusedPaneControls: PaneResourceControls? { appState.focusedPaneId.flatMap { paneControls[$0] } }
 
     var body: some View {
@@ -904,53 +926,31 @@ struct IPadDetailColumn: View {
                             .accessibilityIdentifier("worktree.history.forward")
                     }
                 }
-                // IPAD-1.31: one control group. Splits dispatch through the
+                // A group of its own, so the switch reads as a mode and not as
+                // another button. It stays for a shell and a finished agent.
+                if host != nil, selectedWorktree != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        AgentViewSwitch(mode: appState.agentViews.state.mode, size: AgentViewSwitch.touchSize,
+                                        foreground: appState.theme.foreground, onFlip: appState.flipAgentView)
+                    }
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                }
+                // IPAD-1.31: the actions. Splits dispatch through the
                 // same command context as the keyboard shortcuts; the focused
                 // pane's browser and preview join it instead of a second capsule.
+                // More is the system's own menu. One of ours would sit beside
+                // it, or inside it, as soon as a button did not fit.
                 if let host, let worktree = selectedWorktree {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        // IPAD-1.41: the sidebar holds the agents, the purpose and
-                        // the new-agent tile, so the toolbar only shows and hides it.
-                        if !worktree.showsCreationProgress {
-                            Button { sidebarToggleRequests += 1 } label: {
-                                Label("Agents and context", systemImage: "sidebar.trailing")
-                            }
-                            .accessibilityIdentifier("workspace.sidebar.toggle")
+                        sidebarButton(for: worktree)
+                        if !isNarrow { resourceButtons(for: worktree, host: host) }
+                    }
+                    ToolbarItemGroup(placement: .secondaryAction) {
+                        if isNarrow {
+                            resourceButtons(for: worktree, host: host)
+                            Divider()
                         }
-                        // One preview control: the worktree menu. Panes still
-                        // auto-open new previews.
-                        WorktreePreviewMenu(host: host, worktree: worktree.path, theme: previewTheme)
-                        if let controls = focusedPaneControls, controls.browserAvailable {
-                            // Tapping opens the page; holding lists every place it can open.
-                            Menu { controls.menu } label: {
-                                Label("Browser", systemImage: "globe")
-                            } primaryAction: { controls.openBrowser() }
-                            .disabled(controls.isDownloading)
-                            .accessibilityValue("\(controls.menu.offers.count) available resources")
-                            .accessibilityIdentifier("workspace.pane.browser")
-                        }
-                        Button { drawerToggleRequests += 1 } label: {
-                            Label("Terminal", systemImage: isDrawerVisible(worktree, host: host) ? "apple.terminal.fill" : "apple.terminal")
-                        }
-                        .accessibilityIdentifier("workspace.drawer.toggle")
-                        Menu {
-                            Button { ghosttyCommandContext.perform(.ghostty(.newSplitRight)) } label: {
-                                Label("Split Right", systemImage: GhosttySplitDirection.right.filledPaneSystemImageName)
-                            }
-                            Button { ghosttyCommandContext.perform(.ghostty(.newSplitDown)) } label: {
-                                Label("Split Down", systemImage: GhosttySplitDirection.down.filledPaneSystemImageName)
-                            }
-                            Button { ghosttyCommandContext.perform(.ghostty(.newSplitLeft)) } label: {
-                                Label("Split Left", systemImage: GhosttySplitDirection.left.filledPaneSystemImageName)
-                            }
-                            Button { ghosttyCommandContext.perform(.ghostty(.newSplitUp)) } label: {
-                                Label("Split Up", systemImage: GhosttySplitDirection.up.filledPaneSystemImageName)
-                            }
-                        } label: {
-                            Label("More", systemImage: "ellipsis")
-                        }
-                        .disabled(!shouldShowSplitControls)
-                        .accessibilityIdentifier("workspace.more")
+                        splitButtons
                     }
                 }
             }
@@ -992,6 +992,8 @@ struct IPadDetailColumn: View {
                 onFollowPane: onFollowPane,
                 onBackToWorktrees: onBackToWorktrees,
                 workspaceStore: appState.workspaceStore,
+                agentViews: appState.agentViews,
+                onFocusTerminal: appState.requestActiveTerminal,
                 onNewTerminal: onNewTerminal, attentionContext: appState.sidebarNavigation.worktreeContext(worktree),
                 drawerToggleRequests: drawerToggleRequests,
                 sidebarToggleRequests: sidebarToggleRequests
@@ -1028,6 +1030,14 @@ struct IPadDetailColumn: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .worktreeHeaderWashBand(washBand(for: worktree, host: host))
             .id("\(host.id)-\(worktree.path)")
+            // Outside the identity above, which a change of worktree replaces.
+            .modifier(WorktreePreviewPresenter(library: previews, host: host, worktree: worktree.path, theme: previewTheme,
+                                               managementTransport: previewManagementTransport))
+            .overlay(alignment: .top) {
+                if appState.showsAgentViewNotice {
+                    AgentViewNotice(store: appState.agentViews).foregroundStyle(appState.theme.foreground)
+                }
+            }
         } else {
             ContentUnavailableView(
                 "Pick a worktree",
@@ -1043,8 +1053,67 @@ struct IPadDetailColumn: View {
         }) != nil
     }
 
-    private func isDrawerVisible(_ worktree: WorktreePanes, host: Host) -> Bool {
-        appState.workspaceStore.layout(hostID: host.id, worktree: worktree).drawerVisible
+    @ViewBuilder private func sidebarButton(for worktree: WorktreePanes) -> some View {
+        // IPAD-1.41: the sidebar holds the agents, the purpose and
+        // the new-agent tile, so the toolbar only shows and hides it.
+        if !worktree.showsCreationProgress {
+            Button { sidebarToggleRequests += 1 } label: {
+                Label("Agents and context", systemImage: "sidebar.trailing")
+            }
+            .accessibilityIdentifier("workspace.sidebar.toggle")
+        }
+    }
+
+    /// What the worktree has to open, as toolbar buttons or as items of More.
+    @ViewBuilder private func resourceButtons(for worktree: WorktreePanes, host: Host) -> some View {
+        // One preview control: the worktree menu. Panes still
+        // auto-open new previews. The content keeps polling
+        // while there is nothing for the button to open.
+        if !previews.collections(for: host, worktree: worktree.path).isEmpty {
+            WorktreePreviewButton(library: previews, host: host, worktree: worktree.path, isMenuItem: isNarrow,
+                                  managementTransport: previewManagementTransport)
+        }
+        if let controls = focusedPaneControls, controls.browserAvailable {
+            Group {
+                if isNarrow {
+                    // Inside a menu, a menu has no tap of its own.
+                    Button(action: controls.openBrowser) { Label("Browser", systemImage: "globe") }
+                    Menu("Browser Options") { controls.menu }
+                } else {
+                    // Tapping opens the page; holding lists every place it can open.
+                    Menu { controls.menu } label: {
+                        Label("Browser", systemImage: "globe")
+                    } primaryAction: { controls.openBrowser() }
+                    .accessibilityValue("\(controls.menu.offers.count) available resources")
+                    .accessibilityIdentifier("workspace.pane.browser")
+                }
+            }
+            .disabled(controls.isDownloading)
+        }
+        let isDrawerOpen = appState.workspaceStore.layout(hostID: host.id, worktree: worktree).drawerVisible
+        Button { drawerToggleRequests += 1 } label: {
+            Label("Terminal", systemImage: TerminalDrawerIcon.symbol(isOpen: isDrawerOpen))
+        }
+        .accessibilityValue(isDrawerOpen ? "Open" : "Closed")
+        .accessibilityIdentifier("workspace.drawer.toggle")
+    }
+
+    private var splitButtons: some View {
+        Group {
+            Button { ghosttyCommandContext.perform(.ghostty(.newSplitRight)) } label: {
+                Label("Split Right", systemImage: GhosttySplitDirection.right.filledPaneSystemImageName)
+            }
+            Button { ghosttyCommandContext.perform(.ghostty(.newSplitDown)) } label: {
+                Label("Split Down", systemImage: GhosttySplitDirection.down.filledPaneSystemImageName)
+            }
+            Button { ghosttyCommandContext.perform(.ghostty(.newSplitLeft)) } label: {
+                Label("Split Left", systemImage: GhosttySplitDirection.left.filledPaneSystemImageName)
+            }
+            Button { ghosttyCommandContext.perform(.ghostty(.newSplitUp)) } label: {
+                Label("Split Up", systemImage: GhosttySplitDirection.up.filledPaneSystemImageName)
+            }
+        }
+        .disabled(!shouldShowSplitControls)
     }
 
     private func washBand(for worktree: WorktreePanes, host: Host) -> WorktreeHeaderWashBand? {

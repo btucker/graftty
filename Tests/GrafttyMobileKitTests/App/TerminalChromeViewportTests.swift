@@ -198,13 +198,13 @@ struct RenderedTerminalViewportTests {
         try await waitForLayout("agent header accessibility") {
             fixture.host.view.layoutIfNeeded()
             let labels = accessibilityObjects(in: fixture.host.view).compactMap(\.accessibilityLabel)
-            return labels.contains("Preview") && labels.contains(where: { $0.contains(", Phone header") })
+            return labels.contains("Agent view") && labels.contains(where: { $0.contains(", Phone header") })
         }
         let objects = accessibilityObjects(in: fixture.host.view)
         let back = try #require(objects.first { $0.accessibilityLabel?.hasPrefix("Back to worktrees") == true })
         let switcher = try #require(objects.first { $0.accessibilityLabel?.contains(", Phone header") == true })
-        let preview = try #require(objects.first { $0.accessibilityLabel == "Preview" })
-        for control in [back, switcher, preview] {
+        let agentView = try #require(objects.first { $0.accessibilityLabel == "Agent view" })
+        for control in [back, switcher, agentView] {
             #expect(control.accessibilityFrame.width >= 44 - 0.001)
             #expect(control.accessibilityFrame.height >= 44 - 0.001)
             #expect(control.accessibilityFrame.minY >= fixture.host.view.safeAreaInsets.top)
@@ -212,7 +212,7 @@ struct RenderedTerminalViewportTests {
             #expect(control.accessibilityFrame.minX >= 0 && control.accessibilityFrame.maxX <= width + 1)
         }
         #expect(back.accessibilityFrame.maxX <= switcher.accessibilityFrame.minX + 1)
-        #expect(switcher.accessibilityFrame.maxX <= preview.accessibilityFrame.minX + 1)
+        #expect(switcher.accessibilityFrame.maxX <= agentView.accessibilityFrame.minX + 1)
         // IOS-4.56: rows run up behind the floating controls.
         #expect(abs(container.convert(container.bounds, to: fixture.window).minY - fixture.host.view.safeAreaInsets.top) < 1)
         #expect(container.acceptsTerminalInput(at: CGPoint(x: 100, y: 1)))

@@ -23,7 +23,7 @@ struct MainWindowDetailLayoutTests {
         let layout = MainWindowDetailLayout {
             BreadcrumbBar(repoName: "graftty", worktreeDisplayName: "agent-workspace", worktreeEmoji: nil,
                 worktreePath: nil, branchName: nil, isHomeCheckout: false,
-                prInfo: nil, theme: .fallback, sidebarHidden: sidebarHidden,
+                prInfo: nil, theme: .fallback,
                 canGoBack: false, canGoForward: false, historyItems: [], currentTarget: nil,
                 onGoBack: {}, onGoForward: {}, onSelectHistory: { _ in }, onRefreshPR: {})
                 .background(FrameProbe(view: headerProbe))
@@ -31,7 +31,7 @@ struct MainWindowDetailLayoutTests {
             content(state: state, manager: manager)
                 .background(FrameProbe(view: contentProbe))
         }
-        let hosting = NSHostingView(rootView: layout)
+        let hosting = NSHostingView(rootView: layout.padding(.leading, sidebarHidden ? 0 : 200))
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 900, height: 600),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = hosting
@@ -63,7 +63,7 @@ struct MainWindowDetailLayoutTests {
             MainWindowDetailLayout {
                 BreadcrumbBar(repoName: "graftty", worktreeDisplayName: "agent-workspace", worktreeEmoji: nil,
                     worktreePath: "/repo/agent-workspace", branchName: "agent-workspace", isHomeCheckout: false,
-                    prInfo: nil, theme: .fallback, sidebarHidden: sidebarHidden,
+                    prInfo: nil, theme: .fallback,
                     canGoBack: true, canGoForward: true,
                     historyItems: [.init(target: .local("/repo/agent-workspace"), repoName: "graftty",
                         worktreeName: "agent-workspace", branchName: "agent-workspace", remoteMacName: nil)],

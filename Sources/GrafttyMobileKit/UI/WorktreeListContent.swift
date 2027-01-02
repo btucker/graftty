@@ -38,6 +38,7 @@ public struct WorktreeListContent: View {
     @Bindable private var navigation: SidebarNavigationState
     @Environment(WorktreeDecisionStore.self) private var decisionStore: WorktreeDecisionStore?
     @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.retainedMobilePanes) private var retainedPanes
     /// The project Add worktree was tapped in, so the sheet starts there.
     @State private var newWorktreeProjectID: String?
     /// Shared with the screens pushed above the list, so their headers draw
@@ -175,6 +176,9 @@ public struct WorktreeListContent: View {
     public let onSelectPane: (Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void
     private let onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)?
     private let onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)?
+    /// Opens an agent in its terminal, whatever the mode.
+    public typealias ShowTerminal = (Host, WorktreePanes, PaneLayoutNode.Leaf, AgentTerminalVisit.Reason) -> Void
+    private let onShowTerminal: ShowTerminal?
 
     public init(
         feed: MultiHostFeed,
@@ -189,6 +193,7 @@ public struct WorktreeListContent: View {
         project: SidebarProject? = nil,
         onSelectWorktreeDetail: ((Host, WorktreePanes) -> Void)? = nil,
         onSelectPaneTakingControl: ((Host, WorktreePanes, PaneLayoutNode.Leaf) -> Void)? = nil,
+        onShowTerminal: ShowTerminal? = nil,
         onShowHosts: (() -> Void)? = nil,
         session: MobileWorktreeListSession? = nil,
         stepController: SidebarStepController? = nil
@@ -206,6 +211,7 @@ public struct WorktreeListContent: View {
         self.onSelectPane = onSelectPane
         self.onSelectWorktreeDetail = onSelectWorktreeDetail
         self.onSelectPaneTakingControl = onSelectPaneTakingControl
+        self.onShowTerminal = onShowTerminal
         self.navigation = navigation ?? SidebarNavigationState(prefix: "sidebar.mobile", collapsed: true)
         self.navigationWindowWidth = navigationWindowWidth
     }
@@ -363,8 +369,8 @@ public struct WorktreeListContent: View {
         openQuestion(item.card.openTarget)
     }
 
-    private func openHomeTerminalOnly(_ item: MobileHomeDecisionItem) {
-        Task { _ = await openReportTarget(item.card.openTarget, worktrees: feed.state.rows) }
+    private func openHomeAgent(_ item: MobileHomeDecisionItem, inTerminal: Bool) {
+        Task { _ = await openReportTarget(item.card.openTarget, worktrees: feed.state.rows, inTerminal: inTerminal) }
     }
 
     /// Zero-poll check of cached preview offers on this host for a Home attachment.
@@ -864,7 +870,8 @@ public struct WorktreeListContent: View {
                 confirmedPreviewFilename: confirmedPreviewFilename,
                 reportPopover: { reportPopover($0, context: $1) },
                 onOpenAsk: { if pointerGuard.acceptsClick() { openHomeDecision($0) } },
-                onOpenTerminalOnly: openHomeTerminalOnly,
+                onOpenTerminal: { if pointerGuard.acceptsClick() { openHomeAgent($0, inTerminal: true) } },
+                onOpenFromSheet: openHomeAgent,
                 onExplainAsk: explainHomeDecision,
                 onDismissWorktree: dismissRequest,
                 onOpenWorktree: { if pointerGuard.acceptsClick() { beginSelectingWorktree($0) } },
@@ -1254,10 +1261,10 @@ public struct WorktreeListContent: View {
     }
 
     private func openReportTarget(_ item: SidebarActivityItem, worktrees: [WorktreePanes],
-                                  takesControl: Bool = false) async -> Bool {
+                                  takesControl: Bool = false, inTerminal: Bool = false) async -> Bool {
         stepController?.cancel()
         let token = navigation.beginOpening(item)
-        let succeeded = await openAttention(item, worktrees: worktrees, takesControl: takesControl)
+        let succeeded = await openAttention(item, worktrees: worktrees, takesControl: takesControl, inTerminal: inTerminal)
         navigation.finishOpening(token, succeeded: succeeded, navigateToProject: true)
         return succeeded
     }
@@ -1279,7 +1286,8 @@ public struct WorktreeListContent: View {
         }
     }
 
-    private func openAttention(_ item: SidebarActivityItem, worktrees: [WorktreePanes], takesControl: Bool = false) async -> Bool {
+    private func openAttention(_ item: SidebarActivityItem, worktrees: [WorktreePanes], takesControl: Bool = false,
+                               inTerminal: Bool = false) async -> Bool {
         // The project tells apart worktrees at the same path on different hosts.
         guard let listed = worktrees.first(where: { $0.path == item.worktreeID && SidebarProjection.projectID($0) == item.projectID }),
               listed.state.hasOnDiskWorktree else {
@@ -1330,6 +1338,9 @@ public struct WorktreeListContent: View {
             if let leaf {
                 if takesControl, MobilePaneAttention.canTakeControl(of: resolvedPaneID, for: item), let onSelectPaneTakingControl {
                     onSelectPaneTakingControl(host, target, leaf)
+                } else if inTerminal, let onShowTerminal {
+                    let needsInput = navigation.worktreeContext(target).needsInput(session: leaf.sessionName)
+                    onShowTerminal(host, target, leaf, needsInput ? .prompt : .chosen)
                 } else {
                     onSelectPane(host, target, leaf)
                 }
@@ -1850,6 +1861,30 @@ public struct WorktreeListContent: View {
         ))
     }
 
+    /// Shows a message in its agent's terminal, and only scrolls one that is
+    /// already on screen. Otherwise the agent opens in its terminal first, and
+    /// its rows take a moment to arrive.
+    private func revealInTerminal(_ request: TerminalRevealRequest,
+                                  onScreen reveal: (TerminalRevealRequest) async -> Bool) async -> Bool {
+        // This window's own terminal: another window can show the same agent.
+        func onScreen(_ host: Host) -> TerminalInputContainerView? {
+            let terminal = retainedPanes?.cached(.init(hostID: host.id, sessionName: request.paneID))?.container
+            return terminal?.window == nil ? nil : terminal
+        }
+        let host = feed.host(for: request.worktree)
+        if let host, let terminal = onScreen(host) {
+            return await terminal.reveal(eventID: request.eventID, messages: request.messages)
+        }
+        guard let onShowTerminal, let host,
+              let leaf = request.worktree.layout?.leaves.first(where: { $0.sessionName == request.paneID })
+        else { return await reveal(request) }
+        closeReport()
+        // A pending KBD-6.4 step must not open its worktree over this one.
+        stepController?.cancel()
+        onShowTerminal(host, request.worktree, leaf, .chosen)
+        return await StagedMessageReveal.reveal(request) { onScreen(host) }
+    }
+
     private func reportPopover(_ wt: WorktreePanes, context: SidebarWorktreeContext, fromTile: Bool = false) -> ReportPopover {
         let target = ReportTarget(worktreeID: MergedWorktreeList.identity(wt), fromTile: fromTile)
         return ReportPopover(isPresented: Binding(
@@ -1858,7 +1893,7 @@ public struct WorktreeListContent: View {
                 if presented { showReport(target) }
                 else if reportTarget == target { closeReport() }
             }
-        )) {
+        ), reveal: revealInTerminal) {
             MobileWorktreeReportContent(context: context, onOpen: {
                 await openReportTarget(MobilePaneAttention.openTarget(for: navigation.worktreeContext(wt)), worktrees: feed.state.rows)
             }, onDismiss: {

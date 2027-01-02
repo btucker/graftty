@@ -102,12 +102,12 @@ private final class RelocationFixture {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func relocate(_ box: RelocationState,
+    func relocate(_ box: RelocationState, terminalManager: TerminalManager? = nil,
                   discover: @MainActor (RepoEntry) async throws -> [DiscoveredWorktree],
                   repair: @MainActor (String, [String]) async throws -> Void = { _, _ in }) async {
         await GrafttyApp.relocateRepo(
             appState: box.binding, worktreeMonitor: monitor, statsStore: stats,
-            prStatusStore: prs, remoteBranchStore: branches, repoIdx: 0,
+            prStatusStore: prs, remoteBranchStore: branches, terminalManager: terminalManager, repoIdx: 0,
             newURL: root, isStale: false, discover: discover, repair: repair
         )
     }
@@ -797,6 +797,30 @@ struct RepoRelocationReentrancyTests {
 
 }
 
+@MainActor
+struct RepoRelocationPaneTests {
+    @Test("@spec LAYOUT-4.17: When a repository relocates while its panes are open, the application shall record each open pane under its worktree's new path, so that typing there still counts for that pane's tab.")
+    func openPanesFollowTheirWorktree() async throws {
+        let fixture = try RelocationFixture()
+        defer { fixture.cleanUp() }
+        let slot = PaneSlotID(), session = PaneSessionID()
+        var original = WorktreeEntry(path: "/old", branch: "main", state: .running, splitTree: SplitTree(root: .leaf(slot)))
+        original.paneSessions[slot] = session
+        let box = RelocationState([RepoEntry(path: "/old", displayName: "target", worktrees: [original])])
+        let manager = TerminalManager(socketPath: "/tmp/graftty-relocated-pane-test.sock")
+        manager.agentViews = scratchAgentViews(.chat)
+        manager.recordPaneSession(session, for: slot, worktreePath: "/old")
+
+        await fixture.relocate(box, terminalManager: manager,
+                               discover: { _ in [DiscoveredWorktree(path: fixture.root.path, branch: "main")] })
+        let moved = try #require(box.state.repos[0].worktrees.first { $0.id == original.id })
+        try #require(moved.path == fixture.root.path)
+        #expect(manager.worktreePath(for: slot) == moved.path)
+        manager.noteUserInput(in: slot)
+        #expect(Set(manager.agentViews.state.visits.keys) == [moved.agentTab(slot)])
+    }
+}
+
 @Suite("@spec LAYOUT-4.12: When a repository is removed while launch-time location resolution suspends, the application shall continue resolving the remaining original repository identities without using stale array offsets.")
 @MainActor
 struct RepoLocationResolutionReentrancyTests {
@@ -811,7 +835,7 @@ struct RepoLocationResolutionReentrancyTests {
         var discoveredIDs: [UUID] = []
         await GrafttyApp.resolveRepoLocations(
             appState: box.binding, worktreeMonitor: first.monitor, statsStore: first.stats,
-            prStatusStore: first.prs, remoteBranchStore: first.branches,
+            prStatusStore: first.prs, remoteBranchStore: first.branches, terminalManager: nil,
             discover: { repo in
                 discoveredIDs.append(repo.id)
                 if repo.id == a.id {

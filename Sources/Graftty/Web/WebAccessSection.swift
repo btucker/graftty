@@ -316,5 +316,6 @@ struct WebActivityButton: View {
         }
         .help(description)
         .accessibilityLabel(description)
+        .accessibilityIdentifier("header.web")
     }
 }

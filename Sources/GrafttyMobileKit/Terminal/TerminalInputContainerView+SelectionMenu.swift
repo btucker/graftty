@@ -235,7 +235,7 @@ extension TerminalInputContainerView: UIEditMenuInteractionDelegate {
         if !UIPasteboard.general.hasImages, TerminalPasteboardContent.hasFiles() {
             terminalView.paste(nil)
         } else {
-            onPasteRequested?()
+            sendHostPaste()
         }
     }
 }

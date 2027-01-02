@@ -139,6 +139,10 @@ struct MainWindow: View {
                     workspaceWindow.remotePaneID = pane
                 }, onTabCloseChange: { close in
                     workspaceWindow.closeRemoteTab = close
+                }, onStageChange: { tabs in
+                    workspaceWindow.remoteStage = tabs
+                }, onFocusedChatChange: { offersChat in
+                    workspaceWindow.remoteAgentHasChat = offersChat
                 }, agentScrollbackMaps: agentScrollbackMaps(for: context), attentionContext: context,
                 contextActions: contextActions, previewRequest: previewCatalogRequest(identity: RemoteMacIdentity(remote), snapshot: snapshot),
                 showsSidebar: agentsColumn.isShown(preferred: showsWorktreeContext), requestedAgent: requestedRemoteAgent, consumeAgentRequest: { requestedRemoteAgent = nil },
@@ -236,7 +240,8 @@ struct MainWindow: View {
             let header = breadcrumbBar
             MainWindowDetailLayout(headerWash: WorktreeHeaderWash(
                 identity: header.iconIdentity, project: header.project, iconData: header.projectIconData,
-                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark)) {
+                background: terminalManager.theme.background, isDark: terminalManager.theme.isDark),
+                notice: AnyView(WorkspaceAgentViewNotice(windows: workspaceWindows, window: workspaceWindow, theme: terminalManager.theme))) {
                 header
             } content: {
                 if let wakeFlow = routeSelector.wakeFlow {
@@ -309,21 +314,10 @@ struct MainWindow: View {
                             // screen, so this terminal can be focused while
                             // one resolves; the focus supersedes it.
                             routeSelector.cancelPaneSelection()
-                            // Persist the focus change on the model BEFORE
-                            // routing to libghostty: `TERM-2.3`'s focus-
-                            // restore after a worktree switch reads
-                            // `focusedPaneSlotID`, so a mouse-click that
-                            // only called `setFocus` (the libghostty side)
-                            // used to let focus snap back to the first leaf
-                            // on the next return visit.
-                            if let wtPath = selectedLocalWorktreePath {
-                                appState.setFocusedTerminal(terminalID, forWorktreePath: wtPath)
-                                // STATE-2.4: viewing a pane clears notifications;
-                                // agent requests remain until provider progress.
-                                appState.viewPaneAttention(terminalID, forWorktreePath: wtPath)
-                                ensureVisibleSurfaces(for: wtPath)
-                            }
-                            terminalManager.setFocus(terminalID)
+                            // STATE-2.4: viewing a pane clears notifications;
+                            // agent requests remain until provider progress.
+                            appState.viewPaneAttention(terminalID, forWorktreePath: worktree.wrappedValue.path)
+                            moveKeyboard(to: terminalID, in: worktree.wrappedValue)
                         },
                         onNewTerminal: {
                             worktree.wrappedValue.ensureWorkspaceLayout()
@@ -345,8 +339,15 @@ struct MainWindow: View {
                         },
                         agentLiveness: claudeSessionRegistry,
                         onActivateTerminal: { terminalID in
-                            makePaneFirstResponder(terminalID, when: { terminalManager.focusedTerminalID == terminalID })
+                            makePaneFirstResponder(terminalID, when: {
+                                if isActiveWorkspaceWindow { return terminalManager.focusedTerminalID == terminalID }
+                                return selectedWorktree.map {
+                                    $0.id == worktreeID && $0.presentationPane == terminalID
+                                        && !$0.showsNonTerminalContent(in: terminalID, views: AgentViewStore.shared.state)
+                                } == true
+                            })
                         },
+                        onMoveKeyboard: { moveKeyboard(to: $0, in: worktree.wrappedValue) },
                         onClearFocus: {
                             if isActiveWorkspaceWindow { terminalManager.clearFocus() }
                         },
@@ -436,6 +437,10 @@ struct MainWindow: View {
             guard selectPane(target.worktreePath, target.pane, acknowledging: true),
                   let worktree = appState.worktree(forPath: target.worktreePath),
                   let owner = workspaceWindows.windowShowing(worktree.id) else { return }
+            if worktree.showsNonTerminalContent(in: target.pane, views: AgentViewStore.shared.state) {
+                owner.bringForward()
+                return
+            }
             makePaneFirstResponder(target.pane, when: {
                 workspaceWindows.active === owner && owner.worktreeID == worktree.id
                     && appState.worktree(forPath: target.worktreePath)?.focusedPaneSlotID == target.pane
@@ -447,12 +452,12 @@ struct MainWindow: View {
             worktreeHistory.record(target)
             if let previous, previous != target { WorktreeDepartureStore.shared.left(previous.departureKey) }
             if let target { WorktreeDepartureStore.shared.arrived(at: target.departureKey) }
-            if selectedRemoteWorktreePath == nil {
-                workspaceWindow.remotePaneID = nil
-                workspaceWindow.closeRemoteTab = nil
-            }
+            if selectedRemoteWorktreePath == nil { workspaceWindow.leaveRemoteWorktree() }
         }
         .onChange(of: coversPanes, initial: true) { _, covers in workspaceWindow.coversPanes = covers }
+        .onChange(of: tabsOnStage, initial: true) { _, tabs in
+            AgentViewStore.shared.setStage(tabs, owner: workspaceWindow.id)
+        }
         // Leaving the app or closing its window leaves the worktree; the two-minute rule absorbs a quick switch (CONTEXT-113).
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             if let target = currentNavigationTarget { WorktreeDepartureStore.shared.left(target.departureKey) }
@@ -493,7 +498,7 @@ struct MainWindow: View {
         .onChange(of: iconStore.headerState.cloudAgents) { _, rows in
             cloudSelection.reconcile(rowIDs: Set(rows.map(MergedWorktreeList.identity)))
         }
-        .onChange(of: selectedWorktree?.visibleTerminalSlots) { _, _ in
+        .onChange(of: selectedWorktree?.visibleTerminalSlots(views: AgentViewStore.shared.state)) { _, _ in
             guard let path = selectedLocalWorktreePath else { return }
             ensureVisibleSurfaces(for: path)
             setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: path)
@@ -522,6 +527,13 @@ struct MainWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
             applyAppVisibility(isVisible: true)
         }
+    }
+
+    private var tabsOnStage: Set<AgentTabKey> {
+        let remote = selectedRemoteIdentity.flatMap { identity in
+            selectedRemoteWorktreePath.map { (host: identity.storageKey, worktreePath: $0) }
+        }
+        return workspaceWindow.stage(local: selectedWorktree, remote: remote)
     }
 
     private var isActiveWorkspaceWindow: Bool { workspaceWindows.active === workspaceWindow }
@@ -859,7 +871,6 @@ struct MainWindow: View {
             isHomeCheckout: remote?.isMainCheckout ?? (local.map { $0.worktree.path == $0.repo.path } ?? false),
             prInfo: remote == nil ? worktree.flatMap { prStatusStore.infos[$0.path] } : nil,
             theme: terminalManager.theme,
-            sidebarHidden: columnVisibility == .detailOnly,
             canGoBack: worktreeHistory.target(forward: false, isAvailable: available) != nil,
             canGoForward: worktreeHistory.target(forward: true, isAvailable: available) != nil,
             historyItems: historyItems,
@@ -879,6 +890,9 @@ struct MainWindow: View {
             hostLabel: cloud?.origin?.deviceLabel ?? headerHostLabel(remote: mac, local: local),
             portChips: headerPortChips(remote: mac, row: remote, local: worktree),
             onOpenPort: remotePortOpener(mac: mac, row: remote),
+            agentView: (AgentViewStore.shared.state.mode, {
+                AgentViewStore.shared.flip(focusedAgentHasChat: workspaceWindow.focusedAgentHasChat(in: appState))
+            }),
             webActivity: webController.activity
         )
     }
@@ -1208,12 +1222,19 @@ struct MainWindow: View {
         appState.mutateWorktrees(atPath: worktreePath) { $0.focusedPaneSlotID = terminalID }
         ensureVisibleSurfaces(for: worktreePath)
         setWorktreeSurfacesVisible(!NSApp.isHidden, worktreePath: worktreePath)
+        // Chat and finished pages replace the terminal, which must not take the keyboard.
+        if appState.worktree(forPath: worktreePath)?
+            .showsNonTerminalContent(in: terminalID, views: AgentViewStore.shared.state) == true {
+            if isActiveWorkspaceWindow { terminalManager.clearFocus() }
+            return true
+        }
         terminalManager.setFocus(terminalID)
         makePaneFirstResponder(
             terminalID,
             when: {
                 guard let worktree = appState.worktree(forPath: worktreePath) else { return false }
                 return workspaceWindows.windowShowing(worktree.id) != nil && worktree.firstPane == terminalID
+                    && !worktree.showsNonTerminalContent(in: terminalID, views: AgentViewStore.shared.state)
             }
         )
         return true
@@ -1234,7 +1255,7 @@ struct MainWindow: View {
         appState.mutateWorktrees(atPath: path) { slot = $0.showAgentTab(agentID) }
         guard let slot else { return }
         // Chat, like completed content, replaces the terminal, which must not take the keyboard.
-        if appState.worktree(forPath: path)?.showsNonTerminalContent(in: slot) == true { terminalManager.clearFocus() }
+        if appState.worktree(forPath: path)?.showsNonTerminalContent(in: slot, views: AgentViewStore.shared.state) == true { terminalManager.clearFocus() }
         else { selectPane(path, slot) }
     }
 
@@ -1343,7 +1364,7 @@ struct MainWindow: View {
         // typing immediately after a sidebar click without having to also
         // click into the terminal.
         if let wt = appState.worktree(forPath: path),
-           let target = wt.presentationPane, wt.showsNonTerminalContent(in: target) {
+           let target = wt.presentationPane, wt.showsNonTerminalContent(in: target, views: AgentViewStore.shared.state) {
             if let owner = workspaceWindows.windowShowing(wt.id), owner === workspaceWindows.active {
                 terminalManager.clearFocus()
             }
@@ -1353,7 +1374,7 @@ struct MainWindow: View {
                 when: {
                     guard let current = appState.worktree(forPath: path) else { return false }
                     return workspaceWindows.windowShowing(worktree.id) != nil
-                        && current.presentationPane == target && !current.showsNonTerminalContent(in: target)
+                        && current.presentationPane == target && !current.showsNonTerminalContent(in: target, views: AgentViewStore.shared.state)
                 }
             )
         }
@@ -1637,7 +1658,7 @@ struct MainWindow: View {
 
     private func ensureVisibleSurfaces(repoIdx: Int, wtIdx: Int) {
         let wt = appState.repos[repoIdx].worktrees[wtIdx]
-        let visibleSlots = wt.visibleTerminalSlots
+        let visibleSlots = wt.visibleTerminalSlots(views: AgentViewStore.shared.state)
         let targetLeaves = wt.splitTree.allLeaves.filter { visibleSlots.contains($0) }
         let missingSurface = targetLeaves.contains {
             terminalManager.handle(for: $0) == nil && terminalManager.pendingSurfaceRestore(for: $0) == nil
@@ -1656,7 +1677,7 @@ struct MainWindow: View {
 
     private func setWorktreeSurfacesVisible(_ visible: Bool, worktreePath: String) {
         guard let wt = appState.worktree(forPath: worktreePath), wt.state == .running else { return }
-        let visibleSlots = wt.visibleTerminalSlots
+        let visibleSlots = wt.visibleTerminalSlots(views: AgentViewStore.shared.state)
         for terminalID in wt.splitTree.allLeaves {
             terminalManager.setVisible(visible && visibleSlots.contains(terminalID), for: terminalID)
         }
@@ -1671,6 +1692,23 @@ struct MainWindow: View {
         switch action {
         case let .setSelectedWorktreeVisible(path, visible):
             setWorktreeSurfacesVisible(visible, worktreePath: path)
+        }
+    }
+
+    /// Focuses a pane's terminal without counting it as viewed.
+    private func moveKeyboard(to terminalID: PaneSlotID, in worktree: WorktreeEntry) {
+        guard selectedWorktree?.id == worktree.id, worktree.splitTree.containsLeaf(terminalID) else { return }
+        // Persist the focus change on the model BEFORE routing to libghostty:
+        // `TERM-2.3`'s focus-restore after a worktree switch reads
+        // `focusedPaneSlotID`, so a mouse-click that only called `setFocus`
+        // (the libghostty side) used to let focus snap back to the first leaf
+        // on the next return visit.
+        appState.setFocusedTerminal(terminalID, forWorktreePath: worktree.path)
+        ensureVisibleSurfaces(for: worktree.path)
+        // Changing the mode refocuses every window. A background window's
+        // unmounted terminal must not take focus from the active window.
+        if isActiveWorkspaceWindow || terminalManager.view(for: terminalID)?.window != nil {
+            terminalManager.setFocus(terminalID)
         }
     }
 

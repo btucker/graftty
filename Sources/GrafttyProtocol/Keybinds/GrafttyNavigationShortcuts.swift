@@ -20,6 +20,9 @@ public enum GrafttyNavigationShortcuts {
     public static let nextWorktree = ShortcutChord(key: "tab", modifiers: [.control, .option])
     public static let previousWorktree = ShortcutChord(key: "tab", modifiers: [.control, .option, .shift])
 
+    /// Changes between Chat and Terminal mode, unless Ghostty's configuration uses the chord.
+    public static let switchAgentView = ShortcutChord(key: "t", modifiers: [.control, .command])
+
     public static func collisionWinners<Value, Identity: Hashable>(
         from candidates: [SourcedCandidate<Value>],
         identifiedBy identity: (Value) -> Identity

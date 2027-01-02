@@ -258,14 +258,25 @@ public final class TerminalInputContainerView: UIView,
     var storedHardwareKeyboardCommands: [TerminalPaneView.HardwareKeyboardCommand] = []
     private(set) var keyCommandUpdateRequestCountForTesting = 0
 
+    /// The user put something into this terminal: keys, dictation, a paste or
+    /// a drop. Command shortcuts, scrolling and text the app sends do not count.
+    public var onUserInput: (() -> Void)?
+    /// Sends the clipboard to the host, which counts as typing only if it goes.
+    func sendHostPaste() {
+        if onPasteRequested?() == true { onUserInput?() }
+    }
     /// Called when the user taps the Paste action in the long-press
     /// menu — the SwiftUI layer wires this to `SessionClient.sendPaste`.
-    public var onPasteRequested: (() -> Void)?
+    /// Returns whether there was anything to send and it was sent.
+    public var onPasteRequested: (() -> Bool)?
     /// Files a system paste or a drop saved on this device. The pane's
     /// shell runs on the host, so they go there; with no handler they are
     /// discarded rather than typed as device paths (IOS-11.36).
     public var onExplainSelection: ((String) -> Void)?
-    public var onFilesPasted: (([URL]) -> Void)?
+    public var onFilesPasted: (([URL]) -> Bool)?
+    /// Whether this device controls the pane. The host receives nothing that
+    /// another device's terminal takes in.
+    var isTerminalOwner = false
     /// Called on any touch that begins on the terminal surface — powers
     /// render-pace promotion back to `.full` (local scrolling renders
     /// without host output, so a finger on the surface must count as
@@ -547,17 +558,22 @@ public final class TerminalInputContainerView: UIView,
         terminalView.selectionMenuItems = { [weak self] context in
             self?.selectionMenuElements(for: context, hasPasteContent: Self.pasteboardHasContent) ?? []
         }
+        terminalView.onUserInput = { [weak self] in self?.onUserInput?() }
+        terminalView.onTextPaste = { [weak self] in
+            guard let self, isTerminalOwner else { return }
+            onUserInput?()
+        }
         terminalView.onStagedFiles = { [weak self] files in
             guard let self, let onFilesPasted else { return SessionClient.discardFiles(files) }
             cancelPendingApplicationScroll()
             terminalView.commitAndResetTextContext()
-            onFilesPasted(files)
+            if onFilesPasted(files) { onUserInput?() }
         }
         terminalView.onImagePaste = { [weak self] in
             guard let self else { return }
             cancelPendingApplicationScroll()
             terminalView.commitAndResetTextContext()
-            onPasteRequested?()
+            sendHostPaste()
         }
         addGestureRecognizer(backSwipeRecognizer)
         snapshotScrollView.panGestureRecognizer.require(toFail: backSwipeRecognizer)

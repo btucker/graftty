@@ -29,7 +29,8 @@ extension GrafttyApp {
                 worktreeMonitor: worktreeMonitor,
                 statsStore: statsStore,
                 prStatusStore: prStatusStore,
-                remoteBranchStore: remoteBranchStore
+                remoteBranchStore: remoteBranchStore,
+                terminalManager: terminalManager
             )
 
             for repoPath in binding.wrappedValue.repos.map(\.path) {
@@ -112,11 +113,11 @@ extension GrafttyApp {
                 guard appState.wrappedValue.selectedWorktreePath == worktree.path else { continue }
                 let restored = appState.wrappedValue.repos[repoIndex].worktrees[worktreeIndex]
                 terminalManager.createSurfaces(for: restored.splitTree,
-                    slots: restored.visibleTerminalSlots,
+                    slots: restored.visibleTerminalSlots(views: AgentViewStore.shared.state),
                     paneSessions: restored.paneSessions, worktreePath: restored.path,
                     confirmedLiveSessions: liveSessions)
                 if let pane = restored.presentationPane,
-                   !restored.showsNonTerminalContent(in: pane) {
+                   !restored.showsNonTerminalContent(in: pane, views: AgentViewStore.shared.state) {
                     terminalManager.setFocus(pane)
                 }
             }
@@ -167,7 +168,7 @@ extension GrafttyApp {
                 guard wt.path == selectedPath else { continue }
                 terminalManager.createSurfaces(
                     for: wt.splitTree,
-                    slots: wt.visibleTerminalSlots,
+                    slots: wt.visibleTerminalSlots(views: AgentViewStore.shared.state),
                     paneSessions: wt.paneSessions,
                     worktreePath: wt.path
                 )
@@ -182,7 +183,7 @@ extension GrafttyApp {
            let wt = appState.worktree(forPath: path),
            wt.state == .running,
            let target = wt.presentationPane,
-           !wt.showsNonTerminalContent(in: target) {
+           !wt.showsNonTerminalContent(in: target, views: AgentViewStore.shared.state) {
             terminalManager.setFocus(target)
         }
 

@@ -43,22 +43,40 @@ public extension WorktreeEntry {
         agents.contains { $0.presentationSlotID == slot && ($0.completion != nil || $0.status == .closed) }
     }
 
-    /// The tab shows this viewer's Chat in place of its terminal.
-    func showsChat(in slot: PaneSlotID) -> Bool {
-        workspaceLayout?.showsChat(slot) == true
+    /// The pane's key in this device's `AgentViewState`.
+    func agentTab(_ slot: PaneSlotID) -> AgentTabKey {
+        AgentTabKey(worktreePath: path, slot: slot)
+    }
+
+    /// The pane's agent can show Chat. The drawer shows only terminals, so an
+    /// agent started in one of its shells stays there.
+    func offersChat(in slot: PaneSlotID) -> Bool {
+        workspaceLayout?.terminals.contains(slot) != true
             && agents.contains { $0.presentationSlotID == slot && AgentChatHost.offers($0) }
     }
 
-    /// The slots whose Chat is on screen.
-    var chatSlotsOnStage: Set<PaneSlotID> {
+    /// The tab shows this viewer's Chat in place of its terminal.
+    func showsChat(in slot: PaneSlotID, views: AgentViewState) -> Bool {
+        views.showsChat(agentTab(slot), chatAvailable: offersChat(in: slot))
+    }
+
+    private var slotsOnStage: Set<PaneSlotID> {
         guard let layout = workspaceLayout else { return [] }
-        return visiblePaneSlots.filter { layout.isOnStage($0) && showsChat(in: $0) }
+        return visiblePaneSlots.filter(layout.isOnStage)
+    }
+
+    /// The tabs on stage. A shell counts, because an agent can start in it.
+    var tabsOnStage: Set<AgentTabKey> { Set(slotsOnStage.map(agentTab)) }
+
+    /// The slots whose Chat is on screen.
+    func chatSlotsOnStage(views: AgentViewState) -> Set<PaneSlotID> {
+        slotsOnStage.filter { showsChat(in: $0, views: views) }
     }
 
     /// The slot shows something other than a live terminal, so its terminal
     /// must not take the keyboard.
-    func showsNonTerminalContent(in slot: PaneSlotID) -> Bool {
-        hasCompletedContent(in: slot) || showsChat(in: slot)
+    func showsNonTerminalContent(in slot: PaneSlotID, views: AgentViewState) -> Bool {
+        hasCompletedContent(in: slot) || showsChat(in: slot, views: views)
     }
 
     @discardableResult
@@ -95,8 +113,8 @@ public extension WorktreeEntry {
     /// Pane slots currently presenting a live terminal surface (excludes
     /// hidden tabs, zoomed-out siblings, closed drawer, and slots showing
     /// Chat or completed-agent content).
-    var visibleTerminalSlots: Set<PaneSlotID> {
-        visiblePaneSlots.filter { !showsNonTerminalContent(in: $0) }
+    func visibleTerminalSlots(views: AgentViewState) -> Set<PaneSlotID> {
+        visiblePaneSlots.filter { !showsNonTerminalContent(in: $0, views: views) }
     }
 
     func ownsManagedAgent(in slot: PaneSlotID) -> Bool {
@@ -215,5 +233,12 @@ public extension WorkspaceLayout {
             }
         }
         if let resized = tree.root.flatMap(tab) { updateDrawerTab(resized) }
+    }
+}
+
+public extension AgentTabKey {
+    /// A pane on this Mac.
+    init(worktreePath: String, slot: PaneSlotID) {
+        self.init(host: nil, worktreePath: worktreePath, session: slot.id.uuidString)
     }
 }

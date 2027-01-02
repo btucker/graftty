@@ -74,6 +74,7 @@ extension SurfaceNSView {
             : reference
         guard let text = source.address(for: terminalHostID) else { return false }
         agentCompletion.invalidateBoundary()
+        userInputNotifier?()
         return writeReference(text)
     }
 

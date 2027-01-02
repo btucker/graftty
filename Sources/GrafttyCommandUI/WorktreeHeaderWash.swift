@@ -173,14 +173,17 @@ public struct WorktreeHeaderWashView: View, Equatable {
     private let textFrames: [CGRect]
     /// Leading edge of the open right-hand column in band coordinates, when one is open.
     private let columnLeadingX: CGFloat?
+    /// Leading edge of the header's trailing controls in band coordinates, when the header reports them.
+    private let controlsLeadingX: CGFloat?
 
     public init(wash: WorktreeHeaderWash, size: CGSize? = nil, fadesToBackground: Bool = false,
                 isLowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled, drawsWatermark: Bool = true,
-                textFrames: [CGRect] = [], columnLeadingX: CGFloat? = nil) {
+                textFrames: [CGRect] = [], columnLeadingX: CGFloat? = nil, controlsLeadingX: CGFloat? = nil) {
         self.wash = wash
         self.size = size
         self.textFrames = textFrames
         self.columnLeadingX = columnLeadingX
+        self.controlsLeadingX = controlsLeadingX
         self.fadesToBackground = fadesToBackground
         self.drawsSmear = !isLowPower
         self.drawsWatermark = drawsWatermark
@@ -204,7 +207,8 @@ public struct WorktreeHeaderWashView: View, Equatable {
             drawsSmear: drawsSmear,
             drawsWatermark: drawsWatermark,
             textFrames: textFrames,
-            columnLeadingX: columnLeadingX
+            columnLeadingX: columnLeadingX,
+            controlsLeadingX: controlsLeadingX
         )
         .equatable()
     }
@@ -249,6 +253,7 @@ private struct WorktreeHeaderWashContent: View, Equatable {
     let drawsWatermark: Bool
     let textFrames: [CGRect]
     let columnLeadingX: CGFloat?
+    let controlsLeadingX: CGFloat?
 
     var body: some View {
         if size.width > 0 && size.height > 0 {
@@ -300,7 +305,7 @@ private struct WorktreeHeaderWashContent: View, Equatable {
                 )
                 if drawsWatermark {
                     WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: size, fadesToBackground: fadesToBackground,
-                                                  columnLeadingX: columnLeadingX)
+                                                  columnLeadingX: columnLeadingX, controlsLeadingX: controlsLeadingX)
                         .equatable()
                     if !textFrames.isEmpty {
                         WorktreeHeaderTextShade(frames: textFrames, color: wash.background)
@@ -309,6 +314,7 @@ private struct WorktreeHeaderWashContent: View, Equatable {
                                 WorktreeHeaderWatermarkCanvas(wash: wash, bandSize: size,
                                                               fadesToBackground: fadesToBackground,
                                                               columnLeadingX: columnLeadingX,
+                                                              controlsLeadingX: controlsLeadingX,
                                                               isMask: true)
                                     .equatable()
                             }
@@ -401,7 +407,8 @@ private struct WorktreeColumnWashBody: View {
                             width: placement.width
                         )
                         .equatable()
-                        WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size, columnLeadingX: anchorX)
+                        WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size, columnLeadingX: anchorX,
+                                                      controlsLeadingX: band.controlsLeadingX)
                             .equatable()
                             .offset(x: -origin.x, y: -seamY)
                         WorktreeColumnWatermarkTextShade(
@@ -450,6 +457,7 @@ private struct WorktreeColumnWatermarkTextShade: View {
                 .mask(alignment: .topLeading) {
                     WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
                                                   columnLeadingX: anchorX,
+                                                  controlsLeadingX: band.controlsLeadingX,
                                                   isMask: true)
                         .equatable()
                         .offset(x: -origin.x, y: -seamY)
@@ -527,11 +535,11 @@ public struct WorktreeHeaderWatermark: View {
         let totalHeight: CGFloat
     }
 
-    fileprivate static func layout(bandSize: CGSize, fadesToBackground: Bool, columnLeadingX: CGFloat? = nil) -> Geometry? {
+    fileprivate static func layout(bandSize: CGSize, fadesToBackground: Bool, columnLeadingX: CGFloat? = nil,
+                                   controlsLeadingX: CGFloat? = nil) -> Geometry? {
         guard bandSize.width > 0, bandSize.height > 0 else { return nil }
-        let inset = min(WorktreeHeaderWash.watermarkTrailingInset, bandSize.width / 3)
+        var inset = min(WorktreeHeaderWash.watermarkTrailingInset, bandSize.width / 3)
         let rotationScale = abs(cos(Self.tilt.radians)) + abs(sin(Self.tilt.radians))
-        let maxWidth = max(0, bandSize.width - inset - 4)
         let targetSize: CGFloat = if fadesToBackground {
             min(128, bandSize.height * 0.55)
         } else if bandSize.height <= 56 {
@@ -539,6 +547,12 @@ public struct WorktreeHeaderWatermark: View {
         } else {
             min(136, max(104, bandSize.height * 1.45))
         }
+        if let controlsLeadingX {
+            // End before the controls while the whole watermark fits to their left.
+            let besideControls = bandSize.width - controlsLeadingX + WorktreeHeaderWash.controlsWatermarkGap
+            inset = min(besideControls, max(inset, bandSize.width - targetSize * rotationScale - 4))
+        }
+        let maxWidth = max(0, bandSize.width - inset - 4)
         let size = max(0, min(targetSize, maxWidth / rotationScale))
         guard size > 0 else { return nil }
         let rotatedWidth = size * rotationScale
@@ -561,12 +575,13 @@ private struct WorktreeHeaderWatermarkCanvas: View, Equatable {
     let bandSize: CGSize
     var fadesToBackground: Bool = false
     var columnLeadingX: CGFloat? = nil
+    var controlsLeadingX: CGFloat? = nil
     /// Fills the initials' translucent tile, so what this masks hides all of it.
     var isMask: Bool = false
 
     var body: some View {
         if let layout = WorktreeHeaderWatermark.layout(bandSize: bandSize, fadesToBackground: fadesToBackground,
-                                                       columnLeadingX: columnLeadingX) {
+                                                       columnLeadingX: columnLeadingX, controlsLeadingX: controlsLeadingX) {
             WorktreeHeaderWashGlyph(glyph: wash.glyph, size: wash.glyph.hasSideBearing ? layout.size * 0.85 : layout.size, fillsTile: isMask)
                 .frame(width: layout.size, height: layout.size)
                 .rotationEffect(WorktreeHeaderWatermark.tilt)
@@ -588,7 +603,8 @@ private struct WorktreeHeaderWatermarkOverflow: View {
     var body: some View {
         if let band,
            let layout = WorktreeHeaderWatermark.layout(bandSize: band.size, fadesToBackground: false,
-                                                       columnLeadingX: band.columnLeadingX) {
+                                                       columnLeadingX: band.columnLeadingX,
+                                                       controlsLeadingX: band.controlsLeadingX) {
             let overflowHeight = max(0, layout.totalHeight - band.size.height)
             if overflowHeight > 0 {
                 WorktreeHeaderWatermarkOverflowBody(band: band, overflowHeight: overflowHeight)
@@ -615,7 +631,8 @@ private struct WorktreeHeaderWatermarkOverflowBody: View {
                     let cutY = band.size.height - band.topExtension - origin.y
                     if cutY + overflowHeight > 0 {
                         WorktreeHeaderWatermarkCanvas(wash: band.wash, bandSize: band.size,
-                                                      columnLeadingX: band.columnLeadingX)
+                                                      columnLeadingX: band.columnLeadingX,
+                                                      controlsLeadingX: band.controlsLeadingX)
                             .equatable()
                             .offset(x: -origin.x, y: -band.size.height)
                             .frame(width: placement.width, height: overflowHeight, alignment: .topLeading)
@@ -695,12 +712,16 @@ enum PlatformImage {
 }
 
 extension WorktreeHeaderWash {
-    /// How far the watermark sits in from the band's trailing edge.
+    /// How far the watermark sits in from the band's trailing edge, unless
+    /// the header reports its trailing controls.
     #if os(macOS)
     public static let watermarkTrailingInset: CGFloat = 150
     #else
     public static let watermarkTrailingInset: CGFloat = 12
     #endif
+
+    /// Space between the watermark and the header's trailing controls.
+    static let controlsWatermarkGap: CGFloat = 12
 
     /// Inset from the right-hand column's leading edge when anchored to an open column.
     public static let columnWatermarkLeadingInset: CGFloat = 18
@@ -721,6 +742,8 @@ public struct WorktreeHeaderWashBand: Equatable {
     public var textFrames: [CGRect] = []
     /// Leading X of the open right-hand column in the band's coordinate space.
     public var columnLeadingX: CGFloat? = nil
+    /// Leading X of the header's trailing controls in the band's coordinate space.
+    public var controlsLeadingX: CGFloat? = nil
 
     public init(wash: WorktreeHeaderWash, size: CGSize, topExtension: CGFloat = 0) {
         self.wash = wash
@@ -851,8 +874,10 @@ private protocol WorktreeTextFrameSink: AnyObject {
 private final class WorktreeWashBandTracker: WorktreeTextFrameSink, Equatable {
     var textFrames: [CGRect] = []
     var columnLeadingX: CGFloat? = nil
+    var controlsLeadingX: CGFloat? = nil
     @ObservationIgnored private var registry = TextFrameRegistry()
     @ObservationIgnored private var columnOriginsByID: [UUID: CGFloat] = [:]
+    @ObservationIgnored private var controlOriginsByID: [UUID: CGFloat] = [:]
 
     nonisolated static func == (lhs: WorktreeWashBandTracker, rhs: WorktreeWashBandTracker) -> Bool {
         lhs === rhs
@@ -872,6 +897,12 @@ private final class WorktreeWashBandTracker: WorktreeTextFrameSink, Equatable {
         }
         let next = columnOriginsByID.values.min()
         if columnLeadingX != next { columnLeadingX = next }
+    }
+
+    func updateControlsLeadingX(id: UUID, x: CGFloat?) {
+        controlOriginsByID[id] = x
+        let next = controlOriginsByID.values.min()
+        if controlsLeadingX != next { controlsLeadingX = next }
     }
 }
 
@@ -935,6 +966,11 @@ extension View {
     /// Marks text so any overlapping header or column watermark shades beneath it.
     public func worktreeHeaderWashText() -> some View {
         modifier(WorktreeHeaderWashTextFrame())
+    }
+
+    /// Marks one of the header's trailing controls, which the watermark stays clear of.
+    public func worktreeHeaderWashControl() -> some View {
+        modifier(WorktreeHeaderWashControlReporter())
     }
 
     /// Overlays this surface's slice of the header band. Surfaces outside the
@@ -1081,6 +1117,7 @@ private struct WorktreeHeaderWashBandProvider: ViewModifier {
                 var band = $0
                 band.textFrames = tracker.textFrames
                 band.columnLeadingX = tracker.columnLeadingX
+                band.controlsLeadingX = tracker.controlsLeadingX
                 return band
             })
     }
@@ -1096,6 +1133,19 @@ private struct WorktreeColumnWashModifier: ViewModifier {
             .coordinateSpace(name: WorktreeColumnWash.coordinateSpace)
             .background(alignment: .top) { WorktreeColumnWash() }
             .environment(\.worktreeColumnTextTracker, tracker)
+    }
+}
+
+private struct WorktreeHeaderWashControlReporter: ViewModifier {
+    @Environment(\.worktreeWashBandTracker) private var tracker
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) {
+                WorktreeWashGeometry.quantize($0.frame(in: .named(WorktreeHeaderWash.coordinateSpace)).minX)
+            } action: { tracker?.updateControlsLeadingX(id: id, x: $0) }
+            .onDisappear { tracker?.updateControlsLeadingX(id: id, x: nil) }
     }
 }
 
@@ -1257,7 +1307,8 @@ private struct WorktreeHeaderWashSliceContent: View {
                 wash: band.wash,
                 size: band.size,
                 textFrames: textFrames,
-                columnLeadingX: band.columnLeadingX
+                columnLeadingX: band.columnLeadingX,
+                controlsLeadingX: band.controlsLeadingX
             )
             .equatable()
             .offset(x: -origin.x, y: -origin.y - band.topExtension)

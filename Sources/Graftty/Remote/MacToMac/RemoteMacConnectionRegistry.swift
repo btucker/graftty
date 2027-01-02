@@ -18,6 +18,14 @@ struct RemoteMacIdentity: Hashable, Sendable {
         self.init(id: remoteMac.id, fingerprint: remoteMac.fingerprint)
     }
 
+    /// Names this host in saved keys. It must stay the same across launches.
+    var storageKey: String { "\(id.value).\(fingerprint.rawBytes.base64EncodedString())" }
+
+    /// The key of one of this host's tabs in this device's `AgentViewState`.
+    func agentTab(worktreePath: String, session: String) -> AgentTabKey {
+        AgentTabKey(host: storageKey, worktreePath: worktreePath, session: session)
+    }
+
     /// Previews of a paired host's worktrees use this key where local ones use their path.
     func previewKey(_ worktreePath: String) -> String { "remote-preview:\(self):" + worktreePath }
     /// The worktree path in `key`, when it names one of this host's worktrees.

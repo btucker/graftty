@@ -19,7 +19,6 @@ struct MobileGalleryAgent: Identifiable, Equatable {
     var parentID: String? = nil
     var requestedModel: String? = nil
     var startedBy: String? = nil
-    var offersChat = false
     var nowSummary: String? = nil
     var nowUpdatedAt: Double? = nil
     var milestones: [WorktreeBrief.Checkpoint] = []
@@ -43,7 +42,6 @@ struct MobileGalleryAgent: Identifiable, Equatable {
                     result: agent.result, statusLabel: AgentAssignmentStatus(agent: agent, needsInput: needsInput).label,
                     finishedAt: agent.finishedAt),
                 role: agent.role, parentID: parent?.presentationSessionName, requestedModel: agent.requestedModel, startedBy: agent.startedBy,
-                offersChat: agent.chatAvailable == true,
                 nowSummary: agent.nowSummary, nowUpdatedAt: agent.nowUpdatedAt,
                 milestones: agent.milestones ?? [], hostName: agent.suggestedName, actions: agent.sidebarActions)
         }
@@ -60,8 +58,6 @@ struct MobileGalleryTile: View {
     let milestones: [AgentMilestone]
     let theme: GhosttyThemeColors
     var depth = 0
-    /// The agent's Chat / Terminal toggle, where the card is its home.
-    var chatSwitch: AnyView? = nil
     var request: AnyView? = nil
     let onSelect: () -> Void
 
@@ -73,7 +69,7 @@ struct MobileGalleryTile: View {
                   decorateBody: { body in AnyView(Button(action: onSelect) { body }.buttonStyle(.plain)) },
                   milestones: milestones,
                   onSelectMilestone: { _ in onSelect() },
-                  accessory: chatSwitch, footer: request,
+                  footer: request,
                   nameKey: agent.agentID, hostName: agent.hostName)
     }
 }
@@ -93,8 +89,6 @@ struct MobileAgentGalleryGrid: View {
     let onNewAgent: (String) -> Void
     /// Dragging a tile before or after another reorders the gallery, where supported.
     var onMove: ((String, String, Bool) -> Void)? = nil
-    /// An agent's Chat / Terminal toggle, where its card is the toggle's home.
-    var chatSwitch: (String) -> AnyView? = { _ in nil }
 
     @State private var commands = AgentSidebarCommands()
     @AppStorage(AgentGalleryFinished.expandedKey) private var showsFinished = false
@@ -153,7 +147,6 @@ struct MobileAgentGalleryGrid: View {
         )
         MobileGalleryTile(agent: agent, isOnStage: onStage.contains(agent.id),
             milestones: milestones, theme: theme, depth: depth,
-            chatSwitch: finished || !agent.offersChat ? nil : chatSwitch(agent.id),
             request: AgentCardRequest(context: context, session: agent.id, foreground: theme.foreground).map { AnyView($0) },
             onSelect: { onSelect(agent.id) })
         .mobileAgentLinks(host: host, worktree: worktree, session: agent.id)
@@ -213,7 +206,7 @@ private struct MobileGalleryReorder: ViewModifier {
 
 /// The iPad's gallery: one column on the right of the worktree.
 struct MobileAgentGalleryColumn: View {
-    /// Wide enough for a card's name beside its state and Chat / Terminal switch.
+    /// Wide enough for a card's name beside its state.
     static let width: CGFloat = 280
     let host: Host
     let worktree: WorktreePanes
@@ -224,7 +217,6 @@ struct MobileAgentGalleryColumn: View {
     let onSelect: (String) -> Void
     let onNewAgent: (String) -> Void
     let onMove: (String, String, Bool) -> Void
-    var chatSwitch: (String) -> AnyView? = { _ in nil }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -240,7 +232,7 @@ struct MobileAgentGalleryColumn: View {
                 }
                 MobileAgentGalleryGrid(host: host, worktree: worktree, context: context, agents: agents, onStage: onStage,
                     columns: 1, tileSize: CGSize(width: Self.width - 20, height: 150), theme: theme,
-                    onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove, chatSwitch: chatSwitch)
+                    onSelect: onSelect, onNewAgent: onNewAgent, onMove: onMove)
             }
             .padding(.horizontal, 10).padding(.vertical, 10)
         }
@@ -293,7 +285,7 @@ struct MobileAgentSidebar: View {
                 Spacer()
                 Group {
                     if let onOpenTerminal {
-                        Button(action: onOpenTerminal) { Image(systemName: "apple.terminal").frame(width: 44, height: 44) }
+                        Button(action: onOpenTerminal) { Image(systemName: TerminalDrawerIcon.symbol).frame(width: 44, height: 44) }
                             .accessibilityLabel("Terminal").accessibilityIdentifier("workspace.terminal.open")
                     }
                     Button(action: onClose) { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }

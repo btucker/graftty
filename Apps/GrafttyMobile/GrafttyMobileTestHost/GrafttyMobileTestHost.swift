@@ -30,6 +30,8 @@ struct GrafttyMobileTestHost: App {
                 TerminalReadabilityFixture()
             } else if let endpoint = Self.agentIntegrationEndpoint {
                 AgentIntegrationFixture(endpoint: endpoint).ignoresSafeArea()
+            } else if ProcessInfo.processInfo.arguments.contains("--agent-view-fixture") {
+                AgentViewFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--ipad-workspace-fixture") {
                 IPadWorkspaceFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--recent-panes-fixture") {
@@ -57,6 +59,9 @@ struct GrafttyMobileTestHost: App {
             Color.clear
             #endif
         }
+        #if GRAFTTY_BROWSER_CONTROL_FIXTURE
+        .commands { CommandGroup(after: .textEditing) { MobileGhosttyCommandButtons() } }
+        #endif
     }
 
     #if GRAFTTY_BROWSER_CONTROL_FIXTURE
@@ -64,7 +69,7 @@ struct GrafttyMobileTestHost: App {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--agent-integration-url"),
               arguments.indices.contains(index + 1) else {
-            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--chat-rail-fixture", "--transcript-map-fixture",
+            if arguments.contains(where: ["--readability-fixture", "--ipad-workspace-fixture", "--agent-view-fixture", "--recent-panes-fixture", "--worktree-overview-fixture", "--scrollback-fixture", "--side-rail-fixture", "--chat-rail-fixture", "--transcript-map-fixture",
                 "--image-controls-fixture", "--worktree-delete-fixture", "--browser-control-fixture", "--agent-menu-delay-fixture", "--form-trial"].contains) { return nil }
             // A notification launches the executable through Springboard,
             // which does not retain XCUIApplication's launch arguments.
@@ -150,6 +155,202 @@ private struct IPadWorkspaceFixture: View {
             state.selectedWorktreePath = row.path
             state.focusedPaneId = "alpha"
         }
+    }
+}
+
+/// The whole iPad layout over live terminals and Chat, with a preview and a web
+/// page to open. Nothing is dialed.
+@MainActor
+private struct AgentViewFixture: View {
+    private static let arguments = ProcessInfo.processInfo.arguments
+    private static let suite = "agent-view-fixture-\(UUID())"
+    private static let defaults = UserDefaults(suiteName: suite)!
+    private static let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    private static let host = Host(label: "Studio", baseURL: URL(string: "https://fixture.invalid")!, remoteDeviceID: .init(value: "studio"))
+    /// Every window shares it, as in the app.
+    private static let agentViews = AgentViewStore(defaults: defaults)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var path = NavigationPath()
+    @State private var sizeClasses: [String] = []
+    @State private var store = HostStore(storeURL: folder.appendingPathComponent("hosts-\(UUID()).json"))
+    @State private var state = MobileAppModel(defaults: defaults, agentViews: agentViews)
+    @State private var coordinator = RemoteConnectionCoordinator(directory: folder, connectionsAllowedInitially: false)
+    @State private var feed = MultiHostFeed(coordinator: nil)
+    @State private var gate = BiometricGate()
+    @State private var pool = RetainedPaneClientPool<RetainedMobilePane>()
+    private static let theme = GhosttyThemeColors(parsingConfigText: arguments.contains("--light")
+        ? "background = #fafafa\nforeground = #282a30" : "background = #22252b\nforeground = #e6e6e6")
+
+    private var row: WorktreePanes {
+        func leaf(_ id: String, _ title: String) -> PaneLayoutNode {
+            .leaf(sessionName: id, title: title, attentionText: nil, isBusy: false, attentionSource: nil)
+        }
+        var agents = [AgentSessionInfo(id: "agent", name: "Sample agent", provider: "claude", status: "running", sessionName: "agent",
+                                       chatAvailable: !Self.arguments.contains("--no-chat"))]
+        if Self.arguments.contains("--finished") {
+            agents.append(AgentSessionInfo(id: "done", name: "Finished agent", provider: "codex", status: "closed", sessionName: nil,
+                                           completionID: "c", result: "Done.", retainedSessionName: "done"))
+        }
+        let name = Self.arguments.contains("--long-name") ? "sample-worktree-with-a-rather-long-name" : "Workspace"
+        return WorktreePanes(path: "/repo/sample", displayName: name, repoDisplayName: "Sample", displayBranch: name,
+            state: .running, isMainCheckout: false, prBadge: nil, stats: nil, attentionText: nil,
+            layout: .split(direction: .horizontal, ratio: 0.5, left: leaf("agent", "Sample agent"), right: leaf("shell", "zsh")),
+            sidebar: .init(id: "sample", projectID: "sample", emoji: "🧭"), agents: agents)
+    }
+
+    /// The simulator can deliver a whole launch's keys without their modifiers.
+    /// This chord is the fixture's own, so a test can tell that from a fault.
+    @State private var chordsArrive = false
+
+    /// The app's root view makes the same choice, so a change of size class mounts another layout.
+    @ViewBuilder private var root: some View {
+        switch sizeClass {
+        case .regular: IPadRootLayout(hostStore: store, appState: state)
+        case _ where UIDevice.current.userInterfaceIdiom == .phone: phoneSession
+        default: Text("Compact")
+        }
+    }
+
+    /// The session screen the app pushes for an agent, a shell or a finished agent.
+    private var phoneSession: some View {
+        NavigationStack(path: $path) {
+            Text("Worktrees").navigationDestination(for: SessionStep.self) { step in
+                SingleSessionView(step: step, navigationPath: $path, retainedPanes: pool, attentionWorktrees: [row],
+                                  appState: state)
+                    .id(step.paneIdentity)
+            }
+        }
+        .onChange(of: state.focusedPaneId, initial: true) { _, session in
+            guard let session else { return }
+            path = NavigationPath([SessionStep(host: Self.host, worktreePath: row.path, sessionName: session, title: session,
+                                               continuesWorktreeVisit: true)])
+        }
+    }
+
+    var body: some View {
+        root
+            .onChange(of: sizeClass, initial: true) { _, size in sizeClasses.append(size == .regular ? "regular" : "compact") }
+            .overlay(alignment: .bottom) {
+                HStack {
+                    Text(state.focusedPaneId ?? "none").accessibilityIdentifier("workspace.focus").allowsHitTesting(false)
+                    AgentViewWindowStatus(visits: Self.agentViews.state.visits.map { "\($0.key.session):\($0.value.reason)" }.sorted(),
+                                          sizeClasses: sizeClasses)
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Button(chordsArrive ? "Chords arrive" : "No chord yet") { chordsArrive = true }
+                            .keyboardShortcut("y", modifiers: [.control, .command])
+                            .allowsHitTesting(false)
+                    }
+                }
+                .font(.caption2).opacity(0.02)
+            }
+            .environment(\.multiHostFeed, feed)
+            .environment(\.retainedMobilePanes, pool)
+            .environment(\.remoteConnectionCoordinator, coordinator)
+            .environment(\.biometricGate, gate)
+            .environment(\.mobileAgentChatConnection, { agent in
+                let items: [AgentChatItem] = [
+                    .init(id: "u", turnID: "t", kind: .user, text: "Tidy the sample settings screen", isComplete: true),
+                    .init(id: "a", turnID: "t", kind: .agent, text: "The settings are grouped by topic now.", isComplete: true)]
+                let snapshot = AgentChatSnapshot(binding: .init(agentID: agent.id, assignmentID: "A", conversationID: "C"), items: items)
+                let (updates, _) = AsyncStream<AgentChatUpdate>.makeStream()
+                return AgentChatConnection(open: { .attached(snapshot, updates) }, submit: { _ in .accepted }, answer: { _, _, _ in true })
+            })
+            .environment(\.scenePhase, .active)
+            .onAppear(perform: start)
+            .task {
+                // The app resolves a host's theme once it is selected; this one has none to offer.
+                while !Task.isCancelled {
+                    if state.theme != Self.theme { state.theme = Self.theme }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            .task {
+                guard Self.arguments.contains("--second-window"), UIApplication.shared.connectedScenes.count == 1 else { return }
+                try? await Task.sleep(for: .seconds(2))
+                // In front of this window, so both stay on screen.
+                let options = UIWindowScene.ActivationRequestOptions()
+                options.placement = UIWindowSceneProminentPlacement.prominent()
+                UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: options) { print("Second window: \($0)") }
+            }
+            .task {
+                // A visit lasts only while its agent is on stage, so it waits for the first layout.
+                guard Self.arguments.contains("--visit") else { return }
+                try? await Task.sleep(for: .seconds(1))
+                Self.agentViews.visit(.init(hostID: Self.host.id, worktreePath: row.path, session: "agent"), reason: .chosen, needsInput: false)
+            }
+            .task {
+                guard Self.arguments.contains("--resources") else { return }
+                try? await Task.sleep(for: .seconds(2))
+                let offers = [RemoteOpenOffer(id: UUID(), filename: "sample.png", byteCount: 10, previewKind: "image"),
+                              RemoteOpenOffer(id: UUID(), filename: "localhost:3000", byteCount: 0, url: URL(string: "http://localhost:3000"))]
+                await coordinator.resourceOfferPolls.watch(ResourceOfferPolls.key(hostID: Self.host.id, worktree: row.path)) { offers }
+            }
+    }
+
+    private func start() {
+        gate.savedHostsChanged(.empty)
+        _ = try? store.add(Self.host)
+        feed.setHosts([Self.host])
+        for session in ["agent", "shell"] {
+            let client = SessionClient(sessionName: session, webSocketFactory: { SideRailSocket() })
+            client.start()
+            _ = pool.acquire(.init(hostID: Self.host.id, sessionName: session)) { RetainedMobilePane(client: client) }
+            client.session.receive(Data("\u{1B}[1m> Tidy the sample settings screen\u{1B}[0m\r\n\r\nDone.\r\n\r\n> ".utf8))
+        }
+        let row = row
+        feed.receive(.frame(.snapshot([row], sidebar: SidebarSnapshot(projects: []))), from: Self.host)
+        state.latestWorktrees = [row]
+        state.columnVisibility = Self.arguments.contains("--hide-list") ? .detailOnly : .all
+        let focused = Self.arguments.contains("--finished") ? "done" : Self.arguments.contains("--shell") ? "shell" : "agent"
+        state.workspaceStore.update(hostID: Self.host.id, worktree: row) { layout in
+            if focused == "done" { layout.addAgent("done") }
+            layout.stage(focused)
+        }
+        if Self.arguments.contains("--chat") { state.agentViews.setMode(.chat, focusedAgentHasChat: true) }
+        if let width = Self.arguments.first(where: { $0.hasPrefix("--list-width=") })?.split(separator: "=").last.flatMap({ Double($0) }) {
+            state.sidebarWidth = width
+        }
+        if Self.arguments.contains("--pasteboard") { UIPasteboard.general.string = "pasted" }
+        state.select(hostID: Self.host.id, worktreePath: row.path, paneID: focused)
+    }
+}
+
+/// What a test reads about one window: whether it is active, what has its
+/// keyboard, the size classes it has had, and the terminals being visited.
+private struct AgentViewWindowStatus: View {
+    let visits: [String]
+    let sizeClasses: [String]
+    @State private var window = Reference()
+
+    @MainActor final class Reference {
+        weak var view: UIView?
+        /// How often the window has gone to the background.
+        var departures = 0
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            Text(status).accessibilityIdentifier("workspace.window").allowsHitTesting(false)
+        }
+        .background { Finder(window: window) }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) {
+            if $0.object as? UIScene === window.view?.window?.windowScene { window.departures += 1 }
+        }
+    }
+
+    private var status: String {
+        let departures = window.departures
+        guard let window = window.view?.window else { return "no window" }
+        func holder(in view: UIView) -> UIView? { view.isFirstResponder ? view : view.subviews.lazy.compactMap(holder).first }
+        let keyboard = holder(in: window).map { $0 is UITextView ? "message" : "terminal" } ?? "nothing"
+        let state = window.windowScene?.activationState == .foregroundActive ? "active" : "inactive"
+        return "\(state) key=\(window.isKeyWindow) appearance=\(window.traitCollection.activeAppearance.rawValue) keyboard=\(keyboard) departures=\(departures) sizes=\(sizeClasses.joined(separator: ">")) visits=\(visits.joined(separator: ","))"
+    }
+
+    private struct Finder: UIViewRepresentable {
+        let window: Reference
+        func makeUIView(context: Context) -> UIView { let view = UIView(); window.view = view; return view }
+        func updateUIView(_ view: UIView, context: Context) {}
     }
 }
 

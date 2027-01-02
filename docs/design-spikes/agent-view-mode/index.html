@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One Chat or Terminal mode for every agent</title>
+<style>
+:root{--page:#eceae5;--ink:#22242a;--soft:#5d606a;--rule:#cfccc4;--bg:#282c34;--side:#343840;--fg:#e9ebef;--dim:#a2a7b2;--line:rgba(255,255,255,.12);--blue:#3b6fd1;--ask:#f09a3e;--mono:"SF Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+button:focus-visible{outline:2px solid #6ea2ff;outline-offset:2px}
+main{max-width:1240px;margin:0 auto;padding:36px 24px 72px}
+h1{font-size:30px;line-height:1.2;letter-spacing:-.015em;margin:0 0 10px;text-wrap:balance}
+h2{font-size:21px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.soft{color:var(--soft)}
+.pick{position:sticky;top:0;z-index:20;background:var(--page);padding:12px 0;margin-top:18px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;border-bottom:1px solid var(--rule)}
+.pick button{padding:10px 14px;border:1px solid var(--rule);border-radius:10px;background:#f7f6f3;min-height:44px;line-height:1.3}
+.pick button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.pick b{display:block}.pick small{opacity:.72}
+.about{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:28px;margin:24px 0 20px}
+.about p{font-size:15px;margin:0}.about h3{font-size:14px;margin:0 0 4px}
+.tools{display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;margin-bottom:18px;font-size:15px}
+.tools button{border:1px solid #9b988f;border-radius:8px;padding:8px 14px;background:#f7f6f3;min-height:40px}
+.tools button[aria-pressed=true]{background:#fff0dd;border-color:#b96a12}
+.row{display:grid;grid-template-columns:1000fr 390fr;gap:26px;margin-top:26px;align-items:start}
+figure{margin:0;min-width:0}figcaption{font-size:14px;color:var(--soft);margin:0 0 8px}figcaption b{color:var(--ink)}
+.fit{position:relative;overflow:hidden}.dev{transform-origin:0 0;position:absolute;left:0;top:0;color:var(--fg);background:var(--bg);overflow:hidden;font-size:13px;line-height:1.4;display:flex}
+.mac{width:1180px;height:700px;border-radius:12px}.ipad{width:1000px;height:720px;border-radius:24px;border:9px solid #111}.phone{width:390px;height:800px;border-radius:46px;border:9px solid #111;flex-direction:column}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+/* switch */
+.sw{display:inline-flex;background:rgba(255,255,255,.1);border-radius:99px;padding:2px;flex:none}
+.sw button{display:flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;height:26px;border-radius:99px;color:var(--dim);font-size:12.5px;font-weight:500}
+.sw button[aria-pressed=true]{background:rgba(255,255,255,.24);color:#fff}
+.sw.touch button{height:36px;min-width:40px;padding:0 11px;font-size:14px}
+.sw.full{display:flex}.sw.full button{flex:1}
+.hint .sw,.hint .menuhost,.hint .flip{box-shadow:0 0 0 3px rgba(240,154,62,.85)}
+.glass{display:flex;align-items:center;gap:2px;background:rgba(255,255,255,.1);border:1px solid var(--line);border-radius:99px;padding:2px;flex:none}
+.glass>span,.glass>button{display:grid;place-items:center;min-width:30px;height:28px;border-radius:99px}
+.touch.glass>span,.touch.glass>button{min-width:38px;height:40px}
+/* parts */
+.rail{width:46px;background:#2e323a;border-right:1px solid var(--line);padding:92px 0 12px;display:flex;flex-direction:column;align-items:center;gap:12px;flex:none}
+.rail i{width:28px;height:28px;border-radius:7px;font:600 11px/28px -apple-system,sans-serif;text-align:center;background:#454a55}
+.rail i:first-child{background:#e8ece6;color:#2c6b3c}
+.side{width:236px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;flex:none;padding:0 10px}
+.lights{display:flex;gap:7px;align-items:center;height:42px}.lights u{width:11px;height:11px;border-radius:50%}
+.lights svg{margin-left:6px;color:var(--dim)}
+.search{border:1px solid var(--line);border-radius:7px;padding:5px 9px;color:var(--dim);margin-bottom:10px}
+.lab{font-size:11.5px;color:var(--dim);margin:8px 4px 4px}
+.wt{display:block;width:100%;padding:8px 9px;border-radius:8px;margin-bottom:2px}
+.wt[aria-current=true]{background:rgba(255,255,255,.14)}
+.wt b{display:block;font-weight:600}.wt span{display:block;color:var(--dim);font-size:11.5px;line-height:1.35}
+.stage{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.head{display:flex;align-items:center;gap:10px;padding:0 12px;height:46px;flex:none;background:linear-gradient(90deg,#33404f,#3b3a4d 60%,#4b3b47);position:relative;z-index:3}
+.ipad .head{height:56px}
+.crumb{color:var(--dim);white-space:nowrap;display:flex;align-items:center;gap:5px;min-width:0}.crumb b{color:var(--fg);font-weight:500}
+.sp{flex:1}
+.cols{flex:1;display:flex;min-height:0}
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.scroll{flex:1;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:16px}
+.term{font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.term .g{color:#8fc98a}.term .y{color:#e5c07b}.term .b{color:#7fb1f2}.term .d{color:var(--dim)}
+.prompt{border-top:1px solid #7b818d;border-bottom:1px solid #7b818d;padding:7px 2px;margin-top:14px}
+.cur{display:inline-block;width:8px;height:15px;background:#fff;vertical-align:-2px}
+.bub{max-width:82%;padding:10px 13px;border-radius:15px;margin-top:10px;font-size:14px}
+.me{background:var(--blue);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+.it{background:#33373f;border:1px solid var(--line);border-bottom-left-radius:4px;align-self:flex-start}
+.act{color:var(--dim);font-size:12.5px;margin-top:10px}
+.comp{margin:0 16px 14px;border:1px solid rgba(255,255,255,.2);border-radius:17px;padding:8px 8px 8px 14px;display:flex;align-items:center;gap:8px;color:var(--dim);min-height:44px;font-size:14px}
+.send{width:28px;height:28px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;margin-left:auto}
+.askc{border:1px solid var(--ask);border-radius:12px;padding:12px 14px;margin-top:12px;font-size:14px}
+.askc button,.back button{background:rgba(255,255,255,.16);border-radius:8px;padding:7px 12px;font-weight:600;margin-top:8px}
+.back{display:flex;align-items:center;gap:12px;background:#4a3a26;padding:7px 14px;font-size:13px;z-index:2}.back button{margin:0 0 0 auto;padding:5px 11px;white-space:nowrap}
+.agents{width:226px;border-left:1px solid var(--line);background:#2d3139;padding:12px 10px;flex:none}
+.card{display:block;width:100%;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:8px}
+.card[aria-current=true]{border:1.5px solid rgba(255,255,255,.65);background:rgba(255,255,255,.06)}
+.card small{color:var(--dim);font-size:11px;display:block}.card b{display:block;font-weight:600}.card span{color:#c5c9d1;font-size:11.5px}
+.drawer{height:30px;border-top:1px solid var(--line);background:#30343c;display:flex;align-items:center;padding:0 12px;gap:8px;color:var(--dim);font-size:12px;flex:none}
+.flip{display:flex;align-items:center;gap:7px;background:#454a55;border:1px solid rgba(255,255,255,.2);border-radius:99px;padding:0 13px;height:32px;font-size:13px;font-weight:500;color:#fff;white-space:nowrap;flex:none}
+.touch.flip{height:42px;font-size:15px;padding:0 16px}
+.float{position:absolute;right:16px;bottom:14px;z-index:3}
+.menubar{position:absolute;left:0;right:0;top:0;height:26px;background:#d9dade;color:#222;display:flex;gap:18px;padding:0 16px;align-items:center;font-size:13px;z-index:9}
+.menubar b{font-weight:700}
+.withbar{padding-top:26px}
+.menuhost{border-radius:6px;padding:1px 7px}
+.menu{position:absolute;z-index:12;background:#f0f0f2;color:#222;border-radius:9px;box-shadow:0 10px 34px rgba(0,0,0,.45);padding:5px;min-width:250px;font-size:13px}
+.menu button,.menu div{display:flex;width:100%;gap:8px;padding:5px 9px;border-radius:5px;white-space:nowrap}
+.menu button:hover{background:#2f6fde;color:#fff}.menu .k{margin-left:auto;opacity:.6}.menu .c{width:12px}.menu hr{border:0;border-top:1px solid #ccc;margin:4px 8px}.menu .h{color:#777;font-size:12px}
+.touchm{font-size:16px}.touchm button{padding:11px 12px}
+.toast{position:absolute;left:50%;top:84px;transform:translateX(-50%);background:#f3f3f5;color:#222;border-radius:99px;padding:8px 16px;font-size:13.5px;font-weight:500;white-space:nowrap;z-index:15;box-shadow:0 5px 20px rgba(0,0,0,.4);animation:t .2s ease-out}
+@keyframes t{from{opacity:0}}
+.phone .toast{top:112px}
+.status{height:46px;display:flex;justify-content:space-between;align-items:center;padding:4px 26px 0;font-weight:600;font-size:15px;flex:none}
+.phead{display:flex;align-items:center;gap:6px;padding:4px 10px 8px;flex:none;position:relative}
+.pname{flex:1;min-width:0;text-align:center;line-height:1.25}.pname b,.pname span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pname b{font-size:14.5px;font-weight:600}.pname span{font-size:11px;color:var(--dim)}
+.plist{padding:4px 16px;flex:1}.plist h4{font-size:28px;margin:4px 0 12px}.plist .wt{font-size:16px;padding:13px 12px;background:rgba(255,255,255,.06);margin-bottom:8px;border-radius:14px}.plist .wt span{font-size:13.5px}
+.dock{display:flex;justify-content:space-between;align-items:center;padding:6px 14px 20px}
+.phone .comp{margin:0 12px 20px}.phone .scroll{padding:12px}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;vertical-align:top;padding:10px 14px 10px 0;border-bottom:1px solid var(--rule)}
+.wide{overflow-x:auto}section{margin-top:52px}
+dl{display:grid;grid-template-columns:minmax(170px,1fr) 3fr;gap:10px 24px;margin:16px 0 0}dt{font-weight:600}dd{margin:0;max-width:68ch}
+@media(max-width:760px){.pick{grid-template-columns:1fr 1fr;position:static}.about,.row,dl{grid-template-columns:1fr}dl{gap:2px}dd{margin-bottom:12px}main{padding:22px 14px 50px}h1{font-size:25px}}
+@media(prefers-reduced-motion:reduce){.toast{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>One Chat or Terminal mode for every agent</h1>
+<p>Set it once and every agent opens that way. Change it and they all change. The question here is where that switch lives. These are four options, each working on Mac, iPad and iPhone.</p>
+<div class="pick" id="pick" role="group" aria-label="Direction"></div>
+<div class="about" id="about" aria-live="polite"></div>
+<div class="tools">
+<span>Flip the switch outlined in orange, then open other agents and worktrees.</span>
+<button id="ask" aria-pressed="false">Show a prompt Chat can’t answer</button>
+</div>
+<figure><figcaption><b>Mac</b></figcaption><div class="fit"><div class="dev mac" id="mac"></div></div></figure>
+<div class="row">
+<figure><figcaption><b>iPad</b></figcaption><div class="fit"><div class="dev ipad" id="ipad"></div></div></figure>
+<figure><figcaption><b>iPhone</b></figcaption><div class="fit"><div class="dev phone" id="phone"></div></div></figure>
+</div>
+<section>
+<h2>Side by side</h2>
+<div class="wide"><table>
+<thead><tr><th></th><th>A. Header</th><th>B. Sidebar</th><th>C. Where you type</th><th>D. Menu only</th></tr></thead>
+<tbody>
+<tr><th>Steps to switch from an agent</th><td>1 everywhere</td><td>1 on Mac and iPad with the sidebar open; 2 on iPhone</td><td>1 everywhere</td><td>2, or a shortcut on a keyboard</td></tr>
+<tr><th>Shows the current mode</th><td>Always</td><td>While the sidebar is open</td><td>Names the other mode</td><td>Only in the menu</td></tr>
+<tr><th>Looks app-wide</th><td>Partly: the header also names the worktree</td><td>Yes: it sits above every worktree</td><td>No: it looks like it belongs to one agent</td><td>Yes</td></tr>
+<tr><th>Space it takes</th><td>About 170 pt of the Mac header</td><td>One sidebar row</td><td>Covers a corner of the terminal</td><td>None</td></tr>
+</tbody></table></div>
+</section>
+<section>
+<h2>The same in all four</h2>
+<dl>
+<dt>Agent cards</dt><dd>The switch on each card goes away, and so does the one in split pane headers. A card click only puts that agent on stage.</dd>
+<dt>Each device keeps its own mode</dt><dd>Your iPhone can stay in Chat while your Mac stays in Terminal. All windows on one Mac share a mode, including worktrees on other Macs. This is a proposal; syncing across devices is the alternative.</dd>
+<dt>A prompt Chat can’t answer</dt><dd>“Answer in Terminal” opens that one agent’s terminal, with a way back. The mode stays on Chat, so no other agent moves. It returns to Chat once the prompt is answered.</dd>
+<dt>Agents without Chat</dt><dd>They show their terminal in either mode. If Chat becomes available while Chat mode is on, they switch to it the next time you open them. Shells always stay terminals.</dd>
+<dt>Unsent text</dt><dd>Each view keeps its own draft across a flip, as it does today.</dd>
+<dt>Mac menu wording</dt><dd>View already has Show Terminal, which opens the shell drawer. The new items read “Show Agents as Chat” and “Show Agents as Terminal”. ⌥⌘T is a placeholder shortcut, still to be checked against Ghostty’s bindings.</dd>
+<dt>First launch after the update</dt><dd>Every device starts in Terminal, today’s default. Old choices for single agents are dropped.</dd>
+</dl>
+</section>
+</main>
+<script>
+const P={bubble:'<path d="M2.5 3h11v8H7l-3 2.5V11H2.5z"/>',term:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/>',side:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M10 3v10"/>',left:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M6 3v10"/>',doc:'<path d="M4 1.8h5.5L12.5 5v9.2H4zM6 8h4.5M6 11h4.5"/>',back:'<path d="M10 3L5 8l5 5"/>',fwd:'<path d="M6 3l5 5-5 5"/>',down:'<path d="M4 6l4 4 4-4"/>',up:'<path d="M8 13V3M4 7l4-4 4 4"/>',plus:'<path d="M8 3v10M3 8h10"/>',split:'<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M8 3v10"/>',key:'<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.1M7 6.5h.1M10 6.5h.1M5 9.5h6"/>'};
+const I=n=>`<svg class="i" viewBox="0 0 16 16" aria-hidden="true">${P[n]}</svg>`;
+const D={
+A:{n:'In the header',s:'Always in view',how:'A labelled switch sits in the bar that is on screen the whole time you look at an agent. On iPhone it takes the place of today’s Chat button.',good:'One tap from any agent, and you can always see which mode you’re in. It still works with the sidebar hidden.',cost:'The header also names the worktree, so the switch could read as a choice for that worktree alone. The message on the first few flips has to correct that. On iPhone the agent’s name gets less room.'},
+B:{n:'Above the worktrees',s:'Clearly app-wide',how:'A full-width switch tops the sidebar, over every project and worktree. On iPhone it tops the worktree list.',good:'Its position says it covers everything. The header over each agent gets simpler.',cost:'It disappears with the sidebar. On iPhone you have to leave the agent to switch, which hurts if you flip often.'},
+C:{n:'Where you type',s:'Closest to hand',how:'One button by the input names the other mode. In Chat it sits in the message box; in Terminal it floats at the bottom corner.',good:'It’s where your eyes and thumb already are, which suits iPhone best.',cost:'It looks like it belongs to the one agent in front of you. It also covers a corner of the terminal.'},
+D:{n:'Menu only',s:'Nothing on screen',how:'It lives in the Mac’s View menu with a shortcut. On iPad and iPhone it is under the title at the top.',good:'It adds nothing to the screen. Good if you pick a mode once and rarely change it.',cost:'People won’t find it by looking, and nothing on screen tells them the mode covers every agent.'}};
+const W=[
+{n:'parser-errors',s:'Splitting tokenizing out of the parser',a:[
+ {p:'Claude · lead',n:'Parser split',st:'Moving 14 call sites',you:'Split tokenizing out, but keep the public API unchanged.',it:'The tokenizer is in its own file and all 14 call sites use it. The public API is unchanged and the parser tests pass.',cmd:'swift test --filter ParserTests',out:'42 tests passed'},
+ {p:'Codex',n:'Fuzz the lexer',st:'Found one crash on empty input',you:'Fuzz the new lexer for ten minutes.',it:'I found one crash: an empty string reads past the end. I have a failing test for it and am fixing it next.',cmd:'swift run fuzz --minutes 10',out:'1 crash saved to corpus/empty'}]},
+{n:'login-copy',s:'Three wording options are ready',a:[
+ {p:'Claude · lead',n:'Login wording',st:'Waiting for a choice',you:'The locked-out message sounds like a threat. Fix it.',it:'Here’s the calmest of three: “Too many tries. You can sign in again in 10 minutes.”',cmd:'git diff --stat',out:'2 files changed, 6 insertions(+)'}]},
+{n:'nightly-backup',s:'Restore checked against last night’s copy',a:[
+ {p:'Antigravity · lead',n:'Backup restore',st:'Comparing row counts',you:'Prove last night’s backup actually restores.',it:'It restored in 6 minutes. Row counts match in all 31 tables.',cmd:'./restore.sh --verify',out:'31 of 31 tables match'},
+ {p:'Claude',n:'Alert on failure',st:'Drafting the alert',you:'Tell us if a backup is ever skipped.',it:'I’ll alert when no new backup appears within 26 hours, so one late run stays quiet.',cmd:'cat alerts/backup.yml',out:'max_age: 26h'}]}];
+let dir='A',ask=false;
+const S={};['mac','ipad','phone'].forEach(k=>S[k]={mode:'terminal',w:0,a:0,peek:false,menu:false,screen:'agent',toast:'',t:0});
+const other=m=>m==='chat'?'terminal':'chat',cap=m=>m==='chat'?'Chat':'Terminal';
+const sw=(d,{labels=true,touch=false,full=false}={})=>`<div class="sw ${touch?'touch':''} ${full?'full':''}" role="group" aria-label="Show all agents as">${['chat','terminal'].map(m=>`<button data-d="${d}" data-mode="${m}" aria-pressed="${S[d].mode===m}" aria-label="${cap(m)}">${I(m==='chat'?'bubble':'term')}${labels?cap(m):''}</button>`).join('')}</div>`;
+const flip=(d,touch)=>`<button class="flip ${touch?'touch':''}" data-d="${d}" data-mode="${other(S[d].mode)}">${I(S[d].mode==='chat'?'term':'bubble')}${cap(other(S[d].mode))}</button>`;
+function menu(d,style){const s=S[d],t=d!=='mac';return `<div class="menu ${t?'touchm':''}" style="${style}">${t?'<div class="h">Show all agents as</div>':'<div>Hide Sidebar</div><div>Show Terminal</div><div>Hide Agents</div><hr>'}${['chat','terminal'].map(m=>`<button data-d="${d}" data-mode="${m}"><span class="c">${s.mode===m?'✓':''}</span>${t?cap(m):'Show Agents as '+cap(m)}${!t&&s.mode!==m?'<span class="k">⌥⌘T</span>':''}</button>`).join('')}</div>`}
+function content(d){const s=S[d],a=W[s.w].a[s.a],chat=s.mode==='chat'&&!s.peek,touch=d!=='mac';
+ if(chat)return `<div class="scroll"><div class="bub me">${a.you}</div><div class="act">Ran ${a.cmd}</div><div class="bub it">${a.it}</div>${ask?`<div class="askc"><b>${a.p.split(' ')[0]} wants its plan reviewed</b><br>Chat can’t answer this one.<br><button data-d="${d}" data-peek="1">Answer in Terminal</button></div>`:''}</div><div class="comp">${dir==='C'?flip(d,false):''}<span>Message ${a.p.split(' ')[0]}</span><span class="send">${I('up')}</span></div>`;
+ return `${s.peek?`<div class="back"><span>Answering in Terminal. Other agents stay in Chat.</span><button data-d="${d}" data-peek="0">Back to Chat</button></div>`:''}<div class="scroll term"><div><span class="d">›</span> ${a.you}\n\n<span class="g">●</span> <b>Bash</b>(<span class="b">${a.cmd}</span>)\n  <span class="d">└ ${a.out}</span>\n\n<span>●</span> ${a.it}${ask?'\n\n<span class="y">Ready to go ahead with this plan?</span>\n❯ 1. Yes, and accept edits\n  2. Yes, and approve each edit\n  3. No, keep planning':'<div class="prompt">❯ <span class="cur"></span></div>'}</div></div>${dir==='C'&&!s.peek&&d!=='phone'?`<div class="float">${flip(d,touch)}</div>`:''}`}
+const list=d=>W.map((w,i)=>`<button class="wt" data-d="${d}" data-w="${i}" aria-current="${S[d].w===i&&d!=='phone'}"><b>${w.n}</b><span>${w.s}</span></button>`).join('');
+const cards=d=>`<div class="agents"><div class="lab" style="margin-top:0">${W[S[d].w].a.length} agent${W[S[d].w].a.length>1?'s':''}</div>${W[S[d].w].a.map((a,i)=>`<button class="card" data-d="${d}" data-a="${i}" aria-current="${S[d].a===i}"><small>${a.p}</small><b>${a.n}</b><span>${a.st}</span></button>`).join('')}<div class="card" style="border-style:dashed;color:var(--dim)">+ New agent</div></div>`;
+const toast=d=>S[d].toast?`<div class="toast" role="status">${S[d].toast}</div>`:'';
+function mac(){const d='mac',s=S[d],w=W[s.w],bar=dir==='D';return `${bar?`<div class="menubar"><b>Graftty</b><span>File</span><span>Edit</span><button class="menuhost" data-d="mac" data-menu="1" aria-expanded="${s.menu}">View</button><span>Window</span></div>${s.menu?menu(d,'left:138px;top:27px'):''}`:''}
+<div class="rail"><i>G</i><i>BL</i><i>QC</i><i>AF</i></div><div class="side"><div class="lights" style="margin-left:-38px"><u style="background:#ff5f57"></u><u style="background:#febc2e"></u><u style="background:#28c840"></u>${I('left')}</div>${dir==='B'?`<div style="margin-bottom:10px">${sw(d,{full:true})}</div>`:''}<div class="search">Search projects and worktrees</div><div class="lab">Recent</div>${list(d)}</div>
+<div class="stage"><div class="head"><div class="glass"><span>${I('back')}</span><span style="opacity:.35">${I('fwd')}</span></div><div class="crumb">graftty / <b>${w.n}</b>${I('down')}</div><div class="sp"></div>${dir==='A'?sw(d):''}<div class="glass"><span>${I('doc')}</span><span style="background:rgba(255,255,255,.13)">${I('side')}</span></div></div><div class="cols"><div class="pane">${content(d)}</div>${cards(d)}</div><div class="drawer">${I('term')}<span>Terminal</span><span class="sp"></span>${I('plus')}</div></div>${toast(d)}`}
+function ipad(){const d='ipad',s=S[d],w=W[s.w];return `<div class="side" style="width:222px;padding-top:14px"><div style="font-size:19px;font-weight:700;margin:2px 4px 10px">Worktrees</div>${dir==='B'?`<div style="margin-bottom:12px">${sw(d,{full:true,touch:true})}</div>`:''}<div class="search">Search</div>${list(d)}</div>
+<div class="stage"><div class="head"><div class="glass touch"><span>${I('back')}</span><span style="opacity:.35">${I('fwd')}</span></div><button class="crumb ${dir==='D'?'menuhost':''}" ${dir==='D'?`data-d="ipad" data-menu="1" aria-expanded="${s.menu}"`:''} style="font-size:16px;min-height:40px"><b style="font-weight:600">${w.n}</b>${I('down')}</button>${s.menu&&dir==='D'?menu(d,'left:96px;top:52px'):''}<div class="sp"></div>${dir==='A'?sw(d,{touch:true}):''}<div class="glass touch"><span>${I('side')}</span><span>${I('doc')}</span><span>${I('term')}</span><span>${I('split')}</span></div></div><div class="cols"><div class="pane">${content(d)}</div>${cards(d)}</div></div>${toast(d)}`}
+function phone(){const d='phone',s=S[d],w=W[s.w],a=w.a[s.a],st='<div class="status"><span>9:41</span><span style="font-size:12px">100%</span></div>';
+ if(s.screen==='list')return `${st}<div class="plist"><h4>graftty</h4>${dir==='B'?`<div style="margin-bottom:16px">${sw(d,{full:true,touch:true})}</div>`:''}<div class="lab" style="font-size:14px">Recent</div>${list(d)}</div>${toast(d)}`;
+ const name=`<b>${a.n}${dir==='D'?' ⌄':''}</b><span>${w.n} · Studio Mac</span>`;
+ return `${st}<div class="phead"><div class="glass touch"><button data-d="phone" data-list="1" aria-label="Back to worktrees">${I('back')}</button></div>${dir==='D'?`<button class="pname menuhost" data-d="phone" data-menu="1" aria-expanded="${s.menu}" style="min-height:44px">${name}</button>`:`<div class="pname">${name}</div>`}${dir==='A'?sw(d,{labels:false,touch:true}):''}<div class="glass touch"><span>${I('doc')}</span><span>${I('side')}</span></div>${s.menu&&dir==='D'?menu(d,'left:62px;top:56px;min-width:230px'):''}</div><div class="pane" style="min-height:0">${content(d)}${s.mode==='terminal'||s.peek?`<div class="dock"><span>${dir==='C'&&!s.peek?flip(d,true):''}</span><span class="glass touch"><span>${I('key')}</span></span></div>`:''}</div>${toast(d)}`}
+function draw(){document.getElementById('pick').innerHTML=Object.entries(D).map(([k,v])=>`<button data-dir="${k}" aria-pressed="${dir===k}"><b>${k}. ${v.n}</b><small>${v.s}${k==='A'?' · suggested':''}</small></button>`).join('');
+ const x=D[dir];document.getElementById('about').innerHTML=`<div><h3>How it works</h3><p>${x.how}</p></div><div><h3>Good at</h3><p>${x.good}</p></div><div><h3>Costs</h3><p>${x.cost}</p></div>`;
+ document.getElementById('ask').setAttribute('aria-pressed',ask);
+ for(const [k,f] of [['mac',mac],['ipad',ipad],['phone',phone]]){const e=document.getElementById(k);e.innerHTML=f();e.classList.toggle('hint',!S[k].t);e.classList.toggle('withbar',k==='mac'&&dir==='D')}fit()}
+function fit(){document.querySelectorAll('.fit').forEach(f=>{const d=f.firstElementChild,z=Math.min(1,f.clientWidth/d.offsetWidth);d.style.transform=`scale(${z})`;f.style.height=d.offsetHeight*z+'px'})}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b){let o=false;for(const k in S)if(S[k].menu){S[k].menu=false;o=true}if(o)draw();return}
+ const x=b.dataset,s=S[x.d];
+ if(x.dir){dir=x.dir;for(const k in S)Object.assign(S[k],{menu:false,peek:false,toast:'',t:0});S.phone.screen=dir==='B'?'list':'agent'}
+ else if(b.id==='ask'){ask=!ask;for(const k in S)Object.assign(S[k],{peek:false,mode:ask?'chat':S[k].mode});if(ask)S.phone.screen='agent'}
+ else if(!s)return;
+ else if(x.mode){const ch=s.mode!==x.mode;s.mode=x.mode;s.menu=false;s.peek=false;if(ch){s.t++;s.toast=`All agents now open in ${cap(s.mode)}`;const n=s.t;setTimeout(()=>{if(s.t===n){s.toast='';draw()}},2200)}}
+ else if(x.menu)s.menu=!s.menu;
+ else if(x.peek)s.peek=x.peek==='1';
+ else if(x.list)s.screen='list';
+ else if(x.w){s.w=+x.w;s.a=0;s.peek=false;s.screen='agent'}
+ else if(x.a){s.a=+x.a;s.peek=false}
+ draw()});
+addEventListener('resize',fit);draw();
+</script>
+</body>
+</html>

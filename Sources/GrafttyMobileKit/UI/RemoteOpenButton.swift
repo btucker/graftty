@@ -27,8 +27,10 @@ struct RemoteOpenButton: View {
     /// Compact agent routes keep the worktree library and the latest pane
     /// preview in one control, rather than two matching document glyphs.
     var showsPreviewLibrary = false
-    /// Optional leading control merged into the compact top-right capsule
-    /// (such as the Chat / Terminal toggle) so all trailing actions share one pill.
+    /// What that control lists, and whether there is anything to show.
+    @State private var previews = WorktreePreviewLibrary()
+    /// The iPhone's Agent view switch, first in the capsule so all trailing
+    /// controls share one pill.
     var leadingControl: AnyView? = nil
     /// IPAD-1.31: when set, the pane draws no capsule and hands its browser
     /// action to the iPad toolbar's single group instead.
@@ -272,13 +274,16 @@ struct RemoteOpenButton: View {
 
     @ViewBuilder
     private func capsuleControls(actionID: UUID) -> some View {
-        let visible = (showsPreviewLibrary && leadingControl != nil)
+        let visible = leadingControl != nil
             || (isPaneFocused && showsWorktreeContext && openWorktreeContext != nil)
             || (isPaneFocused && showsPreviewLibrary) || (imageReady && imageOffer != nil) || showsBrowserControl
         if showsPreviewLibrary {
             TerminalFloatingControlGroup(isVisible: visible, compactGlyphs: true) {
                 HStack(spacing: 0) { resourceButtons(actionID: actionID) }.fixedSize()
             }
+            // The capsule stays mounted while the Preview button comes and goes.
+            .modifier(WorktreePreviewPresenter(library: previews, host: host, worktree: worktree, theme: theme,
+                                               managementTransport: managementTransport))
         } else {
             // Keep the presentation anchor mounted while scene activity hides the controls.
             ViewThatFits {
@@ -301,14 +306,14 @@ struct RemoteOpenButton: View {
 
     @ViewBuilder
     private func resourceButtons(actionID: UUID) -> some View {
-        if showsPreviewLibrary, let leadingControl {
-            leadingControl
-        }
+        if let leadingControl { leadingControl }
         if showsPreviewLibrary {
-            WorktreePreviewMenu(host: host, worktree: worktree, theme: theme, usesFloatingStyle: true,
-                openLatest: imageReady ? imageOffer.map { offer in { open(offer, actionID: actionID) } } : nil,
-                latestFilename: imageOffer?.filename, isLatestBusy: isDownloading,
-                managementTransport: managementTransport)
+            let openLatest = imageReady ? imageOffer.map { offer in { open(offer, actionID: actionID) } } : nil
+            if openLatest != nil || !previews.collections(for: host, worktree: worktree).isEmpty {
+                WorktreePreviewButton(library: previews, host: host, worktree: worktree, usesFloatingStyle: true,
+                    openLatest: openLatest, latestFilename: imageOffer?.filename, isLatestBusy: isDownloading,
+                    managementTransport: managementTransport)
+            }
         } else if imageReady, let offer = imageOffer {
             TerminalFloatingGlyphButton(systemName: "doc.richtext", accessibilityLabel: "Preview",
                                         isBusy: imageDownload != nil) {

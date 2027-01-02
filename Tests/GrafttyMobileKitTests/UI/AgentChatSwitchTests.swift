@@ -4,27 +4,6 @@ import Testing
 @testable import GrafttyMobileKit
 
 struct AgentChatSwitchTests {
-    @Test func theIPhoneRemembersItsViewForEachTab() throws {
-        let suite = "agent-chat-switch-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let host = UUID()
-        func shows(_ session: String, on host: UUID = host, path: String = "/repo/wt") -> Bool {
-            MobileChatViewChoice.showsChat(hostID: host, worktreePath: path, sessionName: session, defaults: defaults)
-        }
-
-        #expect(shows("s1") == false)
-        MobileChatViewChoice.setShowsChat(true, hostID: host, worktreePath: "/repo/wt", sessionName: "s1", defaults: defaults)
-        #expect(shows("s1"))
-        #expect(shows("s2") == false)
-        #expect(shows("s1", path: "/repo/other") == false)
-        #expect(shows("s1", on: UUID()) == false)
-
-        MobileChatViewChoice.setShowsChat(false, hostID: host, worktreePath: "/repo/wt", sessionName: "s1", defaults: defaults)
-        #expect(shows("s1") == false)
-        #expect(defaults.object(forKey: MobileChatViewChoice.key(hostID: host, worktreePath: "/repo/wt", sessionName: "s1")) == nil)
-    }
-
     @MainActor
     @Test("@spec AGENT-6.373: While GrafttyMobile shows Agent Chat for an agent pane, the application shall hide the underlying terminal scrollback rail and present the chat scroll rail flush with the trailing edge using the terminal theme appearance, preserving normal chat scrolling and follow-latest behavior.")
     func showingChatHidesTheTerminalScrollbackRailAndComputesTopInset() {
@@ -50,6 +29,32 @@ struct AgentChatSwitchTests {
     }
 
     #if canImport(UIKit)
+    @MainActor
+    @Test("Only the terminal offers control", arguments: [false, true])
+    func onlyTheTerminalOffersControl(showsChat: Bool) {
+        #expect(SingleSessionView.shouldShowTakeControl(clientCanTakeControl: true, showsChat: showsChat) == !showsChat)
+        #expect(!SingleSessionView.shouldShowTakeControl(clientCanTakeControl: false, showsChat: showsChat))
+    }
+
+    @MainActor
+    @Test("A request for control applies once, to a live and focused terminal that this device can control")
+    func aRequestForControlWaitsForTheTerminal() {
+        func takes(
+            requested: Bool = true, handled: Bool = false, focused: Bool = true, live: Bool = true,
+            eligible: Bool = true, chat: Bool = false
+        ) -> Bool {
+            SingleSessionView.shouldTakeControlOnOpen(
+                requested: requested, handled: handled, isPaneFocused: focused, isLive: live, isEligible: eligible, showsChat: chat)
+        }
+        #expect(takes())
+        #expect(!takes(chat: true))
+        #expect(!takes(requested: false))
+        #expect(!takes(handled: true))
+        #expect(!takes(focused: false))
+        #expect(!takes(live: false))
+        #expect(!takes(eligible: false))
+    }
+
     @MainActor
     @Test("@spec IOS-13.54: When the viewer moves between worktrees or hosts on GrafttyMobile, the application shall keep the unsent draft of each agent tab with that tab alone.")
     func draftsStayWithTheirTab() {

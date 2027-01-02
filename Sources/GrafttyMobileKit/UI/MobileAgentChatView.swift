@@ -25,6 +25,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct MobileAgentChatConnectionKey: EnvironmentKey {
+    static let defaultValue: ((AgentSessionInfo) -> AgentChatConnection)? = nil
+}
+
+extension EnvironmentValues {
+    /// Stands in for the host's Chat connection in tests and fixtures.
+    var mobileAgentChatConnection: ((AgentSessionInfo) -> AgentChatConnection)? {
+        get { self[MobileAgentChatConnectionKey.self] }
+        set { self[MobileAgentChatConnectionKey.self] = newValue }
+    }
+}
+
 /// Chat for one agent tab, through this device's connection to its host.
 struct MobileAgentChatView: View {
     let host: Host
@@ -35,13 +47,15 @@ struct MobileAgentChatView: View {
     var isPaneFocused: Bool = true
     var railTopInset: CGFloat = 0
     let attentionContext: SidebarWorktreeContext?
-    let showTerminal: () -> Void
+    let showTerminal: (AgentTerminalVisit.Reason) -> Void
     @Environment(\.remoteConnectionCoordinator) private var coordinator
+    @Environment(\.mobileAgentChatConnection) private var suppliedConnection
 
     var body: some View {
         AgentChatView(
             model: model, tabID: "\(agent.id)/\(agent.assignmentID ?? "")", agentName: agent.name,
-            connection: coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: agent.id, on: host)
+            connection: suppliedConnection?(agent)
+                ?? coordinator?.agentChatConnection(worktreePath: worktreePath, agentID: agent.id, on: host)
                 ?? .unavailable("The host connection is unavailable."),
             theme: theme, worktreePath: worktreePath, isPaneFocused: isPaneFocused,
             railTopInset: railTopInset,

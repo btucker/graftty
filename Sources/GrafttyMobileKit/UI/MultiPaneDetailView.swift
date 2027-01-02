@@ -19,6 +19,10 @@ struct MultiPaneDetailView: View {
     var onFollowPane: ((String) -> Void)? = nil
     let onBackToWorktrees: () -> Void
     let workspaceStore: MobileWorkspaceStore
+    var agentViews = AgentViewStore.shared
+    /// Gives the focused pane's terminal the keyboard without selecting the
+    /// pane, which would clear its notifications.
+    var onFocusTerminal: () -> Void = {}
     var onNewTerminal: () -> Void = {}
     var attentionContext: SidebarWorktreeContext? = nil
     /// IPAD-1.31: each increment toggles the drawer from the iPad toolbar.
@@ -36,6 +40,7 @@ struct MultiPaneDetailView: View {
 
     @Environment(\.retainedMobilePanes) private var retainedPanes
     @Environment(\.multiHostFeed) private var feed
+    @State private var window = WindowReference()
     @Environment(SidebarStepController.self) private var stepController: SidebarStepController?
     @State private var drawerResize = WorkspaceDrawerResize()
     /// One Chat model per tab, so a draft survives a tab change.
@@ -61,18 +66,21 @@ struct MultiPaneDetailView: View {
                     onStage: Set(currentWorkspace.gallerySessions.filter(currentWorkspace.isOnStage)), theme: theme,
                     onSelect: stageSession,
                     onNewAgent: onSelectPane,
-                    onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } },
-                    chatSwitch: { session in
-                        guard worktree.chatAgent(session: session) != nil else { return nil }
-                        return AnyView(AgentCardChatSwitch(showsChat: Binding(get: { showsChat(session) },
-                                                                              set: { setShowsChat($0, for: session) }),
-                                                           foreground: theme.foreground))
-                    })
+                    onMove: { source, target, after in mutate { _ = $0.moveTile(source, relativeTo: target, after: after) } })
                     .zIndex(1)
             }
         }
         .mobileAgentLinks(host: host, worktree: hydratedWorktree)
         .environment(\.chatSessionsOnStage, Set(currentWorkspace.gallerySessions.filter { currentWorkspace.isOnStage($0) && showsChat($0) }))
+        .background { WindowReader(window: window).accessibilityHidden(true) }
+        .onChange(of: agentViews.state) { old, new in moveFocus(from: old, to: new) }
+        .onChange(of: focusedChat) { old, _ in
+            // Chat may not have had a message field to take the keyboard yet.
+            if let old { chatModel(old).wantsKeyboard = false }
+        }
+        .reportsVisitPrompts(to: agentViews, among: currentWorkspace.sessions.filter(currentWorkspace.isOnStage), key: agentTab) {
+            context.needsInput(session: $0)
+        }
         .clipped()
         .worktreeDecision(context) { context, hide in
             MobileWorktreeDecision(host: host, context: context, hide: hide, theme: theme)
@@ -112,7 +120,7 @@ struct MultiPaneDetailView: View {
                 VStack(spacing: 0) {
                     if let visible = currentWorkspace.visiblePaneLayout(in: worktree.layout, retainedAgents: worktree.agents ?? []) {
                         render(visible, at: .root)
-                            .worktreeHeaderWatermarkOverflow()
+                            .worktreeHeaderWatermarkOverflowAroundControls()
                     } else if !currentWorkspace.drawerFillsStage {
                         emptyWorkspace
                     }
@@ -137,6 +145,7 @@ struct MultiPaneDetailView: View {
         }
         .onAppear { reconcileWorkspace(revealFocused: true) }
         .onDisappear {
+            if let focusedChat { chatModel(focusedChat).wantsKeyboard = false }
             drawerResize = WorkspaceDrawerResize()
             retainedPanes?.retainWorkspace([], owner: retentionOwner)
         }
@@ -225,8 +234,12 @@ struct MultiPaneDetailView: View {
                             paneBanner: currentWorkspace.group(containing: sessionName)?.id == inputRequestGroupID
                                 ? AnyView(inputRequestBanner) : nil,
                             chatAgent: showsChat(sessionName) ? worktree.chatAgent(session: sessionName) : nil,
-                            chatModel: showsChat(sessionName) ? chatModels.model(for: .init(hostID: host.id, worktreePath: worktree.path, sessionName: sessionName)) : nil,
-                            onShowTerminal: { setShowsChat(false, for: sessionName) }
+                            chatModel: showsChat(sessionName) ? chatModel(sessionName) : nil,
+                            onShowTerminal: { showTerminal(sessionName, reason: $0) },
+                            terminalVisit: terminalVisitStrip(sessionName),
+                            onUserInput: {
+                                if currentWorkspace.isOnStage(sessionName) { agentViews.typed(in: agentTab(sessionName)) }
+                            }
                         )
                         .id(sessionName)
                         }
@@ -267,6 +280,7 @@ struct MultiPaneDetailView: View {
 
     private var inputRequestBanner: some View {
         WorkspaceInputRequest(context: context, selectedSession: focusedPaneId, onSelect: stageSession)
+            .anchorPreference(key: RowsAboveWatermark.self, value: .bounds) { [$0] }
     }
 
     private var currentWorkspace: WorkspaceLayout<String> { workspaceStore.layout(hostID: host.id, worktree: worktree) }
@@ -300,17 +314,44 @@ struct MultiPaneDetailView: View {
         worktree.workspaceSessionTitle(session)
     }
     private func showsChat(_ session: String) -> Bool {
-        worktree.chatAgent(session: session) != nil && currentWorkspace.showsChat(session)
+        worktree.showsChat(agentTab(session), views: agentViews.state, in: currentWorkspace)
     }
-    /// AGENT-6.187: only this device's saved layout changes. Nothing is sent to the host.
-    private func setShowsChat(_ value: Bool, for session: String) {
-        mutate { $0.setShowsChat(value, for: session) }
-        stageSession(session)  // LAYOUT-2.278
+    /// The agent that has focus, while it shows Chat.
+    private var focusedChat: String? { focusedPaneId.flatMap { showsChat($0) ? $0 : nil } }
+    private func agentTab(_ session: String) -> AgentTabKey {
+        AgentTabKey(hostID: host.id, worktreePath: worktree.path, session: session)
+    }
+    private func showTerminal(_ session: String, reason: AgentTerminalVisit.Reason) {
+        agentViews.visit(agentTab(session), reason: reason, needsInput: context.needsInput(session: session))
+        if focusedPaneId != session { stageSession(session) }
+    }
+    private func terminalVisitStrip(_ session: String) -> AnyView? {
+        guard let visit = agentViews.state.shownVisit(agentTab(session),
+                                                      chatAvailable: worktree.offersChat(session, in: currentWorkspace)) else { return nil }
+        return AnyView(AgentTerminalVisitStrip(visit: visit, theme: theme) { agentViews.endVisit(agentTab(session)) }
+            .anchorPreference(key: RowsAboveWatermark.self, value: .bounds) { [$0] })
+    }
+    /// The keyboard follows the focused agent into its new view. It stays put
+    /// for a change elsewhere, and while the drawer has it. Every window hears
+    /// of the change, but only the active one may take the keyboard.
+    private func moveFocus(from old: AgentViewState, to new: AgentViewState) {
+        guard let session = focusedPaneId, currentWorkspace.isOnStage(session) else { return }
+        let showsChat = worktree.showsChat(agentTab(session), views: new, in: currentWorkspace)
+        guard worktree.showsChat(agentTab(session), views: old, in: currentWorkspace) != showsChat else { return }
+        if showsChat {
+            // A request left over from the hidden terminal would take the keyboard back later.
+            onFocusRequestsConsumed()
+            if window.isActive { chatModel(session).wantsKeyboard = true }
+        } else if window.isActive {
+            onFocusTerminal()
+        }
+    }
+    private func chatModel(_ session: String) -> AgentChatModel {
+        chatModels.model(for: .init(hostID: host.id, worktreePath: worktree.path, sessionName: session))
     }
 
     /// A stage pane's slim header: in a split stage it names the pane and lets
-    /// it leave the stage without closing its agent; an agent that offers Chat
-    /// shows its Chat / Terminal switch here.
+    /// it leave the stage without closing its agent.
     @ViewBuilder private func stagePaneHeader(_ group: WorkspaceLayout<String>.Group) -> some View {
         if currentWorkspace.groups.count > 1 {
             HStack(spacing: 6) {
@@ -337,7 +378,7 @@ struct MultiPaneDetailView: View {
             Button(action: toggleDrawer) {
                 HStack(spacing: 6) {
                     Label(currentWorkspace.terminals.isEmpty ? "Terminal" : "Terminal · \(currentWorkspace.terminals.count)",
-                          systemImage: "apple.terminal")
+                          systemImage: TerminalDrawerIcon.symbol)
                     Image(systemName: currentWorkspace.drawerVisible ? "chevron.down" : "chevron.up").font(.caption2.weight(.semibold))
                         .foregroundStyle(theme.foreground.opacity(0.5))
                 }
@@ -489,7 +530,9 @@ private struct MultiPaneLeafView: View {
     var paneBanner: AnyView? = nil
     var chatAgent: AgentSessionInfo? = nil
     var chatModel: AgentChatModel? = nil
-    var onShowTerminal: () -> Void = {}
+    var onShowTerminal: (AgentTerminalVisit.Reason) -> Void = { _ in }
+    var terminalVisit: AnyView? = nil
+    var onUserInput: () -> Void = {}
 
     @State private var unusedNavigationPath = NavigationPath()
 
@@ -512,6 +555,8 @@ private struct MultiPaneLeafView: View {
             embeddedPaneBanner: paneBanner,
             embeddedChatAgent: chatAgent,
             onEmbeddedShowTerminal: onShowTerminal,
+            embeddedTerminalVisit: terminalVisit,
+            onUserInput: onUserInput,
             embeddedChatModel: chatModel,
             onPaneInteraction: onSelect,
             onBackToWorktrees: onBackToWorktrees,
@@ -527,6 +572,30 @@ private struct MultiPaneLeafView: View {
         .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct RowsAboveWatermark: PreferenceKey {
+    static let defaultValue: [Anchor<CGRect>] = []
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) { value += nextValue() }
+}
+
+private extension View {
+    func worktreeHeaderWatermarkOverflowAroundControls() -> some View {
+        overlayPreferenceValue(RowsAboveWatermark.self) { rows in
+            GeometryReader { geometry in
+                Color.clear
+                    .worktreeHeaderWatermarkOverflow()
+                    .mask {
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: geometry.size))
+                            for row in rows { path.addRect(geometry[row]) }
+                        }
+                        .fill(style: FillStyle(eoFill: true))
+                    }
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 #endif

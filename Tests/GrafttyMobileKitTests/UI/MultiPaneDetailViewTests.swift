@@ -120,7 +120,7 @@ struct MultiPaneDetailViewTests {
         #expect(worktree.layout == Self.layout)
     }
 
-    @Test("@spec IPAD-2.30: When a user picks an agent that is off stage from the iPad title menu, the Context drawer, or the Chat / Terminal switch on its card, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.")
+    @Test("@spec IPAD-2.30: When a user picks an agent that is off stage from the iPad title menu or the Context drawer, the application shall put the agent in the focused stage pane, keep the other panes, and return a shell the change hides to the terminal drawer.")
     func pickingAnOffStageAgentStagesItInTheFocusedPane() throws {
         let suite = "StagePick-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -180,7 +180,7 @@ struct MultiPaneDetailViewTests {
         func agent(_ id: String, parent: String? = nil, done: Bool = false) -> AgentSessionInfo {
             var info = AgentSessionInfo(id: id, name: id.capitalized, provider: "codex", status: done ? "closed" : "running",
                 sessionName: done ? nil : "s-\(id)", completionID: done ? "c-\(id)" : nil, result: done ? "Done." : nil,
-                retainedSessionName: "s-\(id)", chatAvailable: id == "lead" ? true : nil)
+                retainedSessionName: "s-\(id)")
             info.parentAgentID = parent
             info.role = id == "lead" ? "Leads the work" : nil
             info.startedBy = parent?.capitalized
@@ -198,8 +198,8 @@ struct MultiPaneDetailViewTests {
         let ordered = MobileGalleryAgent.agents(in: row, context: context, order: ["s-helper", "s-lead"])
         #expect(ordered.map(\.id) == ["s-helper", "s-lead", "s-old"])
         let lead = ordered[1], helper = ordered[0], old = ordered[2]
-        #expect(lead.status.dot == .working && lead.role == "Leads the work" && lead.offersChat && lead.parentID == nil)
-        #expect(helper.parentID == "s-lead" && helper.startedBy == "Lead" && !helper.offersChat)
+        #expect(lead.status.dot == .working && lead.role == "Leads the work" && lead.parentID == nil)
+        #expect(helper.parentID == "s-lead" && helper.startedBy == "Lead")
         #expect(old.status.isFinished && old.status.caption == "Done.")
     }
 

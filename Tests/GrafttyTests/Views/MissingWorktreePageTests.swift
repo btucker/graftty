@@ -37,18 +37,11 @@ struct MissingWorktreePageTests {
         #expect(AgentCard.lead(milestones: tile.milestones, role: tile.role, status: tile.status) == .text("Folder deleted"))
     }
 
-    /// Chat can still reach an agent that outlived its folder, and the card's switch is the only way into it.
-    @Test func aLostAgentKeepsItsChatSwitch() async throws {
-        let (entry, slot) = entry(state: .stale)
-        var tile = view(entry).tileModel(slot)
-        tile.chatSwitch = AnyView(SwitchMarker())
-        let suite = "graftty-missing-worktree-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: AgentGalleryFinished.expandedKey)
-        let gallery = WorkspaceGallery(tiles: [tile], theme: view(entry).terminalManager.theme, onStage: { _ in }, onMove: { _, _, _ in },
-                                       newAgent: { EmptyView() }, tileMenu: { _ in EmptyView() })
-        #expect(try await rendered(gallery.defaultAppStorage(defaults)) { count(SwitchMarker.Marker.self, in: $0) } == 1)
+    @Test("@spec AGENT-6.493: While the application is in Chat mode, if a worktree's folder is deleted, then the application shall still show Chat for an agent that has one.")
+    func aLostAgentStillShowsChatInChatMode() {
+        var (entry, slot) = entry(state: .stale)
+        entry.agents[0].providerSessionID = "session-1"
+        #expect(entry.showsChat(in: slot, views: scratchAgentViews(.chat).state))
     }
 
     /// With no agent on stage, the lost shell explains the page, which would otherwise be blank.
@@ -148,12 +141,5 @@ struct MissingWorktreePageTests {
         if ["accessibilityLabel", "accessibilityValue"].contains(where: { value($0) == text }) { return true }
         let children: [NSObject] = value("accessibilityChildren") ?? []
         return children.contains { shows(text, in: $0) }
-    }
-
-    /// Stands in for the switch, whose own buttons a scroll view hides from the accessibility tree.
-    private struct SwitchMarker: NSViewRepresentable {
-        final class Marker: NSView {}
-        func makeNSView(context: Context) -> Marker { Marker() }
-        func updateNSView(_ view: Marker, context: Context) {}
     }
 }
