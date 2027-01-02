@@ -6688,6 +6688,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.63** The application shall start a new Claude in Chat only after the user turns the new Chat on, and only if the app contains its command line tool.
 
+**CHAT-2.64** When the helper has read the task that Claude starts with, it shall delete the file that held it.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.

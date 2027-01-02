@@ -30,10 +30,21 @@ struct ChatHelperCommandTests {
         #expect(command.model == "opus" && command.effort == "high" && command.promptIsNotFromUser)
     }
 
+    @Test("@spec CHAT-2.64: When the helper has read the task that Claude starts with, it shall delete the file that held it.")
+    func theTaskDoesNotStayOnDisk() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).prompt")
+        try "Hello".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let command = try #require(GrafttyCLI.parseAsRoot([
+            "internal", "chat-helper", "--session", UUID().uuidString, "--claude", "/bin/claude", "--prompt-file", file.path]) as? ChatHelperCommand)
+        #expect(try command.takePrompt() == "Hello")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     /// The pane then opens Claude in its terminal.
     @Test func withoutItsFirstMessageItSaysThatItCannotRun() throws {
         let command = try #require(GrafttyCLI.parseAsRoot([
             "internal", "chat-helper", "--session", UUID().uuidString, "--claude", "/bin/claude", "--prompt-file", "/tmp/\(UUID().uuidString)"]) as? ChatHelperCommand)
-        #expect(throws: ExitCode(ChatHelper.cannotRun)) { try command.prompt() }
+        #expect(throws: ExitCode(ChatHelper.cannotRun)) { try command.takePrompt() }
     }
 }
