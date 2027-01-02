@@ -56,15 +56,12 @@ final class HeadlessControlPlatform: ControlPlatform, ControlRemoteTeamRouting {
     func refreshPrompts(paneSessionName: String) async -> Bool {
         await runtime.codexPrompts.refresh(paneSessionName)
     }
-    func drainAttentionHandoff() async -> Bool {
-        guard let handoff = runtime.maintenance?.handoff else { return true }
-        do {
-            try runtime.consumeAttentionActivities(handoff: handoff, drainAll: true)
-            return true
-        } catch {
-            NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error))
-            return false
-        }
+    func drainAttentionHandoff() async -> Bool { drainWaitingEvents() == .saved }
+    func drainWaitingEvents() -> AttentionDrainOutcome {
+        guard let handoff = runtime.maintenance?.handoff else { return .saved }
+        let (outcome, error) = runtime.drainAttentionActivities(handoff: handoff, drainAll: true)
+        if let error { NSLog("[Graftty] Attention file handoff failed: %@", String(describing: error)) }
+        return outcome
     }
     func worktreeCodeChurn(for path: String) -> WorktreeBrief.CodeChurn? {
         runtime.worktreeStats[path]?.measuredCodeChurn

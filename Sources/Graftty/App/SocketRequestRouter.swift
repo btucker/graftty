@@ -84,8 +84,9 @@ final class SocketRequestRouter {
     }
 
     var parentMCPConnections: MCPConnectionSupervisor?
+    var contextHandoff = AttentionFileHandoff()
     /// Applies pending Attention handoff files before an agent launch reads the caller's turn.
-    var drainPendingAttention: @MainActor () async -> Bool = { true }
+    var drainPendingAttention: @MainActor () async -> AttentionDrainOutcome = { .saved }
     var refreshCodexPrompts: @MainActor (String) async -> Bool = { _ in true }
     private var parentServerPublicKey: () -> String? = { nil }
 
@@ -112,7 +113,7 @@ final class SocketRequestRouter {
             chatPermissions: services.claudeChatPermissions
         )
         parentMCPConnections = services.parentMCPConnections
-        drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? true }
+        drainPendingAttention = { [weak services] in await services?.attentionDrain?.drainAndWait() ?? .saved }
         refreshCodexPrompts = { [weak services] in await services?.codexPrompts.refresh($0) ?? true }
         parentServerPublicKey = { [weak services] in services?.hostKey()?.publicKey.rawRepresentation.base64EncodedString() }
         onAntigravityHook = { [weak services] in services?.refreshAntigravityAttention?() }
@@ -479,12 +480,12 @@ final class SocketRequestRouter {
     /// Mac-specific dispatch for requests the shared core does not own.
     func handlePaneRequest(_ message: NotificationMessage) async -> ResponseMessage? {
         var targetBinding: PaneBinding?
+        if case .sendPane(let path, let index, _, _) = message {
+            targetBinding = PaneBinding(tree: state.worktree(forPath: path), index: index)
+        }
         if let peer = SocketServer.requestPeer {
-            if case .sendPane(let path, let index, _, _) = message {
-                guard let target = PaneBinding(tree: state.worktree(forPath: path), index: index) else {
-                    return .error("No such pane in this worktree.")
-                }
-                targetBinding = target
+            if case .sendPane = message, targetBinding == nil {
+                return .error("No such pane in this worktree.")
             }
             guard await authorizeSocketAction(message, peer: peer) else {
                 switch message {
@@ -492,6 +493,18 @@ final class SocketRequestRouter {
                 default: return approvalRefusal()
                 }
             }
+        }
+        if case .sendPane = message {
+            if !PaneSendPromptGuard.promptsAreRead {
+                guard await drainPendingAttention() != .readFailed else { return await PaneSendPromptGuard.drainFailure(in: contextHandoff) }
+                // The decision uses the provider's newest prompts.
+                if let session = targetBinding?.session {
+                    guard await refreshPrompts(paneSessionName: ZmxLauncher.sessionName(for: session)) else {
+                        return PaneSendPromptGuard.unreadProvider
+                    }
+                }
+            }
+            guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }
         }
         if case .addProject(let path) = message {
             do {
@@ -1034,6 +1047,7 @@ extension SocketRequestRouter {
         guard let terminalID = wt.splitTree.leaf(atPaneID: index) else {
             return .error("no pane with id \(index) in this worktree")
         }
+        if let refusal = PaneSendPromptGuard.refusal(in: wt, pane: terminalID) { return refusal }
         if let handle = terminalManager.handle(for: terminalID) {
             return handleSendPane_forTesting(
                 text: text,
