@@ -354,6 +354,22 @@ struct AntigravityConversationDecoderTests {
         }
     }
 
+    @Test func aCommandSaysWhatElseMatters() {
+        func ask(_ args: JSON, action: String = "command", _ fields: JSON = [:]) -> ConversationAsk? {
+            var decoder = AntigravityConversationDecoder()
+            return asks(decoder.decode(update(steps: [0: user("m1", "Go"), 1: waiting(action, "ls", args: args).merging(fields) { $1 }], status: "RUNNING"))).first
+        }
+        #expect(ask(["CommandLine": "ls", "BypassSandbox": "True"])?.why == "Do it\nThis runs outside the sandbox.")
+        #expect(ask(["CommandLine": "ls", "BypassSandbox": "maybe", "Cwd": 7])?.why == "Do it\nBypassSandbox: maybe\nCwd: 7")
+        #expect(ask(["CommandLine": "ls", "IsDaemon": true, "BypassSandbox": false])?.why == "Do it\nThis keeps running in the background.")
+        let other = ask([:], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
+        #expect(other?.command == "ls && make")
+        #expect(other?.sessionRule == "unsandboxed: ls")
+        let unclear = ask(["CommandLine": "ls"], action: "unsandboxed", ["runCommand": ["commandLine": "ls && make"]])
+        #expect(unclear?.answerableInChat == false)
+        #expect(unclear?.why == "Do it\nunsandboxed: ls")
+    }
+
     @Test func aRequestWithoutATimeIsForTheTerminal() {
         var decoder = AntigravityConversationDecoder()
         let step = waiting("command", "ls", args: ["CommandLine": "ls"]).merging(["metadata": ["executionId": "run-1"]]) { $1 }

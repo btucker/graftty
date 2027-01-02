@@ -23,12 +23,14 @@ struct AntigravityConversationAsk {
             let target = resource["target"] as? String ?? "", about = permission["actionDescription"] as? String
             content = .permission
             switch action {
-            case "command":
-                let isUnprotected = Self.isTrue(arguments["BypassSandbox"]), runs = Self.command(arguments["CommandLine"], command)
-                let others = arguments.filter { !Self.commandArguments.contains($0.key) }, isClear = runs != nil && !target.isEmpty
-                ask = .init(kind: .approval, why: Self.joined([about, isUnprotected ? "This runs outside the sandbox." : nil, runs == nil ? "command: \(target)" : nil]
-                                                              + Self.described(others)),
-                            command: runs, folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : target, answerableInChat: isClear)
+            case _ where action == "command" || arguments["CommandLine"] != nil || command != nil:
+                let runs = Self.command(arguments["CommandLine"], command), rule = action == "command" ? target : "\(action): \(target)"
+                let facts = [about, Self.isTrue(arguments["BypassSandbox"]) ? "This runs outside the sandbox." : nil,
+                             Self.isTrue(arguments["IsDaemon"]) ? "This keeps running in the background." : nil,
+                             runs == nil ? (action == "command" ? "command: \(target)" : rule) : nil]
+                ask = .init(kind: .approval, why: Self.joined(facts + Self.described(arguments.filter { !Self.isUnderstood($0.key, $0.value) })),
+                            command: runs, folder: arguments["Cwd"] as? String ?? folder, sessionRule: target.isEmpty ? nil : rule,
+                            answerableInChat: runs != nil && !target.isEmpty && !action.isEmpty)
             case "write_file":
                 let diff = Self.diff(arguments, target: target, folder: folder)
                 let replaces = arguments["Content"] != nil && Self.isTrue(arguments["Overwrite"])
@@ -133,9 +135,15 @@ struct AntigravityConversationAsk {
         return questions.isEmpty ? nil : (questions, optionIDs)
     }
 
-    private static let commandArguments: Set<String> = [
-        "CommandLine", "Cwd", "BypassSandbox", "IsDaemon", "WaitMsBeforeAsync", "NotificationTimeoutSeconds",
-    ]
+    /// The request shows these in words, or they make no difference to the user.
+    private static func isUnderstood(_ name: String, _ value: Any) -> Bool {
+        switch name {
+        case "CommandLine", "WaitMsBeforeAsync", "NotificationTimeoutSeconds": true
+        case "Cwd": value is String
+        case "BypassSandbox", "IsDaemon": isTrue(value) || value as? Bool == false || (value as? String)?.lowercased() == "false"
+        default: false
+        }
+    }
 
     /// Nil when it is not certain what runs.
     private static func command(_ argument: Any?, _ ofStep: String?) -> String? {
@@ -165,7 +173,7 @@ struct AntigravityConversationAsk {
         return AgentChatDiff.synthesize(old: old, new: new, limit: .max).map { "--- \(isNew ? "/dev/null" : "a" + path)\n+++ b\(path)\n\($0)" }
     }
 
-    private static func isTrue(_ value: Any?) -> Bool { value as? Bool == true || value as? String == "true" }
+    private static func isTrue(_ value: Any?) -> Bool { value as? Bool == true || (value as? String)?.lowercased() == "true" }
 
     private static func joined(_ lines: [String?]) -> String? {
         let lines = lines.compactMap { $0 }.filter { !$0.isEmpty }

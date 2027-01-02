@@ -68,6 +68,8 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
         disconnect()
     }
 
+    func comeBack() { lock.withLock { isRunning = true } }
+
     func disconnect() {
         lock.withLock {
             streams.forEach { $0.finish() }
@@ -1204,30 +1206,59 @@ struct AntigravityConversationConnectionTests {
         }
     }
 
-    @Test func aRequestStaysOpenWhileTheStreamOpensAgain() async throws {
+    @Test func anAnswerWaitsUntilTheRequestIsSeenAgain() async throws {
         try await withFolder {
-            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy, grace: .milliseconds(500))
             agy.begin("m1")
             agy.startSubagent("runner", "Runner", runner)
-            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            runner.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
             #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            let first = chat.full("s:0-ask")
             runner.disconnect()
-            #expect(await eventually { runner.sent("StreamAgentStateUpdates").count == 2 })
-            runner.says("Still here.")
+            #expect(await outOfSight("runner", chat))
+            #expect(await chat.answer(first, .accept) == .accepted)
+            #expect(runner.order.suffix(2) == ["StreamAgentStateUpdates", "HandleCascadeUserInteraction"])
             #expect(!chat.all.contains { if case .record(let record) = $0, case .ask(let ask) = record.body { ask.state == .interrupted } else { false } })
+
+            runner.disconnect()
+            #expect(await outOfSight("runner", chat))
+            runner.rewind(to: 0)
+            runner.add("RUN_COMMAND", asksToRun("make clean"), status: "WAITING")
+            #expect(await chat.answer(first, .accept) == .refused("Antigravity no longer waits for this."))
+            #expect(runner.sent("HandleCascadeUserInteraction").count == 1)
+            #expect(await eventually { chat.ask("s:0-ask")?.command == "make clean" })
+            #expect(chat.record(first) == nil)
             #expect(await chat.answer("s:0-ask", .accept) == .accepted)
+
+            agy.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
+            #expect(await eventually { chat.ask("t:2-ask")?.state == .open })
+            agy.disconnect()
+            #expect(await outOfSight(ScriptedAntigravity.conversation, chat))
+            #expect(await chat.answer("t:2-ask", .accept) == .refused("Chat is no longer connected to this agent."))
+            #expect(agy.sent("HandleCascadeUserInteraction").isEmpty)
         }
     }
 
-    @Test func aSubagentThatCanNotBeReadIsGivenUp() async throws {
+    private func outOfSight(_ id: String, _ chat: Watcher) async -> Bool {
+        for _ in 0..<600 {
+            if await chat.connection.conversationsOutOfSight.contains(id) { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return false
+    }
+
+    @Test func aSubagentThatCanNotBeReadIsTriedAgain() async throws {
         try await withFolder {
-            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy, grace: .milliseconds(10))
             runner.quit()
             agy.begin("m1")
             agy.startSubagent("runner", "Runner", runner)
-            #expect(await eventually { chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: false)) })
-            #expect(runner.sent("StreamAgentStateUpdates").count == 3)
-            #expect(!chat.streamIsOver)
+            #expect(await eventually { runner.sent("StreamAgentStateUpdates").count == 4 })
+            #expect(chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: true)))
+            runner.comeBack()
+            runner.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            #expect(await chat.answer("s:0-ask", .accept) == .accepted)
         }
     }
 

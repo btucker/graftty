@@ -66,6 +66,7 @@ struct AntigravityConversationDecoder {
     private var subagents: [String: Subagent] = [:]
     private var subagentsToFollow: [AntigravitySubagent] = []
     private var messagesToSubagents: Set<Int> = []
+    private var versions: [Int: String] = [:]
     private var waiting: [Int: AntigravityQueuedMessage] = [:]
     /// Graftty deleted these, and a report from before that can come later.
     private var deleted: Set<String> = []
@@ -251,6 +252,8 @@ struct AntigravityConversationDecoder {
     }
 
     private mutating func apply(_ step: JSON, at index: Int) -> [ConversationEvent] {
+        let version = ((step["metadata"] as? JSON)?["createdAt"] as? String).map { "@" + $0 } ?? ""
+        if !version.isEmpty, versions.updateValue(version, forKey: index) ?? version != version { return moved() }
         let type = Self.name(step["type"] as? String ?? "UNSPECIFIED", without: AntigravityConversationProtocol.stepPrefix)
         let stepStatus = Self.name(step["status"] as? String ?? "", without: "CORTEX_STEP_STATUS_")
         let isNew = turnOfStep[index] == nil, turn = turnOfStep[index] ?? turn(of: step, at: index, isMessage: type == "USER_INPUT")
@@ -258,7 +261,7 @@ struct AntigravityConversationDecoder {
         if stepStatus == "CANCELED" { stoppedTurns.insert(turn) }
         var events = type == "USER_INPUT" ? message(step, at: index, turn: turn) : []
         if isNew { events = begin(turn, with: step, type: type, after: events) }
-        let place = Place(id: id(index), turnID: turn, at: Self.date(step), version: ((step["metadata"] as? JSON)?["createdAt"] as? String).map { "@" + $0 } ?? "")
+        let place = Place(id: id(index), turnID: turn, at: Self.date(step), version: version)
         switch type {
         case "USER_INPUT": return events
         case "PLANNER_RESPONSE": return events + response(step, status: stepStatus, at: index, place: place)
