@@ -12,9 +12,10 @@ libraries and zlib headers. On minimal Ubuntu 26.04 hosts, check that
 `libuuid1` and `libzstd1` are available. Ask the host administrator to
 provision any missing system prerequisites before continuing.
 
-Allow several GiB on an executable home
-filesystem. The repository downloads pinned Go for Tailcat. Swift includes
-Clang. You need network access to Swift, Ubuntu's keyserver, GitHub and Go
+Allow at least 10 GiB plus room for growth on an executable home
+filesystem. A first runner build and test compilation used about 9.3 GiB
+including the archive. The repository downloads pinned Go for Tailcat.
+Swift includes Clang. You need network access to Swift, Ubuntu's keyserver, GitHub and Go
 module and toolchain hosts. The isolated home assumes public dependency
 access without personal Git settings.
 
@@ -79,7 +80,7 @@ and release before starting again in a fresh directory.
 ```bash
 driver="$HOME/.cache/Graftty/linux-development/swiftpm"
 "$driver" build --product graftty-runner -j 2
-"$driver" test -j 2 --filter HeadlessHostRuntimeTests
+"$driver" test -j 2 --no-parallel --filter 'HeadlessHostRuntimeTests/(hostPaths|providerSetup)'
 ```
 
 Use the same absolute launcher path in every worktree. It gives the build
@@ -88,4 +89,6 @@ a private home and temporary directory, limits Go concurrency and uses
 Apple-only pins from `Package.resolved`. It calls
 [the shared wrapper](../scripts/swiftpm). The wrapper serializes commands
 with flock and prepares SSH and Tailcat. Waiting for another worktree is
-expected. Check that the test summary reports at least one passing test.
+expected. The two smoke tests check host paths and provider setup. As in
+[Linux CI](../.github/workflows/linux.yml), use `--no-parallel` for these
+runtime tests. The job count limits compilation, not test execution.
