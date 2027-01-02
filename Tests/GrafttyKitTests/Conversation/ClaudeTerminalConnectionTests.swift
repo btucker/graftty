@@ -187,6 +187,15 @@ struct ClaudeTerminalConnectionTests {
         while viewer.events.count < count { try await Task.sleep(for: .milliseconds(1)) }
     }
 
+    /// A connection that stays open would never end the viewer's stream, and that wait can't be cancelled.
+    private func expectDisconnected(_ connection: ClaudeTerminalConnection, _ viewer: TerminalViewer) async {
+        if await connection.isLive {
+            Issue.record("The connection stayed open.")
+            await connection.stop()
+        }
+        await viewer.finish()
+    }
+
     private func open(_ connection: ClaudeTerminalConnection) async throws -> TerminalViewer {
         let viewer = TerminalViewer(try await connection.start())
         try await look(connection, viewer)
@@ -597,7 +606,7 @@ struct ClaudeTerminalConnectionTests {
         #expect(await send(connection, a, "Later", afterThisTurn: true) == .accepted)
         claude.set(.idle, session: "88888888-8888-4888-8888-888888888888")
         await connection.tick()
-        await viewer.finish()
+        await expectDisconnected(connection, viewer)
         #expect(viewer.endReasons.isEmpty)
         #expect(claude.typed.isEmpty)
         #expect(await send(connection, b, "Hello") == .refused("Chat is no longer connected to this agent."))
@@ -620,7 +629,7 @@ struct ClaudeTerminalConnectionTests {
             try claude.save([claude.asked("p1", "One"), claude.wrote("m1", "1")])
         }
         await connection.tick()
-        await viewer.finish()
+        await expectDisconnected(connection, viewer)
         #expect(viewer.endReasons.isEmpty)
         let again = try claude.connect(), later = try await open(again)
         #expect(later.view.requests.map(\.id) == (isSameFile ? ["p1", "p3"] : ["p1"]))
@@ -633,7 +642,7 @@ struct ClaudeTerminalConnectionTests {
         #expect(await send(connection, a, "Later", afterThisTurn: true) == .accepted)
         claude.exit()
         await connection.tick()
-        await viewer.finish()
+        await expectDisconnected(connection, viewer)
         #expect(viewer.endReasons == [AgentChatBackendReason.agentExited])
         #expect(viewer.deliveries(a).last == .held(blocked: nil))
     }

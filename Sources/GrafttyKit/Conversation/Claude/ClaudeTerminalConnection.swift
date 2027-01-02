@@ -144,7 +144,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         events?.yield(event)
     }
 
-    private var isLive: Bool { if case .live = phase { true } else { false } }
+    var isLive: Bool { if case .live = phase { true } else { false } }
 
     /// Looks once, and returns when everything that it found was handled.
     func tick() async {
