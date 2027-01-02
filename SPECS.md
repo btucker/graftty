@@ -6982,7 +6982,9 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
 
-**CHAT-6.35** While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it.
+**CHAT-6.35** While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
+
+**CHAT-6.36** While an optional question has no answer, the application shall not send the other answers on Return, but only with the button.
 
 ### CHAT-7.x
 

@@ -390,6 +390,11 @@ struct CodexConversationDecoderTests {
         #expect(asks.map(\.why) == Array(repeating: "Access to the internet.\(words)", count: 2))
     }
 
+    @Test func everyFileOfAnotherEnvironmentIsNotOnThisComputer() {
+        let asks = requests(for: #"{"fileSystem":{"entries":[{"access":"write","path":{"type":"special","value":{"kind":"root"}}}]}}"#, environment: #""build-box""#)
+        #expect(asks.map(\.why) == Array(repeating: "Change every file on the computer.\nIn the environment build-box.", count: 2))
+    }
+
     @Test("@spec CHAT-5.18: When a tool server of Codex asks for approval or for an answer, the application shall show the tool with its input, or the question with its choices.")
     func toolServers() throws {
         let run = try play("requests", until: 105)
@@ -433,10 +438,29 @@ struct CodexConversationDecoderTests {
         #expect(try form.answer(.answers(["size": ["large"], "copies": ["2"]]), note: nil).result["content"].map { ($0 as? JSON)?["copies"] as? Int } == 2)
         #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["copies": ["2"]]), note: nil) }
         #expect(throws: CodexConversationAsk.Refusal.self) { try form.answer(.answers(["size": ["large"], "other": ["2"]]), note: nil) }
+        #expect(try form.answer(.answers(["size": ["large"]]), note: nil).summary == "size: large", "Both questions show, so the answer names its own")
+        #expect(try form.answer(.answers(["size": ["large"], "copies": ["2"]]), note: nil).summary == "2, large")
         let empty = try open.answer(.answers([:]), note: nil)
         #expect(empty.result["action"] as? String == "accept")
         #expect((empty.result["content"] as? JSON)?.isEmpty == true)
         #expect(empty.summary == "Left empty")
+    }
+
+    @Test(arguments: [
+        (#"{"type":"boolean","title":"Overwrite?","default":true}"#, "Overwrite? (default: Yes)"),
+        (#"{"type":"boolean","title":"Overwrite?","default":false}"#, "Overwrite? (default: No)"),
+        (#"{"type":"integer","title":"Copies","default":1}"#, "Copies (default: 1)"),
+        (#"{"type":"string","title":"Size","oneOf":[{"const":"l","title":"Large"}],"default":"l"}"#, "Size (default: Large)"),
+        (#"{"type":"string","title":"Team","default":""}"#, "Team"),
+    ])
+    func anOptionalFieldNamesItsDefault(field: String, words: String) throws {
+        func text(required: String) throws -> String? {
+            var run = started()
+            run.send(#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"main","turnId":"t1","serverName":"s","mode":"form","message":"Go?","requestedSchema":{"type":"object","properties":{"one":\#(field)},"required":\#(required)}}}"#)
+            return run.asks.first?.questions.first?.text
+        }
+        #expect(try text(required: "[]") == words)
+        #expect(try text(required: #"["one"]"#) == words.components(separatedBy: " (default").first)
     }
 
     @Test func questionsGoBackWithTheirNote() throws {

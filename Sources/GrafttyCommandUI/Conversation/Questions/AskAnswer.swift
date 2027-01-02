@@ -109,8 +109,14 @@ public final class AskAnswer {
         guard content.answer == .choices else { return nil }
         if content.isPlan { return planSubmission(content) }
         let answers = answers(content)
-        if content.questions.allSatisfy({ $0.isOptional || answers[$0.id] != nil }) { return .init(decision: .answers(answers), note: trimmedNote) }
-        return answers.isEmpty ? trimmedNote.map { .init(decision: .answers([:]), note: $0) } : nil
+        if answers.isEmpty { return trimmedNote.map { .init(decision: .answers([:]), note: $0) } }
+        guard content.questions.allSatisfy({ $0.isOptional || answers[$0.id] != nil }) else { return nil }
+        return .init(decision: .answers(answers), note: trimmedNote)
+    }
+
+    func leavesOptionalQuestions(_ content: AskContent) -> Bool {
+        let answers = answers(content)
+        return content.questions.contains { $0.isOptional && answers[$0.id] == nil }
     }
 
     func submission(approving decision: AgentChatDecision) -> AskSubmission { .init(decision: decision, note: trimmedNote) }
@@ -160,9 +166,7 @@ public final class AskAnswer {
 
     /// A restart ends the question, so its answer can only follow as a message.
     /// An approval must never become plain text.
-    func offersRestart(_ content: AskContent) -> Bool {
-        hasFailedTwice && content.answer == .choices && !content.isPlan && !message(content).isEmpty
-    }
+    func offersRestart(_ content: AskContent) -> Bool { hasFailedTwice && content.answer == .choices && !content.isPlan }
 
     func offersTerminal(_ content: AskContent) -> Bool {
         content.answer == .terminal || hasFailedTwice && (content.answer == .buttons || content.isPlan)

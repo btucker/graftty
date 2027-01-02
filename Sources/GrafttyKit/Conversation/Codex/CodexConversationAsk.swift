@@ -117,7 +117,10 @@ struct CodexConversationAsk {
     }
 
     private func summary(of answers: [String: [String]]) -> String {
-        ask.questions.flatMap { answers[$0.id] ?? [] }.joined(separator: ", ")
+        let leavesSomeEmpty = answers.count < ask.questions.count
+        return ask.questions.compactMap { question in
+            answers[question.id].map { (leavesSomeEmpty ? "\(question.text): " : "") + $0.joined(separator: ", ") }
+        }.joined(separator: leavesSomeEmpty ? "\n" : ", ")
     }
 
     private static func value(_ answer: String, for field: JSON) throws -> Any {
@@ -133,6 +136,17 @@ struct CodexConversationAsk {
         }
     }
 
+    /// What the tool takes when the user leaves the field empty.
+    private static func standardAnswer(_ field: JSON) -> String? {
+        switch field["type"] as? String {
+        case "boolean": return (field["default"] as? Bool).map { $0 ? "Yes" : "No" }
+        case "integer", "number": return (field["default"] as? NSNumber)?.stringValue
+        default:
+            guard let value = field["default"] as? String, !value.isEmpty else { return nil }
+            return (field["oneOf"] as? [JSON])?.first { $0["const"] as? String == value }?["title"] as? String ?? value
+        }
+    }
+
     /// Nil when one of the fields needs more than a choice or a text.
     private static func questions(_ fields: [String: JSON], needed: [String], message: String?) -> [AgentChatQuestion]? {
         let questions = fields.sorted { $0.key < $1.key }.compactMap { name, field -> AgentChatQuestion? in
@@ -144,7 +158,8 @@ struct CodexConversationAsk {
             case "integer", "number": break
             default: return nil
             }
-            return .init(id: name, text: text, options: options.map { .init(label: $0) }, allowsText: options.isEmpty, isOptional: !needed.contains(name))
+            let isOptional = !needed.contains(name), standard = isOptional ? Self.standardAnswer(field) : nil
+            return .init(id: name, text: text + (standard.map { " (default: \($0))" } ?? ""), options: options.map { .init(label: $0) }, allowsText: options.isEmpty, isOptional: isOptional)
         }
         return questions.count == fields.count ? questions : nil
     }
@@ -222,7 +237,7 @@ struct CodexConversationAsk {
 
     private static func special(_ value: JSON) -> String? {
         switch (value["kind"] as? String, value.count) {
-        case ("root", 1): "every file on this computer"
+        case ("root", 1): "every file on the computer"
         case ("project_roots", 1): "this project"
         case ("project_roots", 2): (value["subpath"] as? String).map { "this project/\($0)" }
         case ("tmpdir", 1), ("slash_tmp", 1): "the folder for temporary files"

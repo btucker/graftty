@@ -92,7 +92,7 @@ struct AskAnswerTests {
     }
 
     @Test("""
-    @spec CHAT-6.35: While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it.
+    @spec CHAT-6.35: While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
     """)
     func anOptionalQuestionCanStayEmpty() throws {
         let content = Self.content(.init(kind: .question, questions: [
@@ -106,19 +106,8 @@ struct AskAnswerTests {
         #expect(answer.submission(content) == .init(decision: .answers(["b": ["Sky"]])))
         try pick("Red", answer, content)
         #expect(answer.submission(content) == .init(decision: .answers(["a": ["Red"], "b": ["Sky"]])))
-    }
-
-    /// An empty answer has no words that could follow a restart as a message.
-    @Test func anEmptyAnswerIsSentAgainWithoutARestart() async throws {
-        let agent = Agent(.refused("No"), .refused("No")), model = agent.model
-        let content = Self.content(.init(kind: .question, questions: [.init(id: "a", text: "Team?", isOptional: true)]))
-        let answer = answer(content), submission = try #require(answer.submission(content))
-        #expect(submission == .init(decision: .answers([:])))
-        await answer.send(submission, to: model)
-        await answer.send(submission, to: model)
-        #expect(!answer.offersRestart(content))
-        answer.texts["a"] = "Blue"
-        #expect(answer.offersRestart(content))
+        let open = Self.content(.init(kind: .question, questions: [.init(id: "a", text: "Team?", isOptional: true)]))
+        #expect(self.answer(open).submission(open) == nil, "The agent would take it as a yes")
     }
 
     @Test func aQuestionWithoutChoicesIsAnsweredWithText() {
