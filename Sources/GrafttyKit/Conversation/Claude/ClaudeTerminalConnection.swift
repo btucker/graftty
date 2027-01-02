@@ -58,6 +58,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     private let details: ClaudeSavedDetails
 
     private var phase = Phase.connecting
+    private var following: Task<Void, Never>?
     private var events: AsyncStream<ConversationEvent>.Continuation?
     private(set) var reported = 0
     private var reader: ClaudeTranscriptImport.Reader
@@ -119,7 +120,7 @@ public actor ClaudeTerminalConnection: ConversationConnection {
         let (stream, continuation) = AsyncStream<ConversationEvent>.makeStream()
         events = continuation
         phase = .loading([])
-        Task { for await sight in sights { await handle(sight) } }
+        following = Task { for await sight in sights { await handle(sight) } }
         do { try await session.start() } catch {
             finish()
             sightings.finish()
@@ -153,9 +154,10 @@ public actor ClaudeTerminalConnection: ConversationConnection {
     }
 
     private func catchUp() async {
-        await withCheckedContinuation { continuation in
-            if case .terminated = sightings.yield(.reached { continuation.resume() }) { continuation.resume() }
+        let isOver = await withCheckedContinuation { continuation in
+            if case .terminated = sightings.yield(.reached { continuation.resume(returning: false) }) { continuation.resume(returning: true) }
         }
+        if isOver { await following?.value }
     }
 
     private func handle(_ sight: ClaudeChatSight) async {
