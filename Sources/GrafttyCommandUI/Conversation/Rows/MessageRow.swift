@@ -192,18 +192,18 @@ private struct DeliveryLine: View {
     @State private var wasSentAsNew = false
     @State private var clock = Date.distantPast
 
+    private var isOwn: Bool { record.actor == .user }
+
     var body: some View {
-        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking, now: max(clock, Date())) {
-            HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
-                    .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
-                if warnsOfFiles {
-                    Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
-                    Button("Cancel") { warnsOfFiles = false }
-                } else if !wasSentAsNew {
-                    ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
+        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: isOwn, isWorking: isWorking, now: max(clock, Date())) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: ConversationMetrics.linkSpacing) { words(text); buttons(actions) }
+                VStack(alignment: isOwn ? .trailing : .leading, spacing: ConversationMetrics.linkSpacing) {
+                    words(text)
+                    if warnsOfFiles || !actions.isEmpty { HStack(spacing: ConversationMetrics.linkSpacing) { buttons(actions) } }
                 }
             }
+            .multilineTextAlignment(isOwn ? .trailing : .leading)
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
             .task(id: message.waitsUntil) {
@@ -212,6 +212,20 @@ private struct DeliveryLine: View {
                 clock = Date()
             }
             .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false; wasSentAsNew = false }
+        }
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
+            .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
+    }
+
+    @ViewBuilder private func buttons(_ actions: [ConversationDeliveryText.Action]) -> some View {
+        if warnsOfFiles {
+            Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
+            Button("Cancel") { warnsOfFiles = false }
+        } else if !wasSentAsNew {
+            ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
         }
     }
 

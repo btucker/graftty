@@ -319,15 +319,41 @@ struct ConversationRowsTests {
     }
 
     @Test func aWaitingMessageCanBeSentNowOrTakenBack() async throws {
-        let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) })), row = waiting(until: .distantFuture)
+        let row = waiting(until: .distantFuture)
         #expect(ConversationSpokenText.text(row, agentName: "Claude").contains("Waits until"))
-        try await whenItSays("Waits until", ConversationRowView(part: row, context: context(model))) { host in
-            #expect(accessibilityPress(label: "Send", in: host))
-            #expect(await looksUntil { await sent.commands.count == 1 })
-            #expect(accessibilityPress(label: "Take back", in: host))
-            #expect(await looksUntil { await sent.commands.count == 2 })
-            #expect(await sent.commands == [.send(id: "r", text: "Then update the docs", files: [], images: [], afterThisTurn: false), .takeBack(id: "r")])
+        let commands: [(String, ConversationCommand)] = [
+            ("Send", .send(id: "r", text: "Then update the docs", files: [], images: [], afterThisTurn: false)), ("Take back", .takeBack(id: "r")),
+        ]
+        for (label, command) in commands {
+            let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
+            try await whenItSays("Waits until", ConversationRowView(part: row, context: context(model))) { host in
+                #expect(accessibilityPress(label: label, in: host))
+                #expect(await looksUntil { await !sent.commands.isEmpty })
+                #expect(await sent.commands == [command])
+            }
         }
+    }
+
+    @Test func aNarrowListKeepsTheTimeOfAWaitingMessageInOnePiece() async throws {
+        let until = Calendar.current.startOfDay(for: Date()).addingTimeInterval(4 * 86_400 - 60), context = context(.init(client: SampleConversation.ordinary.client()))
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: 180, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let list = ConversationListView(motion: .init(duration: 0.2, longJump: 400))
+        list.frame = window.contentView!.bounds
+        list.engine.render = { AnyView(ConversationRowView(part: $0, context: context).environment(\.accessibilityEnabled, true)) }
+        window.contentView!.addSubview(list)
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        list.engine.show([waiting(until: until)])
+        #expect(await looksUntil(atMost: 200) {
+            list.layoutSubtreeIfNeeded()
+            return accessibilityFrame(ofText: "Waits until", in: list) != nil
+        })
+        let time = NSAttributedString(string: until.formatted(date: .omitted, time: .shortened), attributes: [.font: NSFont.systemFont(ofSize: ConversationMetrics.mac.small.size)])
+        let words = try #require(accessibilityFrame(ofText: "Waits until", in: list))
+        #expect(words.width >= time.size().width)
+        let send = try #require(accessibilityFrame(ofText: "Send", in: list)), takeBack = try #require(accessibilityFrame(ofText: "Take back", in: list))
+        #expect(!words.intersects(send) && send.midY == takeBack.midY && send.maxX < takeBack.minX)
     }
 
     @Test func aWaitingMessageChangesItsWordsWhenTheTimeHasPassed() async throws {
