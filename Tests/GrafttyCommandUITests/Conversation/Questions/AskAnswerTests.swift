@@ -91,6 +91,25 @@ struct AskAnswerTests {
         #expect(answer.submission(Self.two) == .init(decision: .answers(["a": ["Red", "Blue"], "b": ["Sky"]]), note: "Soon"))
     }
 
+    @Test("""
+    @spec CHAT-6.35: While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
+    """)
+    func anOptionalQuestionCanStayEmpty() throws {
+        let content = Self.content(.init(kind: .question, questions: [
+            .init(id: "a", text: "Color?", options: [.init(label: "Red")], multiSelect: true, isOptional: true),
+            .init(id: "b", text: "Name?"), .init(id: "c", text: "Team?", isOptional: true)]))
+        #expect(content.questions.map(\.hint) == ["Optional. Pick any that apply", nil, "Optional"])
+        let answer = answer(content)
+        answer.texts["c"] = "Blue"
+        #expect(answer.submission(content) == nil)
+        answer.texts = ["b": "Sky", "c": " "]
+        #expect(answer.submission(content) == .init(decision: .answers(["b": ["Sky"]])))
+        try pick("Red", answer, content)
+        #expect(answer.submission(content) == .init(decision: .answers(["a": ["Red"], "b": ["Sky"]])))
+        let open = Self.content(.init(kind: .question, questions: [.init(id: "a", text: "Team?", isOptional: true)]))
+        #expect(self.answer(open).submission(open) == nil, "The agent would take it as a yes")
+    }
+
     @Test func aQuestionWithoutChoicesIsAnsweredWithText() {
         let content = Self.content(.init(kind: .question, questions: [.init(id: "name", text: "Name?")]))
         let answer = answer(content)
