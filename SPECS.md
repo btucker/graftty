@@ -7902,7 +7902,7 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **AGENT-6.223** While Chat follows a Claude tab, the application shall show the session file's idle, busy, and waiting status as an idle, active, and waiting-on-request turn, and the shell status of a finished turn with background commands still running as idle.
 
-**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
+**AGENT-6.224** When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.
 
 **AGENT-6.225** When a Claude permission request is registered, the host shall release a Chat decision only to a poll carrying the same secret.
 

@@ -5,7 +5,7 @@ import Testing
 /// Screens captured with `zmx history <session> --vt --screen` from Claude
 /// Code 2.1.337 in a sandbox zmx session at 120 columns. Rows above the
 /// input region are blanked so cursor positions stay valid.
-@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.")
+@Suite("@spec AGENT-6.224: When reading the Claude input box, the application shall treat faint placeholder text as empty, also with Claude's cursor on its first letter, rejoin soft-wrapped lines, keep typed newlines, and report pasted-content tokens as opaque, a box taller than the screen as clipped, and missing boxes as unreadable.")
 struct ClaudeInputBoxParserTests {
     private func box(_ name: String) throws -> ClaudeInputBox {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -53,6 +53,32 @@ struct ClaudeInputBoxParserTests {
         }
         #expect(parse("❯\u{A0}\u{1B}[2myes, commit src and test\u{1B}[0m") == .empty)
         #expect(parse("❯\u{A0}fix the login bug") == .draft("fix the login bug"))
+    }
+
+    private func screen(_ text: String) -> String {
+        let rule = String(repeating: "─", count: 60)
+        return "\(rule)\r\n❯\u{A0}\(text)\r\n\(rule)\r\n  status"
+    }
+
+    /// Claude Code 2.1.358 draws its cursor over the first letter of the placeholder when the pane has the focus or
+    /// something was typed since.
+    @Test func aPlaceholderUnderTheCursorIsEmpty() {
+        let box = screen("\u{1B}[0m\u{1B}[7mr\u{1B}[0m\u{1B}[2mun the tests\u{1B}[0m")
+        #expect(ClaudeInputBoxParser.parse(vt: box) == .empty)
+        #expect(ClaudeInputBoxParser.suggestion(vt: box) == "run the tests")
+    }
+
+    @Test(arguments: [
+        ("one letter", "r\u{1B}[7m \u{1B}[0m", "r"),
+        ("one letter, cursor on it", "\u{1B}[7mr\u{1B}[0m", "r"),
+        ("one letter that Claude completes", "r\u{1B}[7mu\u{1B}[0m\u{1B}[2mn the tests\u{1B}[0m", "run the tests"),
+        ("one letter that Claude completes, no cursor", "r\u{1B}[2mun the tests\u{1B}[0m", "run the tests"),
+        ("one letter after a space that Claude completes", " \u{1B}[7mr\u{1B}[0m\u{1B}[2mun\u{1B}[0m", " run"),
+        ("cursor at the start", "\u{1B}[7mr\u{1B}[0mun the tests", "run the tests"),
+    ])
+    func typedTextUnderTheCursorIsADraft(what: String, text: String, draft: String) {
+        #expect(ClaudeInputBoxParser.parse(vt: screen(text)) == .draft(draft))
+        #expect(ClaudeInputBoxParser.suggestion(vt: screen(text)) == nil)
     }
 
     /// A name about as wide as the pane leaves one dash before it, or none.

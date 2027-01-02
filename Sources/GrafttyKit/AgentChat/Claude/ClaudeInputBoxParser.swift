@@ -64,8 +64,10 @@ enum ClaudeInputBoxParser {
             let wrapped = previous.text.count + 1 + firstWord.count > width
             draft += (wrapped ? " " : "\n") + line.text
         }
-        // The placeholder is the only faint text the box shows.
-        if visible.allSatisfy(\.faint) { return (.empty, draft) }
+        // Claude's cursor can cover the first letter of the placeholder, which isn't faint then. Only typed text has others.
+        let underCursor = lines[0].cells.first.map { $0.inverse && !$0.char.isWhitespace } ?? false
+        let rest = visible.dropFirst(underCursor ? 1 : 0)
+        if !rest.isEmpty, rest.allSatisfy(\.faint) { return (.empty, draft) }
         if lines.contains(where: { $0.text.range(of: pastedToken, options: .regularExpression) != nil }) {
             return (.opaque(draft), nil)
         }

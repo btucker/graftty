@@ -1,25 +1,32 @@
 import Foundation
 
-/// The text and faintness of each cell in a screen dump from
+/// The text, faintness and reverse video of each cell in a screen dump from
 /// `zmx history --vt --screen`. It interprets only what such a dump
-/// contains: printable text, SGR faint, cursor moves, and line feeds.
+/// contains: printable text, SGR faint and inverse, cursor moves, and line feeds.
 /// Every other sequence is skipped.
 struct TerminalScreenRows {
     struct Cell: Equatable {
         var char: Character
-        var faint: Bool
+        var style = Style()
+        var faint: Bool { style.faint }
+        var inverse: Bool { style.inverse }
+    }
+
+    struct Style: Equatable {
+        var faint = false
+        var inverse = false
     }
 
     private(set) var rows: [[Cell]] = []
 
     init(vt: String) {
-        var row = 0, col = 0, faint = false
+        var row = 0, col = 0, style = Style()
         var scalars = Array(vt.unicodeScalars)[...]
 
         func put(_ char: Character) {
             while rows.count <= row { rows.append([]) }
-            while rows[row].count < col { rows[row].append(Cell(char: " ", faint: false)) }
-            let cell = Cell(char: char, faint: faint)
+            while rows[row].count < col { rows[row].append(Cell(char: " ")) }
+            let cell = Cell(char: char, style: style)
             if col < rows[row].count { rows[row][col] = cell } else { rows[row].append(cell) }
             col += 1
         }
@@ -42,7 +49,7 @@ struct TerminalScreenRows {
                     let numbers = parameters.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) }
                     let n = max(numbers.first.flatMap { $0 } ?? 1, 1)
                     switch final {
-                    case "m": faint = Self.faint(after: numbers, current: faint)
+                    case "m": style = Self.style(after: numbers, current: style)
                     case "C": col += n
                     case "D": col = max(col - n, 0)
                     case "A": row = max(row - n, 0)
@@ -90,15 +97,17 @@ struct TerminalScreenRows {
     }
 
     /// SGR parameters, skipping the color arguments of 38, 48, and 58.
-    private static func faint(after numbers: [Int?], current: Bool) -> Bool {
-        var faint = current
+    private static func style(after numbers: [Int?], current: Style) -> Style {
+        var style = current
         var index = 0
         while index < numbers.count {
             let value = numbers[index] ?? 0
             switch value {
-            case 0: faint = false
-            case 2: faint = true
-            case 22: faint = false
+            case 0: style = Style()
+            case 2: style.faint = true
+            case 22: style.faint = false
+            case 7: style.inverse = true
+            case 27: style.inverse = false
             case 38, 48, 58:
                 let mode = index + 1 < numbers.count ? numbers[index + 1] : nil
                 index += mode == 5 ? 2 : mode == 2 ? 4 : 0
@@ -106,6 +115,6 @@ struct TerminalScreenRows {
             }
             index += 1
         }
-        return faint
+        return style
     }
 }
