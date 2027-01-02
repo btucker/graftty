@@ -1,5 +1,6 @@
 import Foundation
 import GrafttyProtocol
+import GrafttyTestSupport
 import Testing
 
 struct ConversationLimitWaitTests {
@@ -64,6 +65,8 @@ struct ConversationLimitWaitTests {
         #expect(wait.hold("n") == reset)
         #expect(wait.hold("m") == reset)
         #expect(wait.continuesAt == nil)
+        #expect(wait.waitsUntil("m") == reset)
+        #expect(wait.waitsUntil("o") == nil)
         #expect(wait.wakesAt == reset)
         clock.now = reset
         #expect(wait.release() == .messages(["m", "n"]))
@@ -90,6 +93,7 @@ struct ConversationLimitWaitTests {
         _ = wait.hold("m")
         _ = wait.hold("n")
         wait.sendNow("m")
+        #expect(wait.waitsUntil("m") == nil)
         #expect(wait.wakesAt == reset)
         wait.takeBack("n")
         #expect(wait.continuesAt == nil)
@@ -139,43 +143,6 @@ struct ConversationLimitWaitTests {
             #expect(wait.wakesAt == nil)
             #expect(wait.plan(true) != .accepted)
             #expect(wait.limitEnded() == nil)
-        }
-    }
-}
-
-/// Time that passes when the test says so.
-final class TestClock: @unchecked Sendable {
-    let start = Date(timeIntervalSinceReferenceDate: 820_000_000)
-    private let lock = NSLock()
-    private var time = Date(timeIntervalSinceReferenceDate: 820_000_000)
-    private var sleepers: [UUID: (until: Date, continuation: CheckedContinuation<Void, Never>)] = [:]
-
-    var now: Date {
-        get { lock.withLock { time } }
-        set {
-            let due = lock.withLock {
-                time = newValue
-                let due = sleepers.filter { $0.value.until <= newValue }
-                due.keys.forEach { sleepers[$0] = nil }
-                return due.values.map(\.continuation)
-            }
-            due.forEach { $0.resume() }
-        }
-    }
-
-    @Sendable func sleep(until date: Date) async {
-        let id = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let isOver = lock.withLock {
-                    if Task.isCancelled || time >= date { return true }
-                    sleepers[id] = (date, continuation)
-                    return false
-                }
-                if isOver { continuation.resume() }
-            }
-        } onCancel: {
-            lock.withLock { sleepers.removeValue(forKey: id) }?.continuation.resume()
         }
     }
 }

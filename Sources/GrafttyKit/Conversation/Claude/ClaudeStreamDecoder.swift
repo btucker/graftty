@@ -45,6 +45,12 @@ struct ClaudeStreamDecoder {
         let wasStopped: Bool
     }
 
+    struct Limit {
+        let type: String?
+        /// Nil when waiting doesn't end it.
+        let resetsAt: Date?
+    }
+
     private static let subagentTools: Set<String> = ["Agent", "Task"]
     private static let offByDefault: Set<String> = ["dangerouslyDisableSandbox", "replace_all", "run_in_background"]
     private static let silentBlocks: Set<String> = ["thinking", "redacted_thinking"]
@@ -61,8 +67,8 @@ struct ClaudeStreamDecoder {
     private var lastTurnID: String?
     /// The `error` of Claude's newest message in this turn.
     private var error: String?
-    /// When the usage limit that Claude is at resets. Claude reports it only when it changes.
-    private var limitResetsAt: Date?
+    /// The usage limit that Claude is at. Claude reports it only when it changes.
+    private(set) var limit: Limit?
     /// Whether `init` announced the turn that comes next. Nil while nothing tells.
     private var isTurnAnnounced: Bool?
     /// What came back before its turn was announced. Claude answers a group in one turn, which has the last one's ID.
@@ -104,7 +110,7 @@ struct ClaudeStreamDecoder {
                 unansweredTasks = []
                 earlyMessages = []
             }
-            if kind == "rate_limit_event", let info = message["rate_limit_info"] as? JSON { limitResetsAt = Self.resetTime(info) }
+            if kind == "rate_limit_event", let info = message["rate_limit_info"] as? JSON { readLimit(info) }
             return []
         case .notSupported, nil: return unknown(kind, id: message["uuid"] as? String)
         case .shown: break
@@ -164,7 +170,7 @@ struct ClaudeStreamDecoder {
         self.turnID = nil
         lastTurnID = turnID
         let reason = Self.reason(message)
-        if reason == .completed { limitResetsAt = nil }
+        if reason == .completed { limit = nil }
         events.append(.record(.init(id: turnID + "-ended", turnID: turnID, actor: .agent, at: at, failureCause: failureCause(of: reason),
                                     body: .turn(.ended(reason)))))
         return events
@@ -173,16 +179,22 @@ struct ClaudeStreamDecoder {
     private func failureCause(of reason: ConversationTurn.Reason) -> ConversationFailureCause? {
         guard case .failed = reason else { return nil }
         return switch error {
-        case "rate_limit": .usageLimit(resetsAt: limitResetsAt)
+        case "rate_limit": .usageLimit(resetsAt: limit?.resetsAt)
         case "authentication_failed": .signedOut
         default: nil
         }
     }
 
-    /// Nil when Claude isn't at a limit, or when waiting doesn't end it.
-    private static func resetTime(_ info: JSON) -> Date? {
-        guard info["status"] as? String == "rejected", info["errorCode"] as? String != "credits_required" else { return nil }
-        return (info["resetsAt"] as? Double).map(Date.init(timeIntervalSince1970:))
+    /// Some models have a limit of their own, so a subagent can report that another limit isn't reached.
+    private mutating func readLimit(_ info: JSON) {
+        let type = info["rateLimitType"] as? String
+        switch info["status"] as? String {
+        case "rejected":
+            let resetsAt = info["errorCode"] as? String == "credits_required" ? nil : info["resetsAt"] as? Double
+            limit = .init(type: type, resetsAt: resetsAt.map(Date.init(timeIntervalSince1970:)))
+        case "allowed", "allowed_warning": if type == limit?.type { limit = nil }
+        default: break
+        }
     }
 
     /// Claude couldn't begin a turn at all.

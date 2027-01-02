@@ -1,5 +1,6 @@
 import Foundation
 @testable import GrafttyProtocol
+import GrafttyTestSupport
 import Testing
 
 @Suite(.timeLimit(.minutes(1)))
@@ -167,13 +168,14 @@ struct SampleConversationTests {
 
     @Test func theLimitedSampleContinuesOnceWithoutADevice() async throws {
         let client = limited()
-        let before = Self.sent(try await Self.attach(client).0.view)
         #expect(await client.perform(.continueAfterLimit(true)) == .accepted)
         #expect(try await Self.attach(client).0.view.settings.continuesAt == clock.start + 3600)
         clock.now = clock.start + 3600
-        var after = before
-        while !Task.isCancelled, after == before { after = Self.sent(try await Self.attach(client).0.view) }
-        #expect(after.dropFirst(before.count).map(\.text) == [ConversationLimitWait.continuation])
+        var continued: [ConversationRow.Content] = []
+        while !Task.isCancelled, continued.isEmpty {
+            continued = try await Self.attach(client).0.view.requests.flatMap(\.rows).map(\.content).filter { if case .automatic = $0 { true } else { false } }
+        }
+        #expect(continued == [.automatic(ConversationLimitWait.continuation)])
         #expect(try await Self.attach(client).0.view.settings.continuesAt == nil)
         #expect(await client.perform(.continueAfterLimit(true)) != .accepted)
     }
