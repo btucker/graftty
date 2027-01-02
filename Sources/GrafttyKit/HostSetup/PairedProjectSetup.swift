@@ -133,8 +133,10 @@ public final class PairedProjectSetup {
 
     nonisolated static func ensureAgent(_ agent: TeamHookRuntime) async throws {
         let script = LinuxHostScripts.ensureAgentCLI(provider: agent, staging: FileManager.default.temporaryDirectory.path)
-        _ = try await CLIRunner(terminatesOnCancellation: true).run(command: "/bin/bash", args: ["-c", script],
-                                                                   at: NSHomeDirectory(), timeout: .seconds(450))
+        try await ProjectSetupFailure.during(.agent, provider: agent) {
+            _ = try await CLIRunner(terminatesOnCancellation: true).run(command: "/bin/bash", args: ["-c", script],
+                                                                       at: NSHomeDirectory(), timeout: .seconds(450))
+        }
     }
 
     public func run(_ setup: RemoteProjectSetup, repositories: [RepoEntry],
@@ -144,8 +146,21 @@ public final class PairedProjectSetup {
             let path = try await prepare(setup, repositories: repositories, importCheckout: importCheckout)
             try Task.checkCancellation()
             return .repositories([try await register(path)])
+        } catch let failure as ProjectSetupFailure {
+            return failure.response
         } catch {
             return .error(code: "project-setup-failed", message: LinuxHostSetupError.message(for: error), forceAllowed: false, shortStatus: nil)
         }
+    }
+}
+
+extension ProjectSetupFailure {
+    static func during<T: Sendable>(_ stage: Stage, provider: TeamHookRuntime? = nil,
+                                    _ operation: @Sendable () async throws -> T) async throws -> T {
+        do { return try await operation() }
+        catch is CancellationError { throw CancellationError() }
+        catch let failure as ProjectSetupFailure { throw failure }
+        catch CLIError.timedOut { throw Self(stage, provider: provider, timedOut: true) }
+        catch { throw Self(stage, provider: provider) }
     }
 }

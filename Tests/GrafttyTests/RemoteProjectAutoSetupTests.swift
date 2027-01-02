@@ -311,7 +311,7 @@ struct RemoteProjectAutoSetupTests {
         guard case .error = await create(router, creation("op-3")) else { Issue.record("Accepted an ambiguous origin"); return }
     }
 
-    @Test("Setup copies local history and registers the checkout without contacting origin")
+    @Test("@spec AGENT-5.52: If automatic configuration fails after checkout, then the Mac shall identify the failed step, explain how to retry safely and reuse the checkout on the next attempt without transferring history again.")
     func copiesProject() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -329,16 +329,43 @@ struct RemoteProjectAutoSetupTests {
         let sourceSessions = ProjectSetupSessions(), hostSessions = ProjectSetupSessions()
         let host = PairedProjectSetup(root: root.appendingPathComponent("projects"))
         let entry = RepoEntry(path: source.path, displayName: "app", worktrees: [])
-        func channel(_ sessions: ProjectSetupSessions, _ repositories: [RepoEntry]) -> ProjectSetupSend {
+        var exports = 0
+        var registered: RepoEntry?
+        func channel(_ sessions: ProjectSetupSessions, source: Bool) -> ProjectSetupSend {
             { request in
                 guard case .projectSetup(let action) = request else { throw URLError(.unsupportedURL) }
-                return await sessions.handle(action, setup: host, repositories: repositories) { path in
-                    .init(id: path, displayName: "app", origin: nil, defaultBranchStatus: nil, branches: [])
+                if case .export = action { exports += 1 }
+                let repositories = source ? [entry] : [registered].compactMap { $0 }
+                return await sessions.handle(action, setup: host, repositories: repositories,
+                                             pluginDirectory: root.appendingPathComponent("plugins")) { path in
+                    if registered == nil { registered = RepoEntry(path: path, displayName: "app", worktrees: []) }
+                    var info = RemoteRepositoryInfo(id: path, displayName: "app", origin: nil, defaultBranchStatus: nil, branches: [])
+                    info.supportsRunnerEnvironment = true
+                    return info
                 }
             }
         }
-        let path = try await RemoteProjectAutoSetup.run(sourcePath: source.path, agents: [],
-            openSource: { channel(sourceSessions, [entry]) }, destination: channel(hostSessions, []))
+        func attempt() async throws -> String {
+            try await RemoteProjectAutoSetup.run(sourcePath: source.path, agents: [],
+                openSource: { channel(sourceSessions, source: true) }, destination: channel(hostSessions, source: false))
+        }
+        _ = try await git(["config", "author.name", "-invalid"], at: source)
+        do {
+            _ = try await attempt()
+            Issue.record("Accepted an invalid Git author")
+        } catch let error as RemoteProjectAutoSetup.IncompleteSetupError {
+            let message = error.localizedDescription
+            #expect(message.contains("Git author"))
+            #expect(message.contains("checkout is ready"))
+            #expect(message.contains("retry") && message.contains("worktree add"))
+            #expect(!message.contains("-invalid") && !message.contains(root.path))
+        }
+        let checkout = try #require(registered)
+        _ = try await git(["config", "author.name", "Fixture"], at: source)
+        let path = try await attempt()
+        #expect(path == checkout.path)
+        #expect(exports == 1)
+        #expect(try await GitRunner.run(args: ["config", "--local", "user.name"], at: path) == "Fixture\n")
         let copied = URL(fileURLWithPath: path)
         #expect(try await git(["rev-parse", "HEAD"], at: copied) == head)
         #expect(try await git(["remote", "get-url", "origin"], at: copied)

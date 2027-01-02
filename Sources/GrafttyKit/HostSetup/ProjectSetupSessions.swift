@@ -96,6 +96,7 @@ public final class ProjectSetupSessions {
                        containers: [String: PreparedDevContainer] = [:], generations: [String: UUID] = [:], admittedAt: [String: Date] = [:],
                        backupClientIdentity: (@Sendable () throws -> RemoteIdentityPublicKey)? = nil,
                        register: @MainActor (String) async throws -> RemoteRepositoryInfo) async -> WorktreeManagementResponse {
+        let profileChunk = action.chunkID.flatMap { sessions[$0]?.profileInfo } != nil
         do {
             try Task.checkCancellation()
             if let id = action.chunkID, let stage = sessions[id], let path = stage.worktree,
@@ -223,7 +224,16 @@ public final class ProjectSetupSessions {
                 sessions.removeValue(forKey: id)
                 return .ok
             }
+        } catch let failure as ProjectSetupFailure {
+            return failure.response
         } catch {
+            if profileChunk { return ProjectSetupFailure(.transfer).response }
+            switch action {
+            case .claudeProfile: return ProjectSetupFailure(.profile).response
+            case .exportEnvironment(_, _, let provider): return ProjectSetupFailure(.export, provider: provider).response
+            case .receiveEnvironment, .installEnvironment: return ProjectSetupFailure(.transfer).response
+            default: break
+            }
             return .error(code: "project-setup-failed", message: LinuxHostSetupError.message(for: error), forceAllowed: false, shortStatus: nil)
         }
     }
@@ -303,12 +313,19 @@ public final class ProjectSetupSessions {
                 }
                 return try JSONDecoder().decode(RemoteProjectEnvironment.self, from: bytes)
             }
-            try await RemoteProjectEnvironment.applyAuthor(profile.author, at: destination.path)
+            try await ProjectSetupFailure.during(.author) {
+                try await RemoteProjectEnvironment.applyAuthor(profile.author, at: destination.path)
+            }
             if let provider = profile.provider { try await PairedProjectSetup.ensureAgent(provider) }
-            let executor: any CLIExecutor = profile.plugins.isEmpty ? CLIRunner() : try await RemoteProjectEnvironment.executor()
             let overwrite = stage.overwriteExistingSkills || (profile.overwriteExistingSkills == true)
-            var issues = try await OffMainIO.run { try profile.installUserSkills(lockRoot: pluginDirectory, overwriteExistingSkills: overwrite) }
-            issues += try await profile.installPlugins(root: pluginDirectory, executor: executor)
+            var issues = try await ProjectSetupFailure.during(.skills, provider: profile.provider) {
+                try await OffMainIO.run { try profile.installUserSkills(lockRoot: pluginDirectory, overwriteExistingSkills: overwrite) }
+            }
+            if !profile.plugins.isEmpty {
+                issues += try await ProjectSetupFailure.during(.plugins, provider: profile.provider) {
+                    try await profile.installPlugins(root: pluginDirectory, executor: RemoteProjectEnvironment.executor())
+                }
+            }
             return issues.isEmpty ? .ok : .projectSetup(.skippedPlugins(issues))
         case .claudeProfile(.install(let id)):
             guard let stage = sessions.removeValue(forKey: id), let info = stage.profileInfo,

@@ -50,52 +50,61 @@ public enum RunnerClaudeSetup {
                                             source: @escaping ProjectSetupSend, destination: @escaping ProjectSetupSend,
                                             environment: Bool, provider: TeamHookRuntime?,
                                             overwriteExistingSkills: Bool = false) async throws -> [ClaudeProfileSkippedSkill] {
-        func require(_ result: WorktreeManagementResponse) throws -> WorktreeManagementResponse {
+        let runtime = environment ? provider : .claude
+        var failure = ProjectSetupFailure(environment && provider == nil ? .sourceAuthor : .export, provider: runtime)
+        func send(_ channel: ProjectSetupSend, _ action: ProjectSetupAction) async throws -> WorktreeManagementResponse {
+            let result: WorktreeManagementResponse
+            do { result = try await channel(.projectSetup(action)) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ProjectSetupFailure(.transfer, provider: runtime) }
             if case let .error(code, message, _, _) = result {
-                throw Failure(code == "malformed-request" ? "Update Graftty on both hosts to copy project configuration." : message)
+                if case .exportEnvironment = action, code == "malformed-request" { return result }
+                throw ProjectSetupFailure.configuration(code: code, message: message, fallback: failure)
             }
             return result
         }
         let export: ProjectSetupAction = environment ? .exportEnvironment(repositoryID: repositoryID, originKey: origin, provider: provider)
             : .claudeProfile(.export(repositoryID: repositoryID, originKey: origin))
-        let reply = try await source(.projectSetup(export))
+        let reply = try await send(source, export)
         if environment, case .error(code: "malformed-request", message: _, forceAllowed: _, shortStatus: _) = reply {
             return [.init(name: "Source configuration", reason: "Update Graftty on the source host to copy the Git author, user skills, and plugins.")]
         }
-        let response = try require(reply)
         let exportID: UUID, info: ClaudeProfileInfo
-        switch response {
+        switch reply {
         case let .projectSetup(.exportedEnvironment(id, metadata)) where environment: (exportID, info) = (id, metadata)
         case let .projectSetup(.claudeProfile(id, metadata)) where !environment: (exportID, info) = (id, metadata)
-        default: throw Failure("The source did not export the project profile.")
+        default: throw failure
         }
         var skipped = info.skipped ?? []
+        failure = ProjectSetupFailure(.transfer, provider: runtime)
         var upload: UUID?
         do {
             let metadata = ClaudeProfileInfo(size: info.size, sha256: info.sha256,
                                              overwriteExistingSkills: environment && overwriteExistingSkills ? true : nil)
             let receive: ProjectSetupAction = environment ? .receiveEnvironment(repositoryID: destinationID, originKey: origin, info: metadata)
                 : .claudeProfile(.receive(repositoryID: destinationID, originKey: origin, info: metadata))
-            let begin = try require(await destination(.projectSetup(receive)))
-            guard case let .projectSetup(.started(id)) = begin else { throw Failure("The runner did not accept the project profile.") }
+            let begin = try await send(destination, receive)
+            guard case let .projectSetup(.started(id)) = begin else { throw failure }
             upload = id
             var offset = 0
             while offset < info.size {
                 try Task.checkCancellation()
-                let reply = try require(await source(.projectSetup(.read(exportID, offset: offset))))
+                let reply = try await send(source, .read(exportID, offset: offset))
                 guard case let .projectSetup(.bytes(bytes)) = reply, !bytes.isEmpty,
                       bytes.count <= min(info.size - offset, ProjectSetupAction.chunkSize),
-                      case .ok = try require(await destination(.projectSetup(.append(id, offset: offset, bytes: bytes)))) else {
-                    throw Failure("The project profile transfer was interrupted.")
+                      case .ok = try await send(destination, .append(id, offset: offset, bytes: bytes)) else {
+                    throw failure
                 }
                 offset += bytes.count
             }
-            let installed = try require(await destination(.projectSetup(environment ? .installEnvironment(id) : .claudeProfile(.install(id)))))
+            let stage: ProjectSetupFailure.Stage = environment ? (provider == nil ? .author : .configuration) : .profile
+            failure = ProjectSetupFailure(stage, provider: runtime)
+            let installed = try await send(destination, environment ? .installEnvironment(id) : .claudeProfile(.install(id)))
             switch installed {
             case .ok: break
             case .projectSetup(.skippedPlugins(let items)) where environment: skipped += items
             default:
-                throw Failure("The runner did not confirm the project profile.")
+                throw failure
             }
         } catch {
             await Task { @MainActor in
@@ -106,10 +115,5 @@ public enum RunnerClaudeSetup {
         }
         _ = try? await source(.projectSetup(.close(exportID)))
         return skipped
-    }
-
-    private struct Failure: LocalizedError {
-        let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
     }
 }

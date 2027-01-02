@@ -7,6 +7,23 @@ import Testing
 
 @MainActor
 struct SkippedSkillsNoticeTests {
+    @Test func overwriteHidesSourceChannelErrors() async throws {
+        var repo = RemoteRepositoryInfo(id: "dest", displayName: "app", origin: nil, defaultBranchStatus: nil, branches: [])
+        repo.supportsRunnerEnvironment = true
+        let source = RemoteProjectSetupSheet.CopySource(name: "source", repositoryID: "source") {
+            throw NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "/private/example token=fixture"])
+        }
+        do {
+            _ = try await RemoteProjectSetupSheet.configure(to: repo, from: source, origin: "origin",
+                providers: [.codex], copyClaude: false, overwriteExistingSkills: true, destination: { _ in .ok })
+            Issue.record("Missing transfer failure")
+        } catch {
+            #expect(error.localizedDescription.contains("connection"))
+            #expect(!error.localizedDescription.contains("fixture"))
+        }
+    }
+
+
     @Test("@spec REMOTE-13.80: When runner setup reports skipped configuration, the application shall show the total and each item's full name and reason. While the iPhone setup sheet awaits acknowledgment, the application shall let the user scroll through all skipped items and keep Continue and Cancel reachable at every supported text size.", arguments: [1, 9])
     func showsCountAndFullDetails(count: Int) async throws {
         _ = NSApplication.shared
