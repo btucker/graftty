@@ -5842,6 +5842,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **REMOTE-31.20** When connecting through a registered compute provider, the application shall select the adapter by provider identifier, preserve the enrollment operation and pinned host identity, and recheck adapter authorization without requiring AWS-specific identifiers in shared connection code.
 
+**REMOTE-31.21** When Linux reports a zero file size for /proc/stat, the host shall read through EOF so CPU counters and boot time remain available across multiple pages.
+
 ### REMOTE-32.x — Windows WSLC runner updates
 
 **REMOTE-32.19** When automatic WSLC updates are enabled, the updater shall replace an idle standard runner only on a changed stable image, reuse its home volume and attempt rollback if the replacement fails to restore the repository count or a previously available Tailcat listener.

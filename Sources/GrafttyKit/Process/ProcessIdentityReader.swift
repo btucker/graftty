@@ -35,7 +35,7 @@ public enum ProcessIdentityReader {
 
     #if os(Linux)
     private static let linuxBootTimeSeconds: Int64? = {
-        guard let text = try? String(contentsOfFile: "/proc/stat", encoding: .utf8),
+        guard let text = LinuxProcStat.read(),
               let line = text.split(separator: "\n").first(where: { $0.hasPrefix("btime ") }) else { return nil }
         return Int64(line.dropFirst(6))
     }()
