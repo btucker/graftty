@@ -37,10 +37,12 @@ struct ConversationModelTests {
     }
 
     /// A time limit alone would count the time that other tests keep the main thread.
-    private func until(_ condition: () -> Bool) async {
+    private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let start = ContinuousClock.now
         var turns = 0
-        while !Task.isCancelled, !condition(), turns < 1000 || ContinuousClock.now - start < .seconds(10) {
+        while !condition() {
+            let hasTimeLeft = turns < 1000 || ContinuousClock.now - start < .seconds(10)
+            try #require(hasTimeLeft && !Task.isCancelled, "The wait ended first", sourceLocation: sourceLocation)
             turns += 1
             await Task.yield()
         }
@@ -53,17 +55,16 @@ struct ConversationModelTests {
         var next: CheckedContinuation<Answer, Never>? { waiting.isEmpty ? nil : waiting.removeFirst() }
     }
 
-    private func next<Answer>(_ calls: Calls<Answer>) async throws -> CheckedContinuation<Answer, Never> {
+    private func next<Answer>(_ calls: Calls<Answer>, sourceLocation: SourceLocation = #_sourceLocation) async throws -> CheckedContinuation<Answer, Never> {
         var call = calls.next
-        await until { call = call ?? calls.next; return call != nil }
+        try await until({ call = call ?? calls.next; return call != nil }, sourceLocation: sourceLocation)
         return try #require(call)
     }
 
-    private func end(_ task: Task<Void, Never>) async throws {
+    private func end(_ task: Task<Void, Never>, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         var hasEnded = false
         Task { await task.value; hasEnded = true }
-        await until { hasEnded }
-        try #require(hasEnded)
+        try await until({ hasEnded }, sourceLocation: sourceLocation)
     }
 
     private func text(_ model: ConversationModel) -> String? {
@@ -71,7 +72,7 @@ struct ConversationModelTests {
         return message.text
     }
 
-    @Test func itFollowsUpdatesAndReportsALostConnection() async {
+    @Test func itFollowsUpdatesAndReportsALostConnection() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates)]).client)
         #expect(model.connection == .connecting)
@@ -79,19 +80,19 @@ struct ConversationModelTests {
         #expect(model.connection == .live)
         feed.yield(Self.append("old", at: 2, sequence: 3))
         feed.yield(Self.append("!", at: 2, sequence: 4))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         #expect(text(model) == "Hi!")
     }
 
-    @Test func itReopensFromTheLastUpdateItHolds() async {
+    @Test func itReopensFromTheLastUpdateItHolds() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let host = Host([.attached(Self.page("Hi", sequence: 3), updates), .attached(Self.page("Hi!?", sequence: 5), AsyncStream { _ in })])
         let model = ConversationModel(client: host.client)
         await model.open()
         feed.yield(Self.append("!", at: 2, sequence: 4))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         await model.open()
         #expect(host.cursors.map { $0?.sequence } == [nil, 4])
         #expect(text(model) == "Hi!?")
@@ -102,13 +103,13 @@ struct ConversationModelTests {
     @spec CHAT-1.23: When a device opens a conversation again and the host still holds every update it missed, \
     the application shall keep what it shows and load only those updates.
     """)
-    func itResumesWithWhatItMissed() async {
+    func itResumesWithWhatItMissed() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let (missed, more) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates), .resumed(missed)]).client)
         await model.open()
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         await model.open()
         #expect(model.connection == .live)
         #expect(text(model) == "Hi")
@@ -118,14 +119,14 @@ struct ConversationModelTests {
         #expect(text(model) == "Hi!")
     }
 
-    @Test func aChangeThatDoesNotFitLoadsTheConversationAgain() async {
+    @Test func aChangeThatDoesNotFitLoadsTheConversationAgain() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let host = Host([.attached(Self.page("Hi", sequence: 3), updates), .attached(Self.page("Hi there", sequence: 9), AsyncStream { _ in })])
         let model = ConversationModel(client: host.client)
         await model.open()
         model.draft.text = "Mine"
         feed.yield(Self.append("?", at: 99, sequence: 4))
-        await until { text(model) == "Hi there" }
+        try await until { text(model) == "Hi there" }
         #expect(host.cursors.count == 2 && host.cursors.allSatisfy { $0 == nil })
         #expect(model.draft.text == "Mine")
     }
@@ -214,7 +215,7 @@ struct ConversationModelTests {
         #expect(model.earlier == nil)
         feed.yield(.init(sequence: 6, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [
             .appendText(rowID: "asked", utf16Offset: 5, text: " more"), .appendText(rowID: "a", utf16Offset: 4, text: ".")])])))
-        await until { if case .message(let record)? = model.view.requests.last?.rows.last?.content, case .message(let message) = record.body { message.text == "Hi!?." } else { false } }
+        try await until { if case .message(let record)? = model.view.requests.last?.rows.last?.content, case .message(let message) = record.body { message.text == "Hi!?." } else { false } }
         #expect(model.connection == .live)
     }
 
@@ -224,7 +225,7 @@ struct ConversationModelTests {
         let reply = try await next(asked)
         feed.yield(Self.append("!", at: 2, sequence: 4))
         feed.finish()
-        await until { model.connection == .lost }
+        try await until { model.connection == .lost }
         await model.open()
         reply.resume(returning: Self.earlierPage(sequence: 4))
         try await end(load)
@@ -300,7 +301,7 @@ struct ConversationModelTests {
         #expect(text(model) == "Hi!")
     }
 
-    @Test func resultsAreReadOnceTheRowBeforeThemIs() async {
+    @Test func resultsAreReadOnceTheRowBeforeThemIs() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         var page = Self.page("Hi", sequence: 3)
         page.view.requests[0].rows += [.init(id: "u-results", content: .results([]))]
@@ -310,23 +311,23 @@ struct ConversationModelTests {
         #expect(model.isRead("u-results"))
         let row = ConversationRow(id: "b", content: .message(.init(id: "b", actor: .agent, body: .message(.init(text: "New")))))
         feed.yield(.init(sequence: 4, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [.upsert(row, after: "a")])])))
-        await until { model.view.requests[0].rows.count == 3 }
+        try await until { model.view.requests[0].rows.count == 3 }
         #expect(model.isRead("a"))
         #expect(!model.isRead("b"))
         #expect(!model.isRead("u-results"))
         #expect(!model.isRead("nothing"))
     }
 
-    @Test func theReadPositionFollowsOtherDevicesAndOnlyForward() async {
+    @Test func theReadPositionFollowsOtherDevicesAndOnlyForward() async throws {
         let (updates, feed) = AsyncStream<ConversationUpdate>.makeStream()
         let model = ConversationModel(client: Host([.attached(Self.page("Hi", sequence: 3), updates)]).client)
         await model.open()
         let row = ConversationRow(id: "b", content: .message(.init(id: "b", actor: .agent, body: .message(.init(text: "New")))))
         feed.yield(.init(sequence: 4, change: .init(requests: [.init(id: "u", state: .working, origin: .user, rows: [.upsert(row, after: "a")])], readRowID: "b")))
-        await until { model.readRowID == "b" }
+        try await until { model.readRowID == "b" }
         feed.yield(.init(sequence: 5, change: .init(readRowID: "a")))
         feed.yield(Self.append("!", at: 2, sequence: 6))
-        await until { text(model) == "Hi!" }
+        try await until { text(model) == "Hi!" }
         #expect(model.readRowID == "b")
     }
 }
