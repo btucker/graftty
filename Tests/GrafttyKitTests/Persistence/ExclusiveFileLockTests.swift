@@ -11,27 +11,43 @@ struct ExclusiveFileLockTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("lock")
         let held = try ExclusiveFileLock(url: url)
-        let lost = await withTaskGroup(of: Int.self) { group in
-            group.addTask {
-                for _ in 0..<40_000 where !Task.isCancelled { _ = try? ExclusiveFileLock(url: url, wait: false) }
-                return 0
-            }
-            for _ in 0..<3 {
-                group.addTask {
-                    while !Task.isCancelled {
-                        let other = open("/dev/null", O_RDONLY | O_CLOEXEC)
-                        guard other >= 0 else { continue }
-                        usleep(20)
-                        if close(other) != 0 { return 1 }
-                    }
-                    return 0
-                }
-            }
-            let first = await group.next() ?? 0
-            group.cancelAll()
-            return await group.reduce(first, +)
+        let race = Race()
+        // Loops that never suspend would keep other tasks from running.
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        Thread.detachNewThread {
+            for _ in 0..<40_000 where !race.isOver { _ = try? ExclusiveFileLock(url: url, wait: false) }
+            race.finish()
+            end.yield()
         }
+        for _ in 0..<3 {
+            Thread.detachNewThread {
+                for _ in 0..<200_000 where !race.isOver {
+                    let other = open("/dev/null", O_RDONLY | O_CLOEXEC)
+                    guard other >= 0 else { continue }
+                    usleep(20)
+                    if close(other) != 0 { race.finish(lostFile: true) }
+                }
+                end.yield()
+            }
+        }
+        var threads = ended.makeAsyncIterator()
+        for _ in 0..<4 { await threads.next() }
         withExtendedLifetime(held) {}
-        #expect(lost == 0)
+        #expect(!race.lostFile)
+    }
+}
+
+private final class Race: @unchecked Sendable {
+    private let lock = NSLock()
+    private var over = false, lost = false
+
+    var isOver: Bool { lock.withLock { over } }
+    var lostFile: Bool { lock.withLock { lost } }
+
+    func finish(lostFile: Bool = false) {
+        lock.withLock {
+            over = true
+            lost = lost || lostFile
+        }
     }
 }
