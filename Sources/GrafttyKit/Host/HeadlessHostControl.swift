@@ -411,11 +411,12 @@ public extension HeadlessHostRuntime {
             case .sendPane(let path, let index, let text, let enter):
                 let target = try paneSession(path, index: index)
                 if !PaneSendPromptGuard.promptsAreRead {
-                    guard await controlPlatform.refreshPrompts(paneSessionName: target) else {
-                        return PaneSendPromptGuard.unreadProvider
-                    }
                     guard controlPlatform.drainWaitingEvents() != .readFailed else {
                         return await PaneSendPromptGuard.drainFailure(in: maintenance?.handoff ?? AttentionFileHandoff())
+                    }
+                    // The decision uses the provider's newest prompts.
+                    guard await controlPlatform.refreshPrompts(paneSessionName: target) else {
+                        return PaneSendPromptGuard.unreadProvider
                     }
                 }
                 guard SocketServer.requestIsActive() else { return .error("The socket request expired.") }

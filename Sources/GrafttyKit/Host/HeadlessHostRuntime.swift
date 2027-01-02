@@ -57,7 +57,7 @@ public final class HeadlessHostRuntime {
     /// control core. The headless host does not poll `claude agents`.
     let agentLiveness = ClaudeSessionRegistry()
     private(set) lazy var openPrompts = OpenPromptMonitor(presence: presence)
-    private(set) lazy var codexPrompts: CodexPromptMonitor = {
+    lazy var codexPrompts: CodexPromptMonitor = {
         let monitor = CodexPromptMonitor(storage: CodexAppServerSessionStorage(rootDirectory: presence.rootDirectory))
         monitor.onSweep = { [weak self] in
             guard let self else { return }

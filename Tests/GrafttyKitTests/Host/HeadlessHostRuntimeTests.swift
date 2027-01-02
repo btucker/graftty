@@ -926,6 +926,46 @@ struct HeadlessHostRuntimeTests {
         #expect(terminals.sent.count == 2)
     }
 
+    private struct WaitingCodexServer: CodexAppServerClienting {
+        func prompts(socketPath: String) async -> CodexPromptReading {
+            CodexPromptReading(waiting: [.init(threadID: "main", reason: .permission)], isComplete: true)
+        }
+        func deliver(socketPath: String, expectedCWD: String, message: String) async throws -> CodexAppServerDeliveryResult {
+            throw CancellationError()
+        }
+    }
+
+    @Test func sendPaneReadsTheProviderAfterTheWaitingEvents() async throws {
+        let (root, configuration, initialState) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminals = HostTerminalFake()
+        let runtime = try HeadlessHostRuntime(configuration: configuration, terminals: terminals, initialState: initialState)
+        let session = try await runtime.openWorktree(root.path)
+        let handoff = AttentionFileHandoff(rootDirectory: root.appendingPathComponent("attention"))
+        runtime.startMaintenance(handoff: handoff)
+        runtime.maintenance?.stop()
+        let servers = CodexAppServerSessionStorage(rootDirectory: runtime.presence.rootDirectory)
+        try servers.write(CodexAppServerSessionRecord(
+            teamID: root.path, worktree: root.path, paneSessionName: session, socketPath: "/socket", realBinaryPath: "/codex",
+            appServerPID: 1, appServerProcessStartTimeMicroseconds: 100, registeredAt: Date(), agentID: "agent", threadID: "main"))
+        let apply = runtime.codexPrompts.onSweep
+        runtime.codexPrompts = CodexPromptMonitor(
+            storage: servers, pollClient: WaitingCodexServer(), sendClient: WaitingCodexServer(), startTime: { _ in 100 })
+        runtime.codexPrompts.onSweep = apply
+        func send() async -> ResponseMessage {
+            await runtime.handle(.sendPane(path: root.path, index: 1, text: "1", pressEnter: true))
+        }
+        let refusal = ResponseMessage.error("The agent in this pane is waiting for an answer. Answer it in Graftty.")
+
+        #expect(await send() == refusal)
+        _ = try handoff.stop(worktree: root.path, agentID: "agent", runtime: .codex, sessionID: "main",
+                             paneSessionName: session, stopHookActive: true)
+        #expect(handoff.hasPendingEventFiles())
+        #expect(await send() == refusal)
+        #expect(!handoff.hasPendingEventFiles())
+        #expect(terminals.sent.isEmpty)
+    }
+
     @Test func sendPaneTypesNothingOnceTheRequestExpired() async throws {
         let (root, configuration, initialState) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
