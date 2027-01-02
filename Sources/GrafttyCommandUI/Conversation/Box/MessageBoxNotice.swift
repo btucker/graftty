@@ -64,20 +64,15 @@ struct MessageBoxNotice: Equatable {
         }
     }
 
-    static func moment(_ date: Date) -> String {
-        let time = date.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDateInToday(date) ? "at \(time)" : "on \(date.formatted(.dateTime.month().day())) at \(time)"
-    }
-
     private init(limitUntil date: Date?, reason: String?, refusal: String?, settings: ConversationSettings, now: Date, agentName: String) {
         if let continuesAt = settings.continuesAt {
-            self.init(title: "\(agentName) continues \(Self.moment(continuesAt))", text: refusal ?? "The usage limit resets then.", isBad: refusal != nil, action: .cancelContinuing)
+            self.init(title: "\(agentName) continues \(ConversationTime.phrase(continuesAt))", text: refusal ?? "The usage limit resets then.", isBad: refusal != nil, action: .cancelContinuing)
         } else if let date, date <= now {
             self.init(title: "The usage limit has reset", text: "Send a message to go on.")
         } else {
             let canContinue = settings.capabilities.contains(ConversationSettings.continueAfterLimit)
             // Without a reset time, waiting may not end it, and only the agent's words say what does.
-            let wayOut = date.map { "It resets \(Self.moment($0))." } ?? reason.flatMap(Self.sentence) ?? "Send your message again after it resets."
+            let wayOut = date.map { "It resets \(ConversationTime.phrase($0))." } ?? reason.flatMap(Self.sentence) ?? "Send your message again after it resets."
             self.init(title: "Usage limit reached", text: refusal ?? wayOut + " Nothing is lost.",
                       isBad: refusal != nil, action: canContinue ? date.map { .continueAfterLimit(resetsAt: $0) } : nil)
             isLimit = true
@@ -154,7 +149,7 @@ struct MessageBoxNoticeView: View {
         case .connect: "Try now"
         case .openTerminal: "Open terminal"
         case .restart: "Restart \(agentName)"
-        case .continueAfterLimit(let date): "Continue \(MessageBoxNotice.moment(date))"
+        case .continueAfterLimit(let date): "Continue \(ConversationTime.phrase(date))"
         case .cancelContinuing: "Cancel"
         }
     }
