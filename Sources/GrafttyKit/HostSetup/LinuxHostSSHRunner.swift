@@ -12,6 +12,8 @@ public struct LinuxHostSSHRunner: LinuxHostSSHExecuting {
     let executable: String
     let timeout: TimeInterval
     let directory: String?
+    /// Added to the enriched environment.
+    var environment: [String: String] = [:]
     private let scheduler: SubprocessScheduler
 
     public init() {
@@ -41,6 +43,9 @@ public struct LinuxHostSSHRunner: LinuxHostSSHExecuting {
             terminatesOnCancellation: true
         )
         launch.scheduler = scheduler
+        if !environment.isEmpty {
+            launch.environment = CLIRunner.enrichedEnvironment().merging(environment) { $1 }
+        }
         let output = try await Subprocess.run(launch)
         return CLIOutput(
             stdout: String(decoding: output.stdout, as: UTF8.self),

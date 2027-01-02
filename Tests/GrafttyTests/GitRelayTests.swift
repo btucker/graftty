@@ -70,8 +70,8 @@ struct GitRelayTests {
         }
 
         @discardableResult
-        func attempt(_ arguments: [String], at path: String) async throws -> CLIOutput {
-            try await CLIRunner().capture(command: "/usr/bin/env", args: [
+        func attempt(_ arguments: [String], at path: String, environment: [String] = []) async throws -> CLIOutput {
+            try await CLIRunner().capture(command: "/usr/bin/env", args: environment + [
                 "GRAFTTY_SOCK=" + root.appendingPathComponent("s").path, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
                 // The host can reach origin only through the Mac.
                 "GIT_ALLOW_PROTOCOL=" + (path == hostCheckout ? "graftty" : "file:graftty"),
@@ -123,6 +123,27 @@ struct GitRelayTests {
         try await fixture.useParent(at: copy, origin: fixture.origin)
         try await fixture.git(["fetch", "-q", "origin", "work"], at: copy)
         #expect(try await fixture.git(["rev-parse", "FETCH_HEAD"], at: copy) == pushed)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func containerProjectFetchesThroughTheMac() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.stop() }
+        try await fixture.share("work")
+        try await fixture.commit("second", at: fixture.mac)
+        try await fixture.git(["push", "-q", "origin", "main"], at: fixture.mac)
+        let projects = DevContainerProjects()
+        projects.insert(fixture.hostCheckout)
+        let checkout = try #require(projects.checkout(at: fixture.hostCheckout))
+        let copy = try await CleanGitDirectory.make(for: checkout, using: CLIRunner(), timeout: nil)
+        defer { copy.remove() }
+        // The application supplies this command itself, and the copy leaves out the repository's.
+        let helper = "alias.remote-graftty=!" + WorktreeAgentLaunchCommand.shellLiteral(Self.executable().path) + " internal git-relay"
+        let fetch = try await fixture.attempt(["-c", helper, "fetch", "-q", "origin"], at: fixture.hostCheckout,
+                                              environment: ["GIT_COMMON_DIR=" + copy.url.path])
+        #expect(fetch.exitCode == 0, "\(fetch.stderr)")
+        #expect(try await fixture.git(["rev-parse", "origin/main"], at: fixture.hostCheckout)
+            == fixture.git(["rev-parse", "main"], at: fixture.mac))
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -152,11 +152,12 @@ enum ConversationDeliveryText {
     enum Action: Equatable { case edit, editCopy, takeBack, send, sendAgain, sendAsNew }
 
     /// Nil when there is nothing to say any more.
-    static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool) -> (text: String, actions: [Action])? {
+    static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool, now: Date = Date()) -> (text: String, actions: [Action])? {
         guard let delivery = message.delivery else { return nil }
         switch delivery {
-        case .held(nil): return ("Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
-        case .held(let reason?): return ("Not sent. \(reason)", [.takeBack])
+        case .held(let reason):
+            let wait = message.waitsUntil.flatMap { $0 > now ? "Waits until \(ConversationTime.name($0, now: now))" : nil }
+            return (wait ?? reason.map { "Not sent. \($0)" } ?? "Not sent yet", isOwn && reason == nil ? [.send, .takeBack] : [.takeBack])
         case .uncertain where !isOwn: return ("It’s not known whether this message arrived.", [])
         case .failed where !isOwn: return ("Not sent.", [])
         default: return isOwn ? ownWords(message, delivery, isWorking: isWorking) : nil
@@ -188,22 +189,42 @@ private struct DeliveryLine: View {
     @State private var commands = ConversationRowCommands()
     @State private var warnsOfFiles = false
     @State private var wasSentAsNew = false
+    @State private var clock = Date.distantPast
+
+    private var isOwn: Bool { record.actor == .user }
 
     var body: some View {
-        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking) {
-            HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
-                    .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
-                if warnsOfFiles {
-                    Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
-                    Button("Cancel") { warnsOfFiles = false }
-                } else if !wasSentAsNew {
-                    ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
+        if let (text, actions) = ConversationDeliveryText.words(message, isOwn: isOwn, isWorking: isWorking, now: max(clock, Date())) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: ConversationMetrics.linkSpacing) { words(text); buttons(actions) }
+                VStack(alignment: isOwn ? .trailing : .leading, spacing: ConversationMetrics.linkSpacing) {
+                    words(text)
+                    if warnsOfFiles || !actions.isEmpty { HStack(spacing: ConversationMetrics.linkSpacing) { buttons(actions) } }
                 }
             }
+            .multilineTextAlignment(isOwn ? .trailing : .leading)
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
+            .task(id: message.waitsUntil) {
+                guard let until = message.waitsUntil else { return }
+                await ConversationTime.wait(until: until)
+                clock = Date()
+            }
             .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false; wasSentAsNew = false }
+        }
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
+            .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
+    }
+
+    @ViewBuilder private func buttons(_ actions: [ConversationDeliveryText.Action]) -> some View {
+        if warnsOfFiles {
+            Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
+            Button("Cancel") { warnsOfFiles = false }
+        } else if !wasSentAsNew {
+            ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
         }
     }
 

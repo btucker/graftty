@@ -1184,6 +1184,30 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **GIT-2.16** While remote-tracking refs are unchanged, the Linux worktree monitor shall inspect only their directories, and it shall detect any created, updated or deleted ref regardless of how many exist.
 
+**GIT-2.17** When the application contacts a remote for a repository whose Git configuration names a remote helper, upload-pack command, connection proxy, alternate reference command or URL rewrite that runs a command, the application shall not run that command.
+
+**GIT-2.18** When a local Git command finds an object missing, the application shall not run an upload-pack command that the repository's configuration names for the remote that should supply it.
+
+**GIT-2.19** When the application runs Git, it shall use the credential helpers, password prompts and signing programs from the user's own Git configuration and ignore those from the repository's.
+
+**GIT-2.20** When a Git command that the application runs would start Git's automatic maintenance, the application shall prevent it, because maintenance can run a command that the repository's configuration names.
+
+**GIT-2.21** While a project has been used with a Dev Container, when the application runs Git in it, the application shall not run a content filter, merge driver or hook that the project's Git configuration names, or follow a working directory that it names.
+
+**GIT-2.22** While a project has never been used with a Dev Container, when the application runs Git in it, the application shall apply the content filters that the project's Git configuration names.
+
+**GIT-2.23** When the application creates a worktree in a project that has been used with a Dev Container, the application shall save the new branch's upstream in the project's own Git configuration.
+
+**GIT-2.24** When the application accepts a request to open a project in a Dev Container, the application shall treat the project as used with a Dev Container from then on, including after the host restarts and after the worktree is deleted.
+
+**GIT-2.25** While a project has been used with a Dev Container, when the application reads the project's Git status or differences, the application shall not run a content filter that a submodule's Git configuration names.
+
+**GIT-2.26** While a project has been used with a Dev Container, when the application runs Git in another repository inside the project's folder, the application shall use that repository's own branches and files, and shall not run a content filter that its Git configuration names.
+
+**GIT-2.27** When the application creates a worktree in a project that has been used with a Dev Container and has a sparse checkout, the application shall give the new worktree the same sparse checkout.
+
+**GIT-2.28** While a project has been used with a Dev Container, when the application checks a worktree for uncommitted work before deleting it, the application shall report each submodule that has uncommitted changes.
+
 ### GIT-3.x — Change Handling
 
 **GIT-3.1** When a new worktree is detected, the application shall add a new entry in the closed state and briefly flash its background highlight.
@@ -6648,6 +6672,16 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
+**CHAT-2.57** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
+
+**CHAT-2.58** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
+
+**CHAT-2.59** When the user takes a message back and then sends it again, the helper shall give Claude the text and files of that send, once.
+
+**CHAT-2.60** If Claude stays silent and its turn is cut off for that, then the helper shall report that Claude did not respond. For any other end of Claude it shall report no cause.
+
+**CHAT-2.61** When Claude moves to its terminal at a usage limit, the helper shall stop waiting for the reset, show each waiting message as held, and send nothing by itself, also after Claude moves back to Chat.
+
 ### CHAT-3.x
 
 **CHAT-3.1** While changes to a conversation follow each other within 50 ms, the application shall send them as one update, and shall send the first change after a pause at once.
@@ -6799,6 +6833,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
 
 **CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
+
+**CHAT-4.49** While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
 
 ### CHAT-6.x
 

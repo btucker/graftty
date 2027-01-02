@@ -30,6 +30,8 @@ public actor ClaudeDirectConnection: ConversationConnection {
     private var place: Place?
     /// The helper's history, until all of it is there.
     private var history: [ConversationEvent]? = []
+    /// Claude can have a message under another ID.
+    private var names: [String: String] = [:]
     private var commands: [UUID: CheckedContinuation<ConversationOutcome, Never>] = [:]
     /// A long detail is asked for in parts.
     private var lastDetail: (id: String, content: Data)?
@@ -131,6 +133,7 @@ public actor ClaudeDirectConnection: ConversationConnection {
                 return link.close()
             }
             place = place ?? .init(log: following.log)
+            names = following.names ?? [:]
         }
         if let entry = reply.event {
             place?.number = entry.number
@@ -146,8 +149,8 @@ public actor ClaudeDirectConnection: ConversationConnection {
     private func load() async {
         guard let logged = history else { return }
         history = nil
-        let transcript = transcript
-        let saved = await Task.detached { transcript().flatMap { try? ClaudeTranscriptImport.events(at: $0) } ?? [] }.value
+        let transcript = transcript, names = names
+        let saved = await Task.detached { transcript().flatMap { try? ClaudeTranscriptImport.events(at: $0, names: names) } ?? [] }.value
         for event in Self.older(saved, than: logged) + logged { events?.yield(event) }
         events?.yield(.historyLoaded)
     }

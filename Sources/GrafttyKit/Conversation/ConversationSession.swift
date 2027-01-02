@@ -336,7 +336,10 @@ public actor ConversationSession {
     private func takeBack(_ command: ConversationCommand, id: String) async -> ConversationOutcome {
         let sending = sends[id]
         let outcome = await connection.perform(command)
-        if outcome == .accepted, sends[id] == sending { sends[id] = nil }
+        if outcome == .accepted, sends[id] == nil || sends[id] == sending {
+            sends[id] = nil
+            attachments[id] = nil
+        }
         return outcome
     }
 
@@ -463,12 +466,12 @@ public actor ConversationSession {
 }
 
 private extension ConversationMessage {
-    enum Resend { case held, failed }
+    enum Resend: Equatable { case held(until: Date?), failed }
 
     /// Why it reaches the agent only when it is sent again.
     var resend: Resend? {
         switch delivery {
-        case .held: .held
+        case .held: .held(until: waitsUntil)
         case .failed(retrySafe: true): .failed
         case nil, .sending, .queued, .sent, .seen, .failed, .uncertain, .unknown: nil
         }

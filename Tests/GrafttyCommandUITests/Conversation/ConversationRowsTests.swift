@@ -295,6 +295,84 @@ struct ConversationRowsTests {
         }
     }
 
+    @Test("""
+    @spec CHAT-4.49: While a message waits for a usage limit to reset, the application shall say until when it waits, with the day if that is not today, and offer to take it back, and to send it now if the user wrote it and nothing blocks that. Once that time has passed, it shall say that the message is not sent.
+    """)
+    func saysUntilWhenAMessageWaits() {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600), soon = now.addingTimeInterval(3_600), later = now.addingTimeInterval(3 * 86_400)
+        func words(_ until: Date, own: Bool = true, blocked: String? = nil, at now: Date) -> (text: String, actions: [ConversationDeliveryText.Action])? {
+            ConversationDeliveryText.words(.init(text: "Hi", delivery: .held(blocked: blocked), waitsUntil: until), isOwn: own, isWorking: false, now: now)
+        }
+        let time = soon.formatted(date: .omitted, time: .shortened)
+        #expect(words(soon, at: now)?.text == "Waits until \(time)")
+        #expect(words(soon, at: now)?.actions == [.send, .takeBack])
+        #expect(words(soon, own: false, at: now)?.text == "Waits until \(time)")
+        #expect(words(soon, own: false, at: now)?.actions == [.takeBack])
+        #expect(words(later, at: now)?.text == "Waits until \(later.formatted(.dateTime.month().day())) at \(later.formatted(date: .omitted, time: .shortened))")
+        #expect(words(soon, at: soon)?.text == "Not sent yet")
+        #expect(words(soon, at: later)?.text == "Not sent yet")
+        let blocked = "This came from another agent."
+        for own in [true, false] {
+            #expect(words(soon, own: own, blocked: blocked, at: now)?.text == "Waits until \(time)", "It goes out at the reset, also when the user can't send it")
+            #expect(words(soon, own: own, blocked: blocked, at: now)?.actions == [.takeBack])
+            #expect(words(soon, own: own, blocked: blocked, at: soon)?.text == "Not sent. \(blocked)")
+        }
+    }
+
+    private func waiting(until date: Date) -> ConversationPart {
+        part(.message(.init(id: "r", actor: .user, body: .message(.init(text: "Then update the docs", delivery: .held(blocked: nil), waitsUntil: date)))))
+    }
+
+    @Test func aWaitingMessageCanBeSentNowOrTakenBack() async throws {
+        let row = waiting(until: .distantFuture)
+        #expect(ConversationSpokenText.text(row, agentName: "Claude").contains("Waits until"))
+        let commands: [(String, ConversationCommand)] = [
+            ("Send", .send(id: "r", text: "Then update the docs", files: [], images: [], afterThisTurn: false)), ("Take back", .takeBack(id: "r")),
+        ]
+        for (label, command) in commands {
+            let sent = Sent(), model = ConversationModel(client: .init(open: { _ in .olderHost }, perform: { await sent.take($0) }))
+            try await whenItSays("Waits until", ConversationRowView(part: row, context: context(model))) { host in
+                #expect(accessibilityPress(label: label, in: host))
+                #expect(await looksUntil { await !sent.commands.isEmpty })
+                #expect(await sent.commands == [command])
+            }
+        }
+    }
+
+    @Test func aNarrowListKeepsTheTimeOfAWaitingMessageInOnePiece() async throws {
+        let until = Calendar.current.startOfDay(for: Date()).addingTimeInterval(4 * 86_400 - 60), context = context(.init(client: SampleConversation.ordinary.client()))
+        let window = UnanimatedTestWindow(contentRect: .init(x: -10_000, y: -10_000, width: 180, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let list = ConversationListView(motion: .init(duration: 0.2, longJump: 400))
+        list.frame = window.contentView!.bounds
+        list.engine.render = { AnyView(ConversationRowView(part: $0, context: context).environment(\.accessibilityEnabled, true)) }
+        window.contentView!.addSubview(list)
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        list.engine.show([waiting(until: until)])
+        #expect(await looksUntil(atMost: 200) {
+            list.layoutSubtreeIfNeeded()
+            return accessibilityFrame(ofText: "Waits until", in: list) != nil
+        })
+        let time = NSAttributedString(string: until.formatted(date: .omitted, time: .shortened), attributes: [.font: NSFont.systemFont(ofSize: ConversationMetrics.mac.small.size)])
+        let words = try #require(accessibilityFrame(ofText: "Waits until", in: list))
+        #expect(words.width >= time.size().width)
+        let send = try #require(accessibilityFrame(ofText: "Send", in: list)), takeBack = try #require(accessibilityFrame(ofText: "Take back", in: list))
+        #expect(!words.intersects(send) && send.midY == takeBack.midY && send.maxX < takeBack.minX)
+    }
+
+    @Test func aWaitingMessageChangesItsWordsWhenTheTimeHasPassed() async throws {
+        let model = ConversationModel(client: SampleConversation.ordinary.client()), until = Date().addingTimeInterval(2)
+        try await whenItSays("Then update the docs", ConversationRowView(part: waiting(until: until), context: context(model))) { host in
+            #expect(await looksUntil {
+                host.layoutSubtreeIfNeeded()
+                return accessibilityContainsText("Not sent yet", in: host)
+            })
+            #expect(Date() >= until)
+            #expect(!accessibilityContainsText("Waits until", in: host))
+        }
+    }
+
     private actor Sent {
         private(set) var commands: [ConversationCommand] = []
         func take(_ command: ConversationCommand) -> ConversationOutcome { commands.append(command); return .accepted }

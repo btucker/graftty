@@ -21,11 +21,15 @@ public final class HostPlacementLedger {
     }
     private let file: JSONFileStore<Document>
     private var document: Document
+    private let containerProjects: DevContainerProjects
     public var pendingCount: Int { document.records.filter { $0.state == .preparing || $0.state == .outcomeUnknown }.count }
     public var drain: HostDrainRecord? { document.drain }
     public var retainedRecords: [HostPlacementRecord] { document.records.filter { $0.state != .released } }
 
-    public init(fileURL: URL) throws {
+    public convenience init(fileURL: URL) throws { try self.init(fileURL: fileURL, containerProjects: .shared) }
+
+    init(fileURL: URL, containerProjects: DevContainerProjects) throws {
+        self.containerProjects = containerProjects
         file = JSONFileStore(fileURL: fileURL, outputFormatting: [.sortedKeys], posixPermissions: 0o600)
         var loaded = try file.load() ?? Document()
         guard loaded.version == 1, loaded.records.count <= 10000,
@@ -44,6 +48,7 @@ public final class HostPlacementLedger {
             }
         }
         document = loaded
+        for record in loaded.records where record.intent.devContainer != nil { containerProjects.insert(record.intent.repositoryID) }
         if let drain = loaded.drain {
             try drain.notice.validate()
             guard drain.startedAt.timeIntervalSince1970.isFinite, drain.deadline.timeIntervalSince1970.isFinite,
@@ -113,6 +118,7 @@ public final class HostPlacementLedger {
         let record = HostPlacementRecord(operationID: operationID, owner: owner, intent: intent, admittedAt: now)
         var next = document; next.records.append(record)
         try save(next)
+        if intent.devContainer != nil { containerProjects.insert(intent.repositoryID) }
         return record
     }
 
