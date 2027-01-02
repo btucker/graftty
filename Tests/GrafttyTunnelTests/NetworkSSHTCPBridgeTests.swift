@@ -2,6 +2,7 @@
 import Foundation
 import Network
 @testable import GrafttyTunnel
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOEmbedded
 import NIOSSH
@@ -132,6 +133,52 @@ struct NetworkSSHTCPBridgeTests {
         _ = try? await channel.finish(acceptAlreadyClosed: true)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func endingAnAdmittedConnectionDoesNotWaitForTheDevice() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let queue = DispatchQueue(label: "bridge-end-test")
+        let channel = NIOAsyncTestingChannel()
+        let device = UnansweredClose()
+        try await channel.pipeline.addHandler(device).get()
+        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).get()
+        let accepted = channel.eventLoop.makePromise(of: NWConnection.self)
+        listener.newConnectionHandler = { accepted.succeed($0) }
+        let listening = channel.eventLoop.makePromise(of: Void.self)
+        listener.stateUpdateHandler = { state in if case .ready = state { listening.succeed(()) } }
+        listener.start(queue: queue)
+        try await listening.futureResult.get()
+        let end = NIOLockedValueBox<(@Sendable () -> Void)?>(nil)
+        let connected = SSHTCPBridge.connect(host: "127.0.0.1", port: Int(listener.port!.rawValue), channel: channel, admit: {
+            [loop = channel.eventLoop] stop in
+            end.withLockedValue { $0 = stop }
+            return loop.makeSucceededVoidFuture()
+        })
+        let server = try await accepted.futureResult.get()
+        server.start(queue: queue)
+        defer { server.cancel(); listener.cancel() }
+        try await connected.get()
+        let endNow = try #require(end.withLockedValue { $0 })
+        endNow()
+        let expired = NIOLockedValueBox(false)
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(5))
+            expired.withLockedValue { $0 = true }
+            server.cancel()
+        }
+        await withCheckedContinuation { continuation in
+            server.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in continuation.resume() }
+        }
+        deadline.cancel()
+        #expect(!expired.withLockedValue { $0 })
+        try await channel.pipeline.removeHandler(device).get()
+        _ = try? await channel.finish(acceptAlreadyClosed: true)
+    }
+}
+
+/// A device that never confirms that a channel closed.
+private final class UnansweredClose: ChannelOutboundHandler, RemovableChannelHandler, Sendable {
+    typealias OutboundIn = SSHChannelData
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {}
 }
 
 private final class CapturedUpload: ChannelOutboundHandler, @unchecked Sendable {

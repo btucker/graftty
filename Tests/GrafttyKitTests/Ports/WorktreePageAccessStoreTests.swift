@@ -12,6 +12,8 @@ struct WorktreePageAccessStoreTests {
             var worktreeID: UUID? = UUID()
             var questions = 0
             var answer: Bool? = true
+            var path = "/project"
+            var exactListeners: Set<Int32> = []
         }
         let state: NIOLockedValueBox<State>
         let store: WorktreePageAccessStore
@@ -28,7 +30,8 @@ struct WorktreePageAccessStoreTests {
                     let server = state.servers.first { $0.binding.pid == binding.pid && $0.binding.port == binding.port }
                     return server.map { .init(binding: binding, startTime: $0.startTime, arguments: $0.arguments, folder: $0.folder) }
                 } },
-                isListening: { known in state.withLockedValue { $0.servers.contains { $0.isSameProcess(as: known) && $0.binding.port == known.binding.port } } }),
+                isListening: { known in state.withLockedValue { $0.servers.contains { $0.isSameProcess(as: known) && $0.binding.port == known.binding.port } } },
+                exactListeners: { _ in state.withLockedValue { $0.exactListeners } }),
                 protectedPorts: chromePorts)
         }
 
@@ -52,7 +55,7 @@ struct WorktreePageAccessStoreTests {
         var listeners: WorktreeListeners {
             WorktreeListeners(find: { [state] path in
                 state.withLockedValue { state in
-                    guard path == "/project", let id = state.worktreeID else { return nil }
+                    guard path == state.path, let id = state.worktreeID else { return nil }
                     return .init(worktreeID: id, bindings: state.servers.map(\.binding))
                 }
             }, confirmNetworkServer: { [state] _, _ in
@@ -61,7 +64,7 @@ struct WorktreePageAccessStoreTests {
         }
 
         func open(_ port: UInt16 = 3000, host: String = "localhost", reusing: UUID? = nil, after seconds: TimeInterval = 0) async throws -> UUID {
-            try await store.open(worktree: "/project", port: port, host: host, reusing: reusing, by: peer,
+            try await store.open(worktree: state.withLockedValue { $0.path }, port: port, host: host, reusing: reusing, by: peer,
                                  listeners: listeners, now: start.addingTimeInterval(seconds)).get().id
         }
 
@@ -148,6 +151,29 @@ struct WorktreePageAccessStoreTests {
         #expect(host.questions == 2)
     }
 
+    @Test(arguments: [Ending.close, .unpair, .removal])
+    func endedPageWithdrawsItsQuestion(ending: Ending) async throws {
+        let host = try Host(.askEachTime, servers: [Host.server(3000, scope: .lan)])
+        let (asked, ask) = AsyncStream<Void>.makeStream()
+        let (withdrawn, finish) = AsyncStream<Bool>.makeStream()
+        var listeners = host.listeners
+        listeners.confirmNetworkServer = { _, _ in
+            ask.yield()
+            try? await Task.sleep(for: .seconds(5))
+            finish.yield(Task.isCancelled)
+            return true
+        }
+        let page = try await host.store.open(worktree: "/project", port: 3000, host: "localhost", reusing: nil, by: host.peer,
+                                             listeners: listeners, now: host.start).get()
+        _ = await asked.first { _ in true }
+        switch ending {
+        case .close, .pause: host.store.close(page.id, by: host.peer.id)
+        case .unpair: host.store.revoke(host.peer.id)
+        case .removal: host.store.removeWorktree("/project")
+        }
+        #expect(await withdrawn.first { _ in true } == true)
+    }
+
     /// Listening on a network address in addition to localhost must not look like a localhost server.
     @Test func serverOnSeveralAddressesCountsAsNetworkServer() async throws {
         let host = try Host(.askEachTime, servers: [Host.server(3000), Host.server(3000, host: "192.0.2.1", scope: .lan)])
@@ -229,6 +255,66 @@ struct WorktreePageAccessStoreTests {
         #expect(await host.refusal(page) == .ended)
         #expect(try await host.open(reusing: page) != page)
     }
+
+    @Test func openingThePageAgainFollowsAWorktreeThatMoved() async throws {
+        let host = try Host()
+        let page = try await host.open()
+        host.state.withLockedValue { $0.path = "/moved" }
+        #expect(await host.refusal(page) == .stopped)
+        #expect(try await host.open(reusing: page) == page)
+        #expect(await host.refusal(page) == nil)
+        host.store.removeWorktree("/moved")
+        #expect(await host.refusal(page) == .ended)
+    }
+
+    /// Node and Python listen like this unless they are told otherwise. The scan then reports one IPv6 listener.
+    @Test func serverOnEveryAddressAnswersIPv4() async throws {
+        let host = try Host(servers: [Host.server(3000, host: "::1", scope: .lan)])
+        let page = try await host.open(host: "127.0.0.1")
+        #expect(try await host.connect(page, host: "127.0.0.1").get().destination == BrowserDestination(host: "::1", port: 3000))
+        #expect(await host.refusal(page, host: "127.0.0.2") == .outsideWorktree)
+    }
+
+    @Test func outsideProgramOnTheSamePortGetsNoConnection() async throws {
+        let everywhere = Host.server(3000, scope: .lan)
+        let host = try Host(servers: [everywhere])
+        let page = try await host.open()
+        let connection = try await host.connect(page).get()
+        host.state.withLockedValue { $0.exactListeners = [99] }
+        #expect(await host.refusal(page) != nil)
+        #expect(await host.store.attach(connection, now: host.start) {} == nil)
+        host.run(everywhere, Host.server(3000, pid: 99))
+        #expect(await host.refusal(page) == nil, "the worktree's own program may answer")
+    }
+
+    #if canImport(Darwin)
+    @Test func findsTheProgramThatSharesAPortWithAServerOnEveryAddress() async throws {
+        func listen(on address: String, port: UInt16) throws -> (socket: Int32, port: UInt16) {
+            let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+            var yes: Int32 = 1
+            setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var name = sockaddr_in()
+            name.sin_family = sa_family_t(AF_INET)
+            name.sin_port = port.bigEndian
+            name.sin_addr.s_addr = inet_addr(address)
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let result = withUnsafeMutablePointer(to: &name) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(descriptor, $0, length) == 0 && Darwin.listen(descriptor, 1) == 0 && getsockname(descriptor, $0, &length) == 0
+                }
+            }
+            try #require(result)
+            return (descriptor, UInt16(bigEndian: name.sin_port))
+        }
+        let everywhere = try listen(on: "0.0.0.0", port: 0)
+        defer { close(everywhere.socket) }
+        let binding = PortBinding(port: everywhere.port, scope: .lan, processName: "test", pid: 1, host: "127.0.0.1")
+        #expect(await ListeningServerReader.live.exactListeners(binding).isEmpty)
+        let exact = try listen(on: "127.0.0.1", port: everywhere.port)
+        defer { close(exact.socket) }
+        #expect(await ListeningServerReader.live.exactListeners(binding) == [getpid()])
+    }
+    #endif
 
     @Test func browserControlPortIsNotAWorktreePort() async throws {
         let host = try Host()

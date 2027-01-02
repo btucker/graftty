@@ -35,6 +35,7 @@ public final class WorktreePageAccessStore: Sendable {
         public let destination: BrowserDestination
         let access: UUID
         let server: ListeningServer
+        let worktreePIDs: Set<Int32>
     }
 
     fileprivate enum NetworkPermission { case notAsked, asking, allowed, refused }
@@ -42,12 +43,13 @@ public final class WorktreePageAccessStore: Sendable {
     fileprivate struct Access {
         let device: RemoteDeviceID
         let fingerprint: RemoteIdentityFingerprint
-        let worktree: String
+        var worktree: String
         let worktreeID: UUID
         var lastUse: Date
         /// The server that the page first reached at each address.
         var servers: [BrowserDestination: ListeningServer] = [:]
         var networkPermission = NetworkPermission.notAsked
+        var question: Task<Void, Never>?
         var connections: [UUID: @Sendable () -> Void] = [:]
 
         func isExpired(at now: Date) -> Bool {
@@ -63,6 +65,7 @@ public final class WorktreePageAccessStore: Sendable {
     private struct Found {
         let worktreeID: UUID
         let server: ListeningServer
+        let worktreePIDs: Set<Int32>
     }
 
     private static let longestPause: TimeInterval = 24 * 60 * 60
@@ -97,6 +100,7 @@ public final class WorktreePageAccessStore: Sendable {
             if let reusing, let current = state.accesses[reusing], current.belongs(to: peer),
                current.worktreeID == found.worktreeID {
                 (id, access) = (reusing, current)
+                access.worktree = worktree
                 access.lastUse = now
                 if access.networkPermission == .refused { access.networkPermission = .notAsked }
             }
@@ -143,7 +147,7 @@ public final class WorktreePageAccessStore: Sendable {
         guard let address = BrowserDestination(host: found.server.binding.host, port: Int(port)), address.isLoopback else {
             return .failure(.outsideWorktree)
         }
-        return .success(Connection(destination: address, access: id, server: found.server))
+        return .success(Connection(destination: address, access: id, server: found.server, worktreePIDs: found.worktreePIDs))
     }
 
     /// Call when the connection is ready, before any byte passes. `close` runs if the access ends first.
@@ -156,7 +160,8 @@ public final class WorktreePageAccessStore: Sendable {
             return true
         }
         guard isOpen else { return nil }
-        guard await servers.isListening(connection.server) else {
+        guard await servers.isListening(connection.server),
+              await answers(connection.server, orOneOf: connection.worktreePIDs) else {
             detach(id, from: connection, now: now)
             return nil
         }
@@ -191,7 +196,10 @@ public final class WorktreePageAccessStore: Sendable {
             for id in ended.keys { state.accesses[id] = nil }
             return ended
         }
-        for access in ended.values { access.connections.values.forEach { $0() } }
+        for access in ended.values {
+            access.connections.values.forEach { $0() }
+            access.question?.cancel()
+        }
     }
 
     private func destination(host: String, port: UInt16) -> BrowserDestination? {
@@ -203,26 +211,47 @@ public final class WorktreePageAccessStore: Sendable {
     private func find(_ destination: BrowserDestination, in worktree: String,
                       listeners: WorktreeListeners) async -> Result<Found, PageRefusal> {
         guard let running = await listeners.find(worktree) else { return .failure(.stopped) }
-        guard let listener = PortBinding.worktreePorts(from: running.bindings, requestedHost: destination.host)
-                .first(where: { $0.port == destination.port }),
-              let binding = running.bindings.filter({ $0.port == listener.port && $0.host == listener.host })
-                .min(by: { $0.pid < $1.pid }) else { return .failure(.outsideWorktree) }
+        let bindings = running.bindings.filter { $0.port == destination.port }
+        guard let listener = listener(for: destination, among: bindings),
+              let binding = bindings.filter({ $0.host == listener.host }).min(by: { $0.pid < $1.pid }) else {
+            return .failure(.outsideWorktree)
+        }
         // A server can listen on localhost and on a network address at the same time.
         let widest = PortBinding(port: binding.port, scope: listener.scope == .lan ? .lan : .loopback, processName: binding.processName,
                                  pid: binding.pid, host: binding.host, targetHost: binding.targetHost)
         guard let server = servers.read(widest) else { return .failure(.stopped) }
-        return .success(Found(worktreeID: running.worktreeID, server: server))
+        let worktreePIDs = Set(bindings.map(\.pid))
+        guard await answers(server, orOneOf: worktreePIDs) else { return .failure(.outsideWorktree) }
+        return .success(Found(worktreeID: running.worktreeID, server: server, worktreePIDs: worktreePIDs))
+    }
+
+    private func listener(for destination: BrowserDestination, among bindings: [PortBinding]) -> WorktreePort? {
+        if let exact = PortBinding.worktreePorts(from: bindings, requestedHost: destination.host).first { return exact }
+        guard destination.host == "127.0.0.1" else { return nil }
+        // A server on every IPv6 address normally accepts IPv4 too, but a scan shows only the IPv6 address.
+        return PortBinding.worktreePorts(from: bindings.filter { $0.scope == .lan }, requestedHost: "::1").first
+    }
+
+    /// Whether a connection reaches the server or another of the worktree's programs, and no program outside the worktree.
+    private func answers(_ server: ListeningServer, orOneOf worktreePIDs: Set<Int32>) async -> Bool {
+        guard server.binding.scope == .lan else { return true }
+        return await servers.exactListeners(server.binding).isSubset(of: worktreePIDs)
     }
 
     /// The device gets its answer at once, because a person can take longer than its request may last.
     private func ask(for id: UUID, worktree: String, peer: TrustedPeer, listeners: WorktreeListeners) {
-        Task {
+        let question = Task {
             let answer = await listeners.confirmNetworkServer(peer, worktree)
             state.withLockedValue { state in
                 guard state.accesses[id]?.networkPermission == .asking else { return }
                 state.accesses[id]?.networkPermission = answer.map { $0 ? .allowed : .refused } ?? .notAsked
             }
         }
+        let isOpen = state.withLockedValue { state in
+            state.accesses[id]?.question = question
+            return state.accesses[id] != nil
+        }
+        if !isOpen { question.cancel() }
     }
 }
 

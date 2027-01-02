@@ -84,7 +84,7 @@ public extension HeadlessHostRuntime {
                 await portScanner.unregisterPane(slot)
             }
         }
-        registeredPortSessions = current
+        registeredPortSessions = current.filter { desired[$0.key] == $0.value }
         await portScanner.tick()
         let latest = currentPortSessions()
         var bindings: [PaneSlotID: [PortBinding]] = [:]

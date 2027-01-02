@@ -23,6 +23,7 @@ public enum RepoTeardown {
             worktreeMonitor.stopWatchingWorktree(wt.path)
             prStatusStore.clear(worktreePath: wt.path)
             statsStore.clear(worktreePath: wt.path)
+            WorktreePageAccessStore.shared.removeWorktree(wt.path)
         }
         statsStore.clearRepo(repoPath: repo.path)
         remoteBranchStore?.clear(repoPath: repo.path)

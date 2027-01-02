@@ -25,11 +25,21 @@ extension WorktreeListeners {
               let worktree = appState.wrappedValue.worktree(forPath: path) else { return nil }
         let siblings = appState.wrappedValue.repo(forWorktreePath: path)?.worktrees.map(\.path) ?? []
         let question = networkServerQuestion(device: device, worktree: worktree.displayName(amongSiblingPaths: siblings))
-        switch await SheetAlert.presentAsync(question, on: window) {
+        switch await answer(to: question, on: window) {
         case .primary: return true
         case .secondary: return false
         case .tertiary, .cancelled: return nil
         }
+    }
+
+    /// Takes the question away if the page ends first.
+    @MainActor
+    static func answer(to question: SheetAlert.Configuration, on window: NSWindow) async -> SheetAlert.Response {
+        let (answers, answer) = AsyncStream<SheetAlert.Response>.makeStream()
+        let sheet = SheetAlert.present(question, on: window) { answer.yield($0) }
+        if let response = await answers.first(where: { _ in true }) { return response }
+        if sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
+        return .cancelled
     }
 
     static func networkServerQuestion(device: String, worktree: String) -> SheetAlert.Configuration {

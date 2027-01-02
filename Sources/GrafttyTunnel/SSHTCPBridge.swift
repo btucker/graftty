@@ -33,7 +33,8 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
     private static let queue = DispatchQueue(label: "graftty.browser.tcp", attributes: .concurrent)
 
     /// Runs when the destination accepted the connection and before any byte passes. A failure closes both sides.
-    public typealias Admission = @Sendable () -> EventLoopFuture<Void>
+    /// `end` closes both sides at once. Closing only the SSH channel waits for the device to agree.
+    public typealias Admission = @Sendable (_ end: @escaping @Sendable () -> Void) -> EventLoopFuture<Void>
 
     public convenience init(connection: NWConnection, startsConnection: Bool, ready: EventLoopPromise<Void>? = nil) {
         self.init(connection: connection, startsConnection: startsConnection, ready: ready, admit: nil, capacityLease: nil)
@@ -107,7 +108,8 @@ public final class SSHTCPBridge: ChannelInboundHandler, @unchecked Sendable {
                 switch state {
                 case .ready:
                     self.alternate = nil
-                    (self.admit?() ?? channel.eventLoop.makeSucceededVoidFuture()).whenComplete { result in
+                    let admission = self.admit?({ [weak self] in channel.eventLoop.execute { [weak self] in self?.close() } })
+                    (admission ?? channel.eventLoop.makeSucceededVoidFuture()).whenComplete { result in
                         guard !self.closed else { return }
                         self.finishReady(result)
                         if case .failure = result { self.close() }
@@ -235,7 +237,7 @@ import NIOPosix
 
 /// Linux TCP forwarding with reads paced by the destination's write completion.
 public enum SSHTCPBridge {
-    public typealias Admission = @Sendable () -> EventLoopFuture<Void>
+    public typealias Admission = @Sendable (_ end: @escaping @Sendable () -> Void) -> EventLoopFuture<Void>
     private static let capacity = TunnelCapacity()
     public static func connect(host: String, port: Int, channel: Channel, admit: Admission? = nil) -> EventLoopFuture<Void> {
         guard let destination = BrowserDestination(host: host, port: port),
@@ -249,7 +251,8 @@ public enum SSHTCPBridge {
             guard destination.usesLocalhostName, let alternate = try? SocketAddress(ipAddress: "::1", port: port) else { return primary }
             return primary.flatMapError { _ in dial(alternate, from: channel) }
         }.flatMap { tcp in
-            (admit?() ?? channel.eventLoop.makeSucceededVoidFuture()).map { tcp }.flatMapError { error in
+            let admission = admit?({ tcp.close(promise: nil); channel.close(promise: nil) })
+            return (admission ?? channel.eventLoop.makeSucceededVoidFuture()).map { tcp }.flatMapError { error in
                 tcp.close(promise: nil)
                 return channel.eventLoop.makeFailedFuture(error)
             }

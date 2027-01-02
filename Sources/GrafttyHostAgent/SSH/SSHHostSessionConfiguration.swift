@@ -441,9 +441,9 @@ extension SSHHostSessionConfiguration {
             guard currentPeer() == peer else { throw PageRefusal.disabled }
             return connection
         }.flatMap { connection in
-            SSHTCPBridge.connect(host: connection.destination.host, port: port, channel: child) {
+            SSHTCPBridge.connect(host: connection.destination.host, port: port, channel: child) { end in
                 child.eventLoop.makeFutureWithTask {
-                    guard let id = await pageAccesses.attach(connection, close: { child.close(promise: nil) }) else {
+                    guard let id = await pageAccesses.attach(connection, close: end) else {
                         throw PageRefusal.outsideWorktree
                     }
                     child.closeFuture.whenComplete { _ in pageAccesses.detach(id, from: connection) }
