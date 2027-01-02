@@ -28,15 +28,17 @@ public struct ConversationChange: Codable, Sendable, Equatable {
 public struct ConversationRequestChange: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public var state: ConversationRequestState
+    public var failureCause: ConversationFailureCause?
     public var origin: ConversationActor
     public var tasks: [ConversationRecord]
     /// Applied in order.
     public var rows: [ConversationRowChange]
 
-    public init(id: String, state: ConversationRequestState, origin: ConversationActor, tasks: [ConversationRecord] = [],
-                rows: [ConversationRowChange] = []) {
+    public init(id: String, state: ConversationRequestState, failureCause: ConversationFailureCause? = nil, origin: ConversationActor,
+                tasks: [ConversationRecord] = [], rows: [ConversationRowChange] = []) {
         self.id = id
         self.state = state
+        self.failureCause = failureCause
         self.origin = origin
         self.tasks = tasks
         self.rows = rows
@@ -64,11 +66,13 @@ extension ConversationView {
             if let known = requests.lastIndex(where: { $0.id == request.id }) {
                 index = known
                 requests[index].state = request.state
+                requests[index].failureCause = request.failureCause
                 requests[index].origin = request.origin
                 requests[index].tasks = request.tasks
             } else {
                 index = requests.endIndex
-                requests.append(.init(id: request.id, state: request.state, origin: request.origin, tasks: request.tasks, rows: []))
+                requests.append(.init(id: request.id, state: request.state, failureCause: request.failureCause, origin: request.origin,
+                                      tasks: request.tasks, rows: []))
             }
             for row in request.rows where !requests[index].apply(row) { return false }
         }
@@ -132,8 +136,9 @@ extension ConversationRequestChange {
     /// What turns `old` into `new`. Nil when they are equal.
     init?(from old: ConversationRequest?, to new: ConversationRequest) {
         let rows = Self.rowChanges(from: old?.rows ?? [], to: new.rows)
-        if let old, rows.isEmpty, old.state == new.state, old.origin == new.origin, old.tasks == new.tasks { return nil }
-        self.init(id: new.id, state: new.state, origin: new.origin, tasks: new.tasks, rows: rows)
+        if let old, rows.isEmpty, old.state == new.state, old.failureCause == new.failureCause,
+           old.origin == new.origin, old.tasks == new.tasks { return nil }
+        self.init(id: new.id, state: new.state, failureCause: new.failureCause, origin: new.origin, tasks: new.tasks, rows: rows)
     }
 
     private static func rowChanges(from old: [ConversationRow], to new: [ConversationRow]) -> [ConversationRowChange] {

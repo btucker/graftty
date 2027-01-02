@@ -31,8 +31,8 @@ struct ConversationDeriverTests {
         record("\(turn)-start", .turn(.started), turn: turn, cause: cause, actor: actor)
     }
 
-    private static func end(_ turn: String, _ reason: ConversationTurn.Reason = .completed) -> ConversationEvent {
-        record("\(turn)-end", .turn(.ended(reason)), turn: turn)
+    private static func end(_ turn: String, _ reason: ConversationTurn.Reason = .completed, cause: ConversationFailureCause? = nil) -> ConversationEvent {
+        .record(.init(id: "\(turn)-end", turnID: turn, actor: .agent, failureCause: cause, body: .turn(.ended(reason))))
     }
 
     private static func task(_ id: String, _ name: String = "dev server", running: Bool, turn: String? = nil) -> ConversationEvent {
@@ -656,6 +656,43 @@ struct ConversationDeriverTests {
     // MARK: Messages that wait, and messages taken back
 
     private static let working = [you("u1"), start("t1"), step("s1", turn: "t1")]
+
+    @Test("@spec CHAT-3.32: When a turn fails or is cut off for a reason that the agent reports, the application shall give its request that reason as well as its state.")
+    func aRequestSaysWhyItsTurnBroke() {
+        let limit = ConversationFailureCause.usageLimit(resetsAt: Date(timeIntervalSinceReferenceDate: 820_000_000))
+        let failed = Self.view(Self.working + [Self.end("t1", .failed("No more."), cause: limit)]).requests.last
+        #expect(failed?.state == .failed("No more."))
+        #expect(failed?.failureCause == limit)
+        let silent = Self.view(Self.working + [Self.end("t1", .cutOff, cause: .notResponding)]).requests.last
+        #expect(silent?.state == .stopped)
+        #expect(silent?.failureCause == .notResponding)
+    }
+
+    @Test func aRequestThatTheUserStoppedOrThatSucceededHasNoCause() {
+        for reason in [ConversationTurn.Reason.stopped, .completed] {
+            #expect(Self.view(Self.working + [Self.end("t1", reason, cause: .signedOut)]).requests.last?.failureCause == nil)
+        }
+        let again = Self.working + [Self.end("t1", .failed("No."), cause: .signedOut), Self.start("t2", cause: "u1")]
+        #expect(Self.view(again).requests.last?.failureCause == nil)
+        #expect(Self.view(again + [Self.end("t2")]).requests.last?.failureCause == nil)
+        #expect(Self.view(again + [Self.end("t2", .failed("Other."))]).requests.last?.failureCause == nil)
+    }
+
+    @Test func aCauseReachesAViewThatFollows() {
+        var deriver = ConversationDeriver()
+        _ = deriver.apply(Self.working)
+        var followed = deriver.view
+        for event in [Self.end("t1", .cutOff), Self.end("t1", .cutOff, cause: .notResponding)] {
+            let fitted = followed.apply(deriver.apply([event]))
+            #expect(fitted)
+            #expect(followed == deriver.view)
+        }
+        #expect(followed.requests.last?.failureCause == .notResponding)
+        var new = ConversationView()
+        let fitted = new.apply(.init(requests: [.init(id: "u", state: .stopped, failureCause: .notResponding, origin: .user)]))
+        #expect(fitted)
+        #expect(new.requests.first?.failureCause == .notResponding)
+    }
 
     @Test("""
     @spec CHAT-1.16: When the user holds a message for the agent's next turn, the application shall show it as a request of its own \
