@@ -109,8 +109,141 @@ struct QuestionKeyboardTests {
         }
     }
 
+    @Test("@spec IOS-4.82: When the device takes control of a terminal that a page or sheet covers, the application shall wait until the terminal is uncovered before it shows the terminal's keyboard.")
+    func keyboardWaitsForTheCoveringPage() async throws {
+        let socket = QuestionSocket()
+        let client = SessionClient(sessionName: "covered", webSocketFactory: { socket })
+        defer { client.stop() }
+        let mac = Host(label: "Mac", baseURL: URL(string: "https://mac.local")!)
+        let step = SessionStep(host: mac, worktreePath: "/repo", sessionName: "covered", title: "Terminal")
+        let root = SingleSessionView(step: step, navigationPath: .constant(NavigationPath([step])),
+            initialClient: client, initialController: MobileTerminalControllerFactory.make(configText: "font-size = 14"),
+            previewManagementTransport: { _, _ in .openResource(.offers([])) })
+            .environment(WorktreeDecisionStore())
+            .environment(\.multiHostFeed, MultiHostFeed(coordinator: nil))
+            .environment(\.remoteConnectionCoordinator, RemoteConnectionCoordinator())
+            .environment(\.scenePhase, .active)
+        let host = UIHostingController(rootView: root)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func terminal() -> TerminalInputContainerView? {
+            descendants(of: host.view).compactMap { $0 as? TerminalInputContainerView }.first
+        }
+        try await awaitCommittedLayout("terminal") { terminal() != nil }
+        let view = try #require(terminal()).terminalView
+        let page = UIViewController()
+        await withCheckedContinuation { done in host.present(page, animated: false) { done.resume() } }
+
+        client.start()
+        try await awaitCommittedLayout("hello") { socket.clientID != nil }
+        let snapshot = try DisplayOwnershipSnapshot(sessionName: "covered", ownerClientID: socket.clientID,
+            ownerKind: .ios, grid: DisplayGrid(cols: 80, rows: 24), epoch: 1, revision: 0)
+        client.handleTextFrame(WebControlEnvelope.ownership(snapshot).encoded())
+        try await awaitCommittedLayout("keyboard eligibility") { view.isKeyboardInputEnabled }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!view.isFirstResponder)
+
+        await withCheckedContinuation { done in page.dismiss(animated: false) { done.resume() } }
+        try await awaitCommittedLayout("terminal keyboard") { view.isFirstResponder }
+    }
+
+    @Test("A page dragged down but not closed stays free of the terminal's keyboard", .timeLimit(.minutes(1)))
+    func draggedPageKeepsTheKeyboardWaiting() async throws {
+        let terminal = try CoverableTerminal()
+        defer { terminal.tearDown() }
+        let page = DraggedPage()
+        page.modalPresentationStyle = .custom
+        page.transitioningDelegate = page
+        await terminal.present(page)
+        page.dismiss(animated: true)
+        try #require(page.isBeingDismissed)
+        try await terminal.requestFocus()
+        #expect(!terminal.isFocused)
+        page.letGo()
+        try #require(terminal.controller.presentedViewController === page)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!terminal.isFocused)
+    }
+
+    @Test("A field the user taps after closing a page keeps the keyboard", .timeLimit(.minutes(1)))
+    func fieldFocusedAfterThePageClosesKeepsTheKeyboard() async throws {
+        let terminal = try CoverableTerminal()
+        defer { terminal.tearDown() }
+        var consumed = 0
+        terminal.coordinator.onFocusRequestsConsumed = { consumed += 1 }
+        let field = UITextField(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+        terminal.controller.view.addSubview(field)
+        let page = UIViewController()
+        await terminal.present(page)
+        try await terminal.requestFocus()
+        page.dismiss(animated: false)
+        while terminal.controller.presentedViewController != nil { await Task.yield() }
+        try #require(field.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(field.isFirstResponder)
+        #expect(consumed == 1)
+    }
+
     private func descendants(of root: UIView) -> [UIView] {
         [root] + root.subviews.flatMap { descendants(of: $0) }
+    }
+}
+
+@MainActor
+private struct CoverableTerminal {
+    let container = TerminalInputContainerView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+    let controller = UIViewController()
+    let coordinator = TerminalPaneView.Coordinator()
+    private let window: UIWindow
+    private let previous: UIWindow?
+    var isFocused: Bool { container.terminalView.isFirstResponder }
+
+    init() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        previous = scene.keyWindow
+        window = UIWindow(windowScene: scene)
+        controller.view.addSubview(container)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        container.controlAttachmentID = coordinator.controlAttachmentID
+        container.committedSoftwareInput = .init(insertText: { _ in }, deleteBackward: {})
+    }
+
+    func present(_ page: UIViewController) async {
+        await withCheckedContinuation { done in controller.present(page, animated: false) { done.resume() } }
+    }
+
+    func requestFocus() async throws {
+        coordinator.applyFocusRequest(1, to: container)
+        try await Task.sleep(for: .milliseconds(600))
+    }
+
+    func tearDown() {
+        window.isHidden = true
+        window.rootViewController = nil
+        previous?.makeKey()
+    }
+}
+
+/// A page whose dismissal starts like a drag and stops until `letGo`.
+private final class DraggedPage: UIViewController, UIViewControllerTransitioningDelegate,
+    UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning {
+    private var drag: (any UIViewControllerContextTransitioning)?
+
+    func animationController(forDismissed _: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? { self }
+    func interactionControllerForDismissal(
+        using _: any UIViewControllerAnimatedTransitioning
+    ) -> (any UIViewControllerInteractiveTransitioning)? { self }
+    func transitionDuration(using _: (any UIViewControllerContextTransitioning)?) -> TimeInterval { 0 }
+    func animateTransition(using _: any UIViewControllerContextTransitioning) {}
+    func startInteractiveTransition(_ context: any UIViewControllerContextTransitioning) { drag = context }
+    func letGo() {
+        drag?.cancelInteractiveTransition()
+        drag?.completeTransition(false)
     }
 }
 
