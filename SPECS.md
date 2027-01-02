@@ -7126,6 +7126,8 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-9.34** If the rule that Antigravity names is not the whole command, then the application shall show the command that runs and the rule apart, and if it can not tell what runs, then the application shall offer the terminal.
 
+**CHAT-9.35** When a conversation of Antigravity goes back to an earlier step, the application shall use an answer only for the request that it was given for, also in the conversation of a subagent and after Graftty connects again.
+
 ### CHAT-10.x
 
 **CHAT-10.1** When a device opens a Claude that the user started in a shell, the application shall show what Claude saved and follow what it does next, without a permission hook.

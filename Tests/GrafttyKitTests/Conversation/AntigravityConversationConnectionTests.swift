@@ -22,6 +22,7 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
     private var isFullyIdle = false
     private var turn = 0
     private var entries = 0
+    private var created = 0
     private var trajectory: String
     private var late: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var errors: [String: any Error] = [:]
@@ -82,9 +83,18 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
         }
     }
 
+    func rewind(to count: Int) {
+        lock.withLock {
+            steps.removeSubrange(count...)
+            push(steps: [])
+        }
+    }
+
+    func serve(_ id: String, _ subagent: any AntigravityRPC) { lock.withLock { subagents[id] = subagent } }
+
     /// A subagent has a conversation of its own on the same server.
     func startSubagent(_ id: String, _ role: String, _ subagent: any AntigravityRPC) {
-        lock.withLock { subagents[id] = subagent }
+        serve(id, subagent)
         add("INVOKE_SUBAGENT", ["invokeSubagent": ["subagents": [["role": role]], "results": [["conversationId": id]]]])
     }
 
@@ -246,8 +256,11 @@ private final class ScriptedAntigravity: AntigravityRPC, @unchecked Sendable {
 
     private func append(_ type: String, _ fields: JSON, status: String = "DONE") {
         isFullyIdle = false
-        let step: JSON = ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_" + status, "metadata": ["executionId": "run-\(turn)"]]
-        steps.append(step.merging(fields) { $1 })
+        created += 1
+        let about: JSON = ["executionId": "run-\(turn)", "createdAt": Date(timeIntervalSince1970: 1_798_794_000 + Double(created)).ISO8601Format()]
+        var step: JSON = ["type": "CORTEX_STEP_TYPE_" + type, "status": "CORTEX_STEP_STATUS_" + status].merging(fields) { $1 }
+        step["metadata"] = about.merging(fields["metadata"] as? JSON ?? [:]) { $1 }
+        steps.append(step)
         push(steps: [steps.count - 1])
     }
 
@@ -332,10 +345,17 @@ private final class Watcher: @unchecked Sendable {
     var all: [ConversationEvent] { lock.withLock { events } }
     var streamIsOver: Bool { lock.withLock { isOver } }
 
+    /// The ID of a request or a task also has the time of its step.
+    private static func isMatch(_ id: String, _ name: String) -> Bool { id == name || id.hasPrefix(name + "@") }
+
+    func full(_ name: String) -> String {
+        all.reversed().lazy.compactMap { if case .record(let record) = $0, Self.isMatch(record.id, name) { record.id } else { nil } }.first ?? name
+    }
+
     func record(_ id: String) -> ConversationRecord? {
         for event in all.reversed() {
-            if case .record(let record) = event, record.id == id { return record }
-            if case .removed(let gone) = event, gone == id { return nil }
+            if case .record(let record) = event, Self.isMatch(record.id, id) { return record }
+            if case .removed(let gone) = event, Self.isMatch(gone, id) { return nil }
         }
         return nil
     }
@@ -351,7 +371,7 @@ private final class Watcher: @unchecked Sendable {
     }
 
     func answer(_ ask: String, _ decision: AgentChatDecision, note: String? = nil) async -> ConversationOutcome {
-        await connection.perform(.answer(askID: ask, answerID: "answer", decision: decision, mode: nil, note: note))
+        await connection.perform(.answer(askID: full(ask), answerID: "answer", decision: decision, mode: nil, note: note))
     }
 }
 
@@ -1109,10 +1129,10 @@ struct AntigravityConversationConnectionTests {
             runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
             #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
             runner.quit()
+            agy.becomeIdle()
             #expect(await eventually { chat.ask("s:0-ask")?.state == .interrupted })
             #expect(chat.record("s:0-ask")?.actor == .subagent(id: "runner", name: "Runner"))
             #expect(await chat.answer("s:0-ask", .accept) == .refused("Antigravity no longer waits for this."))
-            agy.becomeIdle()
             #expect(await eventually { chat.record("s:0")?.body == .step(.init(tool: "Command", command: "make", state: .stopped)) })
             #expect(!chat.streamIsOver)
         }
@@ -1143,9 +1163,111 @@ struct AntigravityConversationConnectionTests {
             #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
             runner.openAnotherConversation()
             runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
-            #expect(await eventually { chat.ask("s:0-ask")?.state == .interrupted && chat.ask("other:1-ask")?.state == .open })
+            #expect(await eventually { chat.ask("s:0-ask") == nil && chat.ask("other:1-ask")?.state == .open })
             #expect(await chat.answer("other:1-ask", .accept) == .accepted)
             #expect(!chat.streamIsOver)
+        }
+    }
+
+    private static func sent(to id: String) -> [String: Any] { ["metadata": ["recipient": id, "recipient_name": "Agent"]] }
+
+    private func asksToRun(_ command: String) -> [String: Any] { Self.waitingBuild.merging(["runCommand": ["commandLine": command]]) { $1 } }
+
+    @Test("@spec CHAT-9.35: When a conversation of Antigravity goes back to an earlier step, the application shall use an answer only for the request that it was given for, also in the conversation of a subagent and after Graftty connects again.")
+    func anAnswerIsOnlyForItsRequest() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.command == "make" })
+            let first = chat.full("s:0-ask")
+            runner.rewind(to: 0)
+            runner.add("RUN_COMMAND", asksToRun("make clean"), status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.command == "make clean" })
+            #expect(chat.record(first) == nil)
+            #expect(await chat.answer(first, .accept) == .refused("Antigravity no longer waits for this."))
+            #expect(runner.sent("HandleCascadeUserInteraction").isEmpty)
+            #expect(await chat.answer("s:0-ask", .accept) == .accepted)
+
+            agy.add("RUN_COMMAND", asksToRun("make"), status: "WAITING")
+            #expect(await eventually { chat.ask("t:2-ask")?.state == .open })
+            let second = chat.full("t:2-ask")
+            agy.rewind(to: 2)
+            #expect(await eventually { chat.streamIsOver })
+            agy.add("RUN_COMMAND", asksToRun("make clean"), status: "WAITING")
+            let again = try await join(agy)
+            #expect(await eventually { again.ask("t:2-ask")?.command == "make clean" })
+            #expect(await again.answer(second, .accept) == .refused("Antigravity no longer waits for this."))
+            #expect(agy.sent("HandleCascadeUserInteraction").isEmpty)
+            #expect(await again.answer("t:2-ask", .accept) == .accepted)
+        }
+    }
+
+    @Test func aRequestStaysOpenWhileTheStreamOpensAgain() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
+            runner.disconnect()
+            #expect(await eventually { runner.sent("StreamAgentStateUpdates").count == 2 })
+            runner.says("Still here.")
+            #expect(!chat.all.contains { if case .record(let record) = $0, case .ask(let ask) = record.body { ask.state == .interrupted } else { false } })
+            #expect(await chat.answer("s:0-ask", .accept) == .accepted)
+        }
+    }
+
+    @Test func aSubagentThatCanNotBeReadIsGivenUp() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), chat = try await join(agy)
+            runner.quit()
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            #expect(await eventually { chat.record("t:1-agent-0")?.body == .task(.init(name: "Runner", isRunning: false)) })
+            #expect(runner.sent("StreamAgentStateUpdates").count == 3)
+            #expect(!chat.streamIsOver)
+        }
+    }
+
+    @Test func aMessageToASubagentCountsOnce() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), helper = ScriptedAntigravity(trajectory: "h"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            agy.serve("helper", helper)
+            runner.startSubagent("helper", "Helper", helper)
+            helper.says("Working.")
+            #expect(await eventually { chat.record("s:0-agent-0") != nil && helper.sent("StreamAgentStateUpdates").count == 1 })
+            runner.add("GENERIC", ["metadata": ["executionId": "r", "toolCall": ["name": "send_message"]] as [String: Any], "generic": ["result": Self.sent(to: "helper")]])
+            helper.becomeIdle()
+            #expect(await eventually { chat.record("s:0-agent-0")?.body == .task(.init(name: "Helper", isRunning: false)) })
+            runner.disconnect()
+            #expect(await eventually { runner.sent("StreamAgentStateUpdates").count == 2 })
+            runner.add("RUN_COMMAND", ["runCommand": ["commandLine": "ls"]])
+            #expect(await eventually { chat.record("s:2") != nil })
+            #expect(chat.record("s:0-agent-0-2").map { $0.body == .task(.init(name: "Helper", isRunning: false)) } ?? true)
+            #expect(chat.record("s:0-agent-0-3") == nil)
+        }
+    }
+
+    @Test func whatASubagentStartedStaysWhenItStartsOver() async throws {
+        try await withFolder {
+            let agy = ScriptedAntigravity(), runner = ScriptedAntigravity(trajectory: "s"), helper = ScriptedAntigravity(trajectory: "h"), chat = try await join(agy)
+            agy.begin("m1")
+            agy.startSubagent("runner", "Runner", runner)
+            agy.serve("helper", helper)
+            runner.startSubagent("helper", "Helper", helper)
+            helper.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
+            #expect(await eventually { chat.ask("h:0-ask")?.state == .open })
+            runner.openAnotherConversation()
+            runner.add("RUN_COMMAND", ["runCommand": ["commandLine": "ls"]])
+            #expect(await eventually { chat.record("other:1") != nil })
+            helper.disconnect()
+            #expect(await eventually { helper.sent("StreamAgentStateUpdates").count == 2 })
+            #expect(chat.record("s:0-agent-0")?.body == .task(.init(name: "Helper", isRunning: true)))
+            #expect(await chat.answer("h:0-ask", .accept) == .accepted)
         }
     }
 
@@ -1208,7 +1330,7 @@ struct AntigravityConversationConnectionTests {
             #expect(await eventually { chat.record("t:3") != nil })
             #expect(runner.sent("StreamAgentStateUpdates").isEmpty)
             agy.add("GENERIC", ["metadata": ["executionId": "run-2", "toolCall": ["name": "send_message"]] as [String: Any],
-                                "generic": ["result": ["payload": ["recipient": "runner", "message": "Build again"]]]])
+                                "generic": ["result": Self.sent(to: "runner")]])
             runner.add("RUN_COMMAND", Self.waitingBuild, status: "WAITING")
             #expect(await eventually { chat.ask("s:0-ask")?.state == .open })
         }
@@ -1223,7 +1345,7 @@ struct AntigravityConversationConnectionTests {
                                        "taskDetails": ["id": "1", "title": "Server", "movedToBackgroundAt": "2027-01-01T09:00:00Z"]], status: "RUNNING")
             #expect(await eventually { chat.record("s:0-task")?.body == .task(.init(name: "Server", isRunning: true, canStop: true)) })
             #expect(chat.record("s:0-task")?.actor == .subagent(id: "runner", name: "Runner"))
-            #expect(await chat.connection.perform(.stopTask(id: "s:0-task")) == .accepted)
+            #expect(await chat.connection.perform(.stopTask(id: chat.full("s:0-task"))) == .accepted)
             #expect(runner.sent("CancelCascadeSteps").first?["stepIndices"] as? [Int] == [0])
             #expect(agy.sent("CancelCascadeSteps").isEmpty)
         }
@@ -1305,7 +1427,7 @@ struct AntigravityConversationConnectionTests {
             agy.begin("m1")
             agy.add("RUN_COMMAND", ["runCommand": ["commandLine": "sleep 60"], "taskDetails": ["id": "x", "title": "Sleep", "movedToBackgroundAt": "2027-01-01T09:00:00Z"]], status: "RUNNING")
             #expect(await eventually { chat.record("t:1-task") != nil })
-            #expect(await chat.connection.perform(.stopTask(id: "t:1-task")) == .accepted)
+            #expect(await chat.connection.perform(.stopTask(id: chat.full("t:1-task"))) == .accepted)
             #expect(agy.sent("CancelCascadeSteps").first?["stepIndices"] as? [Int] == [1])
             #expect(agy.sent("CancelCascadeInvocation").isEmpty)
             #expect(await chat.connection.perform(.stopTask(id: "t:0-task")) == .refused("This no longer runs."))

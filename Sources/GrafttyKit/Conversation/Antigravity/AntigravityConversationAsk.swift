@@ -48,6 +48,14 @@ struct AntigravityConversationAsk {
         }
     }
 
+    private init(ask: ConversationAsk, content: Content) { (self.ask, self.content) = (ask, content) }
+
+    var onlyInTerminal: Self {
+        var ask = ask
+        ask.answerableInChat = false
+        return .init(ask: ask, content: .terminalOnly)
+    }
+
     // MARK: Answers
 
     /// What Antigravity gets, without the step that it is for.

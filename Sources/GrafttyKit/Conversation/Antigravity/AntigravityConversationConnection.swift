@@ -149,6 +149,7 @@ public actor AntigravityConversationConnection: ConversationConnection {
         guard id != conversationID, subagentsBeingRead.insert(id).inserted else { return }
         subagents[id] = subagents[id] ?? subagent
         subagentReaders.append(Task { [weak self] in
+            var refusals = 0
             repeat {
                 guard let messages = try? await self?.updates(of: id) else { return }
                 var isFirst = true
@@ -156,9 +157,11 @@ public actor AntigravityConversationConnection: ConversationConnection {
                     for try await message in messages {
                         guard await self?.receive(message, isFirst: isFirst, from: id) == true else { break }
                         isFirst = false
+                        refusals = 0
                     }
                 } catch {}
-            } while await self?.hasMoreToRead(of: id) == true
+                if isFirst { refusals += 1 }
+            } while await self?.hasMoreToRead(of: id, canRead: refusals < 3) == true
         })
     }
 
@@ -181,18 +184,16 @@ public actor AntigravityConversationConnection: ConversationConnection {
         return subagents[parent]?.setSubagent(id, isRunning: isRunning) ?? []
     }
 
-    private func hasMoreToRead(of id: String) async -> Bool {
+    private func hasMoreToRead(of id: String, canRead: Bool) async -> Bool {
         guard case .live = phase, let subagent = subagents[id] else { return false }
-        emit(subagents[id]?.interruptRequests() ?? [])
         if subagent.decoder.hasMoved {
-            emit(subagents[id]?.stopWork() ?? [])
-            subagents[id] = subagent.startedOver
+            emit(subagents[id]?.startOver() ?? [])
             return true
         }
-        try? await Task.sleep(for: grace)
+        if canRead { try? await Task.sleep(for: grace) } else { emit(setSubagent(id, isRunning: false)) }
         guard case .live = phase else { return false }
         if decoder.runsSubagent(id) || subagents.values.contains(where: { $0.decoder.runsSubagent(id) }) { return true }
-        emit(subagents[id]?.stopWork() ?? [])
+        emit((subagents[id]?.interruptRequests() ?? []) + (subagents[id]?.stopWork() ?? []))
         subagentsBeingRead.remove(id)
         return false
     }
