@@ -72,12 +72,14 @@ public final class WorktreePageAccessStore: Sendable {
 
     private let state = NIOLockedValueBox(State())
     private let servers: ListeningServerReader
+    private let everyListener: SharedNextRun<[LsofOutputParser.Row]>
     private let protectedPorts: ChromeDebugPortRegistry
 
     public convenience init() { self.init(servers: .live) }
 
     init(servers: ListeningServerReader, protectedPorts: ChromeDebugPortRegistry = .shared) {
         self.servers = servers
+        everyListener = SharedNextRun(servers.everyListener)
         self.protectedPorts = protectedPorts
     }
 
@@ -235,7 +237,9 @@ public final class WorktreePageAccessStore: Sendable {
     /// Whether a connection reaches the server or another of the worktree's programs, and no program outside the worktree.
     private func answers(_ server: ListeningServer, orOneOf worktreePIDs: Set<Int32>) async -> Bool {
         guard server.binding.scope == .lan else { return true }
-        return await servers.exactListeners(server.binding).isSubset(of: worktreePIDs)
+        return await everyListener.value().allSatisfy {
+            $0.port != server.binding.port || $0.address != server.binding.host || worktreePIDs.contains($0.pid)
+        }
     }
 
     /// The device gets its answer at once, because a person can take longer than its request may last.
