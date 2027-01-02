@@ -305,6 +305,44 @@ setting, and removes the old unit so only one service runs. If the update
 fails, the old service is restored as it was. `~/.local/bin/graftty-host`
 keeps working as another name for `graftty-runner`.
 
+## Check agent prerequisites
+
+On the server, use the same account as the runner. Run these checks after setup
+or when a pane opens but an agent cannot start.
+
+```sh
+graftty-runner doctor
+graftty-runner doctor --json
+```
+
+Both commands exit 0 when the checked prerequisites are met and 1 for an
+incomplete report. JSON includes `ready`, `environment` and `checks`. Each check
+has an `id`, a `status` (`ok`, `blocked`, `optional` or `unknown`) and a `message`.
+The checks leave files and services unchanged and never launch provider CLIs,
+source shell profiles, inspect credentials or print environment values.
+
+- **Directories and sockets.** Match any `--state-directory` and
+  `--runtime-directory` options used with `serve`. State defaults to
+  `$GRAFTTY_STATE_DIR` or `$XDG_DATA_HOME/graftty` (usually
+  `~/.local/share/graftty`). The runner saves its runtime location in
+  `host-config.json`. The default is `$XDG_RUNTIME_DIR/graftty` or the default
+  state directory. Use private directories owned by the runner account with
+  mode 0700. Verify the location before changing permissions.
+- **Service.** Doctor requests status over the administration socket and
+  connects to the local control socket. For systemd, inspect the user unit and
+  journal below. Otherwise check the supervisor or foreground `serve` logs.
+  With a stopped, unreachable or older runner, `environment: local` means tool
+  checks use the invoking process and cannot establish readiness.
+- **Tools.** With `environment: service`, the runner checks Git using its
+  Git search path, the configured shell and zmx, and provider CLIs on the
+  initial pane PATH (including `~/.local/bin` on Linux). Install the bundled
+  patched zmx and at least one of `codex`, `claude` or `agy`. If a CLI works
+  only in SSH, add its directory to the user unit or supervisor PATH and
+  restart the runner when safe. Shell startup files and dev containers can
+  change what a pane sees. Executable checks cannot verify binary compatibility
+  or sign-in. Check sign-in separately for the provider you use. Missing
+  forge CLIs (`gh` or `glab`) affect badges only and do not block agents.
+
 ## Inspect or restart the runner
 
 Run these commands on Linux:

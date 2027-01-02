@@ -86,6 +86,18 @@ public struct HostConfiguration: Codable, Sendable, Equatable {
         try file(in: stateDirectory).load()
     }
 
+    public static func loadForDiagnosis(stateDirectory: URL) throws -> HostConfiguration? {
+        do {
+            let directory = try LocalIPC.openOwnedDirectory(stateDirectory.path)
+            defer { close(directory) }
+            let data = try LocalIPC.readRegularFile(directoryFD: directory,
+                name: file(in: stateDirectory).fileURL.lastPathComponent, limit: 1_048_576)
+            return try JSONDecoder().decode(Self.self, from: data)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return nil
+        }
+    }
+
     public func prepareDirectories() throws {
         guard !bindAddress.isEmpty, (0...65535).contains(httpPort), (0...65535).contains(sshPort) else {
             throw HostRuntimeError.invalid("invalid bind address or port")

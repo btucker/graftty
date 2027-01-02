@@ -9,6 +9,7 @@ import Glibc
 
 public enum HostAdminRequest: Codable, Sendable, Equatable {
     case status
+    case doctor
     case registerRepository(path: String)
     case tailcatEndpoint
     case createInvite
@@ -42,6 +43,7 @@ public struct HostStatus: Codable, Sendable, Equatable {
 
 public enum HostAdminResponse: Codable, Sendable, Equatable {
     case status(HostStatus)
+    case doctor(HostToolAvailability)
     case repository(RepoEntry)
     case error(String)
     case tailcatEndpoint(TailcatEndpoint?)
@@ -196,18 +198,31 @@ public final class HostAdministrationServer {
     }
 
     public static func request(_ request: HostAdminRequest, configuration: HostConfiguration) async throws -> HostAdminResponse {
+        try await requestWithPeer(request, configuration: configuration, timeout: 35).response
+    }
+
+    package static func requestWithPeer(_ request: HostAdminRequest, configuration: HostConfiguration,
+                                        timeout: Int = 3) async throws -> (response: HostAdminResponse, pid: pid_t?) {
         let path = socketPath(configuration: configuration)
         let encoded = try JSONEncoder().encode(request)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
-                    try Self.performPOSIXRequest(encoded: encoded, socketPath: path)
+                    try Self.withConnection(path: path, timeout: timeout) { fd in
+                        // Darwin loses LOCAL_PEERPID when the server closes after its reply.
+                        let pid = GrafttyPOSIX.peerProcessID(fd)
+                        return (try Self.exchange(encoded: encoded, fd: fd), pid)
+                    }
                 })
             }
         }
     }
 
-    private static func performPOSIXRequest(encoded: Data, socketPath path: String) throws -> HostAdminResponse {
+    package static func controlSocketPeer(configuration: HostConfiguration) -> pid_t? {
+        try? withConnection(path: configuration.socketPath, timeout: 3) { GrafttyPOSIX.peerProcessID($0) }
+    }
+
+    private static func withConnection<T>(path: String, timeout: Int, body: (Int32) throws -> T) throws -> T {
         var address = try LocalIPC.unixAddress(path)
         let parent = try LocalIPC.openOwnedDirectory((path as NSString).deletingLastPathComponent)
         defer { close(parent) }
@@ -216,9 +231,9 @@ public final class HostAdministrationServer {
         defer { _ = GrafttyPOSIX.close(fd) }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         _ = GrafttyPOSIX.configureNoSigPipe(fd)
-        var sendTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        var sendTimeout = timeval(tv_sec: min(5, timeout), tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
-        var receiveTimeout = timeval(tv_sec: 35, tv_usec: 0)
+        var receiveTimeout = timeval(tv_sec: timeout, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, socklen_t(MemoryLayout<timeval>.size))
         while true {
             let rc = withUnsafePointer(to: &address) {
@@ -234,6 +249,10 @@ public final class HostAdministrationServer {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
         }
         guard GrafttyPOSIX.peerUserID(fd) == geteuid() else { throw POSIXError(.EACCES) }
+        return try body(fd)
+    }
+
+    private static func exchange(encoded: Data, fd: Int32) throws -> HostAdminResponse {
         var payload = encoded
         payload.append(10)
         do {
