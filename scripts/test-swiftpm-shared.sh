@@ -31,7 +31,10 @@ import PackageDescription
 let package = Package(
     name: "CacheFixture",
     products: [.executable(name: "CacheFixture", targets: ["CacheFixture"])],
-    targets: [.executableTarget(name: "CacheFixture")]
+    targets: [
+        .executableTarget(name: "CacheFixture"),
+        .testTarget(name: "CacheFixtureTests"),
+    ]
 )
 SWIFT
 printf '%s\n' 'print("root-a")' > "$ROOT_A/Sources/CacheFixture/main.swift"
@@ -44,6 +47,22 @@ git -C "$ROOT_A" \
   commit -qm 'fixture'
 git -C "$ROOT_A" worktree add -q -b root-b "$ROOT_B"
 printf '%s\n' 'print("root-b")' > "$ROOT_B/Sources/CacheFixture/main.swift"
+
+write_test() {
+  local tests="$1/Tests/CacheFixtureTests"
+  mkdir -p "$tests"
+  cat > "$tests/CheckoutTests.swift" <<SWIFT
+import XCTest
+
+final class CheckoutTests: XCTestCase {
+    func $2() {
+        print("discovered $2")
+    }
+}
+SWIFT
+}
+write_test "$ROOT_A" testRootA
+write_test "$ROOT_B" testRootB
 
 assert_output() {
   local expected="$1"
@@ -66,6 +85,23 @@ assert_output root-a "$ROOT_A"
 assert_output root-b "$ROOT_B"
 assert_output root-a "$ROOT_A"
 assert_output root-a "$ROOT_A" -- --skip-build
+
+assert_discovery() {
+  local worktree="$1" method="$2"
+  (
+    cd "$worktree"
+    GRAFTTY_SWIFTPM_SHARED_DIR="$SHARED_CACHE" \
+      "$WRAPPER" test --filter "CheckoutTests/$method$"
+  ) 2>&1 | tee "$FIXTURE_ROOT/test.log"
+  # SwiftPM can succeed when the filter matches zero tests.
+  if ! grep -Fxq "discovered $method" "$FIXTURE_ROOT/test.log"; then
+    echo "SwiftPM did not run $method from $worktree" >&2
+    exit 1
+  fi
+}
+
+assert_discovery "$ROOT_A" testRootA
+assert_discovery "$ROOT_B" testRootB
 
 if [[ -d "$ROOT_A/.build" || -d "$ROOT_B/.build" ]]; then
   echo 'wrapper created a worktree-local .build directory' >&2
