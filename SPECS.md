@@ -7040,6 +7040,74 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-7.47** When an agent describes a model or a permission mode, the application shall show the description below its name in the menu.
 
+### CHAT-9.x
+
+**CHAT-9.1** When Antigravity sends a step of a kind this version does not know, the application shall show it as unknown and continue.
+
+**CHAT-9.2** When a turn of Antigravity ends, the application shall show its last message as the final answer, and while the turn runs it shall not.
+
+**CHAT-9.3** The application shall not show how Antigravity thinks.
+
+**CHAT-9.4** When Antigravity reports that a usage limit ended a turn, the application shall show the turn as failed because of the usage limit.
+
+**CHAT-9.5** If a step of Antigravity does not name its turn, then the application shall put it in the turn of the step before it, and a message of the user shall start a turn.
+
+**CHAT-9.6** While a message waits in the queue of Antigravity, the application shall show it as queued, also when Graftty did not send it.
+
+**CHAT-9.7** When Antigravity changes its checklist, the application shall show one checklist for the turn with what is done, in progress, failed and open.
+
+**CHAT-9.8** When the end of a background command makes Antigravity continue, the application shall show the new turn as caused by that command.
+
+**CHAT-9.9** When Antigravity asks before it runs a command, the application shall show the command and the exact rule that allowing it for this session adds.
+
+**CHAT-9.10** When Antigravity asks before it changes a file, the application shall show the change, and if it can not show the whole change, then the application shall offer the terminal.
+
+**CHAT-9.11** When the user answers or dismisses a question in the terminal of Antigravity while Graftty is not connected, the application shall not show it as open.
+
+**CHAT-9.12** When Antigravity ends its turn with a plan to review, the application shall ask the user about the plan, and the next message of the user shall close that question.
+
+**CHAT-9.13** While Chat is connected to Antigravity, the application shall show its model, its permission mode and how much of its context is used.
+
+**CHAT-9.14** When Chat opens a conversation of Antigravity, the application shall join it with its history and never start another conversation.
+
+**CHAT-9.15** When Antigravity ends, the application shall report that the agent is gone; when only the connection closes, or the user opens another conversation in the terminal, it shall let the devices open the conversation again.
+
+**CHAT-9.16** If Chat can not reach the Antigravity of a conversation, then the application shall say what the user can do and that the terminal still works.
+
+**CHAT-9.17** When the user sends a message with an ID that Antigravity already has, the application shall not give it to Antigravity again.
+
+**CHAT-9.18** While Antigravity works, the application shall give it a message at once, or after this turn when the user chose that.
+
+**CHAT-9.19** If Antigravity does not confirm a message, then the application shall show that it may have arrived, and never send it again; when Antigravity later shows the message, it shall show it as sent.
+
+**CHAT-9.20** When the user edits or takes back a message that waits in the queue of Antigravity, the application shall change it there, and if Antigravity already reads the message, then the application shall refuse in plain words.
+
+**CHAT-9.21** The application shall show each message that waits in the queue of Antigravity, also when it came from the terminal, and change only those that Graftty put there.
+
+**CHAT-9.22** When the user stops Antigravity in Chat, the application shall save each waiting message from Graftty, then take it out of the queue of Antigravity, then stop the turn, and send none of them until the user does.
+
+**CHAT-9.23** If Antigravity already read a message when the user presses Stop, then the application shall show the message as sent and not hold it.
+
+**CHAT-9.24** If Antigravity does not confirm that it removed a message from its queue, then the application shall show the message as waiting there and not hold it.
+
+**CHAT-9.25** When Graftty starts again after the user stopped Antigravity, the application shall show the held messages and send each one only when the user does.
+
+**CHAT-9.26** If a message is both saved by Graftty and in the queue of Antigravity when Graftty starts, then the application shall show it as waiting there and not send it.
+
+**CHAT-9.27** When Antigravity ends before it read a message from Graftty, the application shall keep the message and send it only when the user does.
+
+**CHAT-9.28** When the user answers a request of Antigravity, the application shall give Antigravity the answer with its note; if Antigravity no longer waits, then the application shall say so and not change the answer that counts.
+
+**CHAT-9.29** When the user approves a plan of Antigravity or says what should change, the application shall give Antigravity the decision, and if the user declines without words, then the application shall ask what should change.
+
+**CHAT-9.30** When the user stops a command of Antigravity that runs in the background, the application shall stop only that command.
+
+**CHAT-9.31** If the user changes the model or the permission mode of Antigravity in Chat, then the application shall refuse and name the terminal as the place to change it.
+
+**CHAT-9.32** When a device asks for the whole output or the whole change of a step, the application shall read it from Antigravity from the requested byte.
+
+**CHAT-9.33** When a subagent of Antigravity asks the user something, the application shall show the request with the name of the subagent, and give the answer to that subagent.
+
 ## AGENT — AGENT
 
 ### AGENT-1.x
