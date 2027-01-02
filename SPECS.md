@@ -6776,6 +6776,14 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-4.44** While the agent works, the application on iPhone shall show moving dots, what it does and below that for how long, and the dots shall stand still with Reduce Motion.
 
+**CHAT-4.45** While the conversation shows a key moment that someone chose, the application shall tell that moment apart from one that scrolling reached, until they go to Now, to another row or scroll by hand.
+
+**CHAT-4.46** If it is not known whether a message of the user arrived, then the application shall say that it may arrive twice and offer to send it again as a new message, which arrives once however often and wherever they choose that.
+
+**CHAT-4.47** If the last row the user read is not loaded when a conversation opens, then the application shall load the conversation back to it and only then show what is new and report what was read.
+
+**CHAT-4.48** When the reader scrolls back in a conversation, the application shall know how far the reader went from the end, and a question that appears or changes its height shall not change that distance.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.

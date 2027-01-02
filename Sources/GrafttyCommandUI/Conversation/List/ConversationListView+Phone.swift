@@ -117,7 +117,7 @@ private final class ConversationUndrawnRow: UIAccessibilityElement {
     }
 
     override func accessibilityElementDidBecomeFocused() {
-        engine?.scroll(to: id, animated: false)
+        engine?.voiceOverReached(id)
         UIAccessibility.post(notification: .layoutChanged, argument: engine.flatMap { engine in
             engine.parts.firstIndex { $0.id == id }.flatMap(engine.shownView(at:))
         })

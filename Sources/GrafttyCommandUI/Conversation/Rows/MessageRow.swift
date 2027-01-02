@@ -1,3 +1,4 @@
+import CryptoKit
 import GrafttyProtocol
 import SwiftUI
 
@@ -148,7 +149,7 @@ private struct TrailingFraction: Layout {
 
 /// What became of a message.
 enum ConversationDeliveryText {
-    enum Action: Equatable { case edit, editCopy, takeBack, send, sendAgain }
+    enum Action: Equatable { case edit, editCopy, takeBack, send, sendAgain, sendAsNew }
 
     /// Nil when there is nothing to say any more.
     static func words(_ message: ConversationMessage, isOwn: Bool = true, isWorking: Bool) -> (text: String, actions: [Action])? {
@@ -156,7 +157,7 @@ enum ConversationDeliveryText {
         switch delivery {
         case .held(nil): return ("Not sent yet", isOwn ? [.send, .takeBack] : [.takeBack])
         case .held(let reason?): return ("Not sent. \(reason)", [.takeBack])
-        case .uncertain: return ("It’s not known whether this message arrived.", [])
+        case .uncertain where !isOwn: return ("It’s not known whether this message arrived.", [])
         case .failed where !isOwn: return ("Not sent.", [])
         default: return isOwn ? ownWords(message, delivery, isWorking: isWorking) : nil
         }
@@ -171,7 +172,10 @@ enum ConversationDeliveryText {
         case .failed(retrySafe: false): ("Not sent.", [])
         case .failed where !message.attachments.isEmpty: ("Not sent. Attach the files again to send it.", message.text.isEmpty ? [] : [.editCopy])
         case .failed: ("Not sent. It’s safe to send again.", [.sendAgain])
-        case .held, .uncertain, .unknown: nil
+        case .uncertain where !message.attachments.isEmpty:
+            ("It’s not known whether this message arrived. If you attach the files again and send it, it may arrive twice.", message.text.isEmpty ? [] : [.editCopy])
+        case .uncertain: ("It’s not known whether this message arrived. If you send it again, it may arrive twice.", [.sendAsNew])
+        case .held, .unknown: nil
         }
     }
 }
@@ -183,22 +187,23 @@ private struct DeliveryLine: View {
     let context: ConversationRowContext
     @State private var commands = ConversationRowCommands()
     @State private var warnsOfFiles = false
+    @State private var wasSentAsNew = false
 
     var body: some View {
         if let (text, actions) = ConversationDeliveryText.words(message, isOwn: record.actor == .user, isWorking: isWorking) {
             HStack(spacing: ConversationMetrics.linkSpacing) {
-                Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? text)
+                Text(warnsOfFiles ? "You’ll have to attach the files again." : commands.refusal ?? (wasSentAsNew ? "Sent again." : text))
                     .conversationText(context.metrics.small).foregroundStyle(context.palette.quiet)
                 if warnsOfFiles {
                     Button("Edit anyway") { warnsOfFiles = false; takeBack(toEdit: true) }
                     Button("Cancel") { warnsOfFiles = false }
-                } else {
+                } else if !wasSentAsNew {
                     ForEach(actions.indices, id: \.self) { index in button(actions[index]) }
                 }
             }
             .buttonStyle(ConversationLinkStyle(context: context))
             .padding(.top, ConversationMetrics.spaceBeforeList)
-            .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false }
+            .onChange(of: message.delivery) { commands.forget(); warnsOfFiles = false; wasSentAsNew = false }
         }
     }
 
@@ -207,13 +212,14 @@ private struct DeliveryLine: View {
         case .edit: Button("Edit") { if message.attachments.isEmpty { takeBack(toEdit: true) } else { warnsOfFiles = true } }
         case .editCopy: Button("Edit", action: putInDraft)
         case .takeBack: Button("Take back") { takeBack(toEdit: false) }
-        case .send: Button("Send", action: send)
-        case .sendAgain: Button("Send again", action: send)
+        case .send: Button("Send") { send(id: record.id) }
+        case .sendAgain: Button("Send again") { send(id: record.id) }
+        case .sendAsNew: Button("Send again") { send(id: record.idOfSecondSend) { wasSentAsNew = true } }
         }
     }
 
-    private func send() {
-        commands.perform(.send(id: record.id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn), for: record.id, in: context.model)
+    private func send(id: String, then: @escaping @MainActor () -> Void = {}) {
+        commands.perform(.send(id: id, text: message.text, files: [], images: [], afterThisTurn: message.startsNextTurn), for: record.id, in: context.model, then: then)
     }
 
     private func takeBack(toEdit: Bool) {
@@ -223,5 +229,17 @@ private struct DeliveryLine: View {
     private func putInDraft() {
         guard !(context.model.draft.text + "\n").hasPrefix(message.text + "\n") else { return }
         context.model.draft.text = [message.text, context.model.draft.text].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}
+
+private extension ConversationRecord {
+    /// The same on every device, so the host delivers a second send only once. Claude accepts only a UUID.
+    var idOfSecondSend: String {
+        SHA256.hash(data: Data("send again \(id)".utf8)).withUnsafeBytes { hash in
+            var bytes = Array(hash.prefix(16))
+            bytes[6] = bytes[6] & 0x0F | 0x80
+            bytes[8] = bytes[8] & 0x3F | 0x80
+            return NSUUID(uuidBytes: bytes).uuidString.lowercased()
+        }
     }
 }

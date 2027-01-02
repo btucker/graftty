@@ -81,7 +81,7 @@ private struct StepLine: View {
     private var by: String { if case .subagent(_, let name?) = record.actor { name + ": " } else { "" } }
 
     var body: some View {
-        Button { context.open.toggleStep(record, in: part.id, load: context.detail) } label: {
+        Button { context.open.toggleStep(record, in: part.id, load: { [model = context.model] in await model.detail($0, offset: $1) }) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: ConversationMetrics.codeRadius) {
                     Text(by + ConversationStepText.name(step)).lineLimit(1).truncationMode(.tail)
