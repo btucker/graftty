@@ -156,7 +156,7 @@ struct AskSheet: View {
                 .padding(.bottom, content.hasDetail ? metrics.gap : 0)
             VStack(alignment: .leading, spacing: metrics.gap) {
                 switch content.answer {
-                case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.send)
+                case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.sendOnReturn)
                 case .buttons: approval
                 case .terminal: AskTerminalNote(agentName: actions.host.agentName, style: style)
                 }
@@ -218,7 +218,7 @@ struct AskSheet: View {
                     HStack(alignment: .bottom, spacing: 0) {
                         AskNote(text: Binding(get: { answer.note }, set: { answer.note = $0 }), isFocused: $isNoteFocused,
                                 prompt: actions.notePrompt, metrics: metrics, theme: style.theme, palette: style.palette, isFramed: false,
-                                submit: actions.send)
+                                submit: actions.sendOnReturn)
                             .disabled(!answer.canEdit)
                         if content.answer == .choices, !actions.offersRestart, !answer.isRestarting { sendButton }
                     }

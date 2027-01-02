@@ -47,7 +47,7 @@ struct AskCard: View {
                     .accessibilityIdentifier("conversation.ask.panel")
             }
             switch content.answer {
-            case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.send)
+            case .choices: AskChoices(content: content, answer: answer, style: style, submit: actions.sendOnReturn)
             case .buttons: EmptyView()
             case .terminal: AskTerminalNote(agentName: actions.host.agentName, style: style)
             }
@@ -59,7 +59,7 @@ struct AskCard: View {
         VStack(alignment: .leading, spacing: metrics.footGap) {
             if content.answer != .terminal {
                 AskNote(text: Binding(get: { answer.note }, set: { answer.note = $0 }), isFocused: $isNoteFocused, prompt: actions.notePrompt,
-                        metrics: metrics, theme: style.theme, palette: style.palette, submit: actions.send)
+                        metrics: metrics, theme: style.theme, palette: style.palette, submit: actions.sendOnReturn)
                     .disabled(!answer.canEdit)
             }
             if content.answer == .buttons, let rule = content.sessionRule { AskRule(rule: rule, style: style) }

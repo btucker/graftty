@@ -124,6 +124,23 @@ struct AgentChatTranscriptTests {
         #expect(try JSONDecoder().decode([AgentChatUpdate].self, from: data) == updates)
     }
 
+    @Test func olderAppsShowAnOptionalQuestionAndOlderHostsAskForEachAnswer() throws {
+        /// `AgentChatQuestion` before it had `isOptional`.
+        struct Older: Decodable, Equatable {
+            let id: String, text: String, header: String?, options: [AgentChatQuestion.Option], multiSelect: Bool, allowsText: Bool
+        }
+        let optional = AgentChatQuestion(id: "team", text: "Team?", isOptional: true), needed = AgentChatQuestion(id: "team", text: "Team?")
+        let data = try JSONEncoder().encode(optional)
+        #expect(try JSONDecoder().decode(Older.self, from: data) == .init(id: "team", text: "Team?", header: nil, options: [], multiSelect: false, allowsText: true))
+        #expect(try JSONDecoder().decode(AgentChatQuestion.self, from: data).isOptional)
+        let older = #"{"id":"team","text":"Team?","options":[],"multiSelect":false,"allowsText":true}"#
+        #expect(try JSONDecoder().decode(AgentChatQuestion.self, from: Data(older.utf8)) == needed)
+        #expect(!needed.isOptional)
+        #expect(AgentChatQuestion.accepts([:], for: [optional]))
+        #expect(!AgentChatQuestion.accepts([:], for: [needed]))
+        #expect(!AgentChatQuestion.accepts(["team": [" "]], for: [optional]))
+    }
+
     @Test func olderMessagesWithoutTerminalDraftFieldsStillDecode() throws {
         let decoder = JSONDecoder()
         let open = try decoder.decode(AgentChatClientMessage.self, from: Data(

@@ -21,7 +21,7 @@ struct AskChoices: View {
             ForEach(content.questions.indices, id: \.self) { index in
                 let question = content.questions[index]
                 if content.questions.count > 1 { heading(question) }
-                if question.multiSelect { quiet("Pick any that apply") }
+                if let hint = question.hint { quiet(hint) }
                 if question.choices.isEmpty {
                     AskTextAnswer(question: question, answer: answer, style: style, submit: submit)
                 } else {

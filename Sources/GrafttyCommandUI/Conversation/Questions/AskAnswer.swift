@@ -109,8 +109,13 @@ public final class AskAnswer {
         if content.isPlan { return planSubmission(content) }
         let answers = answers(content)
         if answers.isEmpty { return trimmedNote.map { .init(decision: .answers([:]), note: $0) } }
-        guard answers.count == content.questions.count else { return nil }
+        guard content.questions.allSatisfy({ $0.isOptional || answers[$0.id] != nil }) else { return nil }
         return .init(decision: .answers(answers), note: trimmedNote)
+    }
+
+    func leavesOptionalQuestions(_ content: AskContent) -> Bool {
+        let answers = answers(content)
+        return content.questions.contains { $0.isOptional && answers[$0.id] == nil }
     }
 
     func submission(approving decision: AgentChatDecision) -> AskSubmission { .init(decision: decision, note: trimmedNote) }

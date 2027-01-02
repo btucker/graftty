@@ -61,6 +61,9 @@ struct AskActions {
         }
     }
 
+    /// Someone who presses Return may only be on the way to the next question.
+    func sendOnReturn() { if !answer.leavesOptionalQuestions(content) { send() } }
+
     func send(approving decision: AgentChatDecision) { send(answer.submission(approving: decision)) }
 
     private func send(_ submission: AskSubmission) {

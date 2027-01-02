@@ -34,15 +34,15 @@ struct CodexConversationAsk {
             let offered = params["availableDecisions"] as? [Any]
             let command = (params["command"] as? String).map(Self.withoutShell)
             let host = (params["networkApprovalContext"] as? JSON)?["host"] as? String
-            let extra = (params["additionalPermissions"] as? JSON).map(Self.describe)
+            let extra = Self.describe(params["additionalPermissions"])
             let subject = host.map { "Network access to \($0)" }
             let isTyping = params["kind"] as? String == "writeStdin"
-            let why = [reason, isTyping ? "Codex wants to type into a command that runs." : nil, subject.map { "\($0)." }] + (extra?.lines ?? [])
+            let why = [reason, isTyping ? "Codex wants to type into a command that runs." : nil, subject.map { "\($0)." }] + extra.lines + [Self.environment(params)]
             let canJudge = command != nil || subject != nil
             content = .command(offered: offered)
             ask = .init(kind: .approval, why: Self.joined(why), command: command, folder: params["cwd"] as? String ?? folder,
                         sessionRule: Self.offers("acceptForSession", in: offered ?? []) ? subject ?? command : nil,
-                        answerableInChat: canJudge && extra?.isWhole != false && (offered.map { Self.offers("accept", in: $0) } ?? true))
+                        answerableInChat: canJudge && extra.isWhole && (offered.map { Self.offers("accept", in: $0) } ?? true))
         case "item/fileChange/requestApproval":
             let root = params["grantRoot"] as? String
             let paths = changes.map(\.path)
@@ -54,7 +54,7 @@ struct CodexConversationAsk {
         case "item/permissions/requestApproval":
             let permissions = params["permissions"] as? JSON ?? [:], wanted = Self.describe(permissions)
             content = .permissions(permissions)
-            ask = .init(kind: .approval, why: Self.joined([reason] + wanted.lines), folder: params["cwd"] as? String ?? folder,
+            ask = .init(kind: .approval, why: Self.joined([reason] + wanted.lines + [Self.environment(params)]), folder: params["cwd"] as? String ?? folder,
                         sessionRule: wanted.lines.isEmpty ? nil : wanted.lines.joined(separator: " "),
                         answerableInChat: wanted.isWhole && !wanted.lines.isEmpty)
         case "item/tool/requestUserInput":
@@ -64,14 +64,14 @@ struct CodexConversationAsk {
         case "mcpServer/elicitation/request":
             let meta = params["_meta"] as? JSON ?? [:], server = params["serverName"] as? String ?? "tool"
             let message = (params["message"] ?? params["title"]) as? String
-            let fields = ((params["requestedSchema"] as? JSON)?["properties"] as? [String: JSON]) ?? [:]
+            let form = params["requestedSchema"] as? JSON ?? [:], fields = form["properties"] as? [String: JSON] ?? [:]
             let fieldsHaveWords = fields.count > 1 || fields.values.contains { $0["title"] is String || $0["description"] is String }
             if params["mode"] as? String == "form", meta["codex_approval_kind"] as? String == "mcp_tool_call" {
                 let tool = "\(server).\(meta["tool_name"] as? String ?? "tool")"
                 content = .toolApproval
                 ask = .init(kind: .approval, why: message, command: "\(tool) \(Self.text(of: meta["tool_params"] ?? JSON()))",
                             sessionRule: (meta["persist"] as? [String])?.contains("session") == true ? tool : nil)
-            } else if params["mode"] as? String == "form", !fields.isEmpty, let questions = Self.questions(fields, message: fieldsHaveWords ? nil : message) {
+            } else if params["mode"] as? String == "form", !fields.isEmpty, let questions = Self.questions(fields, needed: form["required"] as? [String] ?? [], message: fieldsHaveWords ? nil : message) {
                 content = .form(fields: fields)
                 ask = .init(kind: .question, why: Self.joined(["\(server) asks this.", fieldsHaveWords ? message : nil]), questions: questions)
             } else {
@@ -99,7 +99,7 @@ struct CodexConversationAsk {
             guard AgentChatQuestion.accepts(answers, for: ask.questions) else { throw Refusal(reason: "Each question needs an answer.") }
             guard note == nil else { throw Refusal(reason: "A note can't go with this answer.") }
             let values = try answers.map { ($0, try Self.value($1.first ?? "", for: fields[$0] ?? [:])) }
-            return (["action": "accept", "content": Dictionary(uniqueKeysWithValues: values), "_meta": NSNull()], summary(of: answers))
+            return (["action": "accept", "content": Dictionary(uniqueKeysWithValues: values), "_meta": NSNull()], answers.isEmpty ? "Left empty" : summary(of: answers))
         case (.form, _) where isNo, (.toolApproval, _) where isNo:
             return (["action": decision == .cancel ? "cancel" : "decline", "content": NSNull(), "_meta": NSNull()], ask.kind == .question ? "Not answered" : "Denied")
         case (_, .answers), (.questions, _), (.form, _): throw Refusal(reason: ask.kind == .question ? "This question needs an answer." : "This needs a yes or a no.")
@@ -117,7 +117,10 @@ struct CodexConversationAsk {
     }
 
     private func summary(of answers: [String: [String]]) -> String {
-        ask.questions.flatMap { answers[$0.id] ?? [] }.joined(separator: ", ")
+        let leavesSomeEmpty = answers.count < ask.questions.count
+        return ask.questions.compactMap { question in
+            answers[question.id].map { (leavesSomeEmpty ? "\(question.text): " : "") + $0.joined(separator: ", ") }
+        }.joined(separator: leavesSomeEmpty ? "\n" : ", ")
     }
 
     private static func value(_ answer: String, for field: JSON) throws -> Any {
@@ -133,8 +136,19 @@ struct CodexConversationAsk {
         }
     }
 
+    /// What the tool takes when the user leaves the field empty.
+    private static func standardAnswer(_ field: JSON) -> String? {
+        switch field["type"] as? String {
+        case "boolean": return (field["default"] as? Bool).map { $0 ? "Yes" : "No" }
+        case "integer", "number": return (field["default"] as? NSNumber)?.stringValue
+        default:
+            guard let value = field["default"] as? String, !value.isEmpty else { return nil }
+            return (field["oneOf"] as? [JSON])?.first { $0["const"] as? String == value }?["title"] as? String ?? value
+        }
+    }
+
     /// Nil when one of the fields needs more than a choice or a text.
-    private static func questions(_ fields: [String: JSON], message: String?) -> [AgentChatQuestion]? {
+    private static func questions(_ fields: [String: JSON], needed: [String], message: String?) -> [AgentChatQuestion]? {
         let questions = fields.sorted { $0.key < $1.key }.compactMap { name, field -> AgentChatQuestion? in
             let text = message ?? [field["title"] as? String ?? name, field["description"] as? String].compactMap { $0 }.joined(separator: ": ")
             var options: [String] = []
@@ -144,7 +158,8 @@ struct CodexConversationAsk {
             case "integer", "number": break
             default: return nil
             }
-            return .init(id: name, text: text, options: options.map { .init(label: $0) }, allowsText: options.isEmpty)
+            let isOptional = !needed.contains(name), standard = isOptional ? Self.standardAnswer(field) : nil
+            return .init(id: name, text: text + (standard.map { " (default: \($0))" } ?? ""), options: options.map { .init(label: $0) }, allowsText: options.isEmpty, isOptional: isOptional)
         }
         return questions.count == fields.count ? questions : nil
     }
@@ -164,11 +179,26 @@ struct CodexConversationAsk {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Codex calls this computer "local", or names no environment.
+    private static func environment(_ params: JSON) -> String? {
+        guard let name = params["environmentId"] as? String, name != "local" else { return nil }
+        return "In the environment \(name)."
+    }
+
     /// Nobody can judge a request from a part of it, so `isWhole` tells whether each part has a line.
-    private static func describe(_ permissions: JSON) -> (lines: [String], isWhole: Bool) {
-        var lines: [String] = [], isWhole = Set(permissions.filter { !($0.value is NSNull) }.keys).isSubset(of: ["network", "fileSystem"])
-        if (permissions["network"] as? JSON)?["enabled"] as? Bool == true { lines.append("Access to the internet.") }
-        let files = permissions["fileSystem"] as? JSON ?? [:]
+    private static func describe(_ permissions: Any?) -> (lines: [String], isWhole: Bool) {
+        var lines: [String] = [], isWhole = true
+        func read<T>(_ value: Any?, as type: T.Type) -> T? {
+            guard let value, !(value is NSNull) else { return nil }
+            if let value = value as? T { return value }
+            isWhole = false
+            return nil
+        }
+        func parts(_ value: Any?, _ known: Set<String>) -> JSON {
+            let parts = (read(value, as: JSON.self) ?? [:]).filter { !($0.value is NSNull) }
+            if !known.isSuperset(of: parts.keys) { isWhole = false }
+            return parts
+        }
         func add(_ access: String?, _ place: String?) {
             let verb = switch access {
             case "read": "Read"
@@ -180,20 +210,37 @@ struct CodexConversationAsk {
             let line = "\(verb) \(place)."
             if !lines.contains(line) { lines.append(line) }
         }
-        for access in ["read", "write"] { for path in files[access] as? [String] ?? [] { add(access, path) } }
-        for entry in files["entries"] as? [JSON] ?? [] {
-            let path = entry["path"] as? JSON ?? [:]
-            add(entry["access"] as? String, (path["path"] ?? path["pattern"]) as? String ?? special(path["value"] as? JSON))
+        let all = parts(permissions, ["network", "fileSystem"])
+        if read(parts(all["network"], ["enabled"])["enabled"], as: Bool.self) == true { lines.append("Access to the internet.") }
+        let files = parts(all["fileSystem"], ["read", "write", "entries", "globScanMaxDepth"])
+        for access in ["read", "write"] { for path in read(files[access], as: [String].self) ?? [] { add(access, path) } }
+        for entry in read(files["entries"], as: [JSON].self) ?? [] {
+            let entry = parts(entry, ["access", "path"])
+            add(entry["access"] as? String, place(entry["path"] as? JSON ?? [:]))
+        }
+        if let depth = read(files["globScanMaxDepth"], as: Int.self) {
+            lines.append("Patterns are searched at most \(depth) folder\(depth == 1 ? "" : "s") deep.")
         }
         return (lines, isWhole)
     }
 
-    private static func special(_ value: JSON?) -> String? {
-        let part = (value?["subpath"] as? String).map { "/\($0)" } ?? ""
-        return switch value?["kind"] as? String {
-        case "root": "every file on this computer"
-        case "project_roots": "this project\(part)"
-        case "tmpdir", "slash_tmp": "the folder for temporary files"
+    /// Nil when Chat has no words for a part of it.
+    private static func place(_ path: JSON) -> String? {
+        guard path.count == 2 else { return nil }
+        return switch path["type"] as? String {
+        case "path": path["path"] as? String
+        case "glob_pattern": path["pattern"] as? String
+        case "special": special((path["value"] as? JSON ?? [:]).filter { !($0.value is NSNull) })
+        default: nil
+        }
+    }
+
+    private static func special(_ value: JSON) -> String? {
+        switch (value["kind"] as? String, value.count) {
+        case ("root", 1): "every file on the computer"
+        case ("project_roots", 1): "this project"
+        case ("project_roots", 2): (value["subpath"] as? String).map { "this project/\($0)" }
+        case ("tmpdir", 1), ("slash_tmp", 1): "the folder for temporary files"
         default: nil
         }
     }

@@ -6672,6 +6672,20 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-2.43** When Claude moves back to Chat, the helper shall continue the same session and report once what happened in the terminal.
 
+**CHAT-2.50** When a Claude in Chat waits for an answer to a question, a plan or an approval, the application shall show the request once in Needs Attention until the request is no longer open.
+
+**CHAT-2.51** When Graftty starts again while a Claude in Chat still waits for an answer, the application shall show the request and shall not notify the user of it a second time.
+
+**CHAT-2.52** When a hook and the helper report the same request of a Claude in Chat, the application shall show one item and notify the user once.
+
+**CHAT-2.53** When Claude moves to its terminal, the application shall remove the requests that Claude made in Chat and keep the ones that it makes in the terminal.
+
+**CHAT-2.54** When the helper of a Claude in Chat ends, the application shall remove the requests that the helper reported.
+
+**CHAT-2.55** While a helper runs, the application shall know the pane of its Claude and every request that Claude waits for, also while no Chat is open.
+
+**CHAT-2.56** If a helper runs but does not answer, then the application shall keep the requests that it reported.
+
 **CHAT-2.57** While Claude is at a usage limit with a known reset time, the helper shall hold each new message with its files, say until when it waits, and give it to Claude once when the limit resets.
 
 **CHAT-2.58** When the user plans to continue after a usage limit, the helper shall show when, and shall give Claude one message from Graftty at the reset, also while Graftty is not connected.
@@ -6926,6 +6940,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 
 **CHAT-5.44** While Codex works, the application shall refuse to shorten the conversation, because Codex would stop its work.
 
+**CHAT-5.45** When Codex asks for approval of something outside the local environment, the application shall name the environment.
+
+**CHAT-5.46** When a tool of Codex asks with a form, the application shall mark each field that the tool does not need, and leave out of the answer each one that the user left empty.
+
 ### CHAT-6.x
 
 **CHAT-6.1** When the user picks a choice, the application shall name it on the button that sends it, and shall not send it yet.
@@ -6977,6 +6995,10 @@ This file is generated from `@spec` annotations in `Sources/` and `Tests/`. Do n
 **CHAT-6.33** While the user types a note in the question's sheet, the application shall show the picked choice as a chip in the message box.
 
 **CHAT-6.34** When the user starts to type a note, the application shall move the picked choice's name into the chip, unless Reduce Motion is on or the name is scrolled out of view.
+
+**CHAT-6.35** While a question does not need an answer, the application shall say that it is optional, and shall let the user send the other answers without it, but not an answer with nothing in it.
+
+**CHAT-6.36** While an optional question has no answer, the application shall not send the other answers on Return, but only with the button.
 
 ### CHAT-7.x
 
